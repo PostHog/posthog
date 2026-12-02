@@ -47,54 +47,37 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.pos
     SUMMARY_EVENT,
     post_load_phase,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_write import (
-    _get_write_type,
-    dedupe_before_write,
-    file_count_after_write,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cdc_rows import (
-    _read_existing_rows_by_first_pk,
-    _sync_frequency_label,
-    enrich_cdc_rows,
-    oldest_cdc_commit_time,
-    record_cdc_load_metrics,
-    resolve_cdc_positions,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.completion_triggers import (
-    trigger_ducklake_register_data_imports,
-    trigger_post_import_workflow,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion import (
-    promote_loaded_prefixes,
-    promote_staged_cursor,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
     CDC_BATCH_ROWS,
     CDC_FRESHNESS_SECONDS,
     CDC_MERGE_DURATION_SECONDS,
     CDC_TABLE_FILE_COUNT,
 )
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.partial_loading import (
-    partial_data_loading_applies,
-)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor import (
-    process_message,
-    process_messages,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.rebuild_compaction import (
-    rebuild_compaction_due,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms import (
-    TransformResult,
-    apply_partitioning,
-)
-from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion import (
     INCOMPLETE_RUN_ERROR,
     IncompleteRunError,
+    _apply_partitioning,
+    _dedupe_before_write,
+    _enrich_cdc_rows,
+    _file_count_after_write,
+    _finalize_run,
+    _get_write_type,
+    _mark_job_completed,
+    _oldest_cdc_commit_time,
+    _partial_data_loading_applies,
+    _promote_loaded_prefixes,
+    _promote_staged_cursor,
+    _read_existing_rows_by_first_pk,
+    _rebuild_compaction_due,
+    _record_cdc_load_metrics,
     _refuse_incomplete_run,
-    finalize_run,
-    mark_job_completed,
-    run_post_load_for_already_processed_batch,
+    _resolve_cdc_positions,
+    _run_post_load_for_already_processed_batch,
+    _sync_frequency_label,
+    _trigger_ducklake_register_data_imports,
+    _trigger_post_import_workflow,
+    process_message,
+    process_messages,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.table_handles import (
     GroupTableHandles,
@@ -107,26 +90,6 @@ from products.warehouse_sources.backend.types import ExternalDataSourceType
 from products.warehouse_sources_queue.backend.core.batch_consumer import CoalescingDeclined
 from products.warehouse_sources_queue.backend.core.jobs_db import LoadedPrefix, UnfinishedEarlierBatches
 
-_PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
-_BATCH_SET = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_set"
-_BATCH_WRITE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.batch_write"
-_CDC_ROWS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cdc_rows"
-_CURSOR_PROMOTION = (
-    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion"
-)
-_PARTIAL_LOADING = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.partial_loading"
-_REBUILD_COMPACTION = (
-    "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.rebuild_compaction"
-)
-_ROW_TRANSFORMS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.row_transforms"
-_RUN_COMPLETION = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion"
-_WORKLOAD_REPORT = "products.warehouse_sources.backend.temporal.data_imports.workload_report"
-_TRIGGERS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.completion_triggers"
-_REPLACE_ROWS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.replace_rows"
-_REPLACE_SCOPE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope"
-_IDEMPOTENCY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency"
-_POST_LOAD_RESULT = PostLoadResult(queryable_folder="folder", table_size_written=True)
-
 _COMPLETE_RUN = UnfinishedEarlierBatches(count=0, first_batch_index=None, states=())
 
 
@@ -135,13 +98,8 @@ def _no_close_old_connections():
     # These are pure unit tests, but close_old_connections() touches the Django
     # connection, which pytest-django blocks for unmarked tests once a django_db
     # test has run in the same session — an order-dependent failure.
-    with (
-        patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.close_old_connections"
-        ),
-        patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.close_old_connections"
-        ),
+    with patch(
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.close_old_connections"
     ):
         yield
 
@@ -151,11 +109,11 @@ def _unfinished_earlier_batches() -> Iterator[MagicMock]:
     # The completion check reads the queue DB, which these unit tests do not have.
     with (
         patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.BatchQueue.get_unfinished_earlier_batches_sync",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.BatchQueue.get_unfinished_earlier_batches_sync",
             return_value=_COMPLETE_RUN,
         ) as check,
         patch(
-            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.BatchQueue.get_unfinished_batches_of_jobs_sync",
+            "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.BatchQueue.get_unfinished_batches_of_jobs_sync",
             return_value=_COMPLETE_RUN,
         ),
     ):
@@ -239,93 +197,41 @@ class TestApplyPartitioning:
         pa_table = pa.table({"id": [1, 2, 3]})
         delta_table = mock_delta_table(schema_fields=schema_fields, partition_columns=partition_columns)
 
+        schema_kwargs: dict[str, Any] = {}
         export_kwargs: dict[str, Any] = {"partition_keys": ["id"]}
         if expect_key:
+            schema_kwargs.update(
+                partitioning_enabled=True,
+                partition_mode="md5",
+                partitioning_keys=["id"],
+            )
             export_kwargs["partition_count"] = 10
 
-        result = apply_partitioning(
+        result = _apply_partitioning(
             export_signal=_export_signal(**export_kwargs),
             pa_table=pa_table,
             existing_delta_table=delta_table,
+            schema=_schema(**schema_kwargs),
         )
 
         if expect_key:
-            assert PARTITION_KEY in result.table.column_names
-            assert result.partitioning is not None
+            assert PARTITION_KEY in result.column_names
         else:
-            assert PARTITION_KEY not in result.table.column_names
-            assert result.table.equals(pa_table)
-            assert result.partitioning is None
+            assert PARTITION_KEY not in result.column_names
+            assert result.equals(pa_table)
 
     def test_skips_partitioning_when_no_partition_keys(self):
         pa_table = pa.table({"id": [1, 2, 3]})
 
-        result = apply_partitioning(
+        result = _apply_partitioning(
             export_signal=_export_signal(partition_keys=None),
             pa_table=pa_table,
             existing_delta_table=None,
+            schema=_schema(),
         )
 
-        assert PARTITION_KEY not in result.table.column_names
-        assert result.table.equals(pa_table)
-        assert result.partitioning is None
-
-
-class TestPartitionedLoad:
-    # The partition transform only returns the partitioning it used. The orchestrator records it on the schema.
-
-    @contextmanager
-    def _loader(self, table_path: str, schema: MagicMock) -> Iterator[None]:
-        with ExitStack() as stack:
-            stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
-            stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
-            stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
-            stack.enter_context(patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [3, 4]})))
-            stack.enter_context(
-                patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=lambda **kwargs: make_local_table_ref(table_path))
-            )
-            job_model = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
-            job_model.objects.prefetch_related.return_value.get.return_value.schema = schema
-            yield
-
-    @staticmethod
-    def _partitioned_batch() -> dict[str, Any]:
-        return _message(partition_keys=["id"], partition_count=10, partition_mode="md5")
-
-    @pytest.mark.parametrize(
-        "schema_state, expect_recorded",
-        [
-            ({"partitioning_enabled": False}, True),
-            ({"partitioning_enabled": True, "partition_mode": "md5", "partitioning_keys": ["id"]}, False),
-        ],
-        ids=["schema_without_partitioning", "schema_with_the_same_partitioning"],
-    )
-    def test_the_schema_records_the_partitioning_of_the_batch(
-        self, schema_state: dict[str, Any], expect_recorded: bool, tmp_path: Path
-    ) -> None:
-        table_path = str(tmp_path / "table")
-        write_deltalake(table_path, pa.table({"id": [1, 2], PARTITION_KEY: ["0", "0"]}), partition_by=[PARTITION_KEY])
-        schema = _schema(**schema_state)
-
-        with self._loader(table_path, schema):
-            process_message(self._partitioned_batch())
-
-        if expect_recorded:
-            schema.set_partitioning_enabled.assert_called_once_with(["id"], 10, None, "md5", None)
-        else:
-            schema.set_partitioning_enabled.assert_not_called()
-
-    def test_a_batch_lands_in_a_table_partitioned_by_key(self, tmp_path: Path) -> None:
-        table_path = str(tmp_path / "table")
-        write_deltalake(table_path, pa.table({"id": [1, 2], PARTITION_KEY: ["0", "0"]}), partition_by=[PARTITION_KEY])
-
-        with self._loader(table_path, _schema()):
-            process_message(self._partitioned_batch())
-
-        landed = DeltaTable(table_path).to_pyarrow_table()
-        assert landed.column_names.count(PARTITION_KEY) == 1
-        assert landed.sort_by("id").column("id").to_pylist() == [1, 2, 3, 4]
-        assert None not in landed.column(PARTITION_KEY).to_pylist()
+        assert PARTITION_KEY not in result.column_names
+        assert result.equals(pa_table)
 
 
 class TestPromoteStagedCursor:
@@ -338,7 +244,7 @@ class TestPromoteStagedCursor:
         return signal
 
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     def test_promotes_when_run_uuid_matches(self, mock_objects: MagicMock) -> None:
         schema = MagicMock()
@@ -346,7 +252,7 @@ class TestPromoteStagedCursor:
         mock_objects.get.return_value = schema
 
         signal = self._make_signal()
-        promote_staged_cursor(signal)
+        _promote_staged_cursor(signal)
 
         mock_objects.get.assert_called_once_with(id="schema-1", team_id=1)
         schema.promote_staged_incremental_values.assert_called_once_with("run-abc-a1", merge_source_cursors=ANY)
@@ -357,11 +263,9 @@ class TestPromoteStagedCursor:
             ("full_refresh_run_stays_quiet", False, 0),
         ]
     )
+    @patch("products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.logger")
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.logger"
-    )
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     def test_warns_when_a_completed_run_has_no_staged_cursor(
         self, _name: str, uses_incremental_field: bool, warnings: int, mock_objects: MagicMock, mock_logger: MagicMock
@@ -371,14 +275,14 @@ class TestPromoteStagedCursor:
         schema.should_use_incremental_field = uses_incremental_field
         mock_objects.get.return_value = schema
 
-        promote_staged_cursor(self._make_signal())
+        _promote_staged_cursor(self._make_signal())
 
         assert mock_logger.warning.call_count == warnings
         if warnings:
             assert mock_logger.warning.call_args.args == ("staged_cursor_missing",)
 
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     def test_promotion_failure_propagates(self, mock_objects: MagicMock) -> None:
         # If the failure is swallowed, the job completes with a stale cursor and
@@ -389,10 +293,10 @@ class TestPromoteStagedCursor:
 
         signal = self._make_signal()
         with pytest.raises(RuntimeError):
-            promote_staged_cursor(signal)
+            _promote_staged_cursor(signal)
 
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     def test_missing_schema_propagates(self, mock_objects: MagicMock) -> None:
         # A deleted schema is permanent; the consumer's non-retryable patterns
@@ -402,7 +306,7 @@ class TestPromoteStagedCursor:
         mock_objects.get.side_effect = ExternalDataSchema.DoesNotExist()
         signal = self._make_signal()
         with pytest.raises(ExternalDataSchema.DoesNotExist):
-            promote_staged_cursor(signal)
+            _promote_staged_cursor(signal)
 
 
 class _LeaseLost(Exception):
@@ -433,15 +337,22 @@ def _message(**overrides: Any) -> dict[str, Any]:
     return base
 
 
+_PROCESSOR = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor"
+_REPLACE_ROWS = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.replace_rows"
+_REPLACE_SCOPE = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope"
+_IDEMPOTENCY = "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency"
+_POST_LOAD_RESULT = PostLoadResult(queryable_folder="folder", table_size_written=True)
+
+
 class TestProcessMessageOwnershipGate:
     # If the check is dropped or moved after the side effect, a taken-over loader
     # would still commit to Delta or mark the job COMPLETED.
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
-    @patch(f"{_BATCH_WRITE}.Scd2DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.Scd2DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     @patch(f"{_PROCESSOR}.close_old_connections")
@@ -470,8 +381,8 @@ class TestProcessMessageOwnershipGate:
         mock_scd2_cls.return_value.write.assert_not_called()
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
+    @patch(f"{_PROCESSOR}._run_post_load_for_already_processed_batch")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
@@ -498,8 +409,8 @@ class TestProcessMessageOwnershipGate:
         mock_mark_completed.assert_not_called()
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
+    @patch(f"{_PROCESSOR}._run_post_load_for_already_processed_batch")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
@@ -532,7 +443,7 @@ class TestProcessMessageOwnershipGate:
         mock_mark_completed.assert_not_called()
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch")
+    @patch(f"{_PROCESSOR}._run_post_load_for_already_processed_batch")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
@@ -582,27 +493,25 @@ class TestMarkJobCompleted:
         ]
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.run_completed_on_every_table"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.run_completed_on_every_table"
     )
-    @patch(f"{_TRIGGERS}.resume_schedule_after_ad_hoc_run")
+    @patch(f"{_PROCESSOR}.resume_schedule_after_ad_hoc_run")
+    @patch("products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.transaction")
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.transaction"
-    )
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.release_v3_pipeline_lock"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.release_v3_pipeline_lock"
     )
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataJob.objects"
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.finish_row_tracking",
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.finish_row_tracking",
         new_callable=AsyncMock,
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.update_external_job_status"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.update_external_job_status"
     )
     def test_promotes_cursor_only_when_completed_write_lands(
         self,
@@ -635,7 +544,7 @@ class TestMarkJobCompleted:
         signal = self._make_signal(run_uuid=run_uuid)
         signal.sync_type = "incremental"
 
-        mark_job_completed(signal)
+        _mark_job_completed(signal)
 
         if promoted_run_uuid is not None:
             schema.promote_staged_incremental_values.assert_called_once_with(
@@ -651,21 +560,19 @@ class TestMarkJobCompleted:
         # The pipeline lock must be released either way, or the next sync is blocked.
         mock_release.assert_called_once_with(team_id=1, schema_id="schema-1", token="wf-run-1")
 
+    @patch("products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.transaction")
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.transaction"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.release_v3_pipeline_lock"
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.release_v3_pipeline_lock"
-    )
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.finish_row_tracking",
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.finish_row_tracking",
         new_callable=AsyncMock,
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.cursor_promotion.ExternalDataSchema.objects"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.ExternalDataSchema.objects"
     )
     @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.run_completion.update_external_job_status"
+        "products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.processor.update_external_job_status"
     )
     def test_promotion_failure_does_not_finalize_job(
         self,
@@ -686,7 +593,7 @@ class TestMarkJobCompleted:
         mock_schema_objects.get.return_value = schema
 
         with pytest.raises(RuntimeError, match="db error"):
-            mark_job_completed(self._make_signal())
+            _mark_job_completed(self._make_signal())
 
         mock_finish_row_tracking.assert_not_awaited()
         mock_release.assert_not_called()
@@ -700,15 +607,15 @@ class TestMarkJobCompleted:
             ("webhook_delete_fails", "webhook", "Completed", "run-abc-a2", OSError("s3 down"), 2),
         ]
     )
-    @patch(f"{_RUN_COMPLETION}.delete_consumed_webhook_files", new_callable=AsyncMock)
-    @patch(f"{_CURSOR_PROMOTION}.run_completed_on_every_table", return_value=True)
-    @patch(f"{_TRIGGERS}.resume_schedule_after_ad_hoc_run")
-    @patch(f"{_RUN_COMPLETION}.transaction")
-    @patch(f"{_RUN_COMPLETION}.release_v3_pipeline_lock")
+    @patch(f"{_PROCESSOR}.delete_consumed_webhook_files", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.run_completed_on_every_table", return_value=True)
+    @patch(f"{_PROCESSOR}.resume_schedule_after_ad_hoc_run")
+    @patch(f"{_PROCESSOR}.transaction")
+    @patch(f"{_PROCESSOR}.release_v3_pipeline_lock")
     @patch(f"{_PROCESSOR}.ExternalDataJob.objects")
-    @patch(f"{_RUN_COMPLETION}.finish_row_tracking", new_callable=AsyncMock)
-    @patch(f"{_CURSOR_PROMOTION}.ExternalDataSchema.objects")
-    @patch(f"{_RUN_COMPLETION}.update_external_job_status")
+    @patch(f"{_PROCESSOR}.finish_row_tracking", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.ExternalDataSchema.objects")
+    @patch(f"{_PROCESSOR}.update_external_job_status")
     def test_deletes_webhook_files_only_when_a_webhook_job_completes(
         self,
         _case: str,
@@ -738,7 +645,7 @@ class TestMarkJobCompleted:
         signal = self._make_signal(run_uuid=run_uuid)
         signal.sync_type = "incremental"
 
-        mark_job_completed(signal)
+        _mark_job_completed(signal)
 
         if deleted_attempt is not None:
             mock_delete.assert_awaited_once_with(1, "schema-1", "job-1", deleted_attempt)
@@ -760,9 +667,9 @@ class TestMarkJobCompleted:
             ),
         ]
     )
-    @patch(f"{_RUN_COMPLETION}.release_v3_pipeline_lock")
-    @patch(f"{_CURSOR_PROMOTION}.ExternalDataSchema.objects")
-    @patch(f"{_RUN_COMPLETION}.update_external_job_status")
+    @patch(f"{_PROCESSOR}.release_v3_pipeline_lock")
+    @patch(f"{_PROCESSOR}.ExternalDataSchema.objects")
+    @patch(f"{_PROCESSOR}.update_external_job_status")
     def test_a_run_with_an_unfinished_earlier_batch_does_not_complete(
         self,
         _case: str,
@@ -775,12 +682,10 @@ class TestMarkJobCompleted:
         signal.batch_index = 5
 
         with (
-            patch(
-                f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=unfinished
-            ) as check,
+            patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=unfinished) as check,
             pytest.raises(IncompleteRunError, match=INCOMPLETE_RUN_ERROR),
         ):
-            mark_job_completed(signal)
+            _mark_job_completed(signal)
 
         assert check.call_args.kwargs == {
             "team_id": 1,
@@ -807,9 +712,7 @@ class TestMarkJobCompleted:
         signal.continued_job_ids = continued_job_ids
         unfinished = UnfinishedEarlierBatches(count=unfinished_count, first_batch_index=0, states=("failed",))
 
-        with patch(
-            f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_batches_of_jobs_sync", return_value=unfinished
-        ) as check:
+        with patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_batches_of_jobs_sync", return_value=unfinished) as check:
             if refused:
                 with pytest.raises(IncompleteRunError, match=INCOMPLETE_RUN_ERROR):
                     _refuse_incomplete_run(signal)
@@ -824,10 +727,10 @@ class TestMarkJobCompleted:
 
 class TestRedeliveredFinalBatchPostLoad:
     @parameterized.expand([("companion", "scd2_append"), ("consolidated", "incremental_merge"), ("snapshot", None)])
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_RUN_COMPLETION}.read_parquet_first_values", return_value=pa.table({"id": [1], "payload": ['{"a": 1}']}))
-    @patch(f"{_RUN_COMPLETION}.DeltaTableRef")
-    @patch(f"{_RUN_COMPLETION}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}.read_parquet_first_values", return_value=pa.table({"id": [1], "payload": ['{"a": 1}']}))
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_forwards_the_batch_write_mode(
         self,
         _case: str,
@@ -848,7 +751,7 @@ class TestRedeliveredFinalBatchPostLoad:
         signal = MagicMock()
         signal.cdc_write_mode = cdc_write_mode
 
-        run_post_load_for_already_processed_batch(signal)
+        _run_post_load_for_already_processed_batch(signal)
 
         assert mock_post_load.await_args is not None
         assert mock_post_load.await_args.kwargs["cdc_write_mode"] == cdc_write_mode
@@ -861,13 +764,13 @@ class TestRedeliveredFinalBatchPostLoad:
 
 class TestPartialDataLoadingApplies:
     @parameterized.expand([("main_table", None, True), ("history_table", "scd2_append", False)])
-    @patch(f"{_PARTIAL_LOADING}.supports_partial_data_loading", return_value=True)
+    @patch(f"{_PROCESSOR}.supports_partial_data_loading", return_value=True)
     def test_only_the_main_table_feeds_partial_loading(
         self, _case: str, cdc_write_mode: str | None, expected: bool, _supports: MagicMock
     ) -> None:
         signal = MagicMock(is_first_ever_sync=True, cdc_write_mode=cdc_write_mode)
 
-        assert partial_data_loading_applies(signal, MagicMock(table=None), MagicMock()) is expected
+        assert _partial_data_loading_applies(signal, MagicMock(table=None), MagicMock()) is expected
 
 
 class TestPostWriteHandleReads:
@@ -889,11 +792,11 @@ class TestPostWriteHandleReads:
     @patch(f"{_PROCESSOR}.logger")
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_PARTIAL_LOADING}.handle_partial_data_loading", new_callable=AsyncMock)
-    @patch(f"{_PARTIAL_LOADING}.supports_partial_data_loading", return_value=True)
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}._handle_partial_data_loading", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.supports_partial_data_loading", return_value=True)
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_file_list_readers_go_through_the_ref(
@@ -983,13 +886,13 @@ class TestCdcLoadMetrics:
         ]
     )
     @time_machine.travel(_NOW, tick=False)
-    @patch(f"{_BATCH_WRITE}.stage_history_batch", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.stage_history_batch", new_callable=AsyncMock)
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_PARTIAL_LOADING}.handle_partial_data_loading", new_callable=AsyncMock)
-    @patch(f"{_BATCH_SET}.read_parquet")
+    @patch(f"{_PROCESSOR}._handle_partial_data_loading", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.read_parquet")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_only_a_cdc_batch_records_the_cdc_load_metrics(
@@ -1055,13 +958,13 @@ class TestCdcLoadMetrics:
         assert [after - before for before, after in zip(sums_before, sums_after)] == list(case.sums)
 
     @patch(f"{_PROCESSOR}.capture_exception")
-    @patch(f"{_CDC_ROWS}.record_cdc_load_metrics", side_effect=RuntimeError("metrics broke"))
+    @patch(f"{_PROCESSOR}._record_cdc_load_metrics", side_effect=RuntimeError("metrics broke"))
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_PARTIAL_LOADING}.handle_partial_data_loading", new_callable=AsyncMock)
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}._handle_partial_data_loading", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_metrics_error_does_not_fail_the_load(
@@ -1095,7 +998,7 @@ class TestCdcLoadMetrics:
         sum_before = REGISTRY.get_sample_value("warehouse_load_cdc_freshness_seconds_sum", labels) or 0.0
         count_before = REGISTRY.get_sample_value("warehouse_load_cdc_freshness_seconds_count", labels) or 0.0
 
-        record_cdc_load_metrics(
+        _record_cdc_load_metrics(
             schema=MagicMock(cdc_table_mode="consolidated", sync_frequency_interval=None),
             cdc_write_mode="incremental_merge",
             rows=1,
@@ -1122,7 +1025,7 @@ class TestCdcLoadMetrics:
     def test_oldest_commit_time(self, _case: str, commit_times: pa.Array | None, expected: dt.datetime | None) -> None:
         table = pa.table({"id": [1]}) if commit_times is None else pa.table({CDC_TIMESTAMP_COLUMN: commit_times})
 
-        assert oldest_cdc_commit_time(table) == expected
+        assert _oldest_cdc_commit_time(table) == expected
 
     @parameterized.expand(
         [
@@ -1160,7 +1063,7 @@ class TestFileCountAfterWrite:
             )
             handle_lags.add(ref.latest_known_version(returned) - returned.version())
 
-            file_count = file_count_after_write(returned, ref, writer.deltalite_file_count_change)
+            file_count = _file_count_after_write(returned, ref, writer.deltalite_file_count_change)
 
             assert file_count == len(DeltaTable(path).file_uris())
 
@@ -1170,11 +1073,11 @@ class TestFileCountAfterWrite:
 
 class TestHistoryLaneFinalBatch:
     @parameterized.expand([("after_every_batch_loaded", False), ("after_an_unloaded_batch", True)])
-    @patch(f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync")
-    @patch(f"{_RUN_COMPLETION}.complete_run")
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_RUN_COMPLETION}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync")
+    @patch(f"{_PROCESSOR}._complete_run")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_final_batch_finalizes_the_history_table_before_post_load(
         self,
         _name: str,
@@ -1188,7 +1091,7 @@ class TestHistoryLaneFinalBatch:
         def finalize(signal: MagicMock, ref: DeltaTableRef, batch: pa.Table) -> None:
             batch_schema = HogQLSchema()
             batch_schema.add_pyarrow_table(batch)
-            finalize_run(
+            _finalize_run(
                 signal,
                 job=MagicMock(),
                 schema=MagicMock(),
@@ -1200,11 +1103,11 @@ class TestHistoryLaneFinalBatch:
         self._assert_post_load_sees_the_history_table(finalize, earlier_batch_unloaded, mock_unfinished, mock_post_load)
 
     @parameterized.expand([("after_every_batch_loaded", False), ("after_an_unloaded_batch", True)])
-    @patch(f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync")
-    @patch(f"{_RUN_COMPLETION}.complete_run")
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_RUN_COMPLETION}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.BatchQueue.get_unfinished_earlier_batches_sync")
+    @patch(f"{_PROCESSOR}._complete_run")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_redelivered_final_batch_finalizes_the_history_table_before_post_load(
         self,
         _name: str,
@@ -1218,7 +1121,7 @@ class TestHistoryLaneFinalBatch:
         mock_job_model.objects.prefetch_related.return_value.aget = AsyncMock(return_value=MagicMock())
 
         self._assert_post_load_sees_the_history_table(
-            lambda signal, _ref, _batch: run_post_load_for_already_processed_batch(signal),
+            lambda signal, _ref, _batch: _run_post_load_for_already_processed_batch(signal),
             earlier_batch_unloaded,
             mock_unfinished,
             mock_post_load,
@@ -1256,7 +1159,7 @@ class TestHistoryLaneFinalBatch:
             with (
                 patch.object(DeltaTableRef, "_get_delta_table_uri", autospec=True, side_effect=_local_uri),
                 patch.object(DeltaTableRef, "_get_credentials", return_value={}),
-                patch(f"{_RUN_COMPLETION}.read_parquet_first_values", return_value=batch),
+                patch(f"{_PROCESSOR}.read_parquet_first_values", return_value=batch),
             ):
                 ref = DeltaTableRef(resource_name="orders_history", job=MagicMock(), logger=make_logger())
                 async_to_sync(stage_history_batch)(ref, batch, primary_keys=["id"], run_uuid="run", batch_index=0)
@@ -1284,7 +1187,7 @@ class TestHistoryLaneFinalBatch:
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_BATCH_WRITE}.stage_history_batch", new_callable=AsyncMock)
+    @patch(f"{_PROCESSOR}.stage_history_batch", new_callable=AsyncMock)
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
@@ -1308,7 +1211,7 @@ class TestHistoryLaneFinalBatch:
         mock_stage.return_value = MagicMock(schema=MagicMock(return_value=batch.schema), file_uris=lambda: [])
         mock_job_model.objects.prefetch_related.return_value.get.return_value = MagicMock()
 
-        with patch(f"{_BATCH_SET}.read_parquet", return_value=batch):
+        with patch(f"{_PROCESSOR}.read_parquet", return_value=batch):
             process_message(_message(cdc_write_mode="scd2_append", resource_name="orders_history"))
 
         assert mock_stage.await_args is not None
@@ -1323,15 +1226,13 @@ class TestFinalDataBatch:
 
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
     @patch(
-        f"{_RUN_COMPLETION}.run_post_load_operations",
-        new_callable=AsyncMock,
-        side_effect=RuntimeError("compaction died"),
+        f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, side_effect=RuntimeError("compaction died")
     )
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_post_load_failure_leaves_the_write_marked_processed(
@@ -1375,38 +1276,32 @@ class TestStagedCursorWaitsForTheFinalBatch:
         delta_table.file_uris.return_value = []
         with ExitStack() as stack:
             for target in (
-                f"{_PROCESSOR}.posthoganalytics",
-                f"{_PROCESSOR}.mark_batch_as_processed",
-                f"{_RUN_COMPLETION}.posthoganalytics",
-                f"{_RUN_COMPLETION}.transaction",
-                f"{_RUN_COMPLETION}.release_v3_pipeline_lock",
-                f"{_TRIGGERS}.trigger_post_import_workflow",
-                f"{_TRIGGERS}.trigger_ducklake_register_data_imports",
+                "posthoganalytics",
+                "mark_batch_as_processed",
+                "_trigger_post_import_workflow",
+                "_trigger_ducklake_register_data_imports",
+                "transaction",
+                "release_v3_pipeline_lock",
             ):
-                stack.enter_context(patch(target))
-            stack.enter_context(patch(f"{_RUN_COMPLETION}.finish_row_tracking", new_callable=AsyncMock))
+                stack.enter_context(patch(f"{_PROCESSOR}.{target}"))
+            stack.enter_context(patch(f"{_PROCESSOR}.finish_row_tracking", new_callable=AsyncMock))
             stack.enter_context(
-                patch(
-                    f"{_RUN_COMPLETION}.run_post_load_operations",
-                    new_callable=AsyncMock,
-                    return_value=_POST_LOAD_RESULT,
-                )
+                patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
             )
-            stack.enter_context(patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]})))
+            stack.enter_context(patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]})))
             stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
-            mock_writer_cls = stack.enter_context(patch(f"{_BATCH_WRITE}.DeltaWriter"))
+            mock_writer_cls = stack.enter_context(patch(f"{_PROCESSOR}.DeltaWriter"))
             mock_writer_cls.return_value.write = AsyncMock(return_value=delta_table)
             mock_helper_cls = stack.enter_context(patch(f"{_PROCESSOR}.DeltaTableRef"))
             mock_helper_cls.return_value.get_delta_table = AsyncMock(return_value=None)
             mock_job_cls = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
-            stack.enter_context(patch(f"{_RUN_COMPLETION}.ExternalDataJob", new=mock_job_cls))
-            mock_update = stack.enter_context(patch(f"{_RUN_COMPLETION}.update_external_job_status"))
+            mock_update = stack.enter_context(patch(f"{_PROCESSOR}.update_external_job_status"))
             mock_update.return_value.status = mock_job_cls.Status.COMPLETED
-            mock_schema_objects = stack.enter_context(patch(f"{_CURSOR_PROMOTION}.ExternalDataSchema.objects"))
-            stack.enter_context(patch(f"{_CURSOR_PROMOTION}.run_completed_on_every_table", return_value=True))
+            mock_schema_objects = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataSchema.objects"))
+            stack.enter_context(patch(f"{_PROCESSOR}.run_completed_on_every_table", return_value=True))
             stack.enter_context(
                 patch(
-                    f"{_CURSOR_PROMOTION}.BatchQueue.get_loaded_prefix_sync",
+                    f"{_PROCESSOR}.BatchQueue.get_loaded_prefix_sync",
                     return_value=LoadedPrefix(is_complete=True, cursor=_PREFIX_CURSOR),
                 )
             )
@@ -1447,10 +1342,10 @@ class TestPromoteLoadedPrefixes:
         schema = MagicMock(keeps_history=True, cdc_table_mode=cdc_table_mode)
         with (
             override_settings(DATA_WAREHOUSE_IMPORT_PREFIX_WATERMARK_ENABLED=enabled),
-            patch(f"{_CURSOR_PROMOTION}.BatchQueue.get_loaded_prefix_sync", side_effect=[prefix]) as get_prefix,
-            patch(f"{_CURSOR_PROMOTION}.capture_exception"),
+            patch(f"{_PROCESSOR}.BatchQueue.get_loaded_prefix_sync", side_effect=[prefix]) as get_prefix,
+            patch(f"{_PROCESSOR}.capture_exception"),
         ):
-            promote_loaded_prefixes(signals, finals or [], schema)
+            _promote_loaded_prefixes(signals, finals or [], schema)
         return _PromoteMocks(get_prefix=get_prefix, promote=schema.promote_loaded_prefix_value)
 
     def test_a_loaded_prefix_promotes_the_value_of_the_last_batch_of_the_write(self) -> None:
@@ -1535,16 +1430,15 @@ class TestProcessMessages:
     """Several consecutive batches of one run loaded as one write. The write must carry every member,
     or a redelivery of one of them merges its rows a second time."""
 
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
-    @patch(f"{_TRIGGERS}.trigger_ducklake_register_data_imports")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_BATCH_SET}.read_parquet")
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}._trigger_ducklake_register_data_imports")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}.read_parquet")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_set_starting_at_batch_zero_overwrites_with_the_union_and_finishes_the_run(
@@ -1592,11 +1486,10 @@ class TestProcessMessages:
         # would count the set's own members, which are still executing, and fail every coalesced run.
         assert mock_mark_completed.call_args.args[0].batch_index == 0
 
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_BATCH_SET}.read_parquet")
+    @patch(f"{_PROCESSOR}.read_parquet")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", side_effect=[False, True, False])
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_member_that_already_landed_declines_the_set_before_any_read_or_write(
@@ -1616,11 +1509,10 @@ class TestProcessMessages:
         mock_read.assert_not_called()
         mock_writer_cls.return_value.write.assert_not_called()
 
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_BATCH_SET}.read_parquet")
+    @patch(f"{_PROCESSOR}.read_parquet")
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_members_whose_schemas_do_not_concatenate_decline_the_set(
@@ -1678,19 +1570,18 @@ class TestProcessMessages:
             ("second_run_open", False, ["run-1"], ["job-1"]),
         ]
     )
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
-    @patch(f"{_TRIGGERS}.trigger_ducklake_register_data_imports")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}._trigger_ducklake_register_data_imports")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
     @patch(
-        f"{_BATCH_SET}.read_parquet",
+        f"{_PROCESSOR}.read_parquet",
         side_effect=lambda path: pa.table({"id": [int(path.rsplit("/", 1)[1].removesuffix(".parquet"))]}),
     )
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_set_spanning_runs_keeps_every_member_and_every_run_apart(
@@ -1789,7 +1680,7 @@ class TestCrossRunKeyResolution:
             stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
             stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
             stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
-            stack.enter_context(patch(f"{_BATCH_SET}.read_parquet", side_effect=lambda path: self._BATCHES[path]))
+            stack.enter_context(patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: self._BATCHES[path]))
             stack.enter_context(
                 patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=lambda **kwargs: make_local_table_ref(table_path))
             )
@@ -1872,7 +1763,7 @@ class TestSourceCopiesHeldThroughTheUpsert:
             stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
             stack.enter_context(
                 patch(
-                    f"{_BATCH_SET}.read_parquet",
+                    f"{_PROCESSOR}.read_parquet",
                     side_effect=lambda path: self._batch(paths.index(path), batch_ids[paths.index(path)]),
                 )
             )
@@ -1905,7 +1796,7 @@ class TestSourceCopiesHeldThroughTheUpsert:
         if partitions is not None:
             columns[PARTITION_KEY] = partitions
 
-        result = dedupe_before_write(pa.table(columns), ["id"])
+        result = _dedupe_before_write(pa.table(columns), ["id"])
 
         assert result.column("pos").to_pylist() == kept_positions
 
@@ -1918,7 +1809,7 @@ class TestDuckLakeRegistrationTrigger:
             ("check_raises", RuntimeError("flag definitions not loaded"), None),
         ]
     )
-    @patch(f"{_TRIGGERS}.logger")
+    @patch(f"{_PROCESSOR}.logger")
     @patch("posthog.models.Team.objects")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
     def test_the_start_always_happens_and_logs_the_shadow_answer(
@@ -1945,7 +1836,7 @@ class TestDuckLakeRegistrationTrigger:
             side_effect=answer if isinstance(answer, Exception) else None,
             return_value=answer,
         ):
-            trigger_ducklake_register_data_imports(signal, "prepared/folder")
+            _trigger_ducklake_register_data_imports(signal, "prepared/folder")
 
         assert client.start_workflow.call_count == 1
         started = [c for c in mock_logger.info.call_args_list if c.args[0] == "ducklake_registration_workflow_started"]
@@ -1957,16 +1848,15 @@ class TestPostImportTrigger:
     post-import steps (signals, enrichment, statistics, table size, DuckLake copy)
     never run for V3 syncs."""
 
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
-    @patch(f"{_TRIGGERS}.trigger_ducklake_register_data_imports")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
-    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}._trigger_ducklake_register_data_imports")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
+    @patch(f"{_PROCESSOR}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_final_batch_triggers_post_import_once(
@@ -1996,13 +1886,11 @@ class TestPostImportTrigger:
         mock_mark_completed.assert_called_once()
         mock_trigger.assert_called_once()
 
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics", new=MagicMock())
     @patch(f"{_PROCESSOR}.posthoganalytics")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
     @patch(
-        f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch",
-        return_value=PostLoadResult(queryable_folder=None),
+        f"{_PROCESSOR}._run_post_load_for_already_processed_batch", return_value=PostLoadResult(queryable_folder=None)
     )
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
@@ -2040,7 +1928,7 @@ class TestPostImportTrigger:
         signal.sync_type = sync_type
         signal.cdc_write_mode = cdc_write_mode
 
-        trigger_post_import_workflow(signal)
+        _trigger_post_import_workflow(signal)
 
         mock_connect.assert_not_called()
 
@@ -2057,7 +1945,7 @@ class TestPostImportTrigger:
             ("genuine_cancel_is_captured", RPCError("Cancelled by caller", RPCStatusCode.CANCELLED, b""), True, 1),
         ]
     )
-    @patch(f"{_TRIGGERS}.capture_exception")
+    @patch(f"{_PROCESSOR}.capture_exception")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
     def test_trigger_failures_never_fail_the_load(
         self,
@@ -2080,7 +1968,7 @@ class TestPostImportTrigger:
         signal.schema_id = "schema-1"
         signal.source_id = "source-1"
 
-        trigger_post_import_workflow(signal)
+        _trigger_post_import_workflow(signal)
 
         assert client.start_workflow.call_count == expected_attempts
         assert mock_capture.called is expect_captured
@@ -2105,7 +1993,7 @@ class TestPostImportTrigger:
             ("lost_connection", RPCError("operation was canceled", RPCStatusCode.CANCELLED, b"")),
         ]
     )
-    @patch(f"{_TRIGGERS}.capture_exception")
+    @patch(f"{_PROCESSOR}.capture_exception")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
     def test_transient_rpc_timeout_is_retried_and_recovers(
         self,
@@ -2121,12 +2009,12 @@ class TestPostImportTrigger:
         client.start_workflow = AsyncMock(side_effect=[error, None])
         mock_connect.return_value = client
 
-        trigger_post_import_workflow(self._signal())
+        _trigger_post_import_workflow(self._signal())
 
         assert client.start_workflow.call_count == 2
         mock_capture.assert_not_called()
 
-    @patch(f"{_TRIGGERS}.capture_exception")
+    @patch(f"{_PROCESSOR}.capture_exception")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
     def test_transient_connect_failure_is_retried_and_recovers(
         self,
@@ -2140,7 +2028,7 @@ class TestPostImportTrigger:
         client.start_workflow = AsyncMock(return_value=None)
         mock_connect.side_effect = [RuntimeError("Failed client connect: Server connection error: ..."), client]
 
-        trigger_post_import_workflow(self._signal())
+        _trigger_post_import_workflow(self._signal())
 
         assert mock_connect.call_count == 2
         mock_capture.assert_not_called()
@@ -2156,12 +2044,12 @@ class TestPostImportTrigger:
         client.start_workflow = AsyncMock(return_value=None)
         mock_connect.return_value = client
 
-        trigger_post_import_workflow(self._signal(), table_size_written)
+        _trigger_post_import_workflow(self._signal(), table_size_written)
 
         assert client.start_workflow.await_args is not None
         assert client.start_workflow.await_args.args[1].table_size_written is table_size_written
 
-    @patch(f"{_TRIGGERS}.capture_exception")
+    @patch(f"{_PROCESSOR}.capture_exception")
     @patch("posthog.temporal.common.client.async_connect", new_callable=AsyncMock)
     def test_persistent_rpc_timeout_is_captured_after_retries_exhausted(
         self,
@@ -2172,7 +2060,7 @@ class TestPostImportTrigger:
         client.start_workflow = AsyncMock(side_effect=RPCError("Timeout expired", RPCStatusCode.DEADLINE_EXCEEDED, b""))
         mock_connect.return_value = client
 
-        trigger_post_import_workflow(self._signal())
+        _trigger_post_import_workflow(self._signal())
 
         assert client.start_workflow.call_count == 3
         mock_capture.assert_called_once()
@@ -2214,7 +2102,7 @@ class TestEnrichCdcRows:
         )
 
     def _resolve(self, table: pa.Table, *, cdc_write_mode: str = "incremental_merge"):
-        return resolve_cdc_positions(
+        return _resolve_cdc_positions(
             table,
             primary_keys=["id"],
             cdc_write_mode=cdc_write_mode,
@@ -2258,8 +2146,8 @@ class TestEnrichCdcRows:
         with tempfile.TemporaryDirectory() as path:
             self._write_existing(path)
 
-            with patch(f"{_CDC_ROWS}.CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL") as violations:
-                enrich_cdc_rows(
+            with patch(f"{_PROCESSOR}.CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL") as violations:
+                _enrich_cdc_rows(
                     self._batch([{"id": 1, "op": "D"}]),
                     primary_keys=["id"],
                     cdc_write_mode="incremental_merge",
@@ -2277,10 +2165,10 @@ class TestEnrichCdcRows:
             # Enrichment silently doing nothing is the failure this lane exists to catch: under
             # deltalite the upsert replaces the whole row, so those nulls would land in the table.
             with (
-                patch(f"{_CDC_ROWS}.enrich_delete_rows", side_effect=lambda table, *_a, **_kw: table),
-                patch(f"{_CDC_ROWS}.CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL") as violations,
+                patch(f"{_PROCESSOR}.enrich_delete_rows", side_effect=lambda table, *_a, **_kw: table),
+                patch(f"{_PROCESSOR}.CDC_DELETE_ENRICHMENT_VIOLATIONS_TOTAL") as violations,
             ):
-                enrich_cdc_rows(
+                _enrich_cdc_rows(
                     self._batch([{"id": 1, "op": "D"}]),
                     primary_keys=["id"],
                     cdc_write_mode="incremental_merge",
@@ -2296,10 +2184,10 @@ class TestEnrichCdcRows:
             self._write_existing(path)
 
             with (
-                patch(f"{_CDC_ROWS}.enrich_delete_rows", side_effect=lambda table, *_a, **_kw: table),
-                patch(f"{_CDC_ROWS}.verify_delete_enrichment") as verify,
+                patch(f"{_PROCESSOR}.enrich_delete_rows", side_effect=lambda table, *_a, **_kw: table),
+                patch(f"{_PROCESSOR}.verify_delete_enrichment") as verify,
             ):
-                enrich_cdc_rows(
+                _enrich_cdc_rows(
                     self._batch([{"id": 1, "op": "D"}]),
                     primary_keys=["id"],
                     cdc_write_mode="incremental_merge",
@@ -2329,7 +2217,7 @@ class TestEnrichCdcRows:
                     {"id": 2, "op": "D"},
                 ]
             )
-            result = enrich_cdc_rows(
+            result = _enrich_cdc_rows(
                 batch,
                 primary_keys=["id"],
                 cdc_write_mode="incremental_merge",
@@ -2379,7 +2267,7 @@ class TestEnrichCdcRows:
             batch = batch.append_column(history.valid_from, pa.array([2_000_000], ts)).append_column(
                 history.valid_to, pa.array([None], ts)
             )
-            result = enrich_cdc_rows(
+            result = _enrich_cdc_rows(
                 batch,
                 primary_keys=["id"],
                 cdc_write_mode="scd2_append",
@@ -2416,7 +2304,7 @@ class TestEnrichCdcRows:
                     TOAST_OMITTED_COLUMN: pa.array([None], pa.list_(pa.string())),
                 }
             )
-            result = enrich_cdc_rows(
+            result = _enrich_cdc_rows(
                 batch,
                 primary_keys=["id", "tenant"],
                 cdc_write_mode="incremental_merge",
@@ -2452,7 +2340,7 @@ class TestEnrichCdcRows:
                     TOAST_OMITTED_COLUMN: pa.array([None], pa.list_(pa.string())),
                 }
             )
-            result = enrich_cdc_rows(
+            result = _enrich_cdc_rows(
                 batch,
                 primary_keys=["id", "tenant"],
                 cdc_write_mode="incremental_merge",
@@ -2467,7 +2355,7 @@ class TestEnrichCdcRows:
         # First-ever CDC batch: no existing Delta table to fill from. The value is
         # unknowable (stays null) but the transport marker must never reach the write.
         batch = self._batch([{"id": 1, "op": "U", "name": "renamed", "omitted": ["big"]}])
-        result = enrich_cdc_rows(
+        result = _enrich_cdc_rows(
             batch,
             primary_keys=["id"],
             cdc_write_mode="incremental_merge",
@@ -2522,20 +2410,20 @@ def _post_load_summary(mock_logger: MagicMock) -> dict[str, Any]:
 
 
 class TestBatchPhaseReports:
-    @patch(f"{_RUN_COMPLETION}.logger")
-    @patch(f"{_WORKLOAD_REPORT}.report_batch_phase")
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}.logger")
+    @patch(f"{_PROCESSOR}.report_phase")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
     @patch(f"{_PROCESSOR}.mark_batch_as_processed")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
     @patch(
-        f"{_RUN_COMPLETION}.run_post_load_operations",
+        f"{_PROCESSOR}.run_post_load_operations",
         new_callable=AsyncMock,
         return_value=PostLoadResult(queryable_folder=None),
     )
-    @patch(f"{_BATCH_SET}.read_parquet", return_value=pa.table({"id": [1]}))
+    @patch(f"{_PROCESSOR}.read_parquet", return_value=pa.table({"id": [1]}))
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False)
-    @patch(f"{_BATCH_WRITE}.DeltaWriter")
+    @patch(f"{_PROCESSOR}.DeltaWriter")
     @patch(f"{_PROCESSOR}.DeltaTableRef")
     @patch(f"{_PROCESSOR}.ExternalDataJob")
     def test_a_fresh_final_batch_reports_each_phase_in_order(
@@ -2578,14 +2466,13 @@ class TestBatchPhaseReports:
         assert summary["phase_names"] == ["delta_maintenance", "job_completion", "post_import_trigger"]
         assert (summary["external_data_job_id"], summary["run_uuid"], summary["outcome"]) == ("job-1", "run-9", "ok")
 
-    @patch(f"{_RUN_COMPLETION}.logger")
-    @patch(f"{_WORKLOAD_REPORT}.report_batch_phase")
-    @patch(f"{_RUN_COMPLETION}.posthoganalytics")
-    @patch(f"{_TRIGGERS}.trigger_post_import_workflow")
-    @patch(f"{_RUN_COMPLETION}.mark_job_completed")
+    @patch(f"{_PROCESSOR}.logger")
+    @patch(f"{_PROCESSOR}.report_phase")
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}._trigger_post_import_workflow")
+    @patch(f"{_PROCESSOR}._mark_job_completed")
     @patch(
-        f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch",
-        return_value=PostLoadResult(queryable_folder=None),
+        f"{_PROCESSOR}._run_post_load_for_already_processed_batch", return_value=PostLoadResult(queryable_folder=None)
     )
     @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
     @patch(f"{_PROCESSOR}.DeltaTableRef")
@@ -2635,7 +2522,7 @@ class TestTableRebuildLoad:
             stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
             stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
             stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
-            stack.enter_context(patch(f"{_BATCH_SET}.read_parquet", side_effect=lambda path: batches[path]))
+            stack.enter_context(patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: batches[path]))
             stack.enter_context(patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=local_ref))
             job_model = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
             job = MagicMock()
@@ -2768,7 +2655,7 @@ class TestReplaceScopeLoad:
                 # The redelivery check then reads the table history, which is what finds a landed write.
                 stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
             stack.enter_context(patch(f"{_IDEMPOTENCY}.get_redis_client", no_redis))
-            for module in (_BATCH_SET, _REPLACE_ROWS):
+            for module in (_PROCESSOR, _REPLACE_ROWS):
                 stack.enter_context(patch(f"{module}.read_parquet", side_effect=lambda path: files[path]))
             stack.enter_context(patch(f"{_REPLACE_SCOPE}.update_sync_type_config_keys", side_effect=update_config))
             stack.enter_context(patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=local_ref))
@@ -2949,20 +2836,19 @@ class TestTableHandleReuse:
 
         with ExitStack() as stack:
             stack.enter_context(patch(f"{_PROCESSOR}.posthoganalytics"))
-            stack.enter_context(patch(f"{_RUN_COMPLETION}.posthoganalytics"))
             stack.enter_context(patch(f"{_PROCESSOR}.mark_batch_as_processed"))
             stack.enter_context(patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=False))
             stack.enter_context(
-                patch(f"{_BATCH_SET}.read_parquet", side_effect=lambda path: _batch_rows(int(path.rsplit("/", 1)[1])))
+                patch(f"{_PROCESSOR}.read_parquet", side_effect=lambda path: _batch_rows(int(path.rsplit("/", 1)[1])))
             )
             stack.enter_context(
                 patch(f"{_PROCESSOR}.DeltaTableRef", side_effect=lambda **kwargs: make_local_table_ref(table_path))
             )
             stack.enter_context(patch.object(DeltaTableRef, "_open_delta_table", counted_open))
             stack.enter_context(
-                patch(f"{_RUN_COMPLETION}.run_post_load_operations", new=AsyncMock(return_value=_POST_LOAD_RESULT))
+                patch(f"{_PROCESSOR}.run_post_load_operations", new=AsyncMock(return_value=_POST_LOAD_RESULT))
             )
-            stack.enter_context(patch(f"{_RUN_COMPLETION}.complete_run"))
+            stack.enter_context(patch(f"{_PROCESSOR}._complete_run"))
             job_model = stack.enter_context(patch(f"{_PROCESSOR}.ExternalDataJob"))
             job_model.objects.prefetch_related.return_value.get.return_value = MagicMock()
             yield
@@ -3055,7 +2941,7 @@ class TestTableHandleReuse:
                         process_message(self._batch(3, sync_type="append"), verify_ownership=lose_lease)
                 elif case == "read_failed":
                     with (
-                        patch(f"{_BATCH_SET}.read_parquet", side_effect=OSError("read failed")),
+                        patch(f"{_PROCESSOR}.read_parquet", side_effect=OSError("read failed")),
                         pytest.raises(OSError),
                     ):
                         process_message(self._batch(3, sync_type="append"))
@@ -3080,15 +2966,15 @@ class TestTableHandleReuse:
             write_deltalake(tmp, self._SEED)
             opens: list[int] = []
             seen_columns: list[list[str]] = []
-            real_apply_partitioning = apply_partitioning
+            apply_partitioning = _apply_partitioning
 
-            def record_snapshot(export_signal: Any, pa_table: pa.Table, existing: DeltaTable) -> TransformResult:
+            def record_snapshot(export_signal: Any, pa_table: pa.Table, existing: DeltaTable, schema: Any) -> pa.Table:
                 seen_columns.append([field.name for field in existing.schema().fields])
-                return real_apply_partitioning(export_signal, pa_table, existing)
+                return apply_partitioning(export_signal, pa_table, existing, schema)
 
             with (
                 self._loader(tmp, opens),
-                patch(f"{_ROW_TRANSFORMS}.apply_partitioning", side_effect=record_snapshot),
+                patch(f"{_PROCESSOR}._apply_partitioning", side_effect=record_snapshot),
                 patch(f"{_PROCESSOR}.logger") as mock_logger,
             ):
                 process_message(self._batch(2, sync_type="append"))
@@ -3142,7 +3028,7 @@ class TestPartialDataLoading:
         )
         signal = ExportSignalMessage.from_dict(_message(is_first_ever_sync=is_first_ever_sync))
 
-        assert partial_data_loading_applies(signal, schema, job) is expected
+        assert _partial_data_loading_applies(signal, schema, job) is expected
 
 
 class TestCompactionDuringRebuild:
@@ -3184,24 +3070,24 @@ class TestCompactionDuringRebuild:
     ) -> None:
         signal = ExportSignalMessage.from_dict(_message(**{"batch_index": 10, **overrides}))
         members = members or [(signal.run_uuid, signal.batch_index)]
-        with patch(f"{_REBUILD_COMPACTION}.is_schema_flag_enabled", return_value=True):
+        with patch(f"{_PROCESSOR}.is_schema_flag_enabled", return_value=True):
             assert (
-                rebuild_compaction_due(signal, self._schema(source_type or "Postgres"), MagicMock(), members)
+                _rebuild_compaction_due(signal, self._schema(source_type or "Postgres"), MagicMock(), members)
                 is expected
             )
 
     def test_the_flag_turns_it_off(self) -> None:
         signal = ExportSignalMessage.from_dict(_message(batch_index=10, sync_type="full_refresh"))
-        with patch(f"{_REBUILD_COMPACTION}.is_schema_flag_enabled", return_value=False):
-            assert rebuild_compaction_due(signal, self._schema(), MagicMock(), [(signal.run_uuid, 10)]) is False
+        with patch(f"{_PROCESSOR}.is_schema_flag_enabled", return_value=False):
+            assert _rebuild_compaction_due(signal, self._schema(), MagicMock(), [(signal.run_uuid, 10)]) is False
 
     def _load(self, table_path: str, sync_type: str, first_index: int, *, enabled: bool) -> None:
         write_deltalake(table_path, TestTableHandleReuse._SEED)
         with (
             override_settings(DATA_WAREHOUSE_REBUILD_COMPACT_MIN_REMOVABLE_FILES=3),
-            patch(f"{_REBUILD_COMPACTION}.REBUILD_COMPACT_CHECK_EVERY", 5),
+            patch(f"{_PROCESSOR}.REBUILD_COMPACT_CHECK_EVERY", 5),
             TestTableHandleReuse()._loader(table_path, []),
-            patch(f"{_REBUILD_COMPACTION}.is_schema_flag_enabled", return_value=enabled),
+            patch(f"{_PROCESSOR}.is_schema_flag_enabled", return_value=enabled),
         ):
             for index in range(first_index, first_index + 12):
                 process_message(TestTableHandleReuse._batch(index, sync_type=sync_type))
