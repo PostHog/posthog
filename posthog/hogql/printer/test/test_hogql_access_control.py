@@ -722,6 +722,21 @@ class TestDeniedTableError(BaseTest):
                 recorded={"tracing"},
             ),
             param(
+                "system_table_none",
+                "none",
+                "SELECT title AS name FROM system.notebooks",
+                resource="notebook",
+                denied=True,
+            ),
+            param(
+                "system_table_viewer",
+                "viewer",
+                "SELECT title AS name FROM system.notebooks",
+                resource="notebook",
+                denied=False,
+                recorded={"system.notebooks"},
+            ),
+            param(
                 "upstream_soft_deleted_after_build",
                 "none",
                 "SELECT name FROM spans_src",

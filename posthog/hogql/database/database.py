@@ -987,7 +987,12 @@ def materialized_view_read_scopes(
     read_products = {
         resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not catalog.read_names.isdisjoint(names)
     }
-    return frozenset((scopes & gated) | read_products)
+    system_reads = {
+        name
+        for name in catalog.system_read_names
+        if name.removeprefix(SYSTEM_TABLE_READ_PREFIX) in _scoped_system_tables()
+    }
+    return frozenset((scopes & gated) | read_products | system_reads)
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1513,6 +1518,16 @@ class Database(BaseModel):
             resource for resource, names in PRODUCT_RESOURCE_TABLES.items() if not self._denied_tables.isdisjoint(names)
         }
         return scopes
+
+    def denied_system_table_reads(self) -> set[str]:
+        """`system.<name>` for each scoped system table whose rows a copy of it may not show this database's principal.
+
+        Same rule as `denied_read_scopes`: a materialized copy's rows were not narrowed to this principal's grants.
+        """
+        scoped = _scoped_system_tables()
+        names = {name.removeprefix(SYSTEM_TABLE_READ_PREFIX) for name in self._denied_tables}
+        names = (names & set(scoped)) | _system_tables_without_resource_access(self.user_access_control)
+        return {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in names}
 
     def is_table_access_denied(self, table_name: str | list[str]) -> bool:
         """True if access control denied this table when the HogQL database was built.

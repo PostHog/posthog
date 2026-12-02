@@ -115,6 +115,8 @@ class _WarehouseCatalog:
     # The names this walk's own definitions read. Lookups are shared across walks, so a check on one
     # materialized view must not see the names another view's walk looked up.
     read_names: set[str] = field(default_factory=set)
+    # The scoped `system.*` tables those definitions read, which a materialized copy holds the rows of.
+    system_read_names: set[str] = field(default_factory=set)
 
     def for_next_fingerprint(self) -> "_WarehouseCatalog":
         """A catalog that reuses these name lookups but walks views afresh. Walked views must not carry
@@ -364,6 +366,9 @@ def queried_access_controlled_resources(
         }
         scopes: set[str] = {system_scopes[name] for name in table_names if name in system_scopes}
         scopes_from_system_tables = set(scopes)
+        catalog.system_read_names |= {
+            name for name in table_names if name.startswith("system.") and name in system_scopes
+        }
 
         # Cache partitioning runs before lazy joins resolve, so their resource scopes do not appear as table names yet.
         if "system.accounts" in table_names and any(
