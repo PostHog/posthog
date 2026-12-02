@@ -1,0 +1,371 @@
+import './hogWork.scss'
+
+import { useActions } from 'kea'
+import { router } from 'kea-router'
+import { useEffect, useRef, useState } from 'react'
+
+import {
+    IconBolt,
+    IconClock,
+    IconGitBranch,
+    IconLetter,
+    IconCode,
+    IconSearch,
+    IconChevronRight,
+    IconPlay,
+} from '@posthog/icons'
+import { Button, Switch } from '@posthog/quill'
+
+import { Link } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
+
+import { signalsScoutConfigUpdate } from 'products/signals/frontend/generated/api'
+import {
+    hogFlowsInvocationResultsRetrieve,
+    hogFlowsPartialUpdate,
+    hogFlowsRunCreate,
+} from 'products/workflows/frontend/generated/api'
+import type { HogInvocationResultApi } from 'products/workflows/frontend/generated/api.schemas'
+
+import { hogUrl } from './hogSections'
+import { Routine, Scout, WorkProps, useWorkRead, useWorkState, variantName } from './hogWorkState'
+import { meepLogic } from './meepLogic'
+import { replicaUrl } from './replica'
+import { useHogCommand } from './useHogCommand'
+
+interface WorkflowDetails {
+    manual_run_allowed: boolean
+    enabled: boolean
+    trigger: string
+    graph: { id: string; name: string; detail?: string; kind: string; depth?: number; branch?: string }[]
+}
+
+const stepIcons: Record<string, typeof IconCode> = {
+    trigger: IconBolt,
+    delay: IconClock,
+    wait_until_condition: IconClock,
+    wait_until_time_window: IconClock,
+    conditional_branch: IconGitBranch,
+    random_cohort_branch: IconGitBranch,
+    function_email: IconLetter,
+    function_sms: IconLetter,
+    function_push: IconLetter,
+}
+
+function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
+    const { routine, project, hog } = props
+    const details = useWorkRead<WorkflowDetails>(
+        `${replicaUrl(project)}/routines/${encodeURIComponent(hog)}/${encodeURIComponent(routine.id)}/`
+    )
+    const [history, setHistory] = useState<HogInvocationResultApi[]>([])
+    const [historyError, setHistoryError] = useState('')
+    const [failure, setFailure] = useState('')
+    const [receipt, setReceipt] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [refresh, setRefresh] = useState(0)
+    const requestKey = useRef<string>()
+    useEffect(() => {
+        let active = true
+        const update = (): void => {
+            void hogFlowsInvocationResultsRetrieve(String(project), routine.external_id, { limit: 10 })
+                .then((rows) => {
+                    if (active) {
+                        setHistory(rows)
+                        setHistoryError('')
+                    }
+                })
+                .catch((err) => {
+                    if (active) {
+                        setHistoryError(err instanceof Error ? err.message : 'Could not load recent runs.')
+                    }
+                })
+        }
+        update()
+        const timer = window.setInterval(update, 10000)
+        return () => {
+            active = false
+            window.clearInterval(timer)
+        }
+    }, [project, routine.external_id, refresh])
+    const action = async (start: boolean): Promise<void> => {
+        if (!details.data || busy) {
+            return
+        }
+        setBusy(true)
+        setFailure('')
+        try {
+            if (start) {
+                requestKey.current ??= crypto.randomUUID()
+                const result = await hogFlowsRunCreate(
+                    String(project),
+                    routine.external_id,
+                    { variables: {} },
+                    { headers: { 'Idempotency-Key': requestKey.current } }
+                )
+                setReceipt(result.invocation_id)
+                requestKey.current = undefined
+            } else {
+                await hogFlowsPartialUpdate(String(project), routine.external_id, {
+                    status: details.data.enabled ? 'archived' : 'active',
+                })
+                details.reload()
+            }
+            setRefresh((i) => i + 1)
+        } catch (e) {
+            setFailure(e instanceof Error ? e.message : 'Could not update this routine.')
+        } finally {
+            setBusy(false)
+        }
+    }
+    return (
+        <article className="MeepWorkDetail space-y-3">
+            <Button onClick={() => props.onItem(null)}>Back to routines</Button>
+            <header className="MeepRoutineHead">
+                <span className="MeepRoutineTile">
+                    <IconGitBranch />
+                </span>
+                <div>
+                    <h3>{routine.name}</h3>
+                    <small>{details.data ? (details.data.enabled ? 'Active' : 'Off') : ''}</small>
+                </div>
+            </header>
+            <p>{details.data?.trigger || routine.trigger}</p>
+            <div className="flex flex-wrap gap-2">
+                <Link to={urls.workflow(routine.external_id, 'workflow')}>Open workflow</Link>
+                {details.data && (
+                    <>
+                        <Switch
+                            size="sm"
+                            checked={details.data.enabled}
+                            disabled={busy}
+                            onCheckedChange={() => void action(false)}
+                        >
+                            Enabled
+                        </Switch>
+                        <Button
+                            disabled={
+                                busy ||
+                                !details.data.enabled ||
+                                !details.data.manual_run_allowed ||
+                                !!routine.uncertain_manual_run ||
+                                variantName(routine.health) === 'Failing'
+                            }
+                            onClick={() => void action(true)}
+                        >
+                            <IconPlay /> Run now
+                        </Button>
+                    </>
+                )}
+            </div>
+            {details.data?.graph.length ? (
+                <section>
+                    <h4>Workflow</h4>
+                    <ol className="MeepWorkFlow">
+                        {details.data.graph
+                            .filter((step) => step.kind !== 'exit')
+                            .map((step) => {
+                                const Icon = stepIcons[step.kind] ?? IconCode
+                                return (
+                                    <li
+                                        key={step.id}
+                                        className={
+                                            ['ms-0', 'ms-4', 'ms-8', 'ms-12', 'ms-16', 'ms-20'][
+                                                Math.max(0, Math.min(step.depth ?? 0, 5))
+                                            ]
+                                        }
+                                    >
+                                        <span className="MeepRoutineTile">
+                                            <Icon />
+                                        </span>
+                                        <div>
+                                            {step.branch && <small>{step.branch}</small>}
+                                            <strong>{step.name}</strong>
+                                            {step.detail && <p>{step.detail}</p>}
+                                        </div>
+                                    </li>
+                                )
+                            })}
+                    </ol>
+                </section>
+            ) : null}
+            <h4>Recent runs</h4>
+            {receipt && !history.some((h) => h.invocation_id === receipt) && <p role="status">Run requested</p>}
+            {history.length
+                ? history.map((r) => (
+                      <details key={r.invocation_id} className="border-b py-2">
+                          <summary>
+                              {r.status} · {new Date(r.started_at ?? r.scheduled_at).toLocaleString()}
+                          </summary>
+                          <p>
+                              {r.duration_ms != null ? `${r.duration_ms} ms · ` : ''}
+                              {r.attempts} attempts
+                          </p>
+                          {r.error_message && <p>{r.error_message}</p>}
+                          <Link to={urls.workflow(routine.external_id, 'invocations')}>View in Workflows</Link>
+                      </details>
+                  ))
+                : !historyError && <p>No recent runs.</p>}
+            {(failure || details.error || historyError) && (
+                <p role="alert">
+                    {failure || details.error || historyError}{' '}
+                    <Button
+                        onClick={() => {
+                            details.reload()
+                            setRefresh((i) => i + 1)
+                        }}
+                    >
+                        Retry
+                    </Button>
+                </p>
+            )}
+        </article>
+    )
+}
+function ScoutPage(props: WorkProps & { scout: Scout }): JSX.Element {
+    const { scout } = props
+    const { refresh } = useActions(meepLogic({ project: props.project }))
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    return (
+        <article className="MeepWorkDetail space-y-3">
+            <Button onClick={() => props.onItem(null)}>Back to routines</Button>
+            <h3>{scout.name}</h3>
+            <Link to={`/project/${props.project}/inbox/scouts/${encodeURIComponent(scout.skill_name)}`}>
+                Open scout in PostHog
+            </Link>
+            <Button
+                disabled={busy}
+                onClick={async () => {
+                    setBusy(true)
+                    setError('')
+                    try {
+                        await signalsScoutConfigUpdate(String(props.project), scout.id, { enabled: !scout.enabled })
+                        refresh()
+                    } catch (e) {
+                        setError(e instanceof Error ? e.message : 'Could not update the scout.')
+                    } finally {
+                        setBusy(false)
+                    }
+                }}
+            >
+                {scout.enabled ? 'Turn off' : 'Turn on'}
+            </Button>
+            <h4>Recent findings</h4>
+            {(scout.reports ?? []).map((r) => (
+                <Link key={r.id} className="block border-b py-2" to={`/project/${props.project}/inbox/reports/${r.id}`}>
+                    <strong>{r.title}</strong>
+                    <p>{r.summary}</p>
+                </Link>
+            ))}
+            {!scout.reports?.length && <p>No findings yet.</p>}
+            {error && <p role="alert">{error}</p>}
+        </article>
+    )
+}
+export function HogRoutines(props: WorkProps): JSX.Element {
+    const state = useWorkState(props.project, props.hog)
+    const { run, busy, error } = useHogCommand(props.project, props.hog)
+    const [prompt, setPrompt] = useState('')
+    if (!state) {
+        return <p>Loading routines…</p>
+    }
+    const routines = (state.topic.routines ?? []).filter((r) => r.backend === 'posthog')
+    const routine = routines.find((r) => r.id === props.item)
+    const scout = state.scouts?.find((s) => s.id === props.item)
+    if (routine) {
+        return <RoutinePage {...props} key={routine.id} routine={routine} />
+    }
+    if (scout) {
+        return <ScoutPage {...props} key={scout.id} scout={scout} />
+    }
+    if (props.item === 'new') {
+        return (
+            <form
+                className="space-y-3"
+                onSubmit={async (e) => {
+                    e.preventDefault()
+                    if (
+                        prompt.trim() &&
+                        (await run({
+                            kind: 'Chat',
+                            message_id: crypto.randomUUID(),
+                            task_id: crypto.randomUUID(),
+                            text: 'Create a PostHog workflow for this Hog: ' + prompt.trim(),
+                        }))
+                    ) {
+                        router.actions.push(hogUrl(props.hog))
+                    }
+                }}
+            >
+                <label>
+                    Describe the routine and when it should run
+                    <textarea
+                        className="block w-full rounded border p-2"
+                        rows={4}
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                    />
+                </label>
+                <div className="flex gap-2">
+                    <Button onClick={() => props.onItem(null)}>Cancel</Button>
+                    <Button type="submit" disabled={busy || !prompt.trim()}>
+                        Create
+                    </Button>
+                </div>
+                {error && <p role="alert">{error}</p>}
+            </form>
+        )
+    }
+    return (
+        <section className="space-y-3">
+            <Button onClick={() => props.onItem('new')}>New routine</Button>
+            {!!state.scouts?.length && (
+                <div>
+                    <h4>Scouts</h4>
+                    {state.scouts.map((s) => (
+                        <button type="button" className="MeepRoutineCard" key={s.id} onClick={() => props.onItem(s.id)}>
+                            <span className="MeepRoutineTile">
+                                <IconSearch />
+                            </span>
+                            <strong>{s.name}</strong>
+                            <small className="MeepRoutineStatus" data-on={s.enabled}>
+                                {s.enabled ? 'On' : 'Off'}
+                            </small>
+                            <IconChevronRight />
+                        </button>
+                    ))}
+                </div>
+            )}
+            {!!routines.length && (
+                <div>
+                    <h4>Routines</h4>
+                    {routines.map((r) => (
+                        <button type="button" className="MeepRoutineCard" key={r.id} onClick={() => props.onItem(r.id)}>
+                            <span className="MeepRoutineTile">
+                                <IconGitBranch />
+                            </span>
+                            <span className="flex-1 text-left">
+                                <strong>{r.name}</strong>
+                                <small className="block text-left">{r.trigger}</small>
+                            </span>
+                            <small
+                                className="MeepRoutineStatus"
+                                data-on={r.enabled && variantName(r.health) !== 'Failing'}
+                            >
+                                {r.enabled === false
+                                    ? 'Off'
+                                    : variantName(r.health) === 'Failing'
+                                      ? 'Needs attention'
+                                      : variantName(r.health) === 'Ok'
+                                        ? 'Healthy'
+                                        : 'On'}
+                            </small>
+                            <IconChevronRight />
+                        </button>
+                    ))}
+                </div>
+            )}
+            {!routines.length && !state.scouts?.length && <p>No scouts or routines yet.</p>}
+        </section>
+    )
+}

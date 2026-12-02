@@ -1,0 +1,202 @@
+.MeepSidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px;
+    color: var(--foreground);
+}
+
+.MeepSidebar__head,
+.MeepSidebar summary,
+.MeepSidebar__row,
+.MeepSidebar__needs,
+.MeepSidebar__new {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+}
+
+.MeepSidebar__head {
+    justify-content: space-between;
+    padding: 4px 5px;
+    font-size: 15px;
+}
+
+.MeepSidebar__search {
+    position: relative;
+}
+
+.MeepSidebar__search > svg {
+    position: absolute;
+    top: 50%;
+    left: 8px;
+    z-index: 1;
+    width: 14px;
+    pointer-events: none;
+    transform: translateY(-50%);
+}
+
+.MeepSidebar__search input {
+    width: 100%;
+    padding-left: 28px;
+}
+
+.MeepSidebar__needs,
+.MeepSidebar__new,
+.MeepSidebar summary {
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 12px;
+    color: inherit;
+}
+
+.MeepSidebar__needs > svg,
+.MeepSidebar summary > svg,
+.MeepSidebar__new > svg {
+    width: 15px;
+    height: 15px;
+}
+
+.MeepSidebar summary {
+    color: var(--muted-foreground);
+    list-style: none;
+    cursor: pointer;
+}
+
+.MeepSidebar summary > span {
+    flex: 1;
+}
+
+.MeepSidebar summary > svg:last-child {
+    width: 11px;
+}
+
+.MeepSidebar__new {
+    color: var(--muted-foreground);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+}
+
+.MeepSidebar__row {
+    position: relative;
+    gap: 2px;
+    min-width: 0;
+    border-radius: 6px;
+}
+
+.MeepSidebar__row:hover {
+    background: var(--fill-hover);
+}
+
+.MeepSidebar__row[data-active='true'] {
+    background: var(--fill-selected);
+}
+
+.MeepSidebar__row > a {
+    display: flex;
+    flex: 1;
+    gap: 9px;
+    align-items: center;
+    min-width: 0;
+    padding: 6px;
+    color: inherit;
+}
+
+.MeepSidebar__row strong,
+.MeepSidebar__row small,
+.MeepSidebar__results strong,
+.MeepSidebar__results small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepSidebar__row > a > span:last-child {
+    flex: 1;
+    min-width: 0;
+}
+
+.MeepSidebar__row strong {
+    font-size: 13px;
+    font-weight: 550;
+}
+
+.MeepSidebar__row small,
+.MeepSidebar__results small {
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.MeepSidebar__row .MeepTool {
+    position: absolute;
+    right: 3px;
+    background: var(--chrome);
+    opacity: 0;
+}
+
+.MeepSidebar__row:hover .MeepTool,
+.MeepSidebar__row:focus-within .MeepTool {
+    opacity: 1;
+}
+
+.MeepSidebar__results {
+    display: grid;
+    gap: 5px;
+}
+
+.MeepSidebar__results a {
+    min-width: 0;
+    padding: 5px;
+    color: inherit;
+}
+
+.MeepSelect {
+    display: block;
+    width: 100%;
+    padding: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.MeepSidebar__head .MeepSidebar__search {
+    flex: 1;
+    min-width: 0;
+}
+
+.MeepSidebar__rowTitle {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    justify-content: space-between;
+}
+
+.MeepSidebar__rowTitle time {
+    flex: none;
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.MeepSidebar__row:hover time,
+.MeepSidebar__row:focus-within time {
+    visibility: hidden;
+}
+
+.MeepSidebar__portrait {
+    position: relative;
+    flex: none;
+}
+
+.MeepSidebar__dot {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 9px;
+    height: 9px;
+    background: var(--foreground);
+    border: 2px solid var(--chrome);
+    border-radius: 50%;
+}

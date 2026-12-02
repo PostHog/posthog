@@ -1,0 +1,199 @@
+.MeepChat {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    max-width: 760px;
+    min-height: 0;
+    padding-inline: clamp(14px, 3.2vw, 42px);
+    margin-inline: auto;
+}
+
+.MeepChat__disclosure {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+
+    svg {
+        width: 13px;
+    }
+
+    &:hover,
+    &:focus-visible {
+        background: var(--fill-hover);
+    }
+}
+
+.MeepChat__run {
+    display: flex;
+    flex: 1 0 100%;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+}
+
+.MeepChatComposer {
+    flex: none;
+    width: 100%;
+    padding-block: 8px 14px;
+
+    [data-slot='input-group'] {
+        border-radius: 12px;
+    }
+
+    .MeepChatComposer__field {
+        padding: 10px 16px 0;
+    }
+
+    textarea {
+        width: 100%;
+    }
+
+    select {
+        max-width: min(45vw, 180px);
+    }
+}
+
+.MeepChatComposer .MeepChatComposer__send {
+    width: 30px;
+    height: 30px;
+    color: var(--meep-paper);
+    background: var(--foreground) !important;
+    border-radius: 50%;
+
+    &:disabled,
+    &[data-disabled] {
+        color: var(--meep-muted);
+        background: var(--meep-border) !important;
+    }
+}
+
+.MeepSectionComposer {
+    flex: none;
+    width: 100%;
+    max-width: 760px;
+    padding-inline: clamp(14px, 3.2vw, 42px);
+    margin-inline: auto;
+}
+
+.MeepChatComposer__subject {
+    max-width: 100%;
+    padding: 2px 6px;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid var(--meep-border);
+    border-radius: 6px;
+}
+
+.MeepChatTasks {
+    width: 100%;
+    padding: 4px;
+    margin-top: 6px;
+    font-size: 12px;
+    border: 1px solid var(--meep-border);
+    border-radius: 8px;
+}
+
+.MeepChatTasks__summary,
+.MeepChatTasks__row {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    width: 100%;
+    min-height: 32px;
+    padding: 4px 7px;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+
+    svg {
+        flex: none;
+        width: 13px;
+    }
+
+    &:hover {
+        color: inherit;
+        background: var(--fill-hover);
+    }
+}
+
+.MeepChatTasks__summary span,
+.MeepChatTasks__detail,
+.MeepChatTasks small {
+    color: var(--meep-muted);
+}
+
+.MeepChatTasks__row strong,
+.MeepChatTasks__detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepChatTasks__row strong {
+    max-width: 55%;
+}
+
+.MeepChatTasks__detail {
+    flex: 1;
+}
+
+.MeepChatTasks__summary span {
+    flex: 1;
+}
+
+.MeepChatTasks__row small {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.MeepChatTasks__row > svg {
+    color: var(--meep-muted);
+}
+
+.MeepChatTasks__mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 13px;
+    height: 13px;
+    background-color: var(--meep-muted);
+    border-radius: 50%;
+
+    svg {
+        width: 9px;
+        height: 9px;
+        color: white;
+    }
+
+    &[data-state='Done'] {
+        background-color: var(--success);
+    }
+
+    &[data-state='Working'] {
+        background: transparent;
+        border: 2px solid var(--warning);
+    }
+
+    &[data-state='Needs you'] {
+        background-color: var(--link);
+    }
+
+    &[data-state='Failed'] {
+        background-color: var(--danger);
+    }
+}

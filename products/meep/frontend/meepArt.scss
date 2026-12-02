@@ -35,7 +35,7 @@
 
     @each $hog in $hogs {
         [data-meep-portrait='#{$hog}']:hover {
-            animation: meep-look-#{$hog} 2.8s step-end infinite;
+            animation: meep-look-#{$hog} 5.4s step-end infinite;
         }
 
         @keyframes meep-look-#{$hog} {
@@ -43,11 +43,27 @@
                 content: url('#{$assets}/max/#{$hog}-glance.png');
             }
 
-            38% {
+            16% {
+                content: url('#{$assets}/max/#{$hog}-left.png');
+            }
+
+            25% {
+                content: url('#{$assets}/max/#{$hog}-up.png');
+            }
+
+            34% {
+                content: url('#{$assets}/max/#{$hog}-down.png');
+            }
+
+            43% {
+                content: url('#{$assets}/max/#{$hog}-cross.png');
+            }
+
+            49% {
                 content: url('#{$assets}/max/#{$hog}-blink.png');
             }
 
-            44%,
+            52%,
             100% {
                 content: normal;
             }

@@ -1,0 +1,48 @@
+.MeepKnowledge[data-section='mission'],
+.MeepKnowledge[data-section='rules'] {
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+
+    .MeepCard + header,
+    .MeepCard + .MeepSection__title {
+        margin-top: 24px;
+    }
+
+    header > p {
+        margin: 3px 0 0;
+        font-size: 12px;
+        color: var(--color-text-secondary);
+    }
+}
+
+.MeepKnowledge .MeepGoalRow {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.MeepGoalStatus {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+
+    &::before {
+        width: 6px;
+        height: 6px;
+        content: '';
+        background: var(--color-text-tertiary);
+        border-radius: 50%;
+    }
+
+    &[data-status='on']::before {
+        background: var(--color-text-success);
+    }
+
+    &[data-status='off']::before {
+        background: var(--color-text-warning);
+    }
+}

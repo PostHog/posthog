@@ -2,7 +2,9 @@
 
 Meep is available in the PostHog web app and as a native desktop client with an offline SQLite replica. The Meep Django product stores each member's topics, files, views and command receipts in their PostHog project. Topic chat uses PostHog Tasks. The desktop signs in through the browser and keeps its credentials in the macOS Keychain. The stateless `meep-domain` executable applies the same rules as the desktop replica.
 
-Open **Meep** in the Today navigation rail to create a Hog, give it a mission, or continue a conversation. A Hog’s page URL reopens its conversation in the same project. Sign in to the same project and account on desktop to pick up the conversation there.
+Open **Meep** in the Today navigation rail. **Needs you** gathers decisions from your Hogs. Select a Hog to chat, or use its **Overview** to open tasks, inbox reports, files, routines, mission and goals, facts, sources, or rules. Expand a section to jump to an item. On smaller screens, use **Show overview** in the Hog header.
+
+Use the **New Hog** button beside Search to give a Hog a mission. You can rename a Hog, change its appearance, or archive it in **Hog settings**. Hog and detail links reopen in the same project. Sign in to the same project and account on desktop to continue working with the same Hog.
 
 ## Local development
 

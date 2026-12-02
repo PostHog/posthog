@@ -1,0 +1,615 @@
+.MeepScene {
+    --meep-paper: var(--color-bg-surface-primary);
+    --meep-border: var(--border);
+    --meep-muted: var(--muted-foreground);
+
+    display: flex;
+    flex: 1;
+    width: 100%;
+    max-width: none;
+    height: calc(100dvh - 66px);
+    min-height: 300px;
+    padding: 0;
+    container-type: inline-size;
+}
+
+.MeepDesk {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(245px, 24%, 296px);
+    column-gap: 6px;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--chrome);
+    transition: grid-template-columns 160ms ease;
+
+    &[data-overview='false'] {
+        grid-template-columns: minmax(0, 1fr) 0;
+        column-gap: 0;
+    }
+}
+
+.MeepDesk__primary,
+.MeepLanding {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.MeepDesk__bar,
+.MeepHomeBar,
+.MeepOverview > header {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    min-height: 46px;
+    padding: 0 15px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--meep-border);
+}
+
+.MeepDesk__bar {
+    font-size: 13px;
+
+    > svg {
+        width: 14px;
+        color: var(--meep-muted);
+    }
+
+    a {
+        overflow: hidden;
+        color: inherit;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+}
+
+.MeepDesk__crumb {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.MeepDesk__chat,
+.MeepDesk__page {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: auto;
+}
+
+.MeepDesk__chat > section {
+    flex: 1;
+    min-height: 0;
+}
+
+.MeepDesk__page {
+    padding: clamp(14px, 2.4vw, 32px);
+}
+
+.MeepDesk__page > section,
+.MeepDesk__page > .MeepSection {
+    width: 100%;
+    max-width: 1040px;
+    margin-inline: auto;
+}
+
+.MeepTool {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    color: var(--meep-muted);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+}
+
+.MeepTool svg {
+    width: 16px;
+    height: 16px;
+}
+
+.MeepTool:hover,
+.MeepDetailRow:hover {
+    color: var(--foreground);
+    background: var(--fill-hover);
+}
+
+.MeepDesk__show,
+.MeepDesk__backdrop {
+    display: none;
+}
+
+.MeepDesk[data-overview='false'] .MeepDesk__show {
+    display: grid;
+}
+
+.MeepOverview {
+    min-width: 0;
+    overflow: hidden auto;
+    border-left: 1px solid var(--meep-border);
+
+    > header {
+        justify-content: space-between;
+    }
+
+    h2 {
+        margin: 0;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    nav {
+        padding: 7px;
+    }
+}
+
+.MeepOverview__group {
+    margin-bottom: 2px;
+}
+
+.MeepOverview__row {
+    display: flex;
+    align-items: center;
+    min-height: 34px;
+    padding: 0 3px 0 9px;
+    border-radius: 7px;
+
+    &:hover {
+        background: var(--fill-hover);
+    }
+
+    &[data-active='true'] {
+        background: var(--fill-selected);
+    }
+
+    > a {
+        display: flex;
+        flex: 1;
+        gap: 9px;
+        align-items: center;
+        min-width: 0;
+        min-height: 34px;
+        font-size: 13px;
+        color: var(--foreground);
+    }
+
+    a > svg {
+        flex: none;
+        width: 16px;
+        height: 16px;
+        color: var(--meep-muted);
+    }
+
+    small {
+        margin-left: auto;
+        color: var(--meep-muted);
+        white-space: nowrap;
+    }
+
+    button {
+        width: 20px;
+        height: 24px;
+    }
+
+    button svg {
+        width: 12px;
+    }
+}
+
+.MeepOverview__items {
+    display: grid;
+    gap: 2px;
+    padding: 3px 0 5px 8px;
+    margin-left: 20px;
+    border-left: 1px solid var(--meep-border);
+}
+
+.MeepOverview__items a {
+    padding: 3px 6px;
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--meep-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepSection,
+.MeepNew,
+.MeepAttention {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.MeepSection h2,
+.MeepAttention h1,
+.MeepNew h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 600;
+}
+
+.MeepSection__title,
+.MeepRecord,
+.MeepActions,
+.MeepHomeBar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.MeepActions {
+    justify-content: flex-end;
+    margin-top: 8px;
+}
+
+.MeepCard {
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+}
+
+.MeepCard h3,
+.MeepSection h3,
+.MeepQuiet h2 {
+    margin: 0 0 4px;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.MeepCard p,
+.MeepQuiet p,
+.MeepNew p {
+    margin: 0;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+}
+
+.MeepCard > .MeepRecord + .MeepRecord {
+    border-top: 1px solid var(--border);
+}
+
+.MeepRecord small,
+.MeepDetailRow small {
+    display: block;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.MeepDetailRow {
+    display: block;
+    width: 100%;
+    padding: 8px 0;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+}
+
+.MeepIconPicker {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(40px, 1fr));
+    gap: 5px;
+}
+
+.MeepIconPicker button {
+    padding: 3px;
+    cursor: pointer;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+}
+
+.MeepIconPicker button[aria-pressed='true'] {
+    outline: 2px solid var(--primary);
+}
+
+.MeepLanding {
+    flex: 1;
+    overflow: auto;
+}
+
+.MeepLanding > .MeepSection,
+.MeepAttention {
+    width: min(100%, 850px);
+    padding: 24px;
+    margin-inline: auto;
+}
+
+.MeepNew {
+    width: min(100%, 530px);
+    padding: 32px;
+    margin: auto;
+}
+
+.MeepQuiet {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    align-items: center;
+    padding: 12vh 0;
+    text-align: center;
+}
+
+@container (max-width: 780px) {
+    .MeepDesk,
+    .MeepDesk[data-overview='false'] {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .MeepDesk__show {
+        display: grid;
+    }
+
+    .MeepOverview {
+        position: absolute;
+        inset: 0 0 0 auto;
+        z-index: 3;
+        width: min(280px, 84%);
+        visibility: hidden;
+        background: var(--meep-paper);
+        transition:
+            transform 160ms ease,
+            visibility 160ms;
+        transform: translateX(100%);
+    }
+
+    .MeepDesk[data-overlay='true'] .MeepOverview {
+        visibility: visible;
+        transform: translateX(0);
+    }
+
+    .MeepDesk__backdrop {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        display: block;
+        background: rgb(0 0 0 / 18%);
+        border: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .MeepDesk,
+    .MeepOverview {
+        transition: none;
+    }
+}
+
+.MeepNew__composer {
+    display: grid;
+    gap: 8px;
+    padding: 9px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-sm);
+}
+
+.MeepNew__composer > div {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding-top: 6px;
+    border-top: 1px solid var(--border);
+}
+
+.MeepNew__composer textarea,
+.MeepNew__composer input {
+    border: 0;
+    box-shadow: none;
+}
+
+.MeepNew__composer textarea {
+    min-height: 84px;
+}
+
+.MeepNew__ideas {
+    display: grid;
+    gap: 2px;
+    margin-top: 10px;
+}
+
+.MeepNew__ideas small {
+    color: var(--muted-foreground);
+}
+
+.MeepNew__ideas button {
+    padding: 5px 0;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+}
+
+.MeepNew__ideas button:hover {
+    color: var(--primary);
+}
+
+.MeepDesk[data-overview='false']:not([data-overlay='true']) .MeepOverview {
+    visibility: hidden;
+}
+
+.MeepDesk__primary,
+.MeepOverview {
+    background: var(--meep-paper);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+}
+
+.MeepDesk__primary {
+    overflow: hidden;
+}
+
+.MeepDesk__parent {
+    max-width: 22%;
+}
+
+.MeepDesk__detail {
+    overflow: hidden;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepDesk__composer {
+    flex: none;
+    width: min(100%, 752px);
+    padding: 6px 16px 14px;
+    margin-inline: auto;
+}
+
+.MeepGoalTrack {
+    width: 100%;
+    height: 6px;
+    margin-top: 12px;
+    accent-color: var(--primary);
+}
+
+.MeepAttention__group {
+    width: min(100%, 720px);
+    margin: 0 auto;
+}
+
+.MeepAttention__group h2 {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 0;
+    font-size: 15px;
+}
+
+.MeepAttention__group a {
+    color: inherit;
+}
+
+.MeepAttention__group h2 small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepAttention__item {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0 15px 29px;
+}
+
+.MeepAttention__item p {
+    margin: 4px 0 0;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+}
+
+.MeepAttention__review {
+    padding: 4px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .MeepDesk__page > :first-child {
+        animation: MeepDesk__Arrive 140ms ease-out;
+    }
+
+    @keyframes MeepDesk__Arrive {
+        from {
+            opacity: 0;
+            transform: translateX(4px);
+        }
+
+        to {
+            opacity: 1;
+            transform: translateX(0);
+        }
+    }
+}
+
+.MeepDesk__tools {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+
+    &:empty {
+        display: none;
+    }
+}
+
+.MeepKnowledge .MeepCard {
+    padding: 8px 16px;
+    background: var(--fill-hover);
+    border-color: transparent;
+    border-radius: 12px;
+}
+
+.MeepKnowledge .MeepCard:has(> p),
+.MeepKnowledge .MeepCard:has(> h2),
+.MeepKnowledge .MeepCard:has(> h3),
+.MeepKnowledge .MeepCard.MeepRecord {
+    padding-block: 14px;
+}
+
+.MeepKnowledge .MeepDetailRow:has(.MeepRowGlyph),
+.MeepKnowledge .MeepRecord > span:has(.MeepRowGlyph) {
+    position: relative;
+    min-height: 48px;
+    padding: 9px 5px 9px 44px;
+}
+
+.MeepKnowledge .MeepRecord strong,
+.MeepKnowledge .MeepDetailRow strong {
+    font-weight: 500;
+}
+
+.MeepKnowledge small {
+    margin-top: 3px;
+}
+
+.MeepRowGlyph {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    color: var(--muted-foreground);
+    background: var(--meep-paper);
+    border-radius: 8px;
+    transform: translateY(-50%);
+}
+
+.MeepRowGlyph svg {
+    width: 16px;
+    height: 16px;
+}
+
+@media (hover: hover) {
+    .MeepKnowledge .MeepRecord:not(:hover, :focus-within) .MeepKnowledge__remove,
+    .MeepOverview__row:not(:hover, :focus-within) > button[aria-expanded='false'] {
+        opacity: 0;
+    }
+}
+
+.MeepFactEvidence {
+    padding-top: 16px;
+}
+
+.MeepFactEvidence blockquote {
+    padding: 4px 12px;
+    margin: 8px 0;
+    border-inline-start: 2px solid var(--border);
+}

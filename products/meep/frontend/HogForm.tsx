@@ -4,45 +4,45 @@ import { Button, Input, Textarea } from '@posthog/quill'
 
 import { CommandEnvelope, submitCommand } from './replica'
 
-export function HogForm({
-    project,
-    hog,
-    onSaved,
-    waiting = false,
-}: {
-    project: number
-    hog?: string
-    waiting?: boolean
-    onSaved: (id: string) => void
-}): JSX.Element {
+const missions = [
+    ['Onboarding launch', 'Ship the new onboarding and get activation above 40%'],
+    ['PR reviews', 'Keep every pull request review under a day'],
+    ['Retention', 'Find out why weekly retention dropped and fix it'],
+]
+
+export function HogForm({ project, onSaved }: { project: number; onSaved: (id: string) => void }): JSX.Element {
     const [name, setName] = useState('')
-    const [text, setText] = useState('')
+    const [mission, setMission] = useState('')
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState('')
     const pending = useRef<{ input: string; envelope: CommandEnvelope } | null>(null)
     const busy = useRef(false)
     const send = async (): Promise<void> => {
-        if (busy.current || waiting || !text.trim() || (!hog && !name.trim())) {
+        if (busy.current || !mission.trim()) {
             return
         }
         busy.current = true
         setSaving(true)
         setError('')
-        const input = JSON.stringify([project, hog, name, text])
+        const title =
+            name.trim() ||
+            mission
+                .trim()
+                .split('\n')[0]
+                .split(/\s+/)
+                .slice(0, 6)
+                .join(' ')
+                .replace(/[.,;:?!]+$/, '')
+                .slice(0, 255) ||
+            'New Hog'
+        const input = JSON.stringify([project, title, mission.trim()])
         if (pending.current?.input !== input) {
             pending.current = {
                 input,
                 envelope: {
                     id: crypto.randomUUID(),
-                    topic: hog ?? crypto.randomUUID(),
-                    command: hog
-                        ? {
-                              kind: 'Chat',
-                              text: text.trim(),
-                              message_id: crypto.randomUUID(),
-                              task_id: crypto.randomUUID(),
-                          }
-                        : { kind: 'CreateTopic', name: name.trim(), mission: text.trim() },
+                    topic: crypto.randomUUID(),
+                    command: { kind: 'CreateTopic', name: title, mission: mission.trim() },
                 },
             }
         }
@@ -50,59 +50,71 @@ export function HogForm({
             const { envelope } = pending.current
             await submitCommand(project, envelope)
             pending.current = null
-            setText('')
             onSaved(envelope.topic)
         } catch (failure) {
-            setError(failure instanceof Error ? failure.message : 'Could not save your changes. Try again.')
+            setError(failure instanceof Error ? failure.message : 'Could not create your Hog. Try again.')
         } finally {
             busy.current = false
             setSaving(false)
         }
     }
     return (
-        <form
-            className="flex flex-col gap-3"
-            onSubmit={(event) => {
-                event.preventDefault()
-                void send()
-            }}
-        >
-            {!hog && (
-                <label className="flex flex-col gap-1">
-                    Name
+        <>
+            <form
+                className="MeepNew__composer"
+                onSubmit={(e) => {
+                    e.preventDefault()
+                    void send()
+                }}
+            >
+                <Textarea
+                    aria-label="Mission"
+                    placeholder="What do you want to get done?"
+                    required
+                    maxLength={32000}
+                    value={mission}
+                    disabled={saving}
+                    onChange={(e) => setMission(e.target.value)}
+                />
+                <div>
                     <Input
-                        required
+                        aria-label="Hog name (optional)"
+                        placeholder="Hog name (optional)"
                         maxLength={255}
                         value={name}
                         disabled={saving}
                         onChange={(e) => setName(e.target.value)}
                     />
-                </label>
-            )}
-            <label className="flex flex-col gap-1">
-                {hog ? 'Message' : 'Mission'}
-                <Textarea
-                    required
-                    maxLength={32000}
-                    value={text}
-                    disabled={saving}
-                    onChange={(e) => setText(e.target.value)}
-                />
-            </label>
-            {error && (
-                <p role="alert" className="text-danger">
-                    {error}
-                </p>
-            )}
-            <Button
-                type="submit"
-                variant="primary"
-                className="self-start"
-                disabled={saving || waiting || !text.trim() || (!hog && !name.trim())}
-                data-attr={hog ? 'meep-send' : 'meep-create'}
-            >
-                {hog ? 'Send message' : 'Create Hog'}
-            </Button>
-        </form>
+                    <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={saving || !mission.trim()}
+                        data-attr="meep-create"
+                    >
+                        Create Hog
+                    </Button>
+                </div>
+                {error && (
+                    <p role="alert" className="text-danger">
+                        {error}
+                    </p>
+                )}
+            </form>
+            <div className="MeepNew__ideas">
+                <small>Or start from an idea</small>
+                {missions.map(([label, idea]) => (
+                    <button
+                        type="button"
+                        key={label}
+                        onClick={() => {
+                            setName(label)
+                            setMission(idea)
+                        }}
+                    >
+                        {idea}
+                    </button>
+                ))}
+            </div>
+        </>
     )
 }

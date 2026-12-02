@@ -1,0 +1,357 @@
+.MeepDesk__page > .MeepSources {
+    width: 100%;
+    max-width: 720px;
+    margin-inline: auto;
+}
+
+.MeepSources h3 {
+    margin: 0 0 7px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.MeepSourceGroup {
+    overflow: hidden;
+    background: color-mix(in sRGB, currentColor 3%, transparent);
+    border-radius: 12px;
+}
+
+.MeepSourceGroup + h3 {
+    margin-top: 18px;
+}
+
+.MeepSourceRow {
+    position: relative;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    width: 100%;
+    min-height: 60px;
+    padding: 10px 16px;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+}
+
+.MeepSourceRow + .MeepSourceRow::before {
+    position: absolute;
+    inset: 0 16px auto;
+    height: 1px;
+    content: '';
+    background: color-mix(in sRGB, currentColor 7%, transparent);
+}
+
+.MeepSourceRow:hover {
+    background: color-mix(in sRGB, currentColor 3%, transparent);
+}
+
+.MeepSourceRow > span:last-child,
+.MeepSourceRow > svg:last-child {
+    margin-left: auto;
+    color: var(--muted-foreground);
+}
+
+.MeepSourceRow strong {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+}
+
+.MeepSourceRow small {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.MeepSourceIcon {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    background: var(--meep-paper);
+    border-radius: 8px;
+}
+
+.MeepSourceIcon svg,
+.MeepSourceIcon img {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+}
+
+.MeepSources__heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0 0 36px;
+}
+
+.MeepSources__heading h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+}
+
+.MeepSources__heading p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.MeepFiles {
+    container: meep-files / inline-size;
+}
+
+.MeepFiles__layout {
+    display: flex;
+    gap: 24px;
+    align-items: flex-start;
+}
+
+.MeepFiles__tree {
+    flex: 0 0 250px;
+    min-width: 0;
+}
+
+.MeepFiles__tree:only-child {
+    flex: 1;
+    max-width: 720px;
+    margin-inline: auto;
+}
+
+.MeepFiles__tree summary,
+.MeepFiles__tree button {
+    min-height: 30px;
+    font-size: 13px;
+}
+
+.MeepFiles__tree summary {
+    padding-inline: 8px;
+}
+
+.MeepFiles__tree small {
+    padding: 1px 5px;
+    font-size: 11px;
+    background: var(--color-bg-fill-secondary);
+    border-radius: 8px;
+}
+
+.MeepFiles__preview {
+    flex: 1;
+    min-width: 0;
+}
+
+.MeepFiles__tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    align-items: center;
+}
+
+.MeepFiles__tools strong {
+    flex: 1;
+    min-width: 80px;
+    font-size: 14px;
+}
+
+.MeepFiles__tools button {
+    height: 28px;
+}
+
+.MeepFiles__tools .MeepFiles__back {
+    display: none;
+}
+
+.MeepFileTable {
+    width: 100%;
+    font-size: 13px;
+    text-align: left;
+}
+
+.MeepFileTable th,
+.MeepFileTable td {
+    min-width: 64px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+.MeepFileTable th {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    background: var(--color-bg-fill-secondary);
+}
+
+@container meep-files (max-width: 760px) {
+    .MeepFiles__layout:has(.MeepFiles__preview) .MeepFiles__tree,
+    .MeepFiles__tools .MeepFiles__toggle {
+        display: none;
+    }
+
+    .MeepFiles__tools .MeepFiles__back {
+        display: inline-flex;
+    }
+}
+
+.MeepFiles__branch {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.MeepFiles__branch .MeepFiles__branch {
+    padding-left: 16px;
+}
+
+.MeepFiles__branch summary,
+.MeepFiles__leaf,
+.MeepFiles__select {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    height: 30px;
+    border-radius: 6px;
+}
+
+.MeepFiles__branch summary {
+    padding-inline: 8px;
+    list-style: none;
+    cursor: pointer;
+}
+
+.MeepFiles__branch summary::-webkit-details-marker {
+    display: none;
+}
+
+.MeepFiles__branch details[open] > summary .MeepFiles__chevron {
+    transform: rotate(90deg);
+}
+
+.MeepFiles__branch summary:hover,
+.MeepFiles__leaf:hover,
+.MeepFiles__leaf[data-selected='true'] {
+    background: color-mix(in sRGB, currentColor 5%, transparent);
+}
+
+.MeepFiles__branch svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: var(--meep-muted);
+}
+
+.MeepFiles__branch .MeepFiles__chevron {
+    width: 12px;
+    height: 12px;
+}
+
+.MeepFiles__branch small {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.MeepFiles__select {
+    flex: 1;
+    padding-left: 26px;
+    text-align: left;
+}
+
+.MeepFiles__select span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepFiles__branch .MeepFiles__copy {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    min-height: 24px;
+    margin-right: 4px;
+    opacity: 0.6;
+}
+
+.MeepFiles__leaf:hover > .MeepFiles__copy,
+.MeepFiles__branch summary:hover > .MeepFiles__copy,
+.MeepFiles__branch .MeepFiles__copy:focus-visible {
+    opacity: 1;
+}
+
+.MeepSourceRow > svg:last-child {
+    width: 14px;
+    height: 14px;
+}
+
+.MeepFiles__empty {
+    display: grid;
+    justify-items: center;
+    max-width: 420px;
+    margin: 40px auto;
+    font-size: 13px;
+    text-align: center;
+}
+
+.MeepFiles__empty > svg {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 12px;
+    color: var(--meep-muted);
+}
+
+.MeepFiles__empty strong {
+    margin-bottom: 5px;
+    font-size: 16px;
+}
+
+.MeepDesk__bar .MeepFiles__back {
+    display: none;
+}
+
+.MeepDesk__bar:has(+ .MeepDesk__page .MeepFiles) {
+    container-type: inline-size;
+}
+
+@container (max-width: 810px) {
+    .MeepDesk__bar .MeepFiles__toggle {
+        display: none;
+    }
+}
+
+.MeepSourceEmpty {
+    display: grid;
+    gap: 4px;
+    justify-items: center;
+    padding: 20px 16px;
+    font-size: 13px;
+    text-align: center;
+}
+
+.MeepSourceEmpty p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--meep-muted);
+}
+
+.MeepSources__heading a {
+    color: inherit;
+}
+
+.MeepFiles__preview .LemonMarkdown h1,
+.MeepFiles__preview .LemonMarkdown h2 {
+    padding-bottom: 0;
+    font-size: 18px;
+    border-bottom: 0;
+}
+
+.MeepFiles__preview > div:first-child {
+    margin-top: 0;
+}
+
+.MeepFiles__branch summary[aria-current='location'] {
+    background: color-mix(in sRGB, currentColor 7%, transparent);
+}

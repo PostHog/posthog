@@ -52,14 +52,17 @@ const portraits: Record<string, string> = {
     painter,
 }
 
+export const portraitSlugs = Object.keys(portraits)
+export const hogColors = ['ink', 'orange', 'teal', 'plum', 'mustard', 'moss', 'brick']
+
 export function HogPortrait({
     topic,
     size,
 }: {
-    topic: { id: string; icon?: { hedgehog: string } | null }
+    topic: { id: string; icon?: { hedgehog: string; color?: string } | null }
     size: number
 }): JSX.Element {
-    const slugs = Object.keys(portraits)
+    const slugs = portraitSlugs
     const saved = topic.icon?.hedgehog
     let slug = saved ?? slugs[parseInt(topic.id.slice(0, 2), 16) % 16]
     if (!Object.hasOwn(portraits, slug)) {
@@ -76,7 +79,7 @@ export function HogPortrait({
             height={size}
             alt=""
             data-meep-portrait={slug}
-            className="shrink-0 object-contain"
+            className="MeepPortrait shrink-0 object-contain"
         />
     )
 }
