@@ -843,10 +843,7 @@ export class StateManager {
         })
     }
 
-    /**
-     * Whether each project of the active organization that the user can see has received data of any kind.
-     * Undefined when the credential cannot read the organization or the read fails.
-     */
+    /** Undefined when the credential cannot read the organization or the read fails. */
     async getOrFetchOrgDataFreshness(): Promise<OrgDataFreshness | undefined> {
         const apiKey = await this.getApiKey()
         // Organization endpoints reject project-scoped tokens, as in `getCachedOrFetchOrg`.
@@ -887,10 +884,8 @@ export class StateManager {
         return this._getCachedOrFetchProjectById(projectId)
     }
 
-    /**
-     * Reads the active project from the API and refreshes the cached copy. Unlike `getCachedOrFetchProject`,
-     * it throws when the read fails, because the cached copy outlives a membership the user has lost.
-     */
+    // Unlike `getCachedOrFetchProject`, this throws when the read fails, because the cached copy outlives a
+    // membership the user has lost.
     async fetchProject(): Promise<CachedProject> {
         const projectId = await this.getProjectId()
         const result = await this._api.projects().get({ projectId })
