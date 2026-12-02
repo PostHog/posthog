@@ -93,6 +93,8 @@ interface World {
     files: Record<string, string>
     // When PostHog received each event, as epoch milliseconds.
     events: number[]
+    // Thrown by fetch for every event count, as a dropped connection is.
+    queryError?: Error
     intentStatus: number
     token: string
     login: 'approved' | 'pending' | 'rejected'
@@ -163,6 +165,9 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     return { status: 200, body: { distinct_id: 'user-1' } }
                 }
                 if (url.endsWith('/api/environments/42/query')) {
+                    if (state.queryError) {
+                        throw state.queryError
+                    }
                     const query = (body as { query: { query: string } }).query.query
                     const since = Date.parse(/created_at >= toDateTime\('([^']+)'\)/.exec(query)?.[1] ?? '')
                     return { status: 200, body: { results: [[state.events.filter((at) => at >= since).length]] } }
@@ -320,7 +325,7 @@ describe('hog setup', () => {
             step: 'connected',
             status: 'connected',
             next: { kind: 'done' },
-            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0 } },
+            context: { events: { since: '2026-01-01T00:00:00.000Z', count: 0, status: 'none' } },
         })
 
         expect(reviewed.stdout.length).toBeLessThan(10_000)
@@ -377,7 +382,7 @@ describe('hog setup', () => {
         expect((summary.json() as any).next.instructions).not.toContain('tell the user')
         expect(summary.json()).toMatchObject({
             status: 'connected',
-            context: { loggedIn: true, events: { count: 1 } },
+            context: { loggedIn: true, events: { count: 1, status: 'found' } },
         })
 
         const day = 24 * 60 * 60 * 1000
@@ -511,6 +516,39 @@ describe('hog setup', () => {
             }
         }
     )
+
+    test('an event count that never reaches PostHog is reported as a failed check, not as zero events', async () => {
+        const machine = world()
+        await machine.run(['setup', ...ONE_PRODUCT])
+        await machine.run(['setup'])
+        await machine.run(['skills', 'read', 'instrument-integration'])
+        await machine.run(['skills', 'read', 'instrument-integration', '--file', 'references/COMMANDMENTS.md'])
+        await machine.run(['setup'])
+        machine.queryError = Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' })
+        const reason = "hog couldn't reach https://us.posthog.com (timed out)."
+
+        const finished = await machine.run(['setup', '--reviewed'])
+        const later = await machine.run(['setup', 'status'])
+
+        expect(finished.json()).toMatchObject({
+            status: 'connected',
+            context: {
+                events: { count: null, status: 'failed', reason },
+                warnings: [`hog couldn't check for events: ${reason}`],
+            },
+        })
+        const message: string = (finished.json() as any).next.message
+        expect(message).toContain(`I couldn't check whether PostHog has received events from the app: ${reason}`)
+        expect(message).not.toContain("hasn't received any events")
+        expect(later.json()).toMatchObject({
+            context: { events: { count: null, status: 'failed', reason } },
+            next: {
+                instructions: expect.stringContaining(
+                    `hog couldn't check whether PostHog has received events: ${reason} This doesn't mean no events arrived.`
+                ),
+            },
+        })
+    })
 
     test('a clone without the state file starts over at the first step it can not prove', async () => {
         const machine = world()

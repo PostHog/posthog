@@ -38,12 +38,13 @@ export interface DoneStep {
     summary: string
 }
 
-export interface EventsContext {
-    since: string
-    // Null when hog didn't count, as `hog setup` doesn't at the verify step.
-    count: number | null
-    query: string
-}
+// `none` means PostHog answered a count with zero. `failed` means no count got an answer, so it says
+// nothing about whether events arrived.
+export type EventsContext = { since: string; query: string } & (
+    | { count: number; status: 'found' | 'none' }
+    | { count: null; status: 'failed'; reason: string }
+    | { count: null; status: 'not_checked' }
+)
 
 export interface SkillInfo {
     id: string

@@ -13,11 +13,19 @@ const CLOCK_SKEW = 'interval 1 day'
 
 const CountSchema = z.number().or(z.string().regex(/^\d+$/).transform(Number))
 
-export function eventsContext(startedAt: number, count: number | null): EventsContext {
+export function eventsContext(startedAt: number): EventsContext {
     const since = new Date(startedAt).toISOString()
     const query = `select count() from events where created_at >= toDateTime('${since}') and timestamp >= toDateTime('${since}') - ${CLOCK_SKEW}`
 
-    return { since, count, query }
+    return { since, count: null, query, status: 'not_checked' }
+}
+
+export function countedEvents({ since, query }: EventsContext, count: number): EventsContext {
+    return { since, count, query, status: count > 0 ? 'found' : 'none' }
+}
+
+export function failedEvents({ since, query }: EventsContext, reason: string): EventsContext {
+    return { since, count: null, query, status: 'failed', reason }
 }
 
 export async function countEvents(run: SetupRun, events: EventsContext, timeoutMs?: number): Promise<number> {
@@ -31,36 +39,33 @@ const WAIT_MS = 30_000
 const POLL_MS = 5_000
 const MIN_QUERY_MS = 1_000
 
-// A query that times out at the deadline, or can't reach PostHog, counts as no events, so setup
-// still finishes.
-async function waitForEvents(run: SetupRun, events: EventsContext): Promise<number> {
+// A query that times out at the deadline, or can't reach PostHog, doesn't stop setup. Only a query
+// that answered can say no events arrived.
+async function waitForEvents(run: SetupRun, events: EventsContext): Promise<EventsContext> {
     const { runtime } = run.ctx
     const deadline = runtime.now() + WAIT_MS
-    let failure: string | undefined
+    let answered: EventsContext | undefined
+    let failure = ''
 
     for (;;) {
         const timeoutMs = Math.max(deadline - runtime.now(), MIN_QUERY_MS)
-        const count = await countEvents(run, events, timeoutMs).then(
-            (found) => {
-                failure = undefined
-                return found
-            },
-            (error: unknown) => {
-                if (!(error instanceof HogError) || error.code !== 'network_error') {
-                    throw error
-                }
-
-                failure = error.message
-                return 0
-            }
-        )
-
-        if (count > 0 || runtime.now() >= deadline) {
-            if (failure) {
-                run.context.warnings.push(`hog couldn't check for events: ${failure}`)
+        try {
+            answered = countedEvents(events, await countEvents(run, events, timeoutMs))
+        } catch (error) {
+            if (!(error instanceof HogError) || error.code !== 'network_error') {
+                throw error
             }
 
-            return count
+            failure = error.message
+        }
+
+        if (answered?.status === 'found' || runtime.now() >= deadline) {
+            if (answered) {
+                return answered
+            }
+
+            run.context.warnings.push(`hog couldn't check for events: ${failure}`)
+            return failedEvents(events, failure)
         }
 
         await runtime.sleep(Math.min(POLL_MS, deadline - runtime.now()))
@@ -71,7 +76,7 @@ export const verify: Step = {
     summary: () => 'Checked for events',
 
     async advance(run) {
-        const events = eventsContext(run.state?.startedAt ?? 0, null)
+        const events = eventsContext(run.state?.startedAt ?? 0)
         if (!run.input.next) {
             run.context.events = events
             return runNext(
@@ -80,8 +85,7 @@ export const verify: Step = {
             )
         }
 
-        const count = await waitForEvents(run, events)
-        run.context.events = { ...events, count }
+        run.context.events = await waitForEvents(run, events)
         await run.complete('verify')
 
         return undefined
