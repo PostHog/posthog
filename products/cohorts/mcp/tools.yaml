@@ -198,6 +198,31 @@ tools:
             id:
                 cast: string-int
         ui_app: cohort
+    cohorts-realtime-join:
+        operation: realtime_cohorts_join_create
+        enabled: true
+        scopes:
+            - cohort:write
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: true
+        title: Join the realtime cohorts beta
+        description: >-
+            Join the project to the realtime cohorts beta, and return where the project stands in 'state'. Use it when
+            'cohorts-set-realtime' fails because the project hasn't joined the beta.
+
+
+            A join turns realtime cohorts on for every member of the project and can't be undone. It turns realtime on
+            for no cohort. Ask the user before you call this tool. The user of the API key or OAuth token must be able
+            to edit cohorts. Otherwise, the user can join from Feature previews in PostHog.
+
+
+            'setting_up' means the join is running. Tell the user, and call 'cohorts-set-realtime' again a few minutes
+            later. 'serving' means the project has joined. 'not_open' means the beta takes no new projects in this
+            region. 'refused' means the project can't join by itself, and support can turn realtime cohorts on for it.
+            'failed' means the last join didn't finish, and a call an hour later tries again. In those three cases, tell
+            the user. A repeated call starts nothing more.
     cohorts-retrieve:
         operation: cohorts_retrieve
         enabled: true
@@ -289,9 +314,10 @@ tools:
             beta, described below. 'serving' means the state is briefly unavailable, so read the cohort again later.
 
 
-            Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails with "Realtime
-            cohorts aren't available for this project." API keys can't join the beta. Ask the user to open the Cohorts
-            page in PostHog, which shows whether the project can join and offers the beta when it can.
+            Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails and says so. Ask the
+            user whether to join, then call 'cohorts-realtime-join'. While a join sets up the project, the call fails
+            and says to try again in a few minutes. When it fails with "Realtime cohorts aren't available for this
+            project.", the project can't use realtime cohorts now, so tell the user.
         param_overrides:
             id:
                 cast: string-int

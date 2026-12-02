@@ -191,6 +191,24 @@ const cohortsPartialUpdate = (): ToolBase<
         },
     })
 
+const CohortsRealtimeJoinSchema = () => z.object({})
+
+const cohortsRealtimeJoin = (): ToolBase<
+    ReturnType<typeof CohortsRealtimeJoinSchema>,
+    Schemas.RealtimeCohortsJoinState
+> => ({
+    name: 'cohorts-realtime-join',
+    schema: CohortsRealtimeJoinSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof CohortsRealtimeJoinSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.RealtimeCohortsJoinState>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/realtime_cohorts/join/`,
+        })
+        return result
+    },
+})
+
 const CohortsRetrieveSchema = () => {
     const CohortsRetrieveParams = orvalSchemas.CohortsRetrieveParams()
     return CohortsRetrieveParams.omit({ project_id: true }).extend({
@@ -296,6 +314,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'cohorts-create': cohortsCreate,
     'cohorts-list': cohortsList,
     'cohorts-partial-update': cohortsPartialUpdate,
+    'cohorts-realtime-join': cohortsRealtimeJoin,
     'cohorts-retrieve': cohortsRetrieve,
     'cohorts-rm-person-from-static-cohort-partial-update': cohortsRmPersonFromStaticCohortPartialUpdate,
     'cohorts-set-realtime': cohortsSetRealtime,
