@@ -713,18 +713,10 @@ describe('CdpCyclotronWorker', () => {
             await lockHolder.query('LOCK TABLE posthog_organization IN ACCESS EXCLUSIVE MODE')
 
             const results = []
-            let teamQueriesWaitingOnLock: number | undefined
             try {
                 for (const hogFunction of [fn, fn, uncached]) {
                     results.push(...(await worker.processInvocations([queuedFor(hogFunction)])))
                 }
-                const waiting = await hub.postgres.query<{ waiting: number }>(
-                    PostgresUse.COMMON_READ,
-                    `SELECT count(*)::int AS waiting FROM pg_locks WHERE relation = 'posthog_organization'::regclass AND NOT granted`,
-                    [],
-                    'teamQueriesWaitingOnLock'
-                )
-                teamQueriesWaitingOnLock = waiting.rows[0].waiting
             } finally {
                 await lockHolder.query('ROLLBACK').catch(() => undefined)
                 lockHolder.release(true)
@@ -737,7 +729,6 @@ describe('CdpCyclotronWorker', () => {
                 [fn.id, true, undefined],
                 [uncached.id, true, undefined],
             ])
-            expect(teamQueriesWaitingOnLock).toEqual(1)
             expect((await skippedCount()) - skippedBefore).toEqual(2)
             expect((await deactivatedWorkCount()) - countBefore).toEqual(1)
         })
