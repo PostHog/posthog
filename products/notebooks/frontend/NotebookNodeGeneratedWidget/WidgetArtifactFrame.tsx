@@ -119,6 +119,7 @@ export function WidgetArtifactFrame({
         let sentPending = '[]'
         let sentInputs: string | undefined
         let sentRefresh: string | undefined
+        let sentAppearance: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
         updatePort.current = () => {
             const { inputs, frameUpdates } = latest.current
@@ -132,7 +133,14 @@ export function WidgetArtifactFrame({
             const refreshState = latest.current.canvas?.refreshState
             const nextRefresh = JSON.stringify(refreshState)
             const sendRefresh = nextRefresh !== sentRefresh
-            if (frames.length || sendInputs || sendPending || sendRefresh) {
+            const chartAppearance = {
+                settings: latest.current.canvas?.chartSettings ?? [],
+                editable: !!latest.current.canvas?.changeChart,
+            }
+            const nextAppearance = JSON.stringify(chartAppearance)
+            const sendAppearance = nextAppearance !== sentAppearance
+            if (frames.length || sendInputs || sendPending || sendRefresh || sendAppearance) {
+                sentAppearance = nextAppearance
                 sentRefresh = nextRefresh
                 sentPending = nextPending
                 sentInputs = serialized
@@ -140,6 +148,7 @@ export function WidgetArtifactFrame({
                     channel: 'posthog-canvas',
                     type: 'notebook-update',
                     frames,
+                    ...(sendAppearance ? { chartAppearance } : {}),
                     ...(sendRefresh ? { refreshState } : {}),
                     ...(sendPending ? { pending } : {}),
                     ...(sendInputs ? { inputs: inputs ?? [] } : {}),

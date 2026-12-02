@@ -43,6 +43,7 @@ import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppTemplateModal } from './NotebookAppTemplateModal'
 import { NotebookCanvasPrompt } from './NotebookCanvasPrompt'
 import { NotebookCanvasSettings } from './NotebookCanvasSettings'
+import { NotebookChartAppearanceContext } from './notebookChartAppearance'
 import PublishedNotebookApp from './PublishedNotebookApp'
 
 function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
@@ -93,6 +94,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     } = useValues(logic)
     const {
         changeLayout,
+        updateChartAppearance,
         selectBlock,
         selectTab,
         setPreview,
@@ -450,20 +452,31 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                 </div>
             )}
             {showViewer && (
-                <PublishedNotebookApp
-                    key={JSON.stringify([notebook?.version ?? savedNotebook.version, layout])}
-                    shortId={shortId}
-                    draft={{
-                        revision: notebook?.version ?? savedNotebook.version ?? 0,
-                        title: savedNotebook.title || '',
-                        markdown: markdownEditorValue,
-                        variables,
-                        layout,
-                        published_at: null,
-                        results_as_of: null,
-                        has_previous: false,
+                <NotebookChartAppearanceContext.Provider
+                    value={{
+                        settings: layout.chart_settings ?? [],
+                        change:
+                            canEditNotebook && !preview && !savedNotebookLoading ? updateChartAppearance : undefined,
                     }}
-                />
+                >
+                    <PublishedNotebookApp
+                        key={JSON.stringify([
+                            notebook?.version ?? savedNotebook.version,
+                            { ...layout, chart_settings: undefined },
+                        ])}
+                        shortId={shortId}
+                        draft={{
+                            revision: notebook?.version ?? savedNotebook.version ?? 0,
+                            title: savedNotebook.title || '',
+                            markdown: markdownEditorValue,
+                            variables,
+                            layout,
+                            published_at: null,
+                            results_as_of: null,
+                            has_previous: false,
+                        }}
+                    />
+                </NotebookChartAppearanceContext.Provider>
             )}
             <DraftWorkspace
                 visible={!showViewer && !emptyCanvas && !canvasNeedsSave}

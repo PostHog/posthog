@@ -40,6 +40,7 @@ import type {
     NotebookAppBlockApi,
     NotebookAppLayoutApi,
     NotebookAppReleaseReviewApi,
+    NotebookChartAppearanceApi,
     NotebookRunStatusResponseApi,
 } from '../generated/api.schemas'
 import type { NotebookAppBlockKindEnumApi } from '../generated/api.schemas'
@@ -290,6 +291,9 @@ export interface notebookAppLogicActions {
         markdown: string
         nodeId: string
     }
+    updateChartAppearance: (setting: NotebookChartAppearanceApi) => {
+        setting: NotebookChartAppearanceApi
+    }
     useNotebookLayout: () => {
         value: true
     }
@@ -358,6 +362,7 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         refreshFromAgent: true,
         setAgentUpdatePending: (pending: boolean) => ({ pending }),
         changeLayout: (layout: NotebookAppLayoutApi) => ({ layout }),
+        updateChartAppearance: (setting: NotebookChartAppearanceApi) => ({ setting }),
         selectBlock: (id: string | null) => ({ id }),
         selectTab: (id: string) => ({ id }),
         setPreview: (preview: boolean) => ({ preview }),
@@ -645,6 +650,20 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             } else {
                 actions.loadApp()
             }
+        },
+        updateChartAppearance: ({ setting }) => {
+            if (!values.canEditNotebook || values.savedNotebookLoading) {
+                return
+            }
+            const settings = values.layout.chart_settings ?? []
+            if (settings.length >= 64 && !settings.some((item) => item.id === setting.id)) {
+                return
+            }
+            actions.changeLayout({
+                ...values.layout,
+                chart_settings: [...settings.filter((item) => item.id !== setting.id), setting],
+            })
+            posthog.capture('notebook app chart appearance changed', { short_id: props.shortId })
         },
         changeLayout: () => {
             posthog.capture('notebook app layout changed', { short_id: props.shortId })

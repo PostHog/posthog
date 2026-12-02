@@ -218,7 +218,49 @@ class NotebookAppPresentation(models.TextChoices):
     GRID = "grid", "Grid"
 
 
+class NotebookChartColor(models.TextChoices):
+    BLUE = "blue", "Blue"
+    PURPLE = "purple", "Purple"
+    GREEN = "green", "Green"
+    ORANGE = "orange", "Orange"
+    RED = "red", "Red"
+
+
+class NotebookChartNumberFormat(models.TextChoices):
+    NUMBER = "number", "Number"
+    INTEGER = "integer", "Whole number"
+    COMPACT = "compact", "Compact"
+    PERCENT = "percent", "Percent"
+
+
+class NotebookChartAppearanceSerializer(serializers.Serializer):
+    id = serializers.RegexField(
+        r"^[a-zA-Z0-9_-]+$", max_length=80, help_text="Stable ID of a generated chart or metric wrapper."
+    )
+    title = serializers.CharField(
+        max_length=256, allow_blank=True, help_text="Title displayed above the chart or metric."
+    )
+    color = serializers.ChoiceField(choices=NotebookChartColor.choices, help_text="Chart palette accent.")
+    number_format = serializers.ChoiceField(
+        choices=NotebookChartNumberFormat.choices,
+        help_text="Number formatting; percent expects a fraction between zero and one.",
+    )
+    show_legend = serializers.BooleanField(help_text="Whether to display the chart legend.")
+
+
 class NotebookAppLayoutSerializer(serializers.Serializer):
+    chart_settings: serializers.ListSerializer[dict[str, Any]] = serializers.ListSerializer(
+        child=NotebookChartAppearanceSerializer(),
+        required=False,
+        max_length=64,
+        help_text="Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.",
+    )
+
+    def validate_chart_settings(self, settings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if len({setting["id"] for setting in settings}) != len(settings):
+            raise serializers.ValidationError("Chart IDs must be unique.")
+        return settings
+
     presentation = serializers.ChoiceField(
         choices=NotebookAppPresentation.choices,
         required=False,

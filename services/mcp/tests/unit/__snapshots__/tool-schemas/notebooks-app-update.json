@@ -190,6 +190,41 @@
                             },
                             "type": "array"
                         },
+                        "chart_settings": {
+                            "description": "Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.",
+                            "items": {
+                                "properties": {
+                                    "color": {
+                                        "description": "Chart palette accent.\n\n* `blue` - Blue\n* `purple` - Purple\n* `green` - Green\n* `orange` - Orange\n* `red` - Red",
+                                        "enum": ["blue", "purple", "green", "orange", "red"],
+                                        "type": "string"
+                                    },
+                                    "id": {
+                                        "description": "Stable ID of a generated chart or metric wrapper.",
+                                        "maxLength": 80,
+                                        "pattern": "^[a-zA-Z0-9_-]+$",
+                                        "type": "string"
+                                    },
+                                    "number_format": {
+                                        "description": "Number formatting; percent expects a fraction between zero and one.\n\n* `number` - Number\n* `integer` - Whole number\n* `compact` - Compact\n* `percent` - Percent",
+                                        "enum": ["number", "integer", "compact", "percent"],
+                                        "type": "string"
+                                    },
+                                    "show_legend": {
+                                        "description": "Whether to display the chart legend.",
+                                        "type": "boolean"
+                                    },
+                                    "title": {
+                                        "description": "Title displayed above the chart or metric.",
+                                        "maxLength": 256,
+                                        "type": "string"
+                                    }
+                                },
+                                "required": ["id", "title", "color", "number_format", "show_legend"],
+                                "type": "object"
+                            },
+                            "type": "array"
+                        },
                         "description": {
                             "default": "",
                             "description": "Description displayed below the app title.",
@@ -427,6 +462,41 @@
                                     }
                                 },
                                 "required": ["id", "kind", "tab_id"],
+                                "type": "object"
+                            },
+                            "type": "array"
+                        },
+                        "chart_settings": {
+                            "description": "Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.",
+                            "items": {
+                                "properties": {
+                                    "color": {
+                                        "description": "Chart palette accent.\n\n* `blue` - Blue\n* `purple` - Purple\n* `green` - Green\n* `orange` - Orange\n* `red` - Red",
+                                        "enum": ["blue", "purple", "green", "orange", "red"],
+                                        "type": "string"
+                                    },
+                                    "id": {
+                                        "description": "Stable ID of a generated chart or metric wrapper.",
+                                        "maxLength": 80,
+                                        "pattern": "^[a-zA-Z0-9_-]+$",
+                                        "type": "string"
+                                    },
+                                    "number_format": {
+                                        "description": "Number formatting; percent expects a fraction between zero and one.\n\n* `number` - Number\n* `integer` - Whole number\n* `compact` - Compact\n* `percent` - Percent",
+                                        "enum": ["number", "integer", "compact", "percent"],
+                                        "type": "string"
+                                    },
+                                    "show_legend": {
+                                        "description": "Whether to display the chart legend.",
+                                        "type": "boolean"
+                                    },
+                                    "title": {
+                                        "description": "Title displayed above the chart or metric.",
+                                        "maxLength": 256,
+                                        "type": "string"
+                                    }
+                                },
+                                "required": ["id", "title", "color", "number_format", "show_legend"],
                                 "type": "object"
                             },
                             "type": "array"

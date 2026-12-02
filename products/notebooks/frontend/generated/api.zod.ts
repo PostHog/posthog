@@ -85,6 +85,11 @@ export const notebooksCreateBodyVersionMax = 2147483647
 
 export const notebooksCreateBodyVariablesItemNameMax = 200
 
+export const notebooksCreateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksCreateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksCreateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksCreateBodyAppDraftOneTitleDefault = ``
 export const notebooksCreateBodyAppDraftOneTitleMax = 256
 
@@ -153,6 +158,11 @@ export const notebooksCreateBodyAppDraftOneBlocksItemStepDefault = 1
 export const notebooksCreateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksCreateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksCreateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksCreateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksCreateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksCreateBodyAppPublishedOneTitleDefault = ``
 export const notebooksCreateBodyAppPublishedOneTitleMax = 256
 
@@ -273,6 +283,41 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksCreateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksCreateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -478,6 +523,41 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksCreateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksCreateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -702,6 +782,11 @@ export const notebooksUpdateBodyVersionMax = 2147483647
 
 export const notebooksUpdateBodyVariablesItemNameMax = 200
 
+export const notebooksUpdateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksUpdateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksUpdateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksUpdateBodyAppDraftOneTitleDefault = ``
 export const notebooksUpdateBodyAppDraftOneTitleMax = 256
 
@@ -770,6 +855,11 @@ export const notebooksUpdateBodyAppDraftOneBlocksItemStepDefault = 1
 export const notebooksUpdateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksUpdateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksUpdateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksUpdateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksUpdateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksUpdateBodyAppPublishedOneTitleDefault = ``
 export const notebooksUpdateBodyAppPublishedOneTitleMax = 256
 
@@ -890,6 +980,41 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksUpdateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksUpdateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksUpdateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -1095,6 +1220,41 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksUpdateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksUpdateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksUpdateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -1319,6 +1479,11 @@ export const notebooksPartialUpdateBodyVersionMax = 2147483647
 
 export const notebooksPartialUpdateBodyVariablesItemNameMax = 200
 
+export const notebooksPartialUpdateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksPartialUpdateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksPartialUpdateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksPartialUpdateBodyAppDraftOneTitleDefault = ``
 export const notebooksPartialUpdateBodyAppDraftOneTitleMax = 256
 
@@ -1387,6 +1552,11 @@ export const notebooksPartialUpdateBodyAppDraftOneBlocksItemStepDefault = 1
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksPartialUpdateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksPartialUpdateBodyAppPublishedOneTitleDefault = ``
 export const notebooksPartialUpdateBodyAppPublishedOneTitleMax = 256
 
@@ -1507,6 +1677,41 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksPartialUpdateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksPartialUpdateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksPartialUpdateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -1720,6 +1925,41 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -1992,6 +2232,11 @@ export const notebooksAppDraftComputeCreateBodyVariablesItemNameMax = 200
 
 export const notebooksAppDraftComputeCreateBodyNodeIdMax = 200
 
+export const notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemIdMax = 80
+
+export const notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemTitleMax = 256
+
 export const notebooksAppDraftComputeCreateBodyLayoutTitleDefault = ``
 export const notebooksAppDraftComputeCreateBodyLayoutTitleMax = 256
 
@@ -2086,6 +2331,41 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
     ),
     node_id: zod.string().max(notebooksAppDraftComputeCreateBodyNodeIdMax),
     layout: zod.object({
+        chart_settings: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemIdMax)
+                        .regex(notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemIdRegExp)
+                        .describe('Stable ID of a generated chart or metric wrapper.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemTitleMax)
+                        .describe('Title displayed above the chart or metric.'),
+                    color: zod
+                        .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                        .describe(
+                            '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                        )
+                        .describe(
+                            'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                        ),
+                    number_format: zod
+                        .enum(['number', 'integer', 'compact', 'percent'])
+                        .describe(
+                            '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                        )
+                        .describe(
+                            'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                        ),
+                    show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                })
+            )
+            .optional()
+            .describe(
+                'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+            ),
         presentation: zod
             .enum(['canvas', 'grid'])
             .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -2291,6 +2571,11 @@ export const notebooksAppDraftQueriesCreateBodyRevisionMin = 0
 
 export const notebooksAppDraftQueriesCreateBodyVariablesItemNameMax = 200
 
+export const notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemIdMax = 80
+
+export const notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemTitleMax = 256
+
 export const notebooksAppDraftQueriesCreateBodyLayoutTitleDefault = ``
 export const notebooksAppDraftQueriesCreateBodyLayoutTitleMax = 256
 
@@ -2384,6 +2669,41 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
             .describe("One notebook-level variable. Shared by the notebook's own `variables` field and a run body.")
     ),
     layout: zod.object({
+        chart_settings: zod
+            .array(
+                zod.object({
+                    id: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemIdMax)
+                        .regex(notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemIdRegExp)
+                        .describe('Stable ID of a generated chart or metric wrapper.'),
+                    title: zod
+                        .string()
+                        .max(notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemTitleMax)
+                        .describe('Title displayed above the chart or metric.'),
+                    color: zod
+                        .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                        .describe(
+                            '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                        )
+                        .describe(
+                            'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                        ),
+                    number_format: zod
+                        .enum(['number', 'integer', 'compact', 'percent'])
+                        .describe(
+                            '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                        )
+                        .describe(
+                            'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                        ),
+                    show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                })
+            )
+            .optional()
+            .describe(
+                'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+            ),
         presentation: zod
             .enum(['canvas', 'grid'])
             .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -2585,6 +2905,11 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
 /**
  * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
  */
+export const notebooksAppPreviewCreateBodyChartSettingsItemIdMax = 80
+
+export const notebooksAppPreviewCreateBodyChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksAppPreviewCreateBodyChartSettingsItemTitleMax = 256
+
 export const notebooksAppPreviewCreateBodyTitleDefault = ``
 export const notebooksAppPreviewCreateBodyTitleMax = 256
 
@@ -2655,6 +2980,41 @@ export const notebooksAppPreviewCreateBodyBlocksItemStepMin = 0.000001
 export const notebooksAppPreviewCreateBodyBlocksItemDisplayDefault = `output`
 
 export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
+    chart_settings: zod
+        .array(
+            zod.object({
+                id: zod
+                    .string()
+                    .max(notebooksAppPreviewCreateBodyChartSettingsItemIdMax)
+                    .regex(notebooksAppPreviewCreateBodyChartSettingsItemIdRegExp)
+                    .describe('Stable ID of a generated chart or metric wrapper.'),
+                title: zod
+                    .string()
+                    .max(notebooksAppPreviewCreateBodyChartSettingsItemTitleMax)
+                    .describe('Title displayed above the chart or metric.'),
+                color: zod
+                    .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                    .describe(
+                        '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                    )
+                    .describe(
+                        'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                    ),
+                number_format: zod
+                    .enum(['number', 'integer', 'compact', 'percent'])
+                    .describe(
+                        '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                    )
+                    .describe(
+                        'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                    ),
+                show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+            })
+        )
+        .optional()
+        .describe(
+            'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+        ),
     presentation: zod
         .enum(['canvas', 'grid'])
         .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -3044,6 +3404,11 @@ export const notebooksKernelExecuteCreateBodyVersionMax = 2147483647
 
 export const notebooksKernelExecuteCreateBodyVariablesItemNameMax = 200
 
+export const notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelExecuteCreateBodyAppDraftOneTitleDefault = ``
 export const notebooksKernelExecuteCreateBodyAppDraftOneTitleMax = 256
 
@@ -3112,6 +3477,11 @@ export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemStepDefault = 
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksKernelExecuteCreateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelExecuteCreateBodyAppPublishedOneTitleDefault = ``
 export const notebooksKernelExecuteCreateBodyAppPublishedOneTitleMax = 256
 
@@ -3232,6 +3602,41 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -3457,6 +3862,41 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -3727,6 +4167,11 @@ export const notebooksKernelRestartCreateBodyVersionMax = 2147483647
 
 export const notebooksKernelRestartCreateBodyVariablesItemNameMax = 200
 
+export const notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelRestartCreateBodyAppDraftOneTitleDefault = ``
 export const notebooksKernelRestartCreateBodyAppDraftOneTitleMax = 256
 
@@ -3795,6 +4240,11 @@ export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemStepDefault = 
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksKernelRestartCreateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelRestartCreateBodyAppPublishedOneTitleDefault = ``
 export const notebooksKernelRestartCreateBodyAppPublishedOneTitleMax = 256
 
@@ -3915,6 +4365,41 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -4140,6 +4625,41 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -4382,6 +4902,11 @@ export const notebooksKernelStartCreateBodyVersionMax = 2147483647
 
 export const notebooksKernelStartCreateBodyVariablesItemNameMax = 200
 
+export const notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelStartCreateBodyAppDraftOneTitleDefault = ``
 export const notebooksKernelStartCreateBodyAppDraftOneTitleMax = 256
 
@@ -4450,6 +4975,11 @@ export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemStepDefault = 1
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksKernelStartCreateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelStartCreateBodyAppPublishedOneTitleDefault = ``
 export const notebooksKernelStartCreateBodyAppPublishedOneTitleMax = 256
 
@@ -4570,6 +5100,41 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -4793,6 +5358,41 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -5033,6 +5633,11 @@ export const notebooksKernelStopCreateBodyVersionMax = 2147483647
 
 export const notebooksKernelStopCreateBodyVariablesItemNameMax = 200
 
+export const notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelStopCreateBodyAppDraftOneTitleDefault = ``
 export const notebooksKernelStopCreateBodyAppDraftOneTitleMax = 256
 
@@ -5101,6 +5706,11 @@ export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemStepDefault = 1
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemStepMin = 0.000001
 
 export const notebooksKernelStopCreateBodyAppDraftOneBlocksItemDisplayDefault = `output`
+export const notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemIdMax = 80
+
+export const notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemIdRegExp = new RegExp('^[a-zA-Z0-9_-]+$')
+export const notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemTitleMax = 256
+
 export const notebooksKernelStopCreateBodyAppPublishedOneTitleDefault = ``
 export const notebooksKernelStopCreateBodyAppPublishedOneTitleMax = 256
 
@@ -5221,6 +5831,41 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
     app_draft: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')
@@ -5442,6 +6087,41 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
     app_published: zod
         .union([
             zod.object({
+                chart_settings: zod
+                    .array(
+                        zod.object({
+                            id: zod
+                                .string()
+                                .max(notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemIdMax)
+                                .regex(notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemIdRegExp)
+                                .describe('Stable ID of a generated chart or metric wrapper.'),
+                            title: zod
+                                .string()
+                                .max(notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .describe('Title displayed above the chart or metric.'),
+                            color: zod
+                                .enum(['blue', 'purple', 'green', 'orange', 'red'])
+                                .describe(
+                                    '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                )
+                                .describe(
+                                    'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
+                                ),
+                            number_format: zod
+                                .enum(['number', 'integer', 'compact', 'percent'])
+                                .describe(
+                                    '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                )
+                                .describe(
+                                    'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
+                                ),
+                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                        })
+                    )
+                    .optional()
+                    .describe(
+                        'Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code.'
+                    ),
                 presentation: zod
                     .enum(['canvas', 'grid'])
                     .describe('\* `canvas` - Canvas\n\* `grid` - Grid')

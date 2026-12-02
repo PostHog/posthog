@@ -40,6 +40,19 @@ LAYOUT = {
 }
 
 
+def test_chart_appearance_rejects_duplicate_ids() -> None:
+    setting = {
+        "id": "weekly",
+        "title": "Weekly activity",
+        "color": "blue",
+        "number_format": "compact",
+        "show_legend": True,
+    }
+    serializer = NotebookAppLayoutSerializer(data={**LAYOUT, "chart_settings": [setting, setting]})
+    assert not serializer.is_valid()
+    assert "unique" in str(serializer.errors["chart_settings"])
+
+
 def test_selection_compiler_limit_returns_a_condition_error() -> None:
     serializer = NotebookAppSelectionSerializer(data={"column": "count", "variable": "count", "condition": "value > 0"})
     with patch("posthog.hogql.compiler.bytecode.to_bytecode", side_effect=RecursionError):
@@ -361,19 +374,35 @@ class TestNotebookAppLayout(APIBaseTest):
     def test_draft_and_published_layouts_are_separate_and_reject_stale_writes(self) -> None:
         notebook = Notebook.objects.create(team=self.team, title="App notebook", created_by=self.user)
         url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
+        appearance = {
+            "id": "weekly",
+            "title": "Weekly activity",
+            "color": "blue",
+            "number_format": "compact",
+            "show_legend": True,
+        }
+        layout = {**LAYOUT, "chart_settings": [appearance]}
         response = self.client.patch(
-            url, {"app_revision": 0, "app_draft": LAYOUT, "app_published": LAYOUT}, format="json"
+            url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
         )
         assert response.status_code == 200, response.json()
         assert response.json()["app_revision"] == 1
         assert response.json()["version"] == 0
+        assert response.json()["app_published"]["chart_settings"] == [appearance]
 
         response = self.client.patch(
-            url, {"app_revision": 1, "app_draft": {**LAYOUT, "title": "Draft title"}}, format="json"
+            url,
+            {
+                "app_revision": 1,
+                "app_draft": {**layout, "title": "Draft title", "chart_settings": [{**appearance, "color": "green"}]},
+            },
+            format="json",
         )
         assert response.status_code == 200, response.json()
         assert response.json()["app_draft"]["title"] == "Draft title"
         assert response.json()["app_published"]["title"] == ""
+        assert response.json()["app_draft"]["chart_settings"][0]["color"] == "green"
+        assert response.json()["app_published"]["chart_settings"] == [appearance]
 
         response = self.client.patch(url, {"app_revision": 1, "app_published": None}, format="json")
         assert response.status_code == 409

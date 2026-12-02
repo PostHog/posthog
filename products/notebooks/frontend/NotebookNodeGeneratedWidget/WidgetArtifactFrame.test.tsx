@@ -122,6 +122,26 @@ describe('WidgetArtifactFrame', () => {
             [['sales'], undefined],
             [[], busy],
         ])
+
+        const chartSettings = [
+            {
+                id: 'activation',
+                title: 'Activated accounts',
+                color: 'green' as const,
+                number_format: 'percent' as const,
+                show_legend: false,
+            },
+        ]
+        rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed, chartSettings, changeChart: jest.fn() }} />)
+        expect(screen.getByTitle('Widget')).toBe(original)
+        expect(port.postMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({ chartAppearance: { settings: chartSettings, editable: true } })
+        )
+        rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed, chartSettings }} />)
+        expect(screen.getByTitle('Widget')).toBe(original)
+        expect(port.postMessage).toHaveBeenLastCalledWith(
+            expect.objectContaining({ chartAppearance: { settings: chartSettings, editable: false } })
+        )
     })
 
     it('pins concurrent pages for one dataframe to the first resolved run', async () => {

@@ -81316,6 +81316,71 @@ export namespace Schemas {
     }
 
     /**
+     * * `blue` - Blue
+     * * `purple` - Purple
+     * * `green` - Green
+     * * `orange` - Orange
+     * * `red` - Red
+     */
+    export type NotebookChartColorEnum = typeof NotebookChartColorEnum[keyof typeof NotebookChartColorEnum];
+
+
+    export const NotebookChartColorEnum = {
+      Blue: 'blue',
+      Purple: 'purple',
+      Green: 'green',
+      Orange: 'orange',
+      Red: 'red',
+    } as const;
+
+    /**
+     * * `number` - Number
+     * * `integer` - Whole number
+     * * `compact` - Compact
+     * * `percent` - Percent
+     */
+    export type NotebookChartNumberFormatEnum = typeof NotebookChartNumberFormatEnum[keyof typeof NotebookChartNumberFormatEnum];
+
+
+    export const NotebookChartNumberFormatEnum = {
+      Number: 'number',
+      Integer: 'integer',
+      Compact: 'compact',
+      Percent: 'percent',
+    } as const;
+
+    export interface NotebookChartAppearance {
+      /**
+         * Stable ID of a generated chart or metric wrapper.
+         * @maxLength 80
+         * @pattern ^[a-zA-Z0-9_-]+$
+         */
+      id: string;
+      /**
+         * Title displayed above the chart or metric.
+         * @maxLength 256
+         */
+      title: string;
+      /** Chart palette accent.
+       *
+       * * `blue` - Blue
+       * * `purple` - Purple
+       * * `green` - Green
+       * * `orange` - Orange
+       * * `red` - Red */
+      color: NotebookChartColorEnum;
+      /** Number formatting; percent expects a fraction between zero and one.
+       *
+       * * `number` - Number
+       * * `integer` - Whole number
+       * * `compact` - Compact
+       * * `percent` - Percent */
+      number_format: NotebookChartNumberFormatEnum;
+      /** Whether to display the chart legend. */
+      show_legend: boolean;
+    }
+
+    /**
      * * `canvas` - Canvas
      * * `grid` - Grid
      */
@@ -81536,6 +81601,8 @@ export namespace Schemas {
     }
 
     export interface NotebookAppLayout {
+      /** Appearance overrides for generated chart and metric wrappers, keyed by their stable IDs. Saved and published with the app, without regenerating code. */
+      chart_settings?: NotebookChartAppearance[];
       /** A full-page React widget or a grid of notebook cells. A canvas draft can start without a widget.
        *
        * * `canvas` - Canvas
