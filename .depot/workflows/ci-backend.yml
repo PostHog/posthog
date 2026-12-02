@@ -5589,10 +5589,10 @@ jobs:
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.coverage-cleanup-token.outputs.token }}
-            - name: Clear stale backend coverage warning
+            - name: Clear stale backend coverage and test time warnings
               if: steps.coverage-cleanup-node.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
               continue-on-error: true
               env:
                   GITHUB_TOKEN: ${{ steps.coverage-cleanup-token.outputs.token }}
               run: |
-                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' })"
+                  node --input-type=module -e "import { clearSectionIfPresent } from './frontend/bin/ci-report/update-ci-report.mjs'; await clearSectionIfPresent({ id: 'backend-coverage', summary: 'no backend files changed', body: 'No backend coverage report is needed for this change.' }); await clearSectionIfPresent({ id: 'test-time', summary: 'no backend files changed', body: 'No backend tests ran for this change.' })"

@@ -105,8 +105,14 @@ def report(*cases: tuple[str, str, float]) -> str:
             "MixinX::test_a",
             (2, 6.0),
         ),
+        (
+            "def test_a(): pass\n\nclass TestX:\n    def test_a(self): pass\n",
+            {"junit-core": [("m", "test_a", 0.1), ("TestX", "test_a", 12.0)]},
+            "test_a",
+            (1, 0.1),
+        ),
     ],
-    ids=["rerun_once_without_warm_up", "longer_sibling_name", "mixin_subclasses"],
+    ids=["rerun_once_without_warm_up", "longer_sibling_name", "mixin_subclasses", "module_test_beside_method"],
 )
 def test_times_each_case_of_a_new_test_once(
     tmp_path: Path,

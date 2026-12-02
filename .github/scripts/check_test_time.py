@@ -183,9 +183,11 @@ def junit_cases(junit_dir: Path) -> Cases:
 
 def timed(function: PytestFunction, cases: Cases) -> TimedTest | None:
     file_cases = cases.get(function.path, [])
+    # JUnit gives a module-level test its module's name as the class.
+    own_class = function.cls or Path(function.path).stem
     # A test defined on a mixin or base class runs under each subclass's name, never its own.
-    is_base_class = all(c != function.cls for c, _, _ in file_cases)
-    hits = [t for c, n, t in file_cases if function.runs_as(n) and (is_base_class or c == function.cls)]
+    is_base_class = bool(function.cls) and all(c != own_class for c, _, _ in file_cases)
+    hits = [t for c, n, t in file_cases if function.runs_as(n) and (is_base_class or c == own_class)]
     return TimedTest(function, len(hits), sum(hits)) if hits else None
 
 
