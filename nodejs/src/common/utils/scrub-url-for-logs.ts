@@ -11,6 +11,7 @@ const EXPLICIT_NAMES = new Set(
 const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)$/
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
+const SECOND_WORD = /[ \t]+[^\s&#"'<>\\,;]+/y
 const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
 const ASSIGNMENT =
     /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
@@ -43,9 +44,13 @@ const redactAssignments = (text: string): string => {
             ASSIGNMENT.lastIndex = match.index + 1
             continue
         }
-        const keepsScheme = !match[2] || decodeOnce(match[1]).toLowerCase() === 'authorization'
+        const isAuthorization = decodeOnce(match[1]).toLowerCase() === 'authorization'
+        const keepsScheme = !match[2] || isAuthorization
+        SECOND_WORD.lastIndex = VALUE.lastIndex
+        const valueEnd =
+            isAuthorization && !match[2] && SECOND_WORD.test(text) ? SECOND_WORD.lastIndex : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - match[2].length) + REDACTED
-        last = ASSIGNMENT.lastIndex = VALUE.lastIndex
+        last = ASSIGNMENT.lastIndex = valueEnd
     }
     return output + text.slice(last)
 }

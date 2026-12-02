@@ -292,6 +292,11 @@
         ["connect redis://:pa,ss@cache.example.com:6379/0 failed", "connect redis://cache.example.com:6379/0 failed"],
         ["Authorization: Bearer fake0token0value0x1", "Authorization: Bearer [REDACTED]"],
         ["Authorization: Basic ZmFrZTpmYWtlLXB3", "Authorization: Basic [REDACTED]"],
+        ["Authorization: Api-Key fake0token0value0x1", "Authorization: [REDACTED]"],
+        [
+            "headers {\"authorization\": \"Api-Key fake0token0value0x1\"} sent",
+            "headers {\"authorization\": \"[REDACTED]\"} sent"
+        ],
         ["https://example.com/a?password=basic failed", "https://example.com/a?password=[REDACTED]"],
         ["token: Bearer fake0token0value0x1", "token: [REDACTED]"],
         ["authorization=Basic ZmFrZTpmYWtlLXB3 sent", "authorization=Basic [REDACTED] sent"],
