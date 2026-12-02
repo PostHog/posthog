@@ -616,7 +616,9 @@ The comparison event is recorded when either flag is on for the project.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
 A served check reads a stored day as it was last built.
-Events that arrive after that build, and events deleted after it, stay in the count until the day is rebuilt, so choose `settled_hours` from how late events arrive.
+Events that arrive after that build are missing from the count until the day is rebuilt.
+Events deleted after that build stay in the count until then.
+Choose `settled_hours` from how late events arrive.
 
 1. Copy one internal team with `--team-id`, then a small sample with `--sample-percent`, for example 5. The sample is chosen by alert id, so a rerun copies the same alerts and a larger percentage only adds alerts.
 2. Watch the parallel run's ClickHouse cost in `query_log`: its `client_query_id` starts with `alerts-platform-insight:`.
