@@ -1,5 +1,6 @@
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
@@ -15,7 +16,11 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 
 from products.alerts_platform.backend.facade import api as platform_api
-from products.alerts_platform.backend.facade.contracts import OrganizationAlertSettings, SourceKind
+from products.alerts_platform.backend.facade.contracts import (
+    OrganizationAlertSettings,
+    PlatformAlertConfigurationView,
+    SourceKind,
+)
 from products.billing_alerts.backend.presentation.serializers import BillingAlertDestinationCreateDataSerializer
 
 _FETCH = "products.billing_alerts.backend.platform_source_cycle.fetch_billing_status"
@@ -45,9 +50,9 @@ class TestBillingAlertAPI(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         return response.json()
 
-    def _stored(self, alert_id: str):
+    def _stored(self, alert_id: str) -> PlatformAlertConfigurationView | None:
         return platform_api.get_organization_configuration(
-            organization_id=self.organization.id, source_kind=SourceKind.BILLING, configuration_id=alert_id
+            organization_id=self.organization.id, source_kind=SourceKind.BILLING, configuration_id=UUID(alert_id)
         )
 
     def test_create_writes_a_platform_row_with_its_destinations(self) -> None:
@@ -168,7 +173,7 @@ class TestBillingAlertAPI(APIBaseTest):
         assert [response.status_code for response in responses] == [status.HTTP_404_NOT_FOUND] * 3
         assert self._stored_in(other_organization, theirs.id) is not None
 
-    def _stored_in(self, organization: Organization, alert_id):
+    def _stored_in(self, organization: Organization, alert_id: UUID) -> PlatformAlertConfigurationView | None:
         return platform_api.get_organization_configuration(
             organization_id=organization.id, source_kind=SourceKind.BILLING, configuration_id=alert_id
         )

@@ -23,7 +23,6 @@ alerts
 analytics_platform
 approvals
 batch_exports
-billing_alerts
 business_knowledge
 cdp
 cohorts
