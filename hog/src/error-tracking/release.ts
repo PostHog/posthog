@@ -1,6 +1,8 @@
 import { z } from 'zod'
 
 import { EXIT_NEEDS_PERSON, HogError } from '@/core/errors'
+import type { AccessKey } from '@/posthog/access-key'
+import { addToKeyHint, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
 
 import { contentHash } from './container'
 import type { GitInfo } from './git'
@@ -56,13 +58,35 @@ export async function findRelease(
     return existing && { ...existing, id: existing.id.toLowerCase() }
 }
 
-// A refused key gets a hint that names the scope. Every failure keeps its HTTP status for telemetry.
-function releaseFailure(code: string, context: string, step: string, cause: unknown): HogError {
+const RELEASE_SCOPE = 'error_tracking:write'
+
+// A CI job's token, a login and a personal API key each get their scopes from a different place.
+function scopeHint(credentials: AccessKey): string {
+    switch (credentials.status().kind) {
+        case 'workload':
+            return workloadScopesHint([RELEASE_SCOPE])
+        case 'oauth':
+            return `Run \`${stepUpCommand([RELEASE_SCOPE], credentials.host)}\` to add the scope to your login, then run the command again.`
+        case 'personal_api_key':
+            return `${addToKeyHint([RELEASE_SCOPE])} Check that the key can access this project too.`
+    }
+}
+
+// Every failure keeps its HTTP status for telemetry.
+function releaseFailure(
+    client: SymbolSetClient,
+    code: string,
+    context: string,
+    step: string,
+    cause: unknown
+): HogError {
     if (cause instanceof ApiFailure && (cause.status === 401 || cause.status === 403)) {
         return new HogError(
             'access_denied',
             `PostHog answered ${cause.status} to the release ${step}.`,
-            'Check that the personal API key has the error_tracking:write scope and access to this project.',
+            cause.status === 403
+                ? scopeHint(client.credentials)
+                : "PostHog didn't accept the credentials. Run `hog auth status` to see which ones hog uses.",
             EXIT_NEEDS_PERSON,
             { http_status: cause.status },
             cause.serverDetail
@@ -78,7 +102,7 @@ async function lookup(client: SymbolSetClient, hashId: string): Promise<Release 
         if (error instanceof ApiFailure && error.status === 404) {
             return undefined
         }
-        throw releaseFailure('release_lookup_failed', "hog couldn't look up the release", 'lookup', error)
+        throw releaseFailure(client, 'release_lookup_failed', "hog couldn't look up the release", 'lookup', error)
     }
 }
 
@@ -117,6 +141,6 @@ export async function fetchOrCreateRelease(
                 return { ...raced, id: raced.id.toLowerCase() }
             }
         }
-        throw releaseFailure('release_create_failed', "hog couldn't create the release", 'creation', error)
+        throw releaseFailure(client, 'release_create_failed', "hog couldn't create the release", 'creation', error)
     }
 }

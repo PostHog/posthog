@@ -4,6 +4,7 @@ import { EXIT_FAILURE, HogError, wrapFailure } from '@/core/errors'
 import { parseJsonOrUndefined } from '@/core/json'
 import type { Runtime } from '@/core/runtime'
 import { failWith, parseOrThrow, type Schema } from '@/core/schema'
+import type { AccessKey } from '@/posthog/access-key'
 import { sendRequest } from '@/posthog/api'
 import { hostUrl } from '@/posthog/host'
 import type { KeySession } from '@/posthog/key-session'
@@ -175,6 +176,10 @@ export class SymbolSetClient {
         private readonly onFallback: () => void = () => {}
     ) {
         this.throttle = new Throttle(runtime, RATE_LIMIT_PER_MINUTE)
+    }
+
+    get credentials(): AccessKey {
+        return this.session.current
     }
 
     // Project-scoped API URL. hostUrl keeps the path a self-hosted PostHog sits under, which
