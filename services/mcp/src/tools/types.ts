@@ -61,6 +61,8 @@ export type MetricCatalogContent = {
     hasMetrics: boolean
 }
 
+export type OrgDataFreshness = Pick<Schemas.DataFreshnessProject, 'team_id' | 'freshness'>[]
+
 export type State = {
     projectId: string | undefined
     orgId: string | undefined
@@ -97,7 +99,9 @@ export type State = {
     Record<PrefixedString<'businessKnowledgeContent'>, BusinessKnowledgeContent | undefined> &
     Record<PrefixedString<'businessKnowledgeContentFetchedAt'>, number | undefined> &
     Record<PrefixedString<'metricCatalog'>, MetricCatalogContent | undefined> &
-    Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined>
+    Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined> &
+    Record<PrefixedString<'orgDataFreshness'>, OrgDataFreshness | undefined> &
+    Record<PrefixedString<'orgDataFreshnessFetchedAt'>, number | undefined>
 
 export type Env = {
     /**

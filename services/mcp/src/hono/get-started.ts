@@ -12,7 +12,7 @@ import CODING_AGENT_STEPS from '@/templates/get-started/coding-agent.md'
 import EITHER_STEPS from '@/templates/get-started/either.md'
 import TOOL_DESCRIPTION from '@/templates/get-started/tool-description.md'
 import { EXEC_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
-import type { CachedProject, Context, ZodObjectAny } from '@/tools/types'
+import type { CachedProject, Context, OrgDataFreshness, ZodObjectAny } from '@/tools/types'
 
 import { getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -37,9 +37,6 @@ const CLOUDS = [
     { region: 'us', label: 'US Cloud', apiHost: 'https://us.i.posthog.com' },
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
-
-// The call re-reads a project without events once a minute, so it reports the first event soon after it arrives. Other callers keep the usual cache.
-const NO_EVENTS_PROJECT_MAX_AGE_MS = 60 * 1000
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
@@ -102,9 +99,31 @@ export async function resolveGetStartedExperiment(
     if ((flag !== 'control' && flag !== 'text') || !isExperimentCaller(caller)) {
         return undefined
     }
-    // A project that could not be read counts as one with events, so a failed read neither lists the tool nor reports an exposure.
+    return { variant: flag, awaitingFirstEvent: !(await organizationHasData(context)) }
+}
+
+// The experiment is for organizations new to PostHog, so data of any kind in any of their projects counts.
+// LLM analytics and error tracking data never set `ingested_event`, and the data freshness lookup sees them.
+// A read that fails counts as data, so it neither lists the tool nor reports an exposure.
+async function organizationHasData(context: Context): Promise<boolean> {
     const project = await context.stateManager.getCachedOrFetchProject().catch(() => undefined)
-    return { variant: flag, awaitingFirstEvent: project?.ingested_event === false }
+    if (project?.ingested_event !== false) {
+        return true
+    }
+    const projects = await context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined)
+    return !projects?.length || projects.some(hasData)
+}
+
+async function projectHasData(context: Context, project: CachedProject): Promise<boolean> {
+    if (project.ingested_event) {
+        return true
+    }
+    const projects = await context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined)
+    return projects?.some((entry) => entry.team_id === project.id && hasData(entry)) ?? false
+}
+
+function hasData({ freshness }: OrgDataFreshness[number]): boolean {
+    return freshness !== 'never'
 }
 
 export function listsGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
@@ -138,22 +157,11 @@ export function createGetStartedTool(state: ResolvedState): {
     }
 }
 
-async function readProject(context: Context): Promise<CachedProject> {
-    const cached = await context.stateManager.getCachedOrFetchProject()
-    const project =
-        cached?.ingested_event === false
-            ? await context.stateManager.getCachedOrFetchProject({ maxAgeMs: NO_EVENTS_PROJECT_MAX_AGE_MS })
-            : cached
-    if (!project) {
-        throw new Error('The active project could not be read.')
-    }
-    return project
-}
-
 async function getStartedText(context: Context, state: ResolvedState): Promise<string> {
-    const project = await readProject(context)
+    // The steps carry the project token, so the read goes to the API, which checks that the user still has access.
+    const project = await context.stateManager.fetchProject()
     const projectId = String(project.id)
-    if (project.ingested_event) {
+    if (await projectHasData(context, project)) {
         return formatPrompt(FIRST_EVENT, { project_id: projectId })
     }
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)

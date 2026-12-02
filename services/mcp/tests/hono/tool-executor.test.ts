@@ -1148,11 +1148,18 @@ describe('ToolExecutor', () => {
                 excludes: ['hog setup'],
             },
             {
-                caller: 'Claude Code when a copy under a minute old shows the first event',
+                caller: 'Claude Code on a project that only has LLM analytics or error tracking data',
                 vendorClient: 'ClaudeCode',
-                ingestedEventWithinAMinute: true,
+                projectFreshness: 'live',
                 includes: ['received its first event'],
                 excludes: ['hog setup'],
+            },
+            {
+                caller: 'a member who lost access to the project since it was cached',
+                vendorClient: 'ClaudeCode',
+                liveReadFails: true,
+                includes: ['Synthetic permission denied'],
+                excludes: ['phc_example', 'hog setup'],
             },
             {
                 caller: 'the control arm',
@@ -1170,12 +1177,20 @@ describe('ToolExecutor', () => {
                 apiHost,
                 projectName,
                 ingestedEvent,
-                ingestedEventWithinAMinute,
+                projectFreshness,
+                liveReadFails,
                 variant,
                 includes,
                 excludes,
             }) => {
                 const base = makeToolExecutorState([])
+                const project = {
+                    id: 7,
+                    name: projectName ?? 'Example',
+                    api_token: 'phc_example',
+                    api_host: apiHost ?? 'https://us.i.posthog.com',
+                    ingested_event: ingestedEvent ?? false,
+                }
                 const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
                     useSingleExec: true,
                     getStarted: { variant: variant ?? 'text', awaitingFirstEvent: !ingestedEvent },
@@ -1188,16 +1203,16 @@ describe('ToolExecutor', () => {
                             getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
                         }),
                         stateManager: {
-                            getCachedOrFetchProject: async ({ maxAgeMs }: { maxAgeMs?: number } = {}) => ({
-                                id: 7,
-                                name: projectName ?? 'Example',
-                                api_token: 'phc_example',
-                                api_host: apiHost ?? 'https://us.i.posthog.com',
-                                ingested_event:
-                                    maxAgeMs !== undefined && maxAgeMs <= 60 * 1000
-                                        ? (ingestedEventWithinAMinute ?? ingestedEvent ?? false)
-                                        : (ingestedEvent ?? false),
-                            }),
+                            getCachedOrFetchProject: async () => project,
+                            fetchProject: async () => {
+                                if (liveReadFails) {
+                                    throw new Error('Synthetic permission denied')
+                                }
+                                return project
+                            },
+                            getOrFetchOrgDataFreshness: async () => [
+                                { team_id: 7, freshness: projectFreshness ?? 'never' },
+                            ],
                             getOrFetchIntegrationKinds: async () => [],
                         },
                     } as any,
