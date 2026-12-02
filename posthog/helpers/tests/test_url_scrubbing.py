@@ -29,6 +29,14 @@ class _Result(NamedTuple):
     url: str
 
 
+class _UrlWithMaskedRepr(NamedTuple):
+    user: str
+    password: str
+
+    def __repr__(self) -> str:
+        return f"_UrlWithMaskedRepr({self.user}:***)"
+
+
 class _ClientWithUrlInStr:
     def __init__(self, url: str) -> None:
         self.url = url
@@ -169,6 +177,13 @@ class TestScrubLogEvent(SimpleTestCase):
         value = uuid.UUID("0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b")
 
         assert (repr(_walked(value)), str(_walked(value))) == (repr(value), str(value))
+
+    def test_keeps_the_repr_of_a_tuple_subclass_on_the_console(self) -> None:
+        event = scrub_log_event(None, "info", {"event": "connect", "field": _UrlWithMaskedRepr("fake-user", "fake-pw")})
+
+        line = structlog.dev.ConsoleRenderer(colors=False)(None, "info", event)
+
+        assert ("field=_UrlWithMaskedRepr(fake-user:***)" in line, "fake-pw" in line) == (True, False)
 
     def test_scrubs_each_rendering_of_an_object(self) -> None:
         walked = _walked(_ClientWithUrlInStr("https://user:pw@example.com/a"))

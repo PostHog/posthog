@@ -152,7 +152,8 @@ def _walk_value(value: object, depth: int) -> object:
     if isinstance(value, Mapping):
         return {_scrub_key(key): _walk(key, item, depth + 1) for key, item in value.items()}
     if isinstance(value, list | tuple):
-        return [_walk(None, item, depth + 1) for item in value]
+        items = [_walk(None, item, depth + 1) for item in value]
+        return items if type(value) in (list, tuple) else _ScrubbedSequence(items, value)
     return _ScrubbedObject(value)
 
 
@@ -179,6 +180,18 @@ class _ScrubbedObject:
             return _walk_value(hook(), 1)
         except Exception:
             return REDACTED
+
+
+class _ScrubbedSequence(list):
+    def __init__(self, items: list[object], source: object) -> None:
+        super().__init__(items)
+        self._source = source
+
+    def __repr__(self) -> str:
+        return _render(repr, self._source)
+
+    def __str__(self) -> str:
+        return _render(str, self._source)
 
 
 def _render(render: Callable[[object], str], value: object) -> str:
