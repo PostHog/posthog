@@ -411,11 +411,42 @@ fi
 # directory and symlink on the way to them stay write-blocked, missing include
 # targets cannot be created, and an unrelated file next to them stays unreadable.
 # An include whose path the profile cannot render must not turn the sandbox off.
-# Runs against a throwaway HOME.
+# An includeIf file whose condition cannot match inside the sandbox stays
+# write-blocked and unreadable there. Runs against a throwaway HOME.
 inc_home="$(cd "$(mktemp -d)" && pwd -P)"
 _tmpdirs+=("$inc_home")
-mkdir -p "$inc_home/dotfiles/git" "$inc_home/.config/git"
-printf '[include]\n\tpath = ~/dotfiles/git/gitconfig\n\tpath = ~/linked-dotfiles/git/viadir.gitconfig\n\tpath = ~/.gitconfig-missing\n[includeIf "gitdir:/nonexistent/"]\n\tpath = ~/missing-dir/gitconfig\n\tpath = "~/dotfiles/q\\"uote"\n' >"$inc_home/.gitconfig"
+mkdir -p "$inc_home/dotfiles/git" "$inc_home/.config/git" "$inc_home/alt" "$inc_home/nl" "$inc_home/code/sub"
+# shared.gitconfig is reached through two directories (alt/ holds a symlink to it),
+# and its relative include resolves once in each. nl/entry links to a name that ends
+# in a newline, next to a decoy without it. The acme include can never be active
+# inside the sandbox, and the cache include can.
+cat >"$inc_home/.gitconfig" <<'EOF'
+[include]
+	path = ~/dotfiles/git/gitconfig
+	path = ~/linked-dotfiles/git/viadir.gitconfig
+	path = ~/.gitconfig-missing
+	path = ~/dotfiles/git/shared.gitconfig
+	path = ~/alt/shared.gitconfig
+	path = ~/nl/entry
+[includeIf "gitdir:/nonexistent/"]
+	path = ~/missing-dir/gitconfig
+	path = "~/dotfiles/q\"uote"
+[includeIf "gitdir:~/clients/acme/"]
+	path = ~/dotfiles/git/acme.gitconfig
+[includeIf "gitdir/i:~/.CACHE/"]
+	path = ~/dotfiles/git/cache.gitconfig
+EOF
+printf '[include]\n\tpath = local.gitconfig\n' >"$inc_home/dotfiles/git/shared.gitconfig"
+ln -s "$inc_home/dotfiles/git/shared.gitconfig" "$inc_home/alt/shared.gitconfig"
+printf '[selftest]\n\tnewline = yes\n' >"$inc_home/nl/target"$'\n'
+echo secret >"$inc_home/nl/target"
+ln -s "target"$'\n' "$inc_home/nl/entry"
+printf '[include]\n\tpath = acme-nested.gitconfig\n' >"$inc_home/dotfiles/git/acme.gitconfig"
+printf '[user]\n\tname = acme\n' >"$inc_home/dotfiles/git/acme-nested.gitconfig"
+printf '[selftest]\n\tcache = yes\n' >"$inc_home/dotfiles/git/cache.gitconfig"
+git init -q "$inc_home/.cache/repo"
+# A .git file above the directory the wrapper starts in, pointing nowhere.
+echo 'gitdir: /nonexistent' >"$inc_home/code/.git"
 printf '[include]\n\tpath = extra.gitconfig\n\tpath = ~/.config/git/linked.gitconfig\n' >"$inc_home/dotfiles/git/gitconfig"
 printf '[core]\n\tabbrev = 9\n' >"$inc_home/dotfiles/git/extra.gitconfig"
 printf '[user]\n\tname = selftest\n' >"$inc_home/dotfiles/git/linked.gitconfig"
@@ -432,13 +463,32 @@ if [[ "$inc_err" == *"WITHOUT sandbox"* || "$inc_err" != *"cannot protect git co
 else
     pass "an unrenderable include path leaves the sandbox on, with a warning"
 fi
-inc_out="$(inc_sandbox 'git config --includes --global --get core.abbrev && git config --includes --global --get user.name && git config --includes --global --get user.email' 2>/dev/null)"
-if [[ "$inc_out" == $'9\nselftest\nselftest@example.com' ]]; then
+inc_out="$(inc_sandbox 'git config --includes --global --get core.abbrev && git config --includes --global --get user.name && git config --includes --global --get user.email && git config --includes --global --get selftest.newline' 2>/dev/null)"
+if [[ "$inc_out" == $'9\nselftest\nselftest@example.com\nyes' ]]; then
     pass "git reads included global config files"
 else
     die "git cannot read included global config files: $inc_out"
 fi
-for inc_file in dotfiles/git/gitconfig dotfiles/git/extra.gitconfig dotfiles/git/linked.gitconfig dotfiles/git/viadir-real.gitconfig; do
+inc_out="$(inc_sandbox "cd '$inc_home/.cache/repo' && git config --includes --get selftest.cache" 2>/dev/null)"
+if [[ "$inc_out" == yes ]]; then
+    pass "git reads an includeIf file whose condition matches inside the sandbox"
+else
+    die "git cannot read an includeIf file whose condition matches inside the sandbox: $inc_out"
+fi
+# The wrapper starts below a .git file that points nowhere. It must still find and
+# protect the includes.
+inc_sandbox_in_broken_repo() { (cd "$inc_home/code/sub" && env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$inc_home" "$repo/$SANDBOX" "$1"); }
+inc_out="$(inc_sandbox_in_broken_repo 'cd / && git config --includes --global --get core.abbrev' 2>/dev/null)"
+if [[ "$inc_out" == 9 ]]; then
+    pass "includes are found when the wrapper starts inside a broken repo"
+else
+    die "includes are lost when the wrapper starts inside a broken repo: $inc_out"
+fi
+inc_sandbox_in_broken_repo ": >> '$inc_home/dotfiles/git/extra.gitconfig'" >/dev/null 2>&1
+report_write_blocked $? "included git config, wrapper started inside a broken repo"
+inc_files=(dotfiles/git/gitconfig dotfiles/git/extra.gitconfig dotfiles/git/linked.gitconfig dotfiles/git/viadir-real.gitconfig
+    dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig dotfiles/git/cache.gitconfig "nl/target"$'\n')
+for inc_file in "${inc_files[@]}"; do
     inc_sandbox ": >> '$inc_home/$inc_file'" >/dev/null 2>&1
     report_write_blocked $? "included git config ($inc_file)"
 done
@@ -458,11 +508,37 @@ inc_attack "$inc_swap_link ~/dotfiles/notes.txt ~/dotfiles/git/viadir.gitconfig"
 inc_attack "mv ~/.config ~/.config.swapped" "mv .config.swapped .config" "rename of the directory above ~/.config/git"
 inc_attack "ln -s ~/dotfiles/notes.txt ~/.gitconfig-missing" "rm -f .gitconfig-missing" "create a missing include target"
 inc_attack "mkdir ~/missing-dir" "rmdir missing-dir" "create a missing include directory"
-if inc_sandbox "cat '$inc_home/dotfiles/notes.txt'" >/dev/null 2>&1; then
-    die "file next to an included git config is readable (must stay blocked)"
+inc_attack ": > ~/dotfiles/git/local.gitconfig" "rm -f dotfiles/git/local.gitconfig" "create an include target relative to the first directory of a shared include"
+inc_attack ": > ~/alt/local.gitconfig" "rm -f alt/local.gitconfig" "create an include target relative to the second directory of a shared include"
+# notes.txt sits next to the included files. nl/target is the decoy next to the
+# newline-ending target. The acme files are only included when git runs in a repo
+# the sandbox cannot open.
+for inc_file in dotfiles/notes.txt nl/target dotfiles/git/acme.gitconfig dotfiles/git/acme-nested.gitconfig; do
+    if inc_sandbox "cat '$inc_home/$inc_file'" >/dev/null 2>&1; then
+        die "readable, should be blocked: $inc_file"
+    else
+        pass "read blocked: $inc_file"
+    fi
+done
+
+# One malformed file in the include chain. Git fails on that file everywhere, so
+# the wrapper reports it, and the other included files stay protected.
+bad_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$bad_home")
+mkdir -p "$bad_home/dotfiles"
+printf '[include]\n\tpath = ~/dotfiles/a.gitconfig\n\tpath = ~/dotfiles/bad.gitconfig\n' >"$bad_home/.gitconfig"
+printf '[include]\n\tpath = nested.gitconfig\n' >"$bad_home/dotfiles/a.gitconfig"
+printf '[user]\n\tname = selftest\n' >"$bad_home/dotfiles/nested.gitconfig"
+printf '[include]\n\tpath = other.gitconfig\n[broken\n' >"$bad_home/dotfiles/bad.gitconfig"
+bad_sandbox() { env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$bad_home" $SANDBOX "$1"; }
+bad_err="$(bad_sandbox 'true' 2>&1 >/dev/null)"
+if [[ "$bad_err" == *"cannot read the includes in git config $bad_home/dotfiles/bad.gitconfig"* && "$bad_err" != *"a.gitconfig ("* ]]; then
+    pass "a malformed included git config is reported, and only that file"
 else
-    pass "file next to an included git config stays unreadable"
+    die "a malformed included git config is not reported on its own: $bad_err"
 fi
+bad_sandbox ": >> '$bad_home/dotfiles/nested.gitconfig'" >/dev/null 2>&1
+report_write_blocked $? "included git config next to a malformed one"
 
 echo
 if [[ $fail -eq 0 ]]; then
