@@ -1237,7 +1237,7 @@ class TransactionalEmailTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThrottl
 TRANSACTIONAL_EMAIL_SEND_SCOPE = "transactional_email:write"
 TRANSACTIONAL_PUSH_SEND_SCOPE = "messaging:write"
 TRANSACTIONAL_EMAIL_STATUS_SCOPE = "transactional_email:read"
-TRANSACTIONAL_PUSH_STATUS_SCOPE = "transactional_push:read"
+TRANSACTIONAL_PUSH_STATUS_SCOPE = "messaging:read"
 
 
 def transactional_email_authorized_by(request: Any, required_scope: str) -> str:

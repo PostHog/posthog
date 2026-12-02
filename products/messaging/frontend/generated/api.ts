@@ -265,7 +265,7 @@ export const getMessagingPushesRetrieveUrl = (projectId: string, id: string) => 
 }
 
 /**
- * Get the status of one transactional push notification by the `message_id` that the send returned, for 30 days after the send. Needs a project secret API key with the `transactional_push:read` scope. A key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a few seconds later.
+ * Get the status of one transactional push notification by the `message_id` that the send returned, for 30 days after the send. Needs a project secret API key with the `messaging:read` scope. A key with `hog_flow:read` also works, but that scope reaches the rest of Workflows too. The send is recorded a few seconds after it is accepted, so a read right after a send can answer 404. Read again a few seconds later.
  * @summary Get a transactional push notification's status
  */
 export const messagingPushesRetrieve = async (
@@ -299,7 +299,7 @@ export const getMessagingPushesStatusRetrieveUrl = (
 }
 
 /**
- * Get the status of one transactional push notification by its `message_id`, or by the `Idempotency-Key` it was sent with when the send's response was lost. Name exactly one of them. It answers like the read by `message_id`, for 30 days after the send, and needs the same `transactional_push:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to be recorded.
+ * Get the status of one transactional push notification by its `message_id`, or by the `Idempotency-Key` it was sent with when the send's response was lost. Name exactly one of them. It answers like the read by `message_id`, for 30 days after the send, and needs the same `messaging:read` scope. A 404 doesn't mean the push wasn't sent: it can take a few seconds to be recorded.
  * @summary Find a transactional push notification's status
  */
 export const messagingPushesStatusRetrieve = async (
