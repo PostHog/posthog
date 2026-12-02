@@ -217,5 +217,6 @@ class TestReconcileSqlSchemas(APIBaseTest):
         assert matched.deleted is False
         assert matched.table is not None
         assert matched.table.deleted is False
+        assert matched.schema_metadata is not None
         assert matched.schema_metadata["source_table_name"] == "users"
         assert orders.deleted is True
