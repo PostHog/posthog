@@ -1,9 +1,11 @@
 from copy import deepcopy
 from typing import Any
+from uuid import UUID
 
 from rest_framework.exceptions import ValidationError
 
-from products.notebooks.backend.models import Notebook, NotebookWidgetInstance
+from products.notebooks.backend.models import Notebook, NotebookAppRelease, NotebookWidgetInstance
+from products.notebooks.backend.util import _parse_markdown_component_props, iter_markdown_blocks
 
 
 def app_widget_node_ids(layout: object) -> set[str]:
@@ -36,3 +38,23 @@ def pin_app_widget_versions(notebook: Notebook, layout: dict[str, Any]) -> dict[
             raise ValidationError("Finish generating the app before publishing.")
         block["widget_version_id"] = str(version.id)
     return pinned
+
+
+def published_app_frame_source(
+    notebook: Notebook, node_id: str, version_id: UUID, slot: str, run_id: UUID
+) -> str | None:
+    releases = NotebookAppRelease.objects.for_team(notebook.team_id).filter(
+        notebook=notebook,
+        layout__blocks__contains=[{"node_id": node_id, "widget_version_id": str(version_id)}],
+    )
+    for release in releases.only("layout", "markdown"):
+        for root in release.layout["blocks"]:
+            if root.get("node_id") != node_id or root.get("widget_version_id") != str(version_id):
+                continue
+            sources = {item["source_node_id"] for item in root.get("canvas_exports", []) if item["slot"] == slot}
+            for block in iter_markdown_blocks(release.markdown, max_prose_blocks=0):
+                if block.tag_name == "SQLV2" and block.node_id in sources:
+                    props = _parse_markdown_component_props(block.source)
+                    if props.get("runId") == str(run_id):
+                        return block.node_id
+    return None

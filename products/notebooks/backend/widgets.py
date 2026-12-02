@@ -17,7 +17,7 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.models import Team, User
 
-from products.notebooks.backend.app_widgets import notebook_app_widget_ids
+from products.notebooks.backend.app_widgets import notebook_app_widget_ids, published_app_frame_source
 from products.notebooks.backend.models import (
     MAX_WIDGET_NODE_ID_LENGTH,
     GeneratedWidget,
@@ -1867,8 +1867,10 @@ def read_widget_frame(
     source_name = widget_source_name(instance, contract_item)
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
     binding = bindings.get(frame_name)
-    owners = _dataframe_owners(notebook)
-    node_id_for_frame = owners.get(source_name)
+    released_source = (
+        published_app_frame_source(notebook, node_id, version.id, frame_name, run_id) if run_id is not None else None
+    )
+    node_id_for_frame = released_source or _dataframe_owners(notebook).get(source_name)
     if node_id_for_frame is None:
         raise WidgetConflictError(f'Dataframe "{source_name}" is no longer in this notebook.', "frame_missing")
     run_queryset = NotebookNodeRun.objects.for_team(notebook.team_id).filter(
@@ -1882,7 +1884,11 @@ def read_widget_frame(
     authorize_run(run)
     envelope = run.envelope if isinstance(run.envelope, dict) else {}
     columns = _columns_from_metadata(envelope.get("types"), envelope.get("columns"))
-    expected_schema_hash = None if isinstance(binding, dict) and binding.get("hog") else contract_item.get("schemaHash")
+    expected_schema_hash = (
+        None
+        if not released_source and isinstance(binding, dict) and binding.get("hog")
+        else contract_item.get("schemaHash")
+    )
     if expected_schema_hash and _json_hash({"columns": columns}) != expected_schema_hash:
         raise WidgetConflictError(
             f'The columns in "{source_name}" changed. Generate a new widget version to use the new schema.',

@@ -58,7 +58,11 @@ def widget_source_slots(
             continue
         for item in version.input_contract:
             if isinstance(item, dict) and isinstance(item.get("slot"), str):
-                node_id = owners.get(widget_source_name(instance, item))
+                node_id = (
+                    canvas_exports.get(item["slot"])
+                    if canvas_exports is not None and versions and instance.node_id in versions
+                    else owners.get(widget_source_name(instance, item))
+                )
                 if canvas_exports is not None and canvas_exports.get(item["slot"]) != node_id:
                     continue
                 if node_id is not None and (not native_only or node_id in native_sql):

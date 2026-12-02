@@ -226,6 +226,13 @@ class TestCanvasCloudBuilder(SimpleTestCase):
     @parameterized.expand(
         [
             (
+                "cleared_date",
+                {"type": "date", "kind": "auto", "value": "2026-01-01"},
+                {"value": "2026-01-02"},
+                "",
+                None,
+            ),
+            (
                 "boolean_dropdown",
                 {"type": "boolean", "kind": "select", "options": ["true", "false"], "value": False},
                 {"options": ["false", "true"], "value": True},
@@ -238,6 +245,20 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 {"options": ["DE", "FR"], "value": "FR"},
                 "DE",
                 "DE",
+            ),
+            (
+                "empty_query_choices",
+                {"type": "string", "kind": "query_select", "options": ["GB"], "value": "GB"},
+                {"options": []},
+                None,
+                None,
+            ),
+            (
+                "missing_list_choices",
+                {"type": "list", "kind": "query_select", "options": ["GB", "FR"], "value": ["GB", "FR"]},
+                {"options": ["US"]},
+                None,
+                [],
             ),
             (
                 "list_with_commas",
@@ -253,7 +274,7 @@ class TestCanvasCloudBuilder(SimpleTestCase):
         _name: str,
         initial: dict[str, Any],
         refreshed: dict[str, Any],
-        edit: str,
+        edit: str | None,
         expected: Any,
     ) -> None:
         result = run_cloud_builder(self._notebook_project("void ph.watchInput"))
@@ -316,8 +337,19 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             }
             function assertControl(field, input) {
                 assert.equal(field.tagName, input.options ? "SELECT" : "INPUT");
-                assert.equal(field.value, Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value));
-                if (input.options) { assert.deepEqual(field.options.map(option => option.value), input.options); }
+                if (field.multiple) {
+                    assert.deepEqual(field.selectedOptions.map(option => option.value), input.value);
+                } else {
+                    assert.equal(field.value, Array.isArray(input.value) ? JSON.stringify(input.value) : String(input.value));
+                }
+                if (input.options) {
+                    const selected = Array.isArray(input.value) ? input.value : [String(input.value)];
+                    const missing = selected.filter(value => !input.options.includes(value));
+                    assert.deepEqual(field.options.map(option => option.value), [...input.options, ...missing]);
+                    for (const option of field.options) {
+                        assert.equal(option.disabled, missing.includes(option.value));
+                    }
+                }
             }
             (async () => {
                 await update(scenario.initial);
@@ -332,11 +364,47 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                     host.postMessage({channel, type:"data-response", id:message.id, ok:true, result:{value:message.payload.value}});
                     resolve(message.payload.value);
                 }));
-                field.value = scenario.edit;
-                field.dispatchEvent({type:"change"});
+                if (scenario.edit === null) {
+                    const [_, status, clear] = document.body.children[0].children[0].children;
+                    assert.match(status.textContent, /outside the available choices/);
+                    assert.equal(clear.hidden, false);
+                    clear.dispatchEvent({type:"click"});
+                } else {
+                    field.value = scenario.edit;
+                    field.dispatchEvent({type:"change"});
+                }
                 assert.deepEqual(await written, scenario.expected);
                 process.exit(0);
             })().catch(error => { console.error(error); process.exit(1); });
+            """,
+        )
+
+    def test_notebook_subscriptions_queue_reads_within_bridge_capacity(self) -> None:
+        frames = [f"frame{index}" for index in range(12)]
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", frames))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const frames = {json.dumps(frames)};"
+            + """
+            const assert = require("node:assert/strict");
+            let active = 0;
+            host.on("message", message => {
+                if (message.method !== "stateGet") return;
+                if (++active > 8) { console.error("Bridge capacity exceeded"); process.exit(1); }
+                require("node:timers").setTimeout(() => {
+                    --active;
+                    host.postMessage({channel:"posthog-canvas", type:"data-response", id:message.id,
+                        ok:true, result:{name:message.payload.key.split(":")[1], rows:[[42]]}});
+                }, 10);
+            });
+            Promise.all(frames.map(name => new Promise((resolve, reject) => {
+                ph.watchFrame(name, frame => {
+                    assert.equal(frame.name, name);
+                    assert.deepEqual(frame.rows, [[42]]);
+                    resolve();
+                }, reject);
+            }))).then(() => process.exit(0), error => { console.error(error); process.exit(1); });
             """,
         )
 

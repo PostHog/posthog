@@ -1705,10 +1705,28 @@ class TestWidgetData(APIBaseTest):
         )
         instance.widget.current_version = edited
         instance.widget.save(update_fields=["current_version"])
+        instance.input_bindings = {self.INPUT_NAME: {"source": "another_draft_dataframe"}}
+        instance.save(update_fields=["input_bindings"])
+        self.notebook.content = markdown_content("The source cell was removed from the draft.")
+        self.notebook.save(update_fields=["content"])
         [plan] = plan_viewer_queries(self.team.id, self.notebook.pk, self.notebook.app_revision, {})
         assert plan.widget_slots == [
             AppWidgetSlot(node_id=self.NODE_ID, version_id=original.id, slot=self.INPUT_NAME, run_id=run.id)
         ]
+        authorize = MagicMock()
+        frame = read_widget_frame(
+            notebook=self.notebook,
+            node_id=self.NODE_ID,
+            frame_name=self.INPUT_NAME,
+            version_id=original.id,
+            run_id=run.id,
+            authorize_run=authorize,
+            user=self.user,
+            limit=0,
+        ).frame
+        assert frame["sourceNodeId"] == "source"
+        assert frame["runId"] == run.id
+        authorize.assert_called_once_with(run)
         with patch("products.canvas.backend.facade.notebooks.get_canvas_generation_state", return_value=state):
             response = self.client.get(f"{url}widgets/{self.NODE_ID}/status/", {"version_id": str(original.id)})
         assert response.status_code == 200, response.json()

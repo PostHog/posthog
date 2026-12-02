@@ -130,11 +130,12 @@ describe('app builder AI updates', () => {
         { exports: [{ slot: 'visits', source_node_id: 'summary' }], version: 'original-version' },
         { exports: [], version: null },
     ])('generates the app using its current version and selected dataframes: %j', async ({ exports, version }) => {
+        let currentVersion = version
         useMocks({
             get: {
                 '/api/projects/:team_id/notebooks/app-test/widgets/view/status': () => [
                     200,
-                    { current_version_id: version, active_job: null },
+                    { current_version_id: currentVersion, active_job: null },
                 ],
             },
         })
@@ -164,6 +165,7 @@ describe('app builder AI updates', () => {
         fireEvent.click(submit)
         await screen.findByText('Retry edit')
         expect(field.value).toBe('Change the heading')
+        currentVersion = 'completed-version'
         fireEvent.click(submit)
         await waitFor(() => expect(generate).toHaveBeenCalledTimes(2))
         expect(generate.mock.calls[0]).toEqual([

@@ -44,7 +44,28 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
     const loadingListeners = new Map()
     let pending = new Set()
     const fallbackControls = new Map()
+    const frameReadQueue = []
+    let activeFrameReads = 0
     let form
+
+    function readFrame(name, options) {
+        return new Promise((resolve, reject) => {
+            const read = () => {
+                ++activeFrameReads
+                ph.readFrame(name, options)
+                    .then(resolve, reject)
+                    .finally(() => {
+                        --activeFrameReads
+                        frameReadQueue.shift()?.()
+                    })
+            }
+            if (activeFrameReads < 4) {
+                read()
+            } else {
+                frameReadQueue.push(read)
+            }
+        })
+    }
 
     function subscribe(listeners, name, fn) {
         const callbacks = listeners.get(name) ?? new Set()
@@ -130,6 +151,9 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
                 if (input.type === 'number') {
                     value = value === '' ? null : Number(value)
                 }
+                if (input.type === 'date' && value === '') {
+                    value = null
+                }
                 if (input.type === 'list') {
                     if (field.multiple) {
                         value = Array.from(field.selectedOptions, (option) => option.value)
@@ -149,17 +173,43 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
                 field.setCustomValidity('')
                 setInput(name, value).catch((error) => field.setCustomValidity(error.message))
             })
-            label.append(field)
+            const status = document.createElement('span')
+            status.setAttribute('role', 'status')
+            const clear = document.createElement('button')
+            clear.type = 'button'
+            clear.textContent = 'Clear selection'
+            clear.addEventListener('click', () => {
+                setInput(name, input.type === 'list' ? [] : null).catch((error) =>
+                    field.setCustomValidity(error.message)
+                )
+            })
+            label.append(field, status, clear)
             form.append(label)
-            control = { field, label }
+            control = { field, label, status, clear }
             fallbackControls.set(name, control)
         }
         const { field } = control
         if (field.tagName === 'SELECT') {
             const options = input.options ?? []
-            if (JSON.stringify(Array.from(field.options, (option) => option.value)) !== JSON.stringify(options)) {
-                field.replaceChildren(...options.map((value) => new Option(value, value)))
+            const values = Array.isArray(input.value) ? input.value : input.value == null ? [] : [String(input.value)]
+            const missing = values.filter((value) => !options.includes(value))
+            const displayed = [...options, ...missing]
+            if (
+                JSON.stringify(Array.from(field.options, (option) => [option.value, option.disabled])) !==
+                JSON.stringify(displayed.map((value) => [value, missing.includes(value)]))
+            ) {
+                field.replaceChildren(
+                    ...displayed.map((value) => {
+                        const option = new Option(missing.includes(value) ? value + ' (unavailable)' : value, value)
+                        option.disabled = missing.includes(value)
+                        return option
+                    })
+                )
             }
+            control.status.textContent = missing.length ? 'Selection is outside the available choices. ' : ''
+            control.clear.hidden = !missing.length
+        } else {
+            control.clear.hidden = true
         }
         if (field.type === 'checkbox') {
             field.checked = input.value === true
@@ -197,7 +247,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             reading = true
             updateLoading()
             const requested = ++revision
-            ph.readFrame(name, options)
+            readFrame(name, options)
                 .then(
                     (frame) => requested === revision && onFrame(frame),
                     (error) => requested === revision && onError?.(error)

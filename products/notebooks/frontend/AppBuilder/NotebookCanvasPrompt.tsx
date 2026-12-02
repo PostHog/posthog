@@ -9,6 +9,7 @@ import { openAiPrompt } from 'lib/utils/openAiPrompt'
 
 import { widgetRequestErrorMessage } from '../NotebookNodeGeneratedWidget/notebookNodeGeneratedWidgetLogic'
 import { NOTEBOOK_APP_MODEL } from '../NotebookNodeGeneratedWidget/widgetModels'
+import type { NotebookCanvasGenerationAttempt } from './improveNotebookCanvas'
 
 export function NotebookCanvasPrompt({
     hasLayout,
@@ -18,7 +19,7 @@ export function NotebookCanvasPrompt({
     openAgent,
 }: {
     hasLayout: boolean
-    improveWidget?: (prompt: string, generationId: string) => Promise<void>
+    improveWidget?: (prompt: string, attempt: NotebookCanvasGenerationAttempt) => Promise<void>
     agentDisabledReason?: string
     disabledReason?: string
     openAgent: () => void
@@ -26,7 +27,7 @@ export function NotebookCanvasPrompt({
     const [prompt, setPrompt] = useState('')
     const [sending, setSending] = useState<'widget' | 'agent' | null>(null)
     const [error, setError] = useState<string | null>(null)
-    const attempt = useRef<{ prompt: string; id: string } | null>(null)
+    const attempt = useRef<(NotebookCanvasGenerationAttempt & { prompt: string }) | null>(null)
     const id = useId()
     async function submit(target: 'widget' | 'agent'): Promise<void> {
         const request = prompt.trim()
@@ -40,7 +41,7 @@ export function NotebookCanvasPrompt({
                 if (attempt.current?.prompt !== request) {
                     attempt.current = { prompt: request, id: uuid() }
                 }
-                await improveWidget(request, attempt.current.id)
+                await improveWidget(request, attempt.current)
                 attempt.current = null
             } else {
                 openAgent()

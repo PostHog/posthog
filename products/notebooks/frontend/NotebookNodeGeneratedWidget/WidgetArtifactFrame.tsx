@@ -287,9 +287,6 @@ export function WidgetArtifactFrame({
             window.removeEventListener('message', receiveNotebookPort)
             connect(event.ports[0])
             latest.current.canvas?.setLegacyControls(event.data.notebookRefresh !== 1)
-            if (latest.current.canvas && event.data.notebookApp !== 1) {
-                latest.current.onError?.('Regenerate this widget to use controls and live data inside the canvas.')
-            }
         }
         window.addEventListener('message', receiveNotebookPort)
         iframe.src = themedArtifactHref

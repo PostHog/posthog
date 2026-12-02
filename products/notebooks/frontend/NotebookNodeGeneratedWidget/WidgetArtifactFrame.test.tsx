@@ -76,6 +76,7 @@ describe('WidgetArtifactFrame', () => {
             onConfirmInput: jest.fn(),
             onSetInput: jest.fn(),
             onReadFrame: jest.fn(),
+            onError: jest.fn(),
         }
         const session = {
             inputs: [{ name: 'weeks', value: 2, type: 'number' as const, label: 'Weeks' }],
@@ -96,6 +97,8 @@ describe('WidgetArtifactFrame', () => {
         const { rerender } = render(<WidgetArtifactFrame {...props} canvas={session} />)
         const original = screen.getByTitle('Widget') as HTMLIFrameElement
         sendNotebookPort(original, port)
+        expect(props.onError).not.toHaveBeenCalled()
+        expect(session.setLegacyControls).toHaveBeenCalledWith(true)
         await port.addEventListener.mock.calls[0][1]({
             data: {
                 channel: 'posthog-canvas',
