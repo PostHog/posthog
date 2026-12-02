@@ -344,7 +344,10 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
 
 class _SourceKindQueryField(RepeatedOrCommaSeparatedListField, JSONTolerantListField):
     # The JSON parse runs first, so the comma split never cuts a JSON array the MCP client sends.
-    pass
+    def get_value(self, dictionary: Any) -> Any:
+        value = super().get_value(dictionary)
+        # A blank `?source_kind=` means no filter, as it did before the parameter took a list.
+        return [kind for kind in value if kind != ""] if isinstance(value, list) else value
 
 
 class PlatformAlertConfigurationListQuerySerializer(serializers.Serializer):
