@@ -30,7 +30,7 @@ from products.engineering_analytics.backend.facade.contracts import (
 )
 from products.engineering_analytics.backend.logic import build_workflow_health
 from products.engineering_analytics.backend.logic._shared import _parse_date
-from products.engineering_analytics.backend.logic.queries._buckets import Granularity
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_cost_per_merge_series, query_pr_cost
@@ -329,6 +329,16 @@ class TestCostPerMergeSeries(SimpleTestCase):
         assert [(bucket.bucket_start, bucket.merges) for bucket in buckets] == [
             (start, 1) for _, start in row_and_start
         ]
+
+    def test_bucket_starts_advance_across_a_repeated_local_date(self) -> None:
+        # Kwajalein moved from UTC+11 to UTC-12 during 1969-09-30, so that local date happened twice.
+        zone = ZoneInfo("Pacific/Kwajalein")
+        starts = Bucketing(
+            date_from=datetime(1969, 9, 29, tzinfo=zone), date_to=datetime(1969, 10, 2, tzinfo=zone), granularity="day"
+        ).starts()
+
+        assert starts == sorted(set(starts))
+        assert starts[-1] == datetime(1969, 10, 2, 12, tzinfo=UTC)
 
     def test_empty_when_jobs_source_unsynced(self) -> None:
         curated = self._curated([], [], jobs_synced=False)

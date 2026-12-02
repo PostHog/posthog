@@ -54,10 +54,14 @@ class Bucketing:
         end = self.start_of(self.date_to or datetime.now(tz=UTC))
         # A DST change makes a local day or week an hour shorter or longer than its step. Half a step
         # of overshoot lands inside the next bucket either way, and truncation finds its start.
-        overshoot = interval_spec(self.granularity).period * 1.5
+        period = interval_spec(self.granularity).period
+        overshoot = period * 1.5
         starts: list[datetime] = []
         current = self.start_of(self.date_from)
         while current <= end:
             starts.append(current)
-            current = self.start_of(current + overshoot)
+            following = self.start_of(current + overshoot)
+            # A zone that sets its clock back most of a day repeats a local date, and truncation then
+            # returns the bucket it started from. Stepping one period keeps the loop finite.
+            current = following if following > current else current + period
         return starts
