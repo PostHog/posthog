@@ -103,17 +103,23 @@ function defaultConfigForType(scannerType: ScannerType): ScannerConfig {
 }
 
 /**
- * Sends a scope only when the person edited one.
+ * Sends a scope only when the person edited one, or whenever the scanner is new.
  *
- * The model's own save mirrors the column from the older stores, so an unchanged resend buys
- * nothing: the serializer reads any written scope as "this row is scope-owned" and retires the
- * store behind it. A rebuilt scope never equals its mirror either, because `variants_source` is a
- * key only this editor writes.
+ * On an update, the model's own save mirrors the column from the older stores, so an unchanged
+ * resend buys nothing: the serializer reads any written scope as "this row is scope-owned" and
+ * retires the store behind it. A rebuilt scope never equals its mirror either, because
+ * `variants_source` is a key only this editor writes.
+ *
+ * A create has no stored row to mirror, so that comparison has nothing to say. It still matches
+ * when the scanner was prefilled from an experiment, because the prefill goes through
+ * `loadScannerSuccess` and so becomes `originalScanner`. Dropping the scope there leaves nothing
+ * targeting the experiment in either store, and the new scanner watches every session.
  */
 function withExperimentScope(
     scanner: ScannerFormValues,
     original: ScannerFormValues | null,
-    experiment: Experiment | null
+    experiment: Experiment | null,
+    isNew: boolean
 ): ScannerFormValues {
     const draft = scanner.scope
     const withoutScope = (): ScannerFormValues => {
@@ -133,7 +139,7 @@ function withExperimentScope(
     if (scanner.scanner_type === 'experiment') {
         return withoutScope()
     }
-    if (original && objectsEqual(draft, original.scope)) {
+    if (!isNew && original && objectsEqual(draft, original.scope)) {
         return withoutScope()
     }
     const scope = buildExperimentScope(
@@ -324,6 +330,9 @@ export interface replayScannerLogicActions {
     setScannerValues: (values: DeepPartial<ScannerFormValues>) => {
         values: DeepPartial<ScannerFormValues>
     }
+    setScopeWantsExperiment: (wantsExperiment: boolean) => {
+        wantsExperiment: boolean
+    }
     submitScanner: () => {
         value: boolean
     }
@@ -425,6 +434,9 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
         setExperimentVariant: (variantKey: string | null) => ({ variantKey }),
         setScannerExperiment: (experimentId: number | null) => ({ experimentId }),
         setScannerScopeExperiment: (experimentId: number | null) => ({ experimentId }),
+        // Which option the scope card shows. The card needs the picker before an experiment is
+        // picked, so this intent has to reach the validator, which only sees the form.
+        setScopeWantsExperiment: (wantsExperiment: boolean) => ({ wantsExperiment }),
         detachExperimentContext: true,
         // Pass the experiment the wizard was entered from to restore that link with the context.
         rebuildExperimentContext: (linkedExperimentId: number | null = null) => ({ linkedExperimentId }),
@@ -499,12 +511,19 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     !scopeDraft.variants?.length &&
                     !values.experimentContext
 
+                // "An experiment" chosen with none picked. The stub the choice writes has the kind
+                // and no id, and saving it would watch every session the filters match.
+                const scopeNeedsExperiment =
+                    scannerScopeEnabled() && scopeDraft?.kind === 'experiment' && !scopeDraft.experiment_id
+
                 return {
                     // kea-forms types an array field's error as the array, so the nested shape it
                     // accepts at runtime needs the cast.
-                    scope: (scopeNeedsVariants
-                        ? { variants: 'Pick the variants to watch, or wait for the experiment to load' }
-                        : undefined) as DeepPartialMap<ScannerExperimentScopeApi, ValidationErrorType> | undefined,
+                    scope: (scopeNeedsExperiment
+                        ? { experiment_id: 'Pick the experiment to watch, or choose all sessions' }
+                        : scopeNeedsVariants
+                          ? { variants: 'Pick the variants to watch, or wait for the experiment to load' }
+                          : undefined) as DeepPartialMap<ScannerExperimentScopeApi, ValidationErrorType> | undefined,
                     sampling_rate:
                         scanner.sampling_rate > 0 && scanner.sampling_rate <= 1
                             ? undefined
@@ -549,7 +568,8 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 const scoped = withExperimentScope(
                     apiScanner,
                     values.originalScanner,
-                    values.experimentContext?.experiment ?? null
+                    values.experimentContext?.experiment ?? null,
+                    props.id === 'new'
                 )
                 const body = scoped.query == null ? omitQuery(scoped) : scoped
                 try {
@@ -936,6 +956,21 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 actions.setScannerValue('experiment_targeting', buildExperimentTargeting(context))
             },
 
+            setScopeWantsExperiment: ({ wantsExperiment }) => {
+                // The intent has to live in the form, because kea-forms caches validation against
+                // the form object. Held only beside it, switching to "An experiment" and saving
+                // would reuse the previous valid result and create a scanner with no scope.
+                if (!wantsExperiment) {
+                    if (values.scanner?.scope) {
+                        actions.setScannerValue('scope', null)
+                    }
+                    return
+                }
+                if (!values.scanner?.scope) {
+                    // An experiment-less stub: the validator refuses it until the picker fills it in.
+                    actions.setScannerValue('scope', { kind: 'experiment', experiment_id: null, variants: null })
+                }
+            },
             setScannerScopeExperiment: ({ experimentId }) => {
                 if (values.experimentContext && values.experimentContext.experiment.id !== experimentId) {
                     actions.setExperimentContext(null)

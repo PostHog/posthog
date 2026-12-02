@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { LemonSegmentedButton, LemonSwitch } from '@posthog/lemon-ui'
 
@@ -27,16 +27,15 @@ type ScopeKindChoice = 'all' | 'experiment'
 export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.Element | null {
     const logic = replayScannerLogic({ id: scannerId })
     const { scanner, isNew, experimentContext } = useValues(logic)
-    const { setScannerScopeExperiment } = useActions(logic)
+    const { setScannerScopeExperiment, setScopeWantsExperiment } = useActions(logic)
     const { experimentOptions, experimentOptionsLoading, search } = useValues(experimentScannerPickerLogic)
     const { ensureOptionsLoaded, setSearch } = useActions(experimentScannerPickerLogic)
 
     const scope = scanner?.scope ?? null
     const experimentId = scope?.kind === 'experiment' ? (scope.experiment_id ?? null) : null
-    // Local, because the picker has to appear before an experiment is picked; the saved scope is
-    // still the only source of truth.
-    const [scopeKindChoice, setScopeKindChoice] = useState<ScopeKindChoice>(experimentId ? 'experiment' : 'all')
-    const showsExperiment = scopeKindChoice === 'experiment' || !!experimentId
+    // Read off the form, which is also what the validator sees: choosing "An experiment" writes a
+    // scope whose experiment is still null, so the card and the save agree on what is owed.
+    const showsExperiment = scope?.kind === 'experiment'
     const experiment = experimentContext?.experiment.id === experimentId ? experimentContext.experiment : null
 
     const experimentSelectOptions = useMemo((): LemonInputSelectOption[] => {
@@ -67,7 +66,7 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
                         if (value === 'all') {
                             setScannerScopeExperiment(null)
                         }
-                        setScopeKindChoice(value as ScopeKindChoice)
+                        setScopeWantsExperiment((value as ScopeKindChoice) === 'experiment')
                     }}
                     options={[
                         { value: 'all', label: 'All sessions' },
