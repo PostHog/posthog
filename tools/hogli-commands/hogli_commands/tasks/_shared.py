@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import os
+import sys
 import json
 import tomllib
+import contextlib
 import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -313,6 +315,14 @@ def resolve_devbox(target: str) -> str:
     from hogli_commands.devbox.cli import resolve_workspace_name
 
     return resolve_workspace_name(target)[0]
+
+
+def resolve_devbox_or_name(target: str) -> str:
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            return resolve_devbox(target)
+    except (OSError, click.ClickException, SystemExit):
+        return target
 
 
 def port_open(port: int) -> bool:
