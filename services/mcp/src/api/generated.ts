@@ -142700,6 +142700,13 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type InvitesBulkCreateParams = {
+    /**
+     * UI entry point that opened the invite form, as a snake_case key (e.g. `dashboard_sharing`). Recorded for analytics only.
+     */
+    source?: string;
+    };
+
     export type LegalDocumentsListParams = {
     /**
      * Number of results to return per page.

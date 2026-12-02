@@ -25,6 +25,15 @@ export interface InviteRowState {
     private_project_access: Array<{ id: number; level: AccessControlLevel.Member | AccessControlLevel.Admin }>
 }
 
+/** The UI entry point that opened the invite modal, sent with the invite for analytics. */
+export type InviteSource =
+    | 'dashboard_sharing'
+    | 'account_menu'
+    | 'org_menu'
+    | 'org_settings'
+    | 'project_notice'
+    | 'onboarding_install'
+
 export interface InviteFieldError {
     attr: string
     detail: string
@@ -53,6 +62,7 @@ export interface inviteLogicValues {
     hasExistingMemberInvite: boolean
     inviteContainsOwnerLevel: boolean
     inviteFieldError: InviteFieldError | null
+    inviteSource: InviteSource | null
     invitedTeamMembersInternal: OrganizationInviteType[]
     invitedTeamMembersInternalLoading: boolean
     invites: OrganizationInviteType[]
@@ -176,8 +186,8 @@ export interface inviteLogicActions {
     setIsInviteConfirmed: (inviteConfirmed: boolean) => {
         inviteConfirmed: boolean
     }
-    showInviteModal: () => {
-        value: true
+    showInviteModal: (source?: InviteSource) => {
+        source: InviteSource | null
     }
     updateInviteAtIndex: (
         payload: any,
@@ -220,7 +230,7 @@ export const inviteLogic = kea<inviteLogicType>([
         actions: [membersLogic, ['ensureAllMembersLoaded', 'loadAllMembers']],
     })),
     actions({
-        showInviteModal: true,
+        showInviteModal: (source?: InviteSource) => ({ source: source ?? null }),
         hideInviteModal: true,
         updateInviteAtIndex: (payload, index: number) => ({ payload, index }),
         deleteInviteAtIndex: (index: number) => ({ index }),
@@ -256,9 +266,10 @@ export const inviteLogic = kea<inviteLogicType>([
                     // Inviting members is a sensitive action; if re-authentication is required,
                     // await its completion so the invite resumes once the user re-authenticates.
                     await timeSensitiveAuthenticationLogic.findMounted()?.asyncActions.checkReauthentication()
+                    const query = values.inviteSource ? `?source=${values.inviteSource}` : ''
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. invitesBulkCreate() from '~/generated/core/api' serves this route, but its generated types do not describe this call yet, so fix the endpoint's OpenAPI schema first.
                     return await api.create<OrganizationInviteType[]>(
-                        `api/organizations/${organizationLogic.values.currentOrganizationId}/invites/bulk/`,
+                        `api/organizations/${organizationLogic.values.currentOrganizationId}/invites/bulk/${query}`,
                         payload
                     )
                 },
@@ -320,6 +331,13 @@ export const inviteLogic = kea<inviteLogicType>([
             {
                 showInviteModal: () => true,
                 hideInviteModal: () => false,
+            },
+        ],
+        inviteSource: [
+            null as InviteSource | null,
+            {
+                showInviteModal: (_, { source }) => source,
+                hideInviteModal: () => null,
             },
         ],
         invitesToSend: [

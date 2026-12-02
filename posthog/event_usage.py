@@ -269,6 +269,7 @@ def report_team_member_invited(
     email_available: bool,
     current_url: Optional[str] = None,
     session_id: Optional[str] = None,
+    invite_source: Optional[str] = None,
 ) -> None:
     """
     Triggered after a user creates an **individual** invite for a new team member. See `report_bulk_invited`
@@ -287,6 +288,7 @@ def report_team_member_invited(
         **properties,
         "$current_url": current_url,
         "$session_id": session_id,
+        **({"invite_source": invite_source} if invite_source else {}),
     }
 
     # Report for inviting user
@@ -316,6 +318,7 @@ def report_bulk_invited(
     email_available: bool,
     current_url: Optional[str] = None,
     session_id: Optional[str] = None,
+    invite_source: Optional[str] = None,
 ) -> None:
     """
     Triggered after a user bulk creates invites for another user.
@@ -334,6 +337,7 @@ def report_bulk_invited(
             "email_available": email_available,
             "$current_url": current_url,
             "$session_id": session_id,
+            **({"invite_source": invite_source} if invite_source else {}),
         },
         groups=groups(user.current_organization, user.current_team),
     )

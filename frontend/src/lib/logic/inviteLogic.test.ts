@@ -4,6 +4,7 @@ import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 
+import { useMocks } from '~/mocks/jest'
 import { membersLogic } from '~/models/membersLogic'
 import { initKeaTests } from '~/test/init'
 
@@ -49,6 +50,28 @@ describe('inviteLogic', () => {
                 invitesToSend: [expect.objectContaining({ target_email: 'rose.dawson@posthog.com' })],
             })
         expect(successToast).not.toHaveBeenCalled()
+    })
+
+    it.each([
+        ['the entry point that opened the modal', 'dashboard_sharing' as const, 'dashboard_sharing'],
+        ['no source when the modal opens without one', undefined, null],
+    ])('sends %s with the bulk invite', async (_description, source, expectedSource) => {
+        let sentSource: string | null | undefined
+        useMocks({
+            post: {
+                '/api/organizations/:organization_id/invites/bulk/': ({ request }) => {
+                    sentSource = new URL(request.url).searchParams.get('source')
+                    return [201, [{ id: 'invite-id', target_email: 'new.person@example.com' }]]
+                },
+            },
+        })
+        logic.actions.showInviteModal(source)
+        logic.actions.updateInviteAtIndex({ target_email: 'new.person@example.com', isValid: true }, 0)
+
+        await expectLogic(logic, () => {
+            logic.actions.inviteTeamMembers()
+        }).toDispatchActions(['inviteTeamMembersSuccess'])
+        expect(sentSource).toBe(expectedSource)
     })
 
     it('shows a message validation error under the field until the message changes', async () => {

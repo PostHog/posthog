@@ -1,3 +1,4 @@
+import re
 import concurrent.futures
 from collections.abc import Iterable
 from datetime import timedelta
@@ -10,7 +11,8 @@ from django.utils import timezone
 
 import structlog
 import posthoganalytics
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import exceptions, mixins, permissions, request, response, serializers, status, viewsets
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -188,6 +190,16 @@ def first_bulk_invite_error(errors: list[Any]) -> exceptions.ValidationError:
         if row_errors:
             return exceptions.ValidationError(row_errors)
     return exceptions.ValidationError(errors)
+
+
+def parse_invite_source(source: Optional[str]) -> Optional[str]:
+    """
+    The UI entry point that opened the invite form (e.g. `dashboard_sharing`), for analytics only.
+    Anything that isn't a short snake_case key is dropped instead of rejected, so it never blocks an invite.
+    """
+    if source and re.fullmatch(r"[a-z0-9_]{1,64}", source):
+        return source
+    return None
 
 
 def validate_invite_target_email_domain(organization: Organization, email: str) -> None:
@@ -408,6 +420,7 @@ class OrganizationInviteSerializer(serializers.ModelSerializer):
             email_available=is_email_available(with_absolute_urls=True),
             current_url=self.context.get("current_url"),
             session_id=self.context.get("session_id"),
+            invite_source=self.context.get("invite_source"),
         )
 
         return invite
@@ -731,6 +744,16 @@ class OrganizationInviteViewSet(
         serializer = OrganizationInviteSerializer(invite, context=self.get_serializer_context())
         return response.Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                "source",
+                OpenApiTypes.STR,
+                required=False,
+                description="UI entry point that opened the invite form, as a snake_case key (e.g. `dashboard_sharing`). Recorded for analytics only.",
+            )
+        ]
+    )
     @action(
         methods=["POST"],
         detail=False,
@@ -742,6 +765,7 @@ class OrganizationInviteViewSet(
         user = cast(User, self.request.user)
         current_url = request.headers.get("Referer")
         session_id = request.headers.get("X-Posthog-Session-Id")
+        invite_source = parse_invite_source(request.query_params.get("source"))
         if user.distinct_id:
             posthoganalytics.capture(
                 distinct_id=str(user.distinct_id),
@@ -750,6 +774,7 @@ class OrganizationInviteViewSet(
                     "invitees_count": len(data),
                     "$current_url": current_url,
                     "$session_id": session_id,
+                    **({"invite_source": invite_source} if invite_source else {}),
                 },
             )
         if not isinstance(data, list):
@@ -768,6 +793,7 @@ class OrganizationInviteViewSet(
                 "bulk_create": True,
                 "current_url": current_url,
                 "session_id": session_id,
+                "invite_source": invite_source,
             },
         )
         if not serializer.is_valid():
@@ -784,6 +810,7 @@ class OrganizationInviteViewSet(
             email_available=is_email_available(),
             current_url=current_url,
             session_id=session_id,
+            invite_source=invite_source,
         )
 
         return response.Response(serializer.data, status=status.HTTP_201_CREATED)
