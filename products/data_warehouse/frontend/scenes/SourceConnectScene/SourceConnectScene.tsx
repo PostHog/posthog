@@ -5,9 +5,9 @@ import type { ReactNode } from 'react'
 import { IconArrowLeft, IconQuestion } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, LemonTag, Link, Tooltip } from '@posthog/lemon-ui'
 
-import { Logo } from 'lib/brand'
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
+import { AuthSceneCard } from 'scenes/authentication/shared/authScene/AuthScene'
 import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -27,11 +27,10 @@ export const scene: SceneExport = {
 function ConnectLayout({ children }: { children: ReactNode }): JSX.Element {
     return (
         <AuthSceneBackdrop className="h-full overflow-y-auto py-6 px-4">
-            <div className="flex flex-col gap-4 w-full max-w-2xl mx-auto">
-                <span className="AuthScene__logo shrink-0 block mx-auto">
-                    <Logo size="lg" />
-                </span>
-                <div className="AuthScene__card flex flex-col gap-4 p-6">{children}</div>
+            <div className="flex flex-col items-center w-full max-w-2xl mx-auto">
+                <AuthSceneCard>
+                    <div className="flex flex-col gap-4">{children}</div>
+                </AuthSceneCard>
             </div>
         </AuthSceneBackdrop>
     )

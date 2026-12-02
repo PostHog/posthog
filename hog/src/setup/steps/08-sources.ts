@@ -5,7 +5,6 @@ import { hostUrl } from '@/posthog/host'
 import type { ProjectId } from '@/posthog/ids'
 import { VERSION } from '@/version'
 
-import type { SourceInfo } from '../result'
 import { runNext, type SetupRun, type Step } from '../setup-run'
 import { loadCatalog } from '../sources/catalog'
 import { workspaceFingerprint } from '../sources/fingerprint'
@@ -83,19 +82,21 @@ async function connectLinks(
     if (!links?.[0]) {
         return undefined
     }
-    const bySource = new Map<string, string>()
-    links.forEach((link, i) => {
-        // A form opened from here returns to the index, which creates the source, so a person who opens the
-        // link after the agent has stopped still ends with a source.
-        const url = new URL(link.connect_url)
+    // A form opened from here returns to the index, which creates the source, so a person who opens the
+    // link after the agent has stopped still ends with a source.
+    const withReturn = (connectUrl: string): string => {
+        const url = new URL(connectUrl)
         url.searchParams.set('return_to', 'index')
-        bySource.set(sourceTypes[i] ?? '', url.toString())
-    })
-    return { index: links[0].index_url, bySource }
+        return url.toString()
+    }
+    return {
+        index: links[0].index_url,
+        bySource: new Map(links.map((link, i) => [sourceTypes[i] ?? '', withReturn(link.connect_url)])),
+    }
 }
 
-// Undefined when the catalog couldn't load, which differs from a folder that uses no source.
-async function detectSources(run: SetupRun): Promise<SourceInfo[] | undefined> {
+// Sets `sources` to undefined when the catalog couldn't load, which differs from a folder that uses no source.
+async function detectSources(run: SetupRun): Promise<void> {
     const { runtime, telemetry } = run.ctx
     const { host, projectId } = await run.target()
     const catalog = await loadCatalog(runtime, host)
@@ -104,7 +105,7 @@ async function detectSources(run: SetupRun): Promise<SourceInfo[] | undefined> {
         run.context.warnings.push(
             `Couldn't load PostHog's list of tools to look for, so setup didn't look for data you can import: ${Object.values(catalog.failures).join(', ')}`
         )
-        return undefined
+        return
     }
 
     const scriptHosts = [...new Set(catalog.detectors.flatMap((detector) => detector.scriptHosts))]
@@ -126,18 +127,12 @@ async function detectSources(run: SetupRun): Promise<SourceInfo[] | undefined> {
             warehouse_source_count: found.length,
         })
     }
-    await recordScan(run, projectId, scan, tools)
-
-    const links =
-        projectId === undefined || found.length === 0
-            ? undefined
-            : await connectLinks(
-                  run,
-                  projectId,
-                  found.slice(0, MAX_SOURCE_LINKS).map((source) => source.kind)
-              )
+    const [, links] = await Promise.all([
+        recordScan(run, projectId, scan, tools),
+        projectId === undefined ? undefined : connectLinks(run, projectId, kinds.slice(0, MAX_SOURCE_LINKS)),
+    ])
     run.context.sourcesIndexUrl = links?.index
-    return found.map((source) => ({
+    run.context.sources = found.map((source) => ({
         kind: source.kind,
         label: source.label,
         mode: source.mode,
@@ -166,7 +161,7 @@ export const sources: Step = {
             return runNext('setup_sources_pending', `Run \`${SETUP_COMMAND}\` to finish setup.`)
         }
 
-        run.context.sources = await detectSources(run)
+        await detectSources(run)
         await run.complete('sources')
         return undefined
     },

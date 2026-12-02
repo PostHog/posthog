@@ -4,16 +4,15 @@ import { LemonCheckbox, LemonTag, Spinner } from '@posthog/lemon-ui'
 
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
-import { urls } from 'scenes/urls'
 
 import { SourceIcon } from '../../shared/components/SourceIcon'
-import { type DetectedSourceRow, sourceConnectIndexLogic } from './sourceConnectIndexLogic'
+import { type DetectedSourceRow, indexFormUrl, sourceConnectIndexLogic } from './sourceConnectIndexLogic'
 
 export function SourceConnectIndexRow({ row }: { row: DetectedSourceRow }): JSX.Element {
     const { selectedSourceTypes, creatingSourceType, createErrors, pendingSourceTypes } =
         useValues(sourceConnectIndexLogic)
     const { toggleSelected } = useActions(sourceConnectIndexLogic)
-    const label = row.config.label ?? row.config.name
+    const { label } = row
     const creating = creatingSourceType === row.sourceType
     const error = createErrors[row.sourceType]
 
@@ -60,7 +59,7 @@ export function SourceConnectIndexRow({ row }: { row: DetectedSourceRow }): JSX.
                     type="error"
                     action={{
                         children: 'Connect again',
-                        to: urls.dataWarehouseSourceConnect(row.sourceType),
+                        to: indexFormUrl(row.sourceType),
                     }}
                 >
                     {error}

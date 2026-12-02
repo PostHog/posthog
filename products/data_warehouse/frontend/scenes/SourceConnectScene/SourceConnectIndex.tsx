@@ -10,9 +10,8 @@ import { sourceConnectIndexLogic } from './sourceConnectIndexLogic'
 import { SourceConnectIndexRow } from './SourceConnectIndexRow'
 
 export function SourceConnectIndex(): JSX.Element {
-    const { loading, detectedSourcesFailed, rows } = useValues(sourceConnectIndexLogic)
+    const { loading, detectedSourcesFailed, rows, allConnected } = useValues(sourceConnectIndexLogic)
     const { loadDetectedSources } = useActions(sourceConnectIndexLogic)
-    const allConnected = rows.length > 0 && rows.every((row) => row.connected)
 
     return (
         <>

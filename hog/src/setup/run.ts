@@ -150,20 +150,18 @@ function sourceLinks(sources: SourceInfo[] | undefined, indexUrl: string | undef
     if (!sources?.length) {
         return ''
     }
-    const shown = sources.slice(0, MAX_SOURCE_LINKS)
-    const rest = sources.length - shown.length
-    const links = [
-        ...shown.map((source) => `- ${source.label}: ${source.url}`),
-        ...(rest > 0
-            ? [
-                  `- ${rest} more, such as ${sources[MAX_SOURCE_LINKS]?.label}. ${indexUrl ? 'The page above lists them.' : 'Ask me for their links.'}`,
-              ]
-            : []),
-    ].join('\n')
-    const intro = `PostHog can import data from ${sources.length === 1 ? 'a tool' : 'tools'} this app uses, so you can analyze it next to your events.`
+    const one = sources.length === 1
+    const rest = sources.length - MAX_SOURCE_LINKS
+    const links = sources.slice(0, MAX_SOURCE_LINKS).map((source) => `- ${source.label}: ${source.url}`)
+    if (rest > 0) {
+        const where = indexUrl ? 'The page above lists them.' : 'Ask me for their links.'
+        links.push(`- ${rest} more, such as ${sources[MAX_SOURCE_LINKS]?.label}. ${where}`)
+    }
+    const intro = `PostHog can import data from ${one ? 'a tool' : 'tools'} this app uses, so you can analyze it next to your events.`
+    const list = links.join('\n')
     return indexUrl
-        ? `${intro} Connect ${sources.length === 1 ? 'it' : 'them'} in ${indexUrl}\nOr open a link to connect ${sources.length === 1 ? 'it on its own' : 'them individually'}:\n${links}`
-        : `${intro} Open a link to connect ${sources.length === 1 ? 'it' : 'one'}:\n${links}`
+        ? `${intro} Connect ${one ? 'it' : 'them'} in ${indexUrl}\nOr open a link to connect ${one ? 'it on its own' : 'them individually'}:\n${list}`
+        : `${intro} Open a link to connect ${one ? 'it' : 'one'}:\n${list}`
 }
 
 // Only the call that finishes setup has the lists, and a person at a terminal sees them printed.

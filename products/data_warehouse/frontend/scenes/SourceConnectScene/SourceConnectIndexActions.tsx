@@ -7,11 +7,10 @@ import { urls } from 'scenes/urls'
 import { sourceConnectIndexLogic } from './sourceConnectIndexLogic'
 
 export function SourceConnectIndexActions(): JSX.Element {
-    const { selectedSourceTypes, pendingSourceTypes, creatingSourceType, rows } = useValues(sourceConnectIndexLogic)
+    const { selectedSourceTypes, creatingSourceType, nextRow, startDisabledReason } = useValues(sourceConnectIndexLogic)
     const { startConnecting, connectNext, stopConnecting } = useActions(sourceConnectIndexLogic)
-    const next = rows.find((row) => row.sourceType === pendingSourceTypes[0])
 
-    if (next) {
+    if (nextRow) {
         return (
             <div className="flex flex-wrap items-center gap-2">
                 <LemonButton
@@ -20,7 +19,7 @@ export function SourceConnectIndexActions(): JSX.Element {
                     disabledReason={creatingSourceType ? 'Creating the last source…' : undefined}
                     data-attr="warehouse-connect-index-next"
                 >
-                    Connect {next.config.label ?? next.config.name}
+                    Connect {nextRow.label}
                 </LemonButton>
                 <LemonButton type="secondary" onClick={stopConnecting} data-attr="warehouse-connect-index-stop">
                     Skip the rest
@@ -35,13 +34,7 @@ export function SourceConnectIndexActions(): JSX.Element {
             <LemonButton
                 type="primary"
                 onClick={() => startConnecting(selectedSourceTypes)}
-                disabledReason={
-                    creatingSourceType
-                        ? 'Creating the last source…'
-                        : count === 0
-                          ? 'Pick at least one source'
-                          : undefined
-                }
+                disabledReason={startDisabledReason}
                 data-attr="warehouse-connect-index-start"
             >
                 {count > 1 ? `Connect ${count} sources` : 'Connect source'}
