@@ -1600,7 +1600,7 @@ def _referenced_cohort_ids(filters: dict) -> list[Any]:
     return [
         prop.value
         for prop in parse_property_group_data(filters.get("properties")).flat
-        if prop.type in ("cohort", "static-cohort", "precalculated-cohort")
+        if prop.type in ("cohort", "static-cohort", "precalculated-cohort", "dynamic-cohort")
     ]
 
 
@@ -2508,9 +2508,12 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if dependency_cohort.is_static:
                 continue
             if any(p.type == "behavioral" for p in dependency_cohort.properties.flat):
+                # This check runs before _validate_cohort_references refuses a cohort the member can't view.
+                visible = _viewable_cohort_ids([dependency_cohort], request_subject(self.context["request"]))
+                label = f"'{dependency_cohort.name}'" if visible else f"with id {dependency_cohort.pk}"
                 raise self._flag_lock_error(
                     flags,
-                    f"It includes cohort '{dependency_cohort.name}', which has event criteria, "
+                    f"It includes cohort {label}, which has event criteria, "
                     "so this cohort's criteria can't change while these flags use it.",
                 )
 

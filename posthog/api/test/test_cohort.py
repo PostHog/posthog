@@ -3719,6 +3719,7 @@ email@example.org,
             ("update_drops_a_criterion_beside_a_stored_reference", "update_keeping_reference", False, None),
             ("delete_that_adds_reference", "delete", False, None),
             ("static_cohort_turned_dynamic", "reactivate_static", False, None),
+            ("static_cohort_turned_dynamic_with_dynamic_cohort_leaf", "reactivate_static_dynamic_leaf", False, None),
             ("restore", "restore", False, None),
             ("rename_resending_unchanged_criteria", "rename", False, 200),
             ("rename_resending_unchanged_legacy_groups", "rename_groups", False, 200),
@@ -3787,6 +3788,12 @@ email@example.org,
         elif save == "reactivate_static":
             cohort_a = Cohort.objects.create(
                 team=self.team, name="cohort A", is_static=True, filters=filters, created_by=self.user
+            )
+            response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
+        elif save == "reactivate_static_dynamic_leaf":
+            groups = [{"properties": [{"type": "dynamic-cohort", "key": "id", "value": private.pk}]}]
+            cohort_a = Cohort.objects.create(
+                team=self.team, name="cohort A", is_static=True, groups=groups, created_by=self.user
             )
             response = self.client.patch(f"{cohorts_url}/{cohort_a.pk}", data={"is_static": False}, format="json")
         elif save == "rename":
@@ -3862,6 +3869,66 @@ email@example.org,
             response.json()["detail"],
             f"Cohort with id {private.pk} has been deleted. Choose another cohort or remove this criterion.",
         )
+
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_flag_lock_error_hides_name_of_cohort_the_member_cannot_view(self, patch_calculate_cohort, patch_capture):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        private = Cohort.objects.create(
+            team=self.team,
+            name="Private cohort",
+            filters={
+                "properties": {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [
+                                {
+                                    "type": "behavioral",
+                                    "key": "$pageview",
+                                    "value": "performed_event",
+                                    "event_type": "events",
+                                    "time_value": 1,
+                                    "time_interval": "day",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            },
+            created_by=self._create_user("cohort-owner@example.com"),
+        )
+        create_access_control(
+            team_id=self.team.id,
+            resource="cohort",
+            resource_id=str(private.pk),
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+        cohort_a = Cohort.objects.create(team=self.team, name="cohort A", created_by=self.user)
+        FeatureFlag.objects.create(
+            team=self.team,
+            key="cohort-flag",
+            created_by=self.user,
+            filters={"groups": [{"properties": [{"key": "id", "value": cohort_a.pk, "type": "cohort"}]}]},
+        )
+        filters = {
+            "properties": {
+                "type": "AND",
+                "values": [{"type": "AND", "values": [{"type": "cohort", "key": "id", "value": private.pk}]}],
+            }
+        }
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort_a.pk}", data={"filters": filters}, format="json"
+        )
+
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertNotIn("Private cohort", response.content.decode())
 
     @parameterized.expand(
         [
