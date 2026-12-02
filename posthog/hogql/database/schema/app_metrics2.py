@@ -40,7 +40,9 @@ APP_METRICS2_FIELDS: dict[str, FieldOrTable] = {
 
 class AppMetrics2Table(Table):
     description: str = (
-        "Aggregated success/failure counts emitted by apps such as hog functions and plugins, bucketed by time."
+        "Aggregated success/failure counts emitted by apps such as hog functions and plugins, bucketed by time. "
+        "It also holds how often queries used each event and property: read those through "
+        "`system.event_definition_usage` and `system.property_definition_usage`."
     )
     fields: dict[str, FieldOrTable] = APP_METRICS2_FIELDS
 
