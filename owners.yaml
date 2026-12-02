@@ -106,9 +106,10 @@ rules:
           - '/frontend/src/lib/ui/'
           - '/frontend/src/lib/uiSounds/'
       owners: platform-ux
-    # Platform UX owns the nav rail and the UI rules file, so every change to them goes to that team, however small.
+    # Platform UX owns the nav rail and the UI rules files, so every change to them goes to that team, however small.
     - match:
           - '/frontend/src/platform-ux.md'
+          - '/frontend/src/design.md'
           - '/frontend/src/layout/today/TodayRail.tsx'
           - '/frontend/src/layout/today/TodayRailTile.tsx'
           - '/frontend/src/layout/today/todayRailItems.tsx'

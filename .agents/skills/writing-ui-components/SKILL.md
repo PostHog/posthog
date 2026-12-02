@@ -50,6 +50,8 @@ This skill owns _structure_. These own their own territory — link to them, don
 - [scene-menu-bar](../scene-menu-bar/SKILL.md) — scene action surfaces.
 - [working-with-storybook](../working-with-storybook/SKILL.md) — rendering, writing and debugging
   stories.
+- [designing-ui](../designing-ui/SKILL.md) — the index of design standards (layout, content
+  design, motion, quill) and the critique, audit and polish procedures.
 
 ## Survey precedent before you build
 
