@@ -1,5 +1,6 @@
 ---
 name: signals-scout-data-pipelines
+disable-model-invocation: true
 scout-display-name: Data pipelines
 description: >
   Signals scout for PostHog data pipelines — CDP destinations and transformations, batch
@@ -13,6 +14,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: data_pipelines
 ---

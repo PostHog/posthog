@@ -69,6 +69,21 @@ def _flatten_cast_row(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _flatten_crew_row(row: dict[str, Any]) -> dict[str, Any]:
+    person = row.get("person") or {}
+    row["person_id"] = person.get("id")
+    return row
+
+
+def _flatten_schedule_row(row: dict[str, Any]) -> dict[str, Any]:
+    show = (row.get("_embedded") or {}).get("show") or {}
+    row["show_id"] = show.get("id")
+    return row
+
+
+_ROW_MAPS = {"cast": _flatten_cast_row, "crew": _flatten_crew_row, "schedule": _flatten_schedule_row}
+
+
 def _updates_items(path: str) -> Iterator[list[dict[str, Any]]]:
     session = make_tracked_session()
     response = session.get(f"{BASE_URL}{path}")
@@ -169,14 +184,43 @@ def _fanout_source(
             resume_parent_pagination=True,
         ),
     )
-    if endpoint == "cast":
-        resource = resource.add_map(_flatten_cast_row)
+    row_map = _ROW_MAPS.get(endpoint)
+    if row_map is not None:
+        resource = resource.add_map(row_map)
 
     return SourceResponse(
         name=endpoint,
         items=lambda: resource,
         primary_keys=config.primary_keys,
         # One request series per show, so the table as a whole has no order.
+        sort_mode=None,
+    )
+
+
+def _list_source(endpoint: str, config: TVMazeEndpointConfig, team_id: int, job_id: str) -> SourceResponse:
+    rest_config: RESTAPIConfig = {
+        "client": {"base_url": BASE_URL, "paginator": "single_page"},
+        "resource_defaults": {"write_disposition": "replace"},
+        "resources": [
+            {
+                "name": config.name,
+                "table_name": config.name,
+                "write_disposition": "replace",
+                "endpoint": {"path": config.path, "params": {}},
+                "table_format": "delta",
+            }
+        ],
+    }
+    resource = rest_api_resource(rest_config, team_id, job_id, db_incremental_field_last_value=None)
+    row_map = _ROW_MAPS.get(endpoint)
+    if row_map is not None:
+        resource = resource.add_map(row_map)
+
+    return SourceResponse(
+        name=endpoint,
+        items=lambda: resource,
+        primary_keys=config.primary_keys,
+        # The schedule is ordered by air time, not by id.
         sort_mode=None,
     )
 
@@ -199,6 +243,9 @@ def tvmaze_source(
 
     if endpoint_config.kind == "fanout":
         return _fanout_source(endpoint, endpoint_config, team_id, job_id, resumable_source_manager)
+
+    if endpoint_config.kind == "list":
+        return _list_source(endpoint, endpoint_config, team_id, job_id)
 
     return _index_source(endpoint, team_id, job_id, resumable_source_manager)
 

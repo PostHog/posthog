@@ -71,6 +71,7 @@ from products.cohorts.backend.models.team_access import (
     RealtimeCohortTeamAccess,
 )
 from products.cohorts.backend.models.util import CohortErrorCode, count_cohort_members, list_cohort_member_ids
+from products.experiments.backend.facade.testing import create_experiment, create_saved_metric, link_saved_metric
 from products.exports.backend.api.test.test_exports import TestExportMixin
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -726,7 +727,7 @@ class TestCohort(TestExportMixin, ClickhouseTestMixin, APIBaseTest, QueryMatchin
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
         self.assertEqual(response.json()["code"], "behavioral_cohort_found")
-        self.assertIn("Behavioral filters cannot be added to cohorts used in feature flags", response.json()["detail"])
+        self.assertIn("used in 1 active feature flag(s): Cohort-based flag.", response.json()["detail"])
 
     def test_static_cohort_csv_upload_end_to_end(self):
         """Test CSV upload end-to-end with actual celery task execution"""
@@ -3232,6 +3233,23 @@ email@example.org,
         self.assertEqual(response.status_code, 200, response.json())
         self.assertEqual(len(response.json()["results"]), 1, response)
 
+    @parameterized.expand(
+        [
+            ("without_query_read", ["cohort:read", "person:read"], 403),
+            ("with_query_read", ["cohort:read", "person:read", "query:read"], 200),
+        ]
+    )
+    def test_hogql_property_filter_needs_query_read_scope(self, _name: str, scopes: list[str], expected_status: int):
+        cohort = Cohort.objects.create(team=self.team, is_static=True)
+        key = self.create_personal_api_key_with_scopes(scopes)
+        properties = json.dumps([{"type": "hogql", "key": "1 = 1"}])
+
+        response = self.client.get(
+            f"/api/cohort/{cohort.pk}/persons", {"properties": properties}, headers={"authorization": f"Bearer {key}"}
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.content)
+
     def test_filter_by_cohort_prop_from_clickhouse(self):
         for i in range(5):
             _create_person(
@@ -3664,7 +3682,7 @@ email@example.org,
             response = self.client.post(cohorts_url, data={"name": "cohort A", "deleted": True, **criteria})
         elif save == "update":
             cohort_a = Cohort.objects.create(team=self.team, name="cohort A")
-            # _validate_nested_cohort_behavioral_filters runs only on a PATCH to a cohort that an active flag uses.
+            # _validate_nested_cohort_behavioral_filters runs only on a PATCH or PUT to a cohort that an active flag uses.
             FeatureFlag.objects.create(
                 team=self.team,
                 key="cohort-flag",
@@ -4223,43 +4241,44 @@ email@example.org,
             created_by=self.user,
         )
 
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/cohorts/{cohort_pk}",
-            data={
-                "name": "cohort A",
-                "filters": {
-                    "properties": {
-                        "type": "OR",
-                        "values": [
-                            {
-                                "key": "$some_prop",
-                                "value": "something",
-                                "type": "person",
-                                "operator": "exact",
-                            },
-                            {
-                                "key": "$pageview",
-                                "event_type": "events",
-                                "time_value": 1,
-                                "time_interval": "day",
-                                "value": "performed_event",
-                                "type": "behavioral",
-                            },
-                        ],
-                    }
-                },
+        behavioral_body = {
+            "name": "cohort A",
+            "filters": {
+                "properties": {
+                    "type": "OR",
+                    "values": [
+                        {
+                            "key": "$some_prop",
+                            "value": "something",
+                            "type": "person",
+                            "operator": "exact",
+                        },
+                        {
+                            "key": "$pageview",
+                            "event_type": "events",
+                            "time_value": 1,
+                            "time_interval": "day",
+                            "value": "performed_event",
+                            "type": "behavioral",
+                        },
+                    ],
+                }
             },
-        )
-        self.assertEqual(response.status_code, 400)
-        self.assertLessEqual(
-            {
-                "type": "validation_error",
-                "code": "behavioral_cohort_found",
-                "detail": "Behavioral filters cannot be added to cohorts used in feature flags.",
-                "attr": "filters",
-            }.items(),
-            response.json().items(),
-        )
+        }
+        for send in (self.client.patch, self.client.put):
+            response = send(f"/api/projects/{self.team.id}/cohorts/{cohort_pk}", data=behavioral_body)
+            self.assertEqual(response.status_code, 400)
+            self.assertLessEqual(
+                {
+                    "type": "validation_error",
+                    "code": "behavioral_cohort_found",
+                    "detail": "This cohort is used in 1 active feature flag(s): This is a cohort-based flag. "
+                    "Its criteria include events, so they can't change while these flags use it. "
+                    "Remove this cohort, or the cohort that includes it, from these flags, then save again. You can add it back once feature flags can target it.",
+                    "attr": "filters",
+                }.items(),
+                response.json().items(),
+            )
 
         response = self.client.patch(
             f"/api/projects/{self.team.id}/cohorts/{cohort_pk}",
@@ -4290,10 +4309,80 @@ email@example.org,
             {
                 "type": "validation_error",
                 "code": "behavioral_cohort_found",
-                "detail": "A cohort dependency (cohort XX) has filters based on events. These cohorts can't be used in feature flags.",
+                "detail": "This cohort is used in 1 active feature flag(s): This is a cohort-based flag. "
+                "It includes cohort 'cohort XX', which has event criteria, so this cohort's criteria can't change while these flags use it. "
+                "Remove this cohort, or the cohort that includes it, from these flags, then save again. You can add it back once feature flags can target it.",
                 "attr": "filters",
             }.items(),
             response.json().items(),
+        )
+
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_update_cohort_used_in_flags_names_only_the_flags_the_member_can_view(
+        self, patch_calculate_cohort: MagicMock, patch_capture: MagicMock
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="cohort A",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"key": "$some_prop", "value": "something", "type": "person", "operator": "exact"}],
+                }
+            },
+        )
+        flag_filters = {"groups": [{"properties": [{"key": "id", "value": cohort.pk, "type": "cohort"}]}]}
+        FeatureFlag.objects.create(
+            team=self.team, filters=flag_filters, name="Visible flag", key="a-visible-flag", created_by=self.user
+        )
+        sibling_team = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
+        flag_owner = self._create_user("flag-owner@example.com")
+        for team, key in ((self.team, "b-hidden-flag"), (sibling_team, "c-hidden-sibling-flag")):
+            hidden_flag = FeatureFlag.objects.create(
+                team=team, filters=flag_filters, name=key, key=key, created_by=flag_owner
+            )
+            AccessControl.objects.create(
+                team=team,
+                resource="feature_flag",
+                resource_id=str(hidden_flag.id),
+                access_level="none",
+                organization_member=self.organization_membership,
+            )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort.pk}",
+            data={
+                "filters": {
+                    "properties": {
+                        "type": "OR",
+                        "values": [
+                            {
+                                "key": "$pageview",
+                                "event_type": "events",
+                                "time_value": 1,
+                                "time_interval": "day",
+                                "value": "performed_event",
+                                "type": "behavioral",
+                            }
+                        ],
+                    }
+                }
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+        self.assertEqual(
+            response.json()["detail"],
+            "This cohort is used in 3 active feature flag(s): Visible flag and 2 more. "
+            "Its criteria include events, so they can't change while these flags use it. "
+            "Remove this cohort, or the cohort that includes it, from these flags, then save again. "
+            "You can add it back once feature flags can target it.",
         )
 
     @patch("posthog.api.cohort.report_user_action")
@@ -4527,11 +4616,17 @@ email@example.org,
         # The save also repairs a legacy list in place: the persisted value is the unwrapped scalar.
         self.assertEqual(static_cohort.filters["properties"]["values"][0].get("value"), value)
 
-    @parameterized.expand([("with_filters", True), ("without_filters", False)])
+    @parameterized.expand(
+        [
+            ("with_filters", True, "patch"),
+            ("without_filters", False, "patch"),
+            ("without_filters_put", False, "put"),
+        ]
+    )
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
     def test_update_static_cohort_used_in_flag_rejects_static_to_dynamic_behavioral_filters(
-        self, _name: str, include_filters: bool, patch_calculate_cohort, patch_capture
+        self, _name: str, include_filters: bool, method: str, patch_calculate_cohort, patch_capture
     ) -> None:
         def cohort_filter(cohort_id: int) -> dict[str, Any]:
             return {"key": "id", "value": cohort_id, "type": "cohort"}
@@ -4570,7 +4665,7 @@ email@example.org,
         if include_filters:
             data["filters"] = static_filters
 
-        response = self.client.patch(
+        response = getattr(self.client, method)(
             f"/api/projects/{self.team.id}/cohorts/{static_cohort.pk}",
             data=data,
         )
@@ -4580,7 +4675,9 @@ email@example.org,
             {
                 "type": "validation_error",
                 "code": "behavioral_cohort_found",
-                "detail": "Behavioral filters cannot be added to cohorts used in feature flags.",
+                "detail": "This cohort is used in 1 active feature flag(s): This is a static cohort-based flag. "
+                "Its criteria include events, so they can't change while these flags use it. "
+                "Remove this cohort, or the cohort that includes it, from these flags, then save again. You can add it back once feature flags can target it.",
                 "attr": "filters" if include_filters else None,
             }.items(),
             response.json().items(),
@@ -4629,7 +4726,9 @@ email@example.org,
             {
                 "type": "validation_error",
                 "code": "behavioral_cohort_found",
-                "detail": "Behavioral filters cannot be added to cohorts used in feature flags.",
+                "detail": "This cohort is used in 1 active feature flag(s): This is a static cohort-based flag. "
+                "Its criteria include events, so they can't change while these flags use it. "
+                "Remove this cohort, or the cohort that includes it, from these flags, then save again. You can add it back once feature flags can target it.",
                 "attr": None,
             }.items(),
             response.json().items(),
@@ -6640,6 +6739,195 @@ email@example.org,
             "Remove the cohort from these flags, or archive the flags, before deleting it.",
         )
 
+    def _create_experiment_on_cohort(
+        self, cohort_value: int | str, place: str, name: str, team_id: int | None = None, **state: Any
+    ) -> int:
+        cohort_filter = {"key": "id", "type": "cohort", "value": cohort_value, "operator": "in"}
+        metric = {
+            "kind": "ExperimentMetric",
+            "metric_type": "mean",
+            "source": {"kind": "EventsNode", "event": "purchase", "properties": [cohort_filter]},
+        }
+        flag = FeatureFlag.objects.create(team=self.team, key=f"flag-{name.lower().replace(' ', '-')}")
+        experiment_id = create_experiment(
+            team_id=team_id or self.team.id,
+            feature_flag_id=flag.id,
+            name=name,
+            exposure_criteria=(
+                {
+                    "exposure_config": {
+                        "kind": "ExperimentEventExposureConfig",
+                        "event": "$pageview",
+                        "properties": [cohort_filter],
+                    }
+                }
+                if place == "exposure_criteria"
+                else None
+            ),
+            metrics=[metric] if place == "metric" else None,
+            metrics_secondary=[metric] if place == "secondary_metric" else None,
+            **state,
+        )
+        if place == "shared_metric":
+            saved_metric_id = create_saved_metric(team_id=self.team.id, name="Shared metric", query=metric)
+            link_saved_metric(experiment_id=experiment_id, saved_metric_id=saved_metric_id)
+        return experiment_id
+
+    @parameterized.expand(
+        [
+            (
+                "running_exposure_criteria",
+                "exposure_criteria",
+                {"start_date": datetime(2026, 1, 1, tzinfo=UTC)},
+                False,
+                True,
+            ),
+            ("draft_metric", "metric", {}, False, True),
+            ("id_stored_as_text", "secondary_metric", {}, True, True),
+            (
+                "ended_shared_metric",
+                "shared_metric",
+                {"start_date": datetime(2026, 1, 1, tzinfo=UTC), "end_date": datetime(2026, 2, 1, tzinfo=UTC)},
+                False,
+                True,
+            ),
+            (
+                "archived",
+                "exposure_criteria",
+                {
+                    "start_date": datetime(2026, 1, 1, tzinfo=UTC),
+                    "end_date": datetime(2026, 2, 1, tzinfo=UTC),
+                    "archived": True,
+                },
+                False,
+                False,
+            ),
+            ("soft_deleted", "metric", {"deleted": True}, False, False),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_deleting_cohort_used_in_experiment(
+        self,
+        _name: str,
+        place: str,
+        state: dict[str, Any],
+        id_as_text: bool,
+        blocks: bool,
+        patch_calculate_cohort: MagicMock,
+        patch_capture: MagicMock,
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        self._create_experiment_on_cohort(str(cohort_id) if id_as_text else cohort_id, place, "Checkout test", **state)
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", data={"deleted": True})
+
+        if blocks:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+            self.assertEqual(
+                response.json()["detail"],
+                "This cohort is used in 1 experiment(s): Checkout test. Remove the cohort from their exposure "
+                "criteria and metrics, or archive the experiments that have ended, before deleting it.",
+            )
+        else:
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(Cohort.objects.get(id=cohort_id).deleted, not blocks)
+
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_hides_names_of_experiments_the_member_cannot_view(
+        self, patch_calculate_cohort: MagicMock, patch_capture: MagicMock
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        # An experiment's creator keeps access, so another member creates the hidden experiment.
+        hidden_id = self._create_experiment_on_cohort(
+            cohort_id,
+            "exposure_criteria",
+            "Hidden experiment",
+            created_by_id=self._create_user("experiment-owner@example.com").id,
+        )
+        visible_id = self._create_experiment_on_cohort(
+            cohort_id, "metric", "Visible experiment", created_by_id=self.user.id
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="experiment",
+            resource_id=str(hidden_id),
+            access_level="none",
+            organization_member=self.organization_membership,
+        )
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort_id}", data={"deleted": True})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertEqual(
+            response.json()["detail"],
+            "This cohort is used in 2 experiment(s): Visible experiment and 1 more. Remove the cohort from their "
+            "exposure criteria and metrics, or archive the experiments that have ended, before deleting it.",
+        )
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort_id}/used_in")
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        self.assertEqual(
+            response.json()["experiments"],
+            {"results": [{"id": visible_id, "name": "Visible experiment"}], "total": 1, "hidden": 1, "has_more": False},
+        )
+
+    @parameterized.expand(
+        [
+            ("without_experiment_read", ["cohort:write"], False, False),
+            ("with_experiment_read", ["cohort:write", "experiment:read"], False, True),
+            ("experiment_in_another_environment", ["cohort:write", "experiment:read"], True, False),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
+    def test_blocked_delete_names_experiments_only_for_experiment_readers(
+        self,
+        _name: str,
+        scopes: list[str],
+        in_sibling_environment: bool,
+        names_shown: bool,
+        patch_calculate_cohort: MagicMock,
+        patch_capture: MagicMock,
+    ) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts",
+            data={"name": "Test Cohort", "groups": [{"properties": {"team_id": 5}}]},
+        )
+        cohort_id = response.json()["id"]
+        sibling = Team.objects.create(organization=self.organization, project=self.team.project, name="Staging")
+        self._create_experiment_on_cohort(
+            cohort_id,
+            "metric",
+            "Checkout test",
+            team_id=sibling.id if in_sibling_environment else None,
+            created_by_id=self.user.id,
+        )
+        key = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/cohorts/{cohort_id}",
+            data={"deleted": True},
+            HTTP_AUTHORIZATION=f"Bearer {key}",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.json())
+        self.assertIn("used in 1 experiment(s)", response.json()["detail"])
+        self.assertEqual("Checkout test" in response.json()["detail"], names_shown)
+
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
     def test_cannot_delete_cohort_used_in_multiple_active_feature_flags(self, patch_calculate_cohort, patch_capture):
@@ -7338,6 +7626,25 @@ email@example.org,
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
 
+    def test_calculation_history_returns_recorded_queries(self) -> None:
+        cohort = Cohort.objects.create(team=self.team, name="Test Cohort")
+        recorded_queries = [{"query": "SELECT 1", "query_id": "q-1", "query_ms": 12}]
+        CohortCalculationHistory.objects.create(
+            cohort=cohort,
+            team=self.team,
+            filters={},
+            started_at=timezone.now() - timedelta(hours=1),
+            queries=recorded_queries,
+        )
+        CohortCalculationHistory.objects.create(
+            cohort=cohort, team=self.team, filters={}, started_at=timezone.now() - timedelta(hours=2), queries=None
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/calculation_history/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row["queries"] for row in response.json()["results"]], [recorded_queries, None])
+
     def test_cohort_last_error_message_clears_after_subsequent_success(self):
         """Test that a subsequent completed successful calculation clears last_error_message in detail, list, and fallback paths"""
         from posthog.api.cohort import CohortSerializer
@@ -7543,6 +7850,7 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(data["insights"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["cohorts"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["test_account_filters"], {"results": [], "total": 0, "has_more": False})
+        self.assertEqual(data["experiments"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
 
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
@@ -7979,12 +8287,30 @@ class TestCohortUsedIn(ClickhouseTestMixin, APIBaseTest):
                 }
             },
         )
+        other_flag = FeatureFlag.objects.create(team=other_team, key="other-project-experiment-flag")
+        create_experiment(
+            team_id=other_team.id,
+            feature_flag_id=other_flag.id,
+            name="Other project experiment",
+            metrics=[
+                {
+                    "kind": "ExperimentMetric",
+                    "metric_type": "mean",
+                    "source": {
+                        "kind": "EventsNode",
+                        "event": "purchase",
+                        "properties": [{"key": "id", "type": "cohort", "value": cohort_id}],
+                    },
+                }
+            ],
+        )
 
         response = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort_id}/used_in")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         data = response.json()
         self.assertEqual(data["feature_flags"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
         self.assertEqual(data["cohorts"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
+        self.assertEqual(data["experiments"], {"results": [], "total": 0, "has_more": False, "hidden": 0})
 
     @patch("posthog.api.cohort.report_user_action")
     @patch("posthog.tasks.calculate_cohort.calculate_cohort_ch.delay")
@@ -9159,6 +9485,12 @@ _REALTIME_PAGEVIEW_LEAF = {
     "conditionHash": "pageview00000000",
     "bytecode": _REALTIME_BYTECODE,
 }
+_HOURS_RANGE = {
+    "value": "performed_event_multiple",
+    "operator": "gte",
+    "operator_value": 2,
+    "explicit_datetime": "-24h",
+}
 _REALTIME_PERSON_LEAF = {
     "type": "person",
     "key": "email",
@@ -9197,11 +9529,25 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             f"/api/projects/{self.team.id}/cohorts/{cohort.id}/realtime/", {"enabled": enabled}, format="json"
         )
 
-    def test_turning_realtime_on_and_off_logs_both_changes(self) -> None:
+    # The `cohorts-set-realtime` MCP tool sends a token, so the switch must not need a session.
+    @parameterized.expand([("session", None), ("personal_api_key", ["cohort:write"])])
+    @patch("posthog.api.cohort.report_user_action")
+    def test_turning_realtime_on_and_off_logs_both_changes(
+        self, _name: str, key_scopes: list[str] | None, mock_report_user_action: MagicMock
+    ) -> None:
         cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF)
+        if key_scopes is not None:
+            key = self.create_personal_api_key_with_scopes(key_scopes)
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
 
         turned_on = self._switch(cohort, True)
         turned_off = self._switch(cohort, False)
+
+        assert [(call.args[1], call.args[2]["cohort_id"]) for call in mock_report_user_action.call_args_list] == [
+            ("cohort realtime enabled", cohort.pk),
+            ("cohort realtime disabled", cohort.pk),
+        ]
 
         assert (turned_on.status_code, turned_on.json()["realtime_enabled"]) == (200, True)
         assert (turned_off.status_code, turned_off.json()["realtime_enabled"]) == (200, False)
@@ -9213,6 +9559,33 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             if change["field"] == "realtime_enabled"
         ]
         assert changes == [(False, True), (True, False)]
+
+    @parameterized.expand(
+        [
+            ("nothing_is_preparing_it", False, "needs_attention", ["cohort realtime retried"]),
+            ("a_build_is_queued", True, "building", []),
+        ]
+    )
+    def test_turning_on_a_cohort_that_is_on_prepares_it_again_when_nothing_is_preparing_it(
+        self, _name: str, queued: bool, state_before: str, events: list[str]
+    ) -> None:
+        cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=True)
+        pending_key = cohort_backfill_pending_key(cohort.id, CohortBackfillKind.BEHAVIORAL)
+        self.addCleanup(get_redis_client().delete, pending_key)
+        if queued:
+            get_redis_client().set(pending_key, CohortBackfillTrigger.COHORT_CREATED, ex=300)
+        before = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+
+        with (
+            patch("posthog.api.cohort.report_user_action") as report,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self._switch(cohort, True)
+
+        after = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+        assert response.status_code == 200
+        assert (before["state"], after["state"]) == (state_before, "building")
+        assert [call.args[1] for call in report.call_args_list] == events
 
     @parameterized.expand(
         [
@@ -9278,6 +9651,82 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         cohort.refresh_from_db()
         assert response.status_code == 200
         assert (cohort.name, getattr(cohort, field)) == ("Renamed", written_at)
+
+    @parameterized.expand(
+        [
+            ("rename", "event_criterion", {"name": "Renamed"}, {}, None, 200),
+            ("rename_with_put", "event_criterion", {"name": "Renamed"}, {}, None, 200, "put"),
+            ("new_description", "event_criterion", {"description": "New description"}, {}, None, 200),
+            (
+                "rename_that_nulls_cohort_type",
+                "event_criterion",
+                {"name": "Renamed"},
+                {"cohort_type": None},
+                None,
+                200,
+            ),
+            ("criterion_edit", "event_criterion", {}, {}, "$pageleave", 400),
+            ("rename_of_daily_cohort", "daily_event_criterion", {"name": "Renamed"}, {}, None, 400),
+            (
+                "rename_of_cohort_including_an_event_cohort",
+                "reference_to_event_cohort",
+                {"name": "Renamed"},
+                {},
+                None,
+                200,
+            ),
+        ]
+    )
+    def test_saving_a_cohort_that_an_active_flag_uses(
+        self,
+        _name: str,
+        criteria: str,
+        fields: dict,
+        sent_cohort_type: dict,
+        new_event: str | None,
+        expected_status: int,
+        method: str = "patch",
+    ) -> None:
+        stamped_at = timezone.now() - timedelta(hours=1)
+        editor_leaf = {**_REALTIME_PAGEVIEW_LEAF, "explicit_datetime": "-7d"}
+        if criteria == "reference_to_event_cohort":
+            editor_leaf = {"type": "cohort", "key": "id", "value": self._cohort(_REALTIME_PAGEVIEW_LEAF).id}
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Realtime",
+            cohort_type=None if criteria == "daily_event_criterion" else CohortType.REALTIME,
+            filters={"properties": {"type": "OR", "values": [{"type": "AND", "values": [editor_leaf]}]}},
+        )
+        Cohort.objects.filter(id=cohort.id).update(
+            last_backfill_events_at=stamped_at, last_realtime_cohort_calculation_at=stamped_at
+        )
+        FeatureFlag.objects.create(
+            team=self.team,
+            key="flag",
+            created_by=self.user,
+            filters={"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort.id}]}]},
+        )
+        filters = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["filters"]
+        if new_event is not None:
+            filters["properties"]["values"][0]["values"][0]["key"] = new_event
+
+        response = getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/cohorts/{cohort.id}/",
+            {**fields, **sent_cohort_type, "filters": filters},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.json()
+        cohort.refresh_from_db()
+        if expected_status == 400:
+            assert response.json()["code"] == "behavioral_cohort_found"
+            return
+        assert {field: getattr(cohort, field) for field in fields} == fields
+        assert (cohort.cohort_type, cohort.last_backfill_events_at, cohort.last_realtime_cohort_calculation_at) == (
+            CohortType.REALTIME,
+            stamped_at,
+            stamped_at,
+        )
 
     @parameterized.expand([("turns_on_what_it_includes", False), ("keeps_a_turn_off_made_during_the_edit", True)])
     def test_editing_the_criteria_of_a_cohort_that_is_on(self, _name: str, turned_off_during_the_edit: bool) -> None:
@@ -9353,6 +9802,113 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         assert self._limit_events(report_user_action) == (
             [{"limit": "cohorts", "allowed": 3, "used": 3, "source": "create"}] if already_on else []
         )
+
+    @parameterized.expand(
+        [
+            ("sequence", "sequence", False, "unsupported_criteria"),
+            ("action", "action", False, "action_criteria"),
+            ("action_with_a_string_id", "action_with_a_string_id", False, "action_criteria"),
+            ("daily_cohort_reference", "daily_cohort_reference", False, "includes_non_realtime_cohort"),
+            ("test_account_filter", "pageview", True, "test_account_filter"),
+        ]
+    )
+    def test_a_created_cohort_says_why_it_is_not_realtime(
+        self, _name: str, criteria: str, filter_test_accounts: bool, reason: str
+    ) -> None:
+        pageview = {
+            "type": "behavioral",
+            "key": "$pageview",
+            "event_type": "events",
+            "value": "performed_event",
+            "time_value": 7,
+            "time_interval": "day",
+        }
+        if criteria == "sequence":
+            leaf = {
+                **pageview,
+                "value": "performed_event_sequence",
+                "seq_event": "$feature_flag_called",
+                "seq_event_type": "events",
+                "seq_time_value": 1,
+                "seq_time_interval": "day",
+            }
+            leaves = [leaf]
+        elif criteria == "action":
+            action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+            leaves = [{**pageview, "key": action.id, "event_type": "actions"}]
+        elif criteria == "action_with_a_string_id":
+            action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+            leaves = [{**pageview, "key": str(action.id), "event_type": "actions"}]
+        elif criteria == "daily_cohort_reference":
+            daily = Cohort.objects.create(
+                team=self.team,
+                name="Daily",
+                cohort_type=None,
+                filters={
+                    "properties": {"type": "AND", "values": [{**pageview, "value": "performed_event_first_time"}]}
+                },
+            )
+            leaves = [pageview, {"type": "cohort", "key": "id", "value": daily.id}]
+        else:
+            leaves = [pageview]
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/cohorts/",
+            {
+                "name": "New",
+                "filters": {
+                    "properties": {"type": "OR", "values": [{"type": "AND", "values": leaves}]},
+                    "filterTestAccounts": filter_test_accounts,
+                },
+            },
+            format="json",
+        )
+
+        assert response.status_code == 201, response.json()
+        assert (response.json()["realtime"]["state"], response.json()["realtime"]["reason"]) == ("daily", reason)
+
+    @parameterized.expand(
+        [
+            ("window_in_days", {}, None, 200),
+            (
+                "counted_since_a_date",
+                {"value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+                "unsupported_time_range",
+                400,
+            ),
+            (
+                "counted_in_hours",
+                {"value": "performed_event_multiple", "explicit_datetime": "-24h"},
+                "unsupported_time_range",
+                400,
+            ),
+        ]
+    )
+    def test_an_off_cohort_names_the_time_range_a_turn_on_refuses(
+        self, _name: str, overrides: dict, reason: str | None, turn_on_status: int
+    ) -> None:
+        cohort = self._cohort({**_REALTIME_PAGEVIEW_LEAF, **overrides})
+
+        realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+        turned_on = self._switch(cohort, True)
+
+        refusal_code = "realtime_refused" if reason else None
+        assert (realtime["state"], realtime["reason"], turned_on.status_code, turned_on.json().get("code")) == (
+            "off",
+            reason,
+            turn_on_status,
+            refusal_code,
+        )
+
+    def test_a_cohort_that_is_on_names_the_time_range_nothing_can_prepare(self) -> None:
+        cohort = self._cohort(
+            {**_REALTIME_PAGEVIEW_LEAF, "value": "performed_event_multiple", "explicit_datetime": "2026-11-01"},
+            enabled=True,
+        )
+
+        realtime = self.client.get(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/").json()["realtime"]
+
+        assert (realtime["state"], realtime["reason"]) == ("needs_attention", "unsupported_time_range")
 
     @parameterized.expand(
         [
@@ -9437,6 +9993,12 @@ class TestCohortRealtimeSwitch(APIBaseTest):
             ),
             # The editor resends unchanged criteria with every save, and a date is not judged again as it ages.
             param("rename_of_a_cohort_whose_start_date_aged_past_the_plan", start_days_ago=60),
+            # The editor drops `filterTestAccounts` when it loads a cohort, so its rename sends no key.
+            param(
+                "rename_from_the_editor_of_a_cohort_whose_start_date_aged_past_the_plan",
+                start_days_ago=60,
+                stored_filter_test_accounts=False,
+            ),
             param(
                 "includes_a_cohort_that_is_off_with_no_slot_left",
                 others_on=2,
@@ -9477,6 +10039,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         included_days: int = 7,
         included_access: str | None = None,
         limit_event: dict | None = None,
+        stored_filter_test_accounts: bool | None = None,
     ) -> None:
         leaf = {
             key: value for key, value in _REALTIME_PAGEVIEW_LEAF.items() if key not in ("bytecode", "conditionHash")
@@ -9484,6 +10047,13 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         if start_days_ago is not None:
             leaf["explicit_datetime"] = (timezone.now() - timedelta(days=start_days_ago)).date().isoformat()
         cohort = self._cohort(leaf, enabled=enabled)
+        if stored_filter_test_accounts is not None:
+            Cohort.objects.filter(pk=cohort.pk).update(
+                filters={
+                    "properties": {"type": "AND", "values": [leaf]},
+                    "filterTestAccounts": stored_filter_test_accounts,
+                }
+            )
         if not inside_gate:
             RealtimeCohortTeamAccess.objects.filter(team=self.team).update(level=RealtimeCohortLevel.PROCESSING)
         for _ in range(others_on):
@@ -9507,6 +10077,168 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         ), response.json()
         assert cohort.name == ("Realtime" if limit_event else "Renamed")
         assert self._limit_events(report_user_action) == ([limit_event] if limit_event else [])
+
+    @parameterized.expand(
+        [
+            param(
+                "test_account_filter",
+                edit="test_account_filter",
+                expected=(400, "realtime_criteria_unsupported", "test_account_filter"),
+                sentence='Realtime cohorts can\'t apply "Filter out internal and test users".',
+            ),
+            param(
+                "action_criterion",
+                edit="action",
+                expected=(400, "realtime_criteria_unsupported", "action_criteria"),
+                sentence="One of the criteria is an action, which realtime cohorts can't match on.",
+            ),
+            param(
+                "time_range_the_backfill_refuses",
+                edit="time_range",
+                expected=(400, "realtime_criteria_unsupported", "unsupported_time_range"),
+                sentence="Use a range of whole days back from today",
+            ),
+            param(
+                "negated_only_criterion_the_backfill_refuses",
+                edit="negation",
+                expected=(
+                    400,
+                    "realtime_criteria_unsupported",
+                    "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
+                ),
+                sentence="Change that criterion, or turn realtime off first.",
+            ),
+            param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
+            param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),
+            param(
+                "test_account_filter_of_a_cohort_an_active_workflow_relies_on",
+                edit="test_account_filter",
+                workflow=True,
+                expected=(400, "cohort_used_by_workflows", None),
+                sentence="stops the cohort updating in real time",
+            ),
+            param(
+                "time_range_of_a_cohort_an_active_workflow_relies_on",
+                edit="time_range",
+                workflow=True,
+                expected=(400, "cohort_used_by_workflows", None),
+                sentence="Changing its criteria would send",
+            ),
+            param(
+                "cohort_type_only",
+                edit="cohort_type",
+                expected=(400, "realtime_criteria_unsupported", None),
+                sentence="Undo the change",
+            ),
+            # A calculation past the member cap types a cohort that is on daily.
+            param("rename_of_a_cohort_that_is_on_and_daily", edit="rename", stored="daily"),
+            param(
+                "rename_of_a_cohort_whose_stored_time_range_the_backfill_refuses",
+                edit="rename",
+                stored="time_range",
+                saved_type="realtime",
+            ),
+            param(
+                "restore_that_changes_the_criteria",
+                edit="window",
+                stored="deleted",
+                deleted=False,
+                saved_type="realtime",
+            ),
+            param(
+                "delete_that_changes_the_criteria",
+                edit="test_account_filter",
+                deleted=True,
+                expected=(400, "realtime_criteria_unsupported", "test_account_filter"),
+                sentence='Realtime cohorts can\'t apply "Filter out internal and test users".',
+            ),
+        ]
+    )
+    @patch("posthog.api.cohort.report_user_action")
+    def test_an_edit_that_takes_a_cohort_that_is_on_out_of_realtime_is_refused(
+        self,
+        _name: str,
+        report_user_action: MagicMock,
+        *,
+        edit: Literal["test_account_filter", "action", "time_range", "negation", "window", "cohort_type", "rename"],
+        expected: tuple[int, str | None, str | None] = (200, None, None),
+        sentence: str | None = None,
+        inside_gate: bool = True,
+        workflow: bool = False,
+        stored: Literal["daily", "deleted", "time_range"] | None = None,
+        deleted: bool | None = None,
+        saved_type: str | None = None,
+    ) -> None:
+        cohort = self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=True)
+        if stored == "daily":
+            Cohort.objects.filter(pk=cohort.pk).update(cohort_type=None)
+        elif stored == "deleted":
+            Cohort.objects.filter(pk=cohort.pk).update(deleted=True)
+        elif stored == "time_range":
+            Cohort.objects.filter(pk=cohort.pk).update(
+                filters={"properties": {"type": "AND", "values": [{**_REALTIME_PAGEVIEW_LEAF, **_HOURS_RANGE}]}}
+            )
+        cohort.refresh_from_db()
+        stored_filters = cohort.filters
+        if not inside_gate:
+            RealtimeCohortTeamAccess.objects.filter(team=self.team).update(level=RealtimeCohortLevel.PROCESSING)
+        if workflow:
+            create_workflow_for_test(
+                team_id=self.team.id,
+                name="Workflow",
+                status="active",
+                actions=[
+                    {"id": "trigger_node", "type": "trigger", "config": {"type": "cohort", "cohort_id": cohort.id}}
+                ],
+            )
+        leaf = {
+            key: value for key, value in _REALTIME_PAGEVIEW_LEAF.items() if key not in ("bytecode", "conditionHash")
+        }
+        if edit == "action":
+            action = create_action(team=self.team, name="Signed up", steps_json=[{"event": "signed_up"}])
+            leaf = {**leaf, "key": action.id, "event_type": "actions"}
+        elif edit == "time_range":
+            leaf = {**leaf, **_HOURS_RANGE}
+        elif edit == "negation":
+            leaf = {**leaf, "negation": True}
+        elif edit == "window":
+            leaf = {**leaf, "time_value": 3}
+        body: dict[str, Any] = {
+            "filters": {
+                "properties": {"type": "AND", "values": [leaf]},
+                "filterTestAccounts": edit == "test_account_filter",
+            }
+        }
+        if edit == "rename":
+            body = {"name": "Renamed"}
+        elif edit == "cohort_type":
+            body = {"cohort_type": None}
+        if deleted is not None:
+            body["deleted"] = deleted
+
+        response = self.client.patch(f"/api/projects/{self.team.id}/cohorts/{cohort.id}/", body, format="json")
+
+        status_code, code, reason = expected
+        assert (response.status_code, response.json().get("code")) == (status_code, code), response.json()
+        assert response.json().get("attr") == (
+            "filters" if code == "realtime_criteria_unsupported" and edit != "cohort_type" else None
+        )
+        blocked = [
+            call.args[2] for call in report_user_action.call_args_list if call.args[1] == "cohort realtime edit blocked"
+        ]
+        assert [(event["reason"], event["cohort_type"], event["cohort_id"]) for event in blocked] == (
+            [(reason, CohortType.REALTIME if edit in ("time_range", "negation") else None, cohort.id)]
+            if code == "realtime_criteria_unsupported"
+            else []
+        )
+        assert all("filters" not in event for event in blocked)
+        cohort.refresh_from_db()
+        assert cohort.realtime_enabled
+        if status_code == 200:
+            assert cohort.cohort_type == saved_type
+            return
+        assert (cohort.filters, cohort.cohort_type) == (stored_filters, CohortType.REALTIME)
+        assert sentence is not None and sentence in response.json()["detail"]
 
     @parameterized.expand(
         [

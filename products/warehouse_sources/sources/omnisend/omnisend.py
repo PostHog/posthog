@@ -239,6 +239,17 @@ def _iter_segments(
         client.session.close()
 
 
+def _iter_single_object(api_key: str, api_version: str, wire: OmnisendWire) -> Iterator[list[dict[str, Any]]]:
+    client = _rest_client(api_key, api_version)
+    try:
+        row = _fetch_object(client, wire.path)
+        if not row.get(wire.primary_key):
+            raise ValueError(f"Omnisend response from {wire.path} has no '{wire.primary_key}'")
+        yield [row]
+    finally:
+        client.session.close()
+
+
 def _as_date(value: Any) -> date:
     if isinstance(value, datetime):
         return value.date()
@@ -402,6 +413,15 @@ def omnisend_source(
             partition_mode="datetime",
             partition_format="month",
             partition_keys=partition_keys,
+        )
+
+    if wire.single_object:
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: _iter_single_object(api_key, api_version, wire),
+            primary_keys=[wire.primary_key],
+            partition_count=1,
+            partition_size=1,
         )
 
     rest_config: RESTAPIConfig = {

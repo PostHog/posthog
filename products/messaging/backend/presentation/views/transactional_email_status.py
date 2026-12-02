@@ -26,9 +26,9 @@ from products.messaging.backend.facade.transactional_email import (
     is_idempotency_key,
     keyed_message_id,
 )
+from products.messaging.backend.presentation.views.docs_order import MessagingDocsOrder
 from products.messaging.backend.presentation.views.message_templates import (
     TRANSACTIONAL_EMAIL_STATUS_SCOPE,
-    require_email_status_read,
     transactional_email_authorized_by,
 )
 
@@ -107,7 +107,9 @@ class TransactionalEmailReadTeamSustainedThrottle(ProjectSecretApiKeyTeamRateThr
     rate = "20000/hour"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    schema_docs_order = MessagingDocsOrder.EMAILS
     scope_object = "hog_flow"
     required_scopes = [TRANSACTIONAL_EMAIL_STATUS_SCOPE]
     permission_classes = [IsAuthenticated]
@@ -150,7 +152,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # server that sent the email, so only its project secret API key can read it.
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_email_status_read(self.team)
         email_status = self._email_status(pk)
         self._report_status_read(request, email_status)
         if email_status is None:
@@ -187,7 +188,6 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def lookup(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         if not is_authenticated_via_project_secret_api_key(request):
             raise exceptions.NotAuthenticated()
-        require_email_status_read(self.team)
         lookup = EmailStatusLookupSerializer(data=request.query_params)
         lookup.is_valid(raise_exception=True)
         message_id = lookup.validated_data.get("message_id") or keyed_message_id(

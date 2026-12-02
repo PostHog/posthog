@@ -21,6 +21,7 @@ from posthog.schema import (
     ExperimentRetentionMetric,
     ExperimentStatsBase,
     ExperimentWarehouseNativeExposureConfig,
+    ExperimentWarehouseNativeRowsLeftOut,
     HogQLQueryModifiers,
     IntervalType,
     MultipleVariantHandling,
@@ -96,7 +97,9 @@ from products.experiments.backend.models.team_experiments_config import TeamExpe
 from products.experiments.backend.warehouse_native_query_builder import WarehouseNativeQueryBuilder
 from products.experiments.backend.warehouse_native_sources import (
     WAREHOUSE_NATIVE_NODE_KIND,
+    refuse_anonymous_warehouse_native_reader,
     validate_experiment_warehouse_native_sources,
+    validate_warehouse_native_sources_for_runner,
     warehouse_native_exposure_config,
 )
 from products.experiments.backend.warehouse_timestamp_validation import enforce_warehouse_metric_timestamp_types
@@ -137,7 +140,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
         **kwargs,
-    ):
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
@@ -162,7 +165,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             self.experiment = experiment
         else:
             try:
-                self.experiment = Experiment.objects.get(id=self.query.experiment_id, team=self.team)
+                self.experiment = Experiment.objects.on_exact_team(self.team.id).get(id=self.query.experiment_id)
             except Experiment.DoesNotExist:
                 raise ValidationError(f"Experiment with id {self.query.experiment_id} not found")
 
@@ -204,6 +207,10 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             metric_uses_warehouse_native_source(self.query.metric)
             or warehouse_native_exposure_config(self.experiment.exposure_criteria) is not None
         )
+        if self.is_warehouse_native_query:
+            refuse_anonymous_warehouse_native_reader(self.user)
+        # What the warehouse-native statement left out, read from its diagnostic column. Only that path sets it.
+        self._rows_left_out: ExperimentWarehouseNativeRowsLeftOut | None = None
 
         self.stats_method = get_experiment_stats_method(self.experiment)
 
@@ -323,7 +330,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         )
 
         exposure_params = get_exposure_config_params_for_builder(
-            self.experiment.exposure_criteria, self.team, self.experiment.start_date
+            self.experiment.exposure_criteria, self.experiment.start_date
         )
 
         return ExperimentQueryBuilder(
@@ -590,7 +597,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         if self.experiment.only_count_matured_users:
             raise ExposedHogQLError(
                 "Warehouse-native metrics cannot exclude participants whose conversion window has not elapsed yet. "
-                "Turn that setting off in the experiment settings."
+                "Open the experiment settings and save them again to turn the setting off."
             )
         connection_id = self._validate_warehouse_native_sources(self.user)
         criteria = normalize_to_exposure_criteria(self.experiment.exposure_criteria)
@@ -612,28 +619,47 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                 "Open the exposure criteria and save them again to turn the filter off."
             )
 
-        statement = WarehouseNativeQueryBuilder(
+        builder = WarehouseNativeQueryBuilder(
             exposure=exposure,
             metric=self.metric,
             variants=tuple(self.variants),
             date_from=self.date_range_query.date_from(),
             date_to=self.date_range_query.date_to(),
             multiple_variant_handling=self.multiple_variant_handling,
-        ).build()
-        response = execute_hogql_query(
-            query_type="ExperimentQuery",
-            query=statement,
-            team=self.team,
-            user=self.user,
-            # A background run has no user. Without the bypass a project that enforces warehouse table access
-            # refuses the statement, as it would on the ClickHouse path.
-            bypass_warehouse_access_control=self.bypass_warehouse_access_control,
-            send_raw_query=True,
-            connection_id=connection_id,
-            timings=self.timings,
-            settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
         )
-        return self._variant_rows(response.results, response.columns or [])
+        statement = builder.build()
+        try:
+            response = execute_hogql_query(
+                query_type="ExperimentQuery",
+                query=statement,
+                team=self.team,
+                user=self.user,
+                # A background run has no user. Without the bypass a project that enforces warehouse table access
+                # refuses the statement, as it would on the ClickHouse path.
+                bypass_warehouse_access_control=self.bypass_warehouse_access_control,
+                send_raw_query=True,
+                connection_id=connection_id,
+                timings=self.timings,
+                settings=HogQLGlobalSettings(max_execution_time=self.max_execution_time),
+            )
+        except ExposedHogQLError as error:
+            # The same class, so a timeout or an outage still classifies as one.
+            raise type(error)(builder.explain_error(statement, str(error))) from error
+        columns = list(response.columns or [])
+        rows: list[tuple] = [tuple(row) for row in response.results or []]
+        # The diagnostic column leaves the rows before the stats parser reads them.
+        if "entities_with_rows" in columns:
+            at, variant_at, users_at = (columns.index(name) for name in ("entities_with_rows", "variant", "num_users"))
+            self._rows_left_out = ExperimentWarehouseNativeRowsLeftOut(
+                exposed_without_rows={
+                    str(row[variant_at]): int(row[users_at]) - int(row[at])
+                    for row in rows
+                    if row[variant_at] in self.variants
+                }
+            )
+            columns = [column for index, column in enumerate(columns) if index != at]
+            rows = [tuple(value for index, value in enumerate(row) if index != at) for row in rows]
+        return self._variant_rows(rows, columns)
 
     def _validate_warehouse_native_sources(self, user: User | None) -> str | None:
         """The connection id of the experiment's warehouse-native sources, after the same checks as a save.
@@ -647,11 +673,21 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             user=user,
         )
 
+    def _on_user_changed(self) -> None:
+        super()._on_user_changed()
+        if self.is_warehouse_native_query:
+            refuse_anonymous_warehouse_native_reader(self.user)
+
     def validate_query_runner_access(self, user: User) -> bool:
         # A cached result is shared by every user of the team, so the connection access check runs before
         # the cache lookup, not only when the statement runs.
         if self.is_warehouse_native_query:
-            self._validate_warehouse_native_sources(user)
+            validate_warehouse_native_sources_for_runner(
+                exposure_criteria=self.experiment.exposure_criteria,
+                metrics=[self.metric.model_dump(mode="json")],
+                team=self.team,
+                user=user,
+            )
         return True
 
     def query_status_labels(self) -> list[str] | None:
@@ -703,6 +739,8 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         result.clickhouse_sql = self.clickhouse_sql
         result.hogql = self.hogql
         result.is_precomputed = self._is_precomputed
+        if self.is_warehouse_native_query:
+            result.rows_left_out = self._rows_left_out
 
         return result
 

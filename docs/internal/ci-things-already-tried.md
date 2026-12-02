@@ -527,6 +527,11 @@ This also explains why the existing `parallel:` group in that job is cheap to ke
 
 Do not retry this on the same runner. It would need `depot-ubuntu-24.04-4` or larger first, and then the extra runner cost has to be weighed against the wall time, the same trade rejected for WebKit in "Run the Storybook WebKit shards on 4-CPU runners".
 
+The runner has since changed. In Nov 2026 the `code-quality` job and the type check beside it moved to `depot-ubuntu-24.04-4` on every event, because on the 2-vCPU runner they are the whole wall of the workflow.
+Over the pull-request runs of 2026-11-23 each CPU-bound step at least halved on the wider machine, and the pair of jobs went 161s to 132s and 166s to 133s.
+The precondition this entry asks for now holds, so the `parallel:` block itself is worth measuring again on 4 vCPU.
+The cost note still applies: the `-4` runner bills at 2x per minute.
+
 Both sides of the comparison ran with every gated pytest suite switched on. A diff that touches `ci-python.yml` matches every path filter in the `changes` job, so its job is not comparable to a typical pull request's.
 
 _Also asked as:_ parallelize mypy and ty, run the static checks at the same time, speed up the python code-quality job, why is mypy slow in CI
@@ -581,7 +586,7 @@ The parser npm workflow's WASM build needs only `common/hogql_parser/` and `.git
 The backend timing collector uses a full checkout because its optimizer uses product directory presence to retain timings for skipped products.
 Sparse checkout enables a blobless fetch by default, which adds on-demand fetching when the collector still needs the broad `products/` tree.
 The bot IP updater needs only `bin/update-bots-list` and `nodejs/assets/bot-ips.txt`; its sparse checkout retains the tracked output so Git can detect and commit updates.
-`ci-depot-action-mirrors.yml` checks out `.depot/`, `.github/actions/`, and `depot_mirrors.py`; its Git diff still covers all changed paths.
+`shellcheck.yml` checks out `.depot/`, `.github/actions/`, and `depot_mirrors.py` for its Depot mirror step, which is all that step compares against the deltas in `.depot/mirror-deltas/`.
 The Dagster path validator also uses a sparse checkout of every internal Python source file, its workflow, and the local uv action. Its import resolver needs the complete internal Python tree, including namespace packages.
 The sandbox base-image job keeps `.dockerignore` and the local `COPY` inputs of all three Dockerfiles; built skills arrive as an artifact.
 Update its sparse paths when a Dockerfile adds an input outside those directories.
@@ -765,7 +770,7 @@ _Also asked as:_ auto-sync deps, keep the venv current automatically, uv sync in
 Python 3.12.12 needs uv 0.9.2 or later. Flox pinned uv 0.8.23, and that version can get Python 3.12.10 at the maximum.
 Thus a person without Python 3.12.12 on the local machine could not build the environment.
 
-Remember the constraint, not the versions. The repository now uses Python 3.14.7, and this pin is obsolete.
+Remember the constraint, not the versions. The repository now uses Python 3.14.10, and this pin is obsolete.
 Before you increase the Python version, examine which versions the pinned flox uv can get.
 
 _Also asked as:_ bump Python, upgrade the interpreter, why is Python pinned to an exact version

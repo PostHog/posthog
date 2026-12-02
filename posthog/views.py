@@ -32,7 +32,6 @@ from posthog.exceptions_capture import capture_exception
 from posthog.health import is_clickhouse_connected, is_kafka_connected
 from posthog.helpers.dev_login import is_dev_login_allowed
 from posthog.models import Organization, User
-from posthog.models.instance_setting import get_instance_settings
 from posthog.models.integration import SlackIntegration
 from posthog.utils import (
     get_available_timezones_with_offsets,
@@ -80,8 +79,9 @@ def login_required(view):
         if not User.objects.exists():
             return redirect("/preflight")
         elif not request.user.is_authenticated and settings.AUTO_LOGIN:
-            user = User.objects.filter(is_active=True).first()
-            login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+            user = User.objects.humans().filter(is_active=True).first()
+            if user is not None:
+                login(request, user, backend="django.contrib.auth.backends.ModelBackend")
         response = base_handler(request, *args, **kwargs)
 
         # Don't include next=/ in the login redirect URL since "/" is the default destination
@@ -161,15 +161,6 @@ def not_found(request: HttpRequest) -> HttpResponse:
     return HttpResponseNotFound()
 
 
-def security_txt(request):
-    SECURITY_TXT_CONTENT = """
-        Contact: mailto:engineering@posthog.com
-        Hiring: https://posthog.com/careers
-        Expires: 2024-03-14T00:00:00.000Z
-        """
-    return HttpResponse(SECURITY_TXT_CONTENT, content_type="text/plain")
-
-
 @xframe_options_exempt
 def render_query(request: HttpRequest) -> HttpResponse:
     """Render a lightweight container for third parties to display PostHog visualizations."""
@@ -195,24 +186,17 @@ def _preflight_oauth_client_id(key: Literal["HUBSPOT_APP_CLIENT_ID", "SALESFORCE
     return _preflight_oauth_client_ids()[key]
 
 
-@cache_for(timedelta(minutes=5))
-def _preflight_slack_instance_client_id() -> str:
-    return cast(str, get_instance_settings(["SLACK_APP_CLIENT_ID"])["SLACK_APP_CLIENT_ID"] or "")
-
-
-def _preflight_slack_client_id(instance_setting: str) -> str:
+def _preflight_slack_client_id() -> str:
     with tracer.start_as_current_span("preflight.slack_config_main"):
-        return SlackIntegration.slack_client_id(instance_setting)
+        return SlackIntegration.slack_client_id()
 
 
 @never_cache
 def preflight_check(request: HttpRequest) -> JsonResponse:
-    # Read the database-backed fallback on the request thread, then resolve independent credential
-    # groups concurrently so a service timeout costs at most one request timeout. HubSpot and
-    # Salesforce share one batch request.
-    slack_instance_client_id = _preflight_slack_instance_client_id()
+    # Resolve independent credential groups concurrently so a service timeout costs at most one
+    # request timeout. HubSpot and Salesforce share one batch request.
     with ThreadPoolExecutor(max_workers=2, thread_name_prefix="preflight-credentials") as executor:
-        slack_client_id_future = executor.submit(_preflight_slack_client_id, slack_instance_client_id)
+        slack_client_id_future = executor.submit(_preflight_slack_client_id)
         oauth_client_ids_future = executor.submit(_preflight_oauth_client_ids)
         slack_client_id = slack_client_id_future.result()
         oauth_client_ids = oauth_client_ids_future.result()
@@ -234,6 +218,7 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
         "db": in_cloud or _traced("preflight.is_postgres_alive", is_postgres_alive),
         "initiated": in_cloud or _traced("preflight.organization_exists", Organization.objects.exists),
         "cloud": in_cloud,
+        "batch_exports_enabled": settings.BATCH_EXPORTS_ENABLED,
         "demo": settings.DEMO,
         "realm": get_instance_realm(),
         "region": get_instance_region(),
@@ -293,6 +278,9 @@ def preflight_check(request: HttpRequest) -> JsonResponse:
             "cohort_csv_upload_max_bytes": settings.COHORT_CSV_UPLOAD_MAX_BYTES,
             "webmcp_available": webmcp_api.is_available(),
             "cimd_verification_token_issuer_url": settings.CIMD_VERIFICATION_TOKEN_ISSUER_URL,
+            "experiment_exposure_event_cutoff": settings.EXPERIMENT_EXPOSURE_EVENT_CUTOFF.isoformat()
+            if settings.EXPERIMENT_EXPOSURE_EVENT_CUTOFF
+            else None,
         }
 
     return JsonResponse(response)

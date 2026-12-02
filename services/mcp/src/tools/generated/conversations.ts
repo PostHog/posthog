@@ -394,6 +394,32 @@ const conversationsTicketsRetrieve = (): ToolBase<
     },
 })
 
+const ConversationsTicketsTagsListSchema = () => {
+    const ConversationsTicketsTagsListQueryParams = orvalSchemas.ConversationsTicketsTagsListQueryParams()
+    return ConversationsTicketsTagsListQueryParams
+}
+
+const conversationsTicketsTagsList = (): ToolBase<
+    ReturnType<typeof ConversationsTicketsTagsListSchema>,
+    WithPostHogUrl<Schemas.PaginatedTicketTagList>
+> => ({
+    name: 'conversations-tickets-tags-list',
+    schema: ConversationsTicketsTagsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ConversationsTicketsTagsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.PaginatedTicketTagList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/conversations/tickets/tags/`,
+            query: {
+                limit: params.limit,
+                offset: params.offset,
+                search: params.search,
+            },
+        })
+        return await withPostHogUrl(context, result, '/support/tickets')
+    },
+})
+
 const ConversationsTicketsUpdateSchema = () => {
     const ConversationsTicketsPartialUpdateBody = orvalSchemas.ConversationsTicketsPartialUpdateBody()
     const ConversationsTicketsPartialUpdateParams = orvalSchemas.ConversationsTicketsPartialUpdateParams()
@@ -596,6 +622,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'conversations-tickets-notes-partial-update': conversationsTicketsNotesPartialUpdate,
     'conversations-tickets-reply-create': conversationsTicketsReplyCreate,
     'conversations-tickets-retrieve': conversationsTicketsRetrieve,
+    'conversations-tickets-tags-list': conversationsTicketsTagsList,
     'conversations-tickets-update': conversationsTicketsUpdate,
     'conversations-views-create': conversationsViewsCreate,
     'conversations-views-list': conversationsViewsList,
