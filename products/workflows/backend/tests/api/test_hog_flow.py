@@ -1291,14 +1291,16 @@ class TestHogFlowAPI(APIBaseTest):
         [
             ("rotation_replaces_an_unverified_single_sender", "rotation"),
             ("verified_sender_id_as_integral_float", "integral_float"),
+            ("no_sender_with_the_run_link_tag_on", "no_sender"),
         ]
     )
-    def test_going_live_accepts_a_sender_that_can_send(self, _name, case):
+    def test_going_live_accepts_an_email_step_the_sender_check_allows(self, _name, case):
         verified = self._email_sender(verified=True)
         unverified = self._email_sender(verified=False)
         senders: dict[str, dict[str, Any]] = {
             "rotation": {"integrationId": unverified.id, "integrationIds": [verified.id]},
             "integral_float": {"integrationId": float(verified.id)},
+            "no_sender": {"integrationId": None},
         }
         hog_flow = self._email_flow(senders[case])
 
