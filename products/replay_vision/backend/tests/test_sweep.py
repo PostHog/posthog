@@ -1741,7 +1741,7 @@ def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -
     assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
 
 
-@pytest.mark.parametrize("race", ["rival_takes_last_slot", "recount_fails", "none"])
+@pytest.mark.parametrize("race", ["rival_takes_last_slot", "recount_fails", "none", "already_scanned_in_full"])
 @pytest.mark.django_db(transaction=True)
 def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
     busy = _make_scanner()
@@ -1750,6 +1750,20 @@ def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
     get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, rival, scanner)))
     seeded = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - 1
     _seed_in_flight_observations(busy, count=seeded)
+    if race == "already_scanned_in_full":
+        # Earlier re-armed passes already spent the whole priming allowance on this scanner.
+        ReplayObservation.objects.bulk_create(
+            ReplayObservation(
+                scanner=scanner,
+                team=scanner.team,
+                session_id=f"primed-{i}",
+                status=ObservationStatus.SUCCEEDED,
+                completed_at=timezone.now(),
+                scanner_snapshot=snapshot_for(scanner),
+                triggered_by=ObservationTrigger.SCHEDULE,
+            )
+            for i in range(PRIMING_SCAN_SESSIONS)
+        )
     prime = CandidateSession(session_id="prime-a", session_end=timezone.now() - dt.timedelta(hours=1))
 
     def priming_query() -> list[CandidateSession]:
@@ -1779,6 +1793,9 @@ def test_priming_refused_by_a_racing_claim_stays_armed(race: str) -> None:
         assert tick.dispatch is not None
         assert [c.session_id for c in tick.dispatch.priming_candidates] == ["prime-a"]
         assert scanner.sweep_state.primed_at is not None
+    elif race == "already_scanned_in_full":
+        assert tick.dispatch is None
+        assert scanner.sweep_state.primed_at is not None
     else:
         assert tick.dispatch is None
         assert scanner.sweep_state.primed_at is None
@@ -1798,6 +1815,12 @@ def test_priming_partly_refused_by_a_racing_claim_retries_only_the_refused_rest(
         for i in range(2)
     ]
 
+    def priming_query() -> list[CandidateSession]:
+        # Applies the exclusion before the limit and returns freshest first, as ClickHouse does.
+        kwargs = MockPriming.call_args.kwargs
+        excluded = set(kwargs.get("exclude_session_ids") or [])
+        return [c for c in primes if c.session_id not in excluded][: kwargs["candidate_limit"]]
+
     def rival_takes_a_slot() -> list[CandidateSession]:
         assert try_claim_enqueue_slot(
             team_id=busy.team_id,
@@ -1807,7 +1830,7 @@ def test_priming_partly_refused_by_a_racing_claim_retries_only_the_refused_rest(
             scanner_in_flight_rows=0,
             scheduled=True,
         )
-        return primes
+        return priming_query()
 
     with _patched_queries() as (_, MockPriming), unsynced_allowance(credit_limit=1_000_000):
         MockPriming.return_value.run.side_effect = rival_takes_a_slot
@@ -1828,8 +1851,7 @@ def test_priming_partly_refused_by_a_racing_claim_retries_only_the_refused_rest(
             triggered_by=ObservationTrigger.SCHEDULE,
         )
         get_client().delete(*keys)
-        MockPriming.return_value.run.side_effect = None
-        MockPriming.return_value.run.return_value = primes
+        MockPriming.return_value.run.side_effect = priming_query
         second = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
 
     scanner.refresh_from_db()
