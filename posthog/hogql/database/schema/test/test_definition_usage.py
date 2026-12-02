@@ -19,6 +19,7 @@ from posthog.hogql_queries.access_controlled_resources import queried_access_con
 from posthog.hogql_queries.utils.event_usage import (
     EVENT_USAGE_APP_SOURCE,
     PROPERTY_USAGE_APP_SOURCE,
+    event_usage_instance_id,
     property_usage_instance_id,
 )
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
@@ -33,13 +34,15 @@ QUERIED_AT = datetime(2026, 1, 2, 3, 45, tzinfo=UTC)
 QUERIED_HOUR = datetime(2026, 1, 2, 3, 0, tzinfo=UTC)
 
 
-def _log_usage(team_id: int, app_source: str, instance_id: str, *, user: str = "anonymous", count: int = 1) -> None:
+def _log_usage(
+    team_id: int, app_source: str, instance_id: str, *, user: str = "anonymous", source: str = "", count: int = 1
+) -> None:
     create_app_metric2(
         team_id=team_id,
         app_source=app_source,
         app_source_id=user,
         instance_id=instance_id,
-        metric_kind="",
+        metric_kind=source,
         metric_name="viewed",
         count=count,
         timestamp=QUERIED_AT,
@@ -52,24 +55,25 @@ class TestDefinitionUsageTables(BaseTest):
         run_clickhouse_statement_in_parallel([TRUNCATE_APP_METRICS2_TABLE_SQL])
 
     def test_event_usage_reads_the_event_rows_of_the_team(self) -> None:
-        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, "event:signed_up", user=str(self.user.pk), count=3)
-        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, "event:signed_up", count=2)
-        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, "event:order:paid", count=1)
-        _log_usage(self.team.pk + 1000, EVENT_USAGE_APP_SOURCE, "event:signed_up", count=99)
+        signed_up = event_usage_instance_id("signed_up")
+        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, signed_up, user=str(self.user.pk), source="web", count=3)
+        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, signed_up, source="alert", count=2)
+        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, event_usage_instance_id("order:paid"), count=1)
+        _log_usage(self.team.pk + 1000, EVENT_USAGE_APP_SOURCE, signed_up, count=99)
         _log_usage(self.team.pk, PROPERTY_USAGE_APP_SOURCE, "property:event:plan", count=4)
         # Other features write to the same table under their own source, and nothing stops one from reusing an id.
-        _log_usage(self.team.pk, "hog_function", "event:signed_up", count=7)
+        _log_usage(self.team.pk, "hog_function", signed_up, count=7)
 
         response = execute_hogql_query(
-            "SELECT name, timestamp, user_id, queries FROM system.event_definition_usage ORDER BY queries",
+            "SELECT name, timestamp, user_id, source, queries FROM system.event_definition_usage ORDER BY queries",
             team=self.team,
             user=self.user,
         )
 
         assert response.results == [
-            ("order:paid", QUERIED_HOUR, None, 1),
-            ("signed_up", QUERIED_HOUR, None, 2),
-            ("signed_up", QUERIED_HOUR, self.user.pk, 3),
+            ("order:paid", QUERIED_HOUR, None, "", 1),
+            ("signed_up", QUERIED_HOUR, None, "alert", 2),
+            ("signed_up", QUERIED_HOUR, self.user.pk, "web", 3),
         ]
 
     def test_property_usage_reads_every_shape_of_id_the_logger_writes(self) -> None:
@@ -88,7 +92,7 @@ class TestDefinitionUsageTables(BaseTest):
                 property_usage_instance_id(property_type, name, group_type_index),
             )
         _log_usage(self.team.pk + 1000, PROPERTY_USAGE_APP_SOURCE, "property:event:theirs")
-        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, "event:signed_up")
+        _log_usage(self.team.pk, EVENT_USAGE_APP_SOURCE, event_usage_instance_id("signed_up"))
 
         response = execute_hogql_query(
             "SELECT name, type, group_type_index FROM system.property_definition_usage",

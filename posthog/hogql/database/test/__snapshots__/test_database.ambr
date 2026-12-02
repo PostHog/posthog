@@ -7241,7 +7241,7 @@
       },
       "system.event_definition_usage": {
           "certification": null,
-          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -7275,6 +7275,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
               },
               "queries": {
                   "chain": null,
@@ -14366,7 +14377,7 @@
       },
       "system.property_definition_usage": {
           "certification": null,
-          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -14422,6 +14433,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
               },
               "queries": {
                   "chain": null,
@@ -25146,7 +25168,7 @@
       },
       "system.event_definition_usage": {
           "certification": null,
-          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -25180,6 +25202,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
               },
               "queries": {
                   "chain": null,
@@ -32271,7 +32304,7 @@
       },
       "system.property_definition_usage": {
           "certification": null,
-          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -32327,6 +32360,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "integer"
+              },
+              "source": {
+                  "chain": null,
+                  "description": "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked.",
+                  "fields": null,
+                  "hogql_value": "source",
+                  "id": null,
+                  "name": "source",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "string"
               },
               "queries": {
                   "chain": null,

@@ -20,6 +20,7 @@ _EVENT_USAGE_SELECT = """
         substring(instance_id, 7, length(instance_id)) AS name,
         toStartOfHour(timestamp) AS timestamp,
         toInt(app_source_id) AS user_id,
+        metric_kind AS source,
         count AS queries
     FROM app_metrics
     WHERE app_source = 'event_usage' AND metric_name = 'viewed' AND startsWith(instance_id, 'event:')
@@ -47,6 +48,7 @@ _PROPERTY_USAGE_SELECT = f"""
         {_PROPERTY_GROUP_INDEX} AS group_type_index,
         toStartOfHour(timestamp) AS timestamp,
         toInt(app_source_id) AS user_id,
+        metric_kind AS source,
         count AS queries
     FROM app_metrics
     WHERE app_source = 'property_usage' AND metric_name = 'viewed' AND startsWith(instance_id, 'property:')
@@ -58,6 +60,11 @@ _QUERIES_FIELD_DESCRIPTION = (
 _TIMESTAMP_FIELD_DESCRIPTION = (
     "Start of the hour the queries ran in. Bound it with a constant range, such as "
     "`timestamp >= now() - INTERVAL 30 DAY`."
+)
+_SOURCE_FIELD_DESCRIPTION = (
+    "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent "
+    "connected through the MCP server, 'posthog_ai', 'alert', 'subscription', 'export', and the other surfaces "
+    "PostHog tells apart. Empty when the source is unknown, and for rows recorded before sources were tracked."
 )
 _USER_ID_FIELD_DESCRIPTION = (
     "User who ran the queries; NULL when no user ran them. Count people with `uniq(user_id)`, which skips NULL."
@@ -81,13 +88,14 @@ event_definition_usage: _EventDefinitionUsageTable = _EventDefinitionUsageTable(
     access_scope="event_definition",
     description=(
         "How often queries used each event: insights, dashboards, SQL and API queries that name the event. "
-        "One or more rows per event, user and hour. Rows are kept for 90 days, so an event with no row was not "
+        "One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not "
         "queried in that time. Join to `system.event_definitions` on `name`."
     ),
     fields={
         "name": StringDatabaseField(name="name", description="Event name; joins to `system.event_definitions.name`."),
         "timestamp": DateTimeDatabaseField(name="timestamp", description=_TIMESTAMP_FIELD_DESCRIPTION),
         "user_id": IntegerDatabaseField(name="user_id", nullable=True, description=_USER_ID_FIELD_DESCRIPTION),
+        "source": StringDatabaseField(name="source", description=_SOURCE_FIELD_DESCRIPTION),
         "queries": IntegerDatabaseField(name="queries", description=_QUERIES_FIELD_DESCRIPTION),
     },
 )
@@ -147,6 +155,7 @@ _PROPERTY_USAGE_FIELDS: dict[str, FieldOrTable] = {
     ),
     "timestamp": DateTimeDatabaseField(name="timestamp", description=_TIMESTAMP_FIELD_DESCRIPTION),
     "user_id": IntegerDatabaseField(name="user_id", nullable=True, description=_USER_ID_FIELD_DESCRIPTION),
+    "source": StringDatabaseField(name="source", description=_SOURCE_FIELD_DESCRIPTION),
     "queries": IntegerDatabaseField(name="queries", description=_QUERIES_FIELD_DESCRIPTION),
 }
 
@@ -154,7 +163,7 @@ property_definition_usage: _PropertyDefinitionUsageTable = _PropertyDefinitionUs
     access_scope="property_definition",
     description=(
         "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per "
-        "property, user and hour. Rows are kept for 90 days. Recording starts later than for events and can be "
+        "property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be "
         "off for a project, so a property with no row is unused only if the table has rows that are older than "
         "the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`."
     ),

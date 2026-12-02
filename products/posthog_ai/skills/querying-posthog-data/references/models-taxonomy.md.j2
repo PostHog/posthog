@@ -51,7 +51,11 @@ Query runs that used a property in a filter, a breakdown, or a SQL expression.
   A scheduled job can run one query many times, so a high `sum(queries)` does not mean that many people look at the event.
   `uniq(user_id)` counts the people, and is the better signal for "does anyone use this".
 - `user_id` is NULL for runs that no user started. `uniq(user_id)` skips those rows.
-- Your own queries count too. A query that names an event to check on it adds one run to that event.
+- `source` says where a run came from. `web` is a person in the PostHog app. `api` is an API key.
+  `mcp`, `posthog_ai`, `posthog_code` and `self_driving` are agents. `alert`, `subscription` and `export` are scheduled or exported runs.
+  To see what people look at, filter on `source = 'web'`.
+  `source` is empty for rows recorded before sources were tracked, so do not filter on it for a period that has such rows.
+- Your own queries count too. A query that names an event to check on it adds one run to that event, with your source.
   Reading the usage tables does not add usage.
 - Usage rows are kept for 90 days. A definition with no usage row was not queried in that time.
 - Property usage recording starts later than event usage and can be off for a project.
@@ -94,6 +98,17 @@ WHERE timestamp >= now() - INTERVAL 30 DAY
 GROUP BY name
 ORDER BY users DESC, queries DESC
 LIMIT 50
+```
+
+**Where the queries of one event come from:**
+
+```sql
+SELECT source, sum(queries) AS queries, uniq(user_id) AS users
+FROM system.event_definition_usage
+WHERE name = 'user signed up'
+  AND timestamp >= now() - INTERVAL 30 DAY
+GROUP BY source
+ORDER BY queries DESC
 ```
 
 **Weekly trend of one event, to see whether its usage falls:**
