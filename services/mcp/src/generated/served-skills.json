@@ -20,6 +20,9 @@
         "analyzing-offline-evaluations": {
             "audience": "customer"
         },
+        "analyzing-survey-responses": {
+            "audience": "customer"
+        },
         "assessing-heatmaps": {
             "audience": "customer"
         },
@@ -146,6 +149,9 @@
         "diagnosing-ci-and-merge-bottlenecks": {
             "audience": "customer",
             "feature_flag": "engineering-analytics"
+        },
+        "diagnosing-data-pipeline-failures": {
+            "audience": "customer"
         },
         "diagnosing-endpoint-performance": {
             "audience": "customer"
@@ -276,6 +282,9 @@
         "investigating-replay": {
             "audience": "customer"
         },
+        "investigating-web-traffic": {
+            "audience": "customer"
+        },
         "investigating-web-vitals": {
             "audience": "customer"
         },
@@ -308,6 +317,9 @@
             "audience": "customer"
         },
         "measuring-email-performance": {
+            "audience": "customer"
+        },
+        "measuring-support-inbox-health": {
             "audience": "customer"
         },
         "migrating-from-customer-io": {
