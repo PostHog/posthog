@@ -17,13 +17,13 @@ def request_run_installation_allowlist(request: Request) -> list[str] | None:
     return run_installation_allowlist(sandbox_task_id, str(token_id))
 
 
-def request_run_caller(request: Request, team_id: int) -> RunCaller | None:
+def request_run_caller(request: Request) -> RunCaller | None:
     """The run behind the sandbox token a request authenticated with. None for any other caller."""
     sandbox_task_id = getattr(get_oauth_access_token(request), "sandbox_task_id", None)
     user_id = getattr(request.user, "id", None)
     if sandbox_task_id is None or not isinstance(user_id, int):
         return None
-    return RunCaller(team_id=team_id, user_id=user_id, sandbox_task_id=str(sandbox_task_id))
+    return RunCaller(user_id=user_id, sandbox_task_id=str(sandbox_task_id))
 
 
 class DenyRunWithConnectionSelection(BasePermission):

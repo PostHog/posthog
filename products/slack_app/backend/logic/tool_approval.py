@@ -19,13 +19,19 @@ from slack_sdk.errors import SlackApiError
 from posthog.dataclasses import frozen
 from posthog.models.integration import SlackIntegration
 from posthog.models.user import User
+from posthog.slack.channels import MAX_SECTION_CHARS, clip_text
 from posthog.slack.formatting import escape_slack_mrkdwn
 
 from products.slack_app.backend.analytics import capture_slack_event
 from products.slack_app.backend.feature_flags import is_slack_app_tool_approval_enabled
 from products.slack_app.backend.logic.onboarding.step import read_action_value
 from products.slack_app.backend.models import SlackThreadTaskMapping
-from products.slack_app.backend.services.slack_messages import context_block, section_block
+from products.slack_app.backend.services.slack_messages import (
+    SLACK_WEBHOOK_TIMEOUT_SECONDS,
+    context_block,
+    post_slack_ephemeral,
+    section_block,
+)
 from products.slack_app.backend.services.slack_user_info import lookup_slack_user_id_by_email
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, get_integration
 
@@ -41,12 +47,12 @@ REQUESTED_EVENT = "slack app tool approval requested"
 RESOLVED_EVENT = "slack app tool approval resolved"
 EXPIRED_TEXT = "This request expired. Ask the agent again if you still need the tool."
 NOT_YOURS_TEXT = "Only the person who started this task can answer this request."
-# A kind that holds a grant keeps it at least as long, so an answer that arrives late still takes effect.
+# Long enough for a person to come back to the thread. A kind's grant starts at the click, so it needs no margin here.
 _PENDING_TTL_SECONDS = 30 * 60
 # An agent that ignores the instruction to wait calls the tool again. The person gets one request for each call.
 _ASKED_TTL_SECONDS = 15 * 60
-# Section text holds at most 3000 characters, and the request must stay short enough to read.
-_ARGUMENTS_PREVIEW_CHARS = 1500
+# Half of a section, so that the request stays short enough to read.
+_ARGUMENTS_PREVIEW_CHARS = MAX_SECTION_CHARS // 2
 
 ToolApprovalChoice = Literal["allow_once", "always_allow", "deny"]
 
@@ -73,7 +79,7 @@ class ToolApprovalPrompt:
     # Identifies this exact call, so that the person gets one request for it.
     call_key: str
     can_always_allow: bool
-    # What the kind needs to carry out the answer. JSON values only, because it waits in the cache.
+    # What else the kind needs to carry out the answer. JSON values only, because it waits in the cache.
     details: dict[str, Any] = field(repr=False)
 
 
@@ -104,9 +110,6 @@ class PendingToolApproval:
     channel: str
     thread_ts: str
     slack_user_id: str
-
-    def to_cache(self) -> dict[str, Any]:
-        return asdict(self)
 
     @classmethod
     def from_cache(cls, value: object) -> "PendingToolApproval | None":
@@ -157,9 +160,24 @@ def _asked_key(prompt: ToolApprovalPrompt) -> str:
 
 
 def request_tool_approval(prompt: ToolApprovalPrompt) -> bool:
-    """Send the person a private approval request in the task's thread. Returns whether they have one to answer."""
+    """Send the person a private approval request in the task's thread. Returns whether they have one to answer.
+
+    The request runs inside the call the agent waits on, so the cheap repeat check comes first and Slack gets a short
+    timeout.
+    """
     if prompt.kind not in _kinds:
         return False
+    asked_key = _asked_key(prompt)
+    if not cache.add(asked_key, True, timeout=_ASKED_TTL_SECONDS):
+        return True
+    request_id = secrets.token_urlsafe(16)
+    if _post_request(prompt, request_id):
+        return True
+    cache.delete_many([asked_key, _pending_key(request_id)])
+    return False
+
+
+def _post_request(prompt: ToolApprovalPrompt, request_id: str) -> bool:
     mapping = (
         SlackThreadTaskMapping.objects.filter(team_id=prompt.team_id, task_id=prompt.task_id)
         .order_by("-updated_at")
@@ -169,18 +187,13 @@ def request_tool_approval(prompt: ToolApprovalPrompt) -> bool:
     if mapping is None:
         return False
     integration = get_integration(prompt.team_id, mapping["integration_id"])
-    user = User.objects.filter(id=prompt.user_id, is_active=True).only("distinct_id", "email").first()
+    user = User.objects.filter(id=prompt.user_id, is_active=True).first()
     if integration is None or user is None or not is_slack_app_tool_approval_enabled(integration, user.distinct_id):
         return False
-    slack = SlackIntegration(integration)
+    slack = SlackIntegration(integration, timeout_seconds=SLACK_WEBHOOK_TIMEOUT_SECONDS)
     slack_user_id = lookup_slack_user_id_by_email(slack, integration, user.email)
     if not slack_user_id:
         return False
-    asked_key = _asked_key(prompt)
-    if not cache.add(asked_key, True, timeout=_ASKED_TTL_SECONDS):
-        return True
-
-    request_id = secrets.token_urlsafe(16)
     pending = PendingToolApproval(
         prompt=prompt,
         integration_id=integration.id,
@@ -189,9 +202,10 @@ def request_tool_approval(prompt: ToolApprovalPrompt) -> bool:
         thread_ts=mapping["thread_ts"],
         slack_user_id=slack_user_id,
     )
-    cache.set(_pending_key(request_id), pending.to_cache(), timeout=_PENDING_TTL_SECONDS)
+    cache.set(_pending_key(request_id), asdict(pending), timeout=_PENDING_TTL_SECONDS)
     try:
-        slack.client.chat_postEphemeral(
+        post_slack_ephemeral(
+            slack.client,
             channel=pending.channel,
             user=slack_user_id,
             thread_ts=pending.thread_ts,
@@ -200,7 +214,6 @@ def request_tool_approval(prompt: ToolApprovalPrompt) -> bool:
         )
     except SlackApiError:
         logger.warning("slack_app_tool_approval_post_failed", integration_id=integration.id, exc_info=True)
-        cache.delete_many([asked_key, _pending_key(request_id)])
         return False
     capture_slack_event(
         integration,
@@ -224,9 +237,7 @@ def _question(prompt: ToolApprovalPrompt) -> str:
 
 
 def _arguments_preview(arguments: dict[str, Any]) -> str:
-    text = json.dumps(arguments, indent=2, ensure_ascii=False, default=str)
-    if len(text) > _ARGUMENTS_PREVIEW_CHARS:
-        text = text[:_ARGUMENTS_PREVIEW_CHARS] + "\n…"
+    text = clip_text(json.dumps(arguments, indent=2, ensure_ascii=False, default=str), _ARGUMENTS_PREVIEW_CHARS)
     return escape_slack_mrkdwn(text).replace("```", "` ` `")
 
 
@@ -284,28 +295,27 @@ def agent_message(pending: PendingToolApproval, applied: ToolApprovalChoice) -> 
     return _kinds[pending.prompt.kind].agent_message(pending.prompt, applied)
 
 
+_OUTCOME_PHRASES: dict[ToolApprovalChoice, str] = {
+    "deny": "denied {label}",
+    "always_allow": "allowed {label} for all calls",
+    "allow_once": "allowed {label} once",
+}
+
+
 def answered_text(pending: PendingToolApproval, requested: ToolApprovalChoice, applied: ToolApprovalChoice) -> str:
     label = _tool_label(pending.prompt)
     if applied == "deny":
         return f"You denied {label}. The agent continues without it."
-    if applied == "always_allow":
-        return f"You allowed {label} for all calls. The agent uses it now."
-    if requested == "always_allow":
+    if requested == "always_allow" and applied == "allow_once":
         return (
             f"A team setting stops you from allowing {label} for all calls, so you allowed it once. "
             "The agent uses it now."
         )
-    return f"You allowed {label} once. The agent uses it now."
+    return f"You {_OUTCOME_PHRASES[applied].format(label=label)}. The agent uses it now."
 
 
 def thread_note(pending: PendingToolApproval, applied: ToolApprovalChoice) -> str:
-    label = _tool_label(pending.prompt)
-    who = f"<@{pending.slack_user_id}>"
-    if applied == "deny":
-        return f"{who} denied {label}."
-    if applied == "always_allow":
-        return f"{who} allowed {label} for all calls."
-    return f"{who} allowed {label} once."
+    return f"<@{pending.slack_user_id}> {_OUTCOME_PHRASES[applied].format(label=_tool_label(pending.prompt))}."
 
 
 def capture_resolved(

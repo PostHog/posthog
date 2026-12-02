@@ -23,7 +23,7 @@ from .facade.contracts import RunCaller
 from .models import MCPAuditEvent, MCPGatewayServer, MCPServerInstallation, MCPServerInstallationTool
 from .oauth import TokenRefreshError, TokenRefreshRejectedError, is_token_expiring, refresh_installation_token
 from .policy import GatewayCaller, PolicyContext, legacy_state_for_caller
-from .run_tool_approvals import HeldRunCallOutcome, RunToolCall, settle_held_run_call
+from .run_tool_approvals import APPROVAL_REQUESTED_MESSAGE, HeldRunCallOutcome, settle_held_run_call
 from .url_policy import resolve_mcp_url_policy, trust_environment_proxy
 
 logger = structlog.get_logger(__name__)
@@ -42,13 +42,6 @@ TOOL_NEEDS_APPROVAL_CODE = -32001
 TOOL_DISABLED_CODE = -32002
 BATCH_REJECTED_CODE = -32000
 METHOD_NOT_FOUND_CODE = -32601
-
-# Read by the agent, which cannot wait for the person. It ends its turn, and the person's answer starts the next one.
-APPROVAL_REQUESTED_MESSAGE = (
-    "Tool '{tool_name}' requires approval before it can be called. The user was asked to approve this call. "
-    "Do not call the tool again now. Tell the user that you need their approval, then end your turn. "
-    "When they answer, you get a message. If they approved, call the tool again with the same arguments."
-)
 
 
 def _normalized_origin(url: str) -> tuple[str, str, int | None] | None:
@@ -312,30 +305,13 @@ def resolve_call_decision(
     return "blocked", "disabled"
 
 
-def settle_held_call_for_run(
-    run_caller: RunCaller | None,
-    installation: MCPServerInstallation,
-    tool: MCPServerInstallationTool,
-    arguments: object,
-    policy_context: PolicyContext | None,
-    *,
-    caller_owns_installation: bool,
-) -> HeldRunCallOutcome | None:
-    """For a call that needs approval, let it through on a person's grant or ask a person. None when no run made it."""
-    if run_caller is None:
-        return None
-    return settle_held_run_call(
-        RunToolCall(
-            caller=run_caller,
-            installation_id=str(installation.id),
-            tool_name=tool.tool_name,
-            arguments=arguments if isinstance(arguments, dict) else {},
-        ),
-        installation,
-        tool,
-        policy_context,
-        caller_owns_installation=caller_owns_installation,
-    )
+# How a pre-gateway installation's per-tool flag maps onto an audit decision and whether to block. An unknown state
+# passes, as it always has.
+_LEGACY_DECISIONS: dict[str, tuple[str, bool]] = {
+    "approved": ("approved", False),
+    "needs_approval": ("pending", True),
+    "do_not_use": ("blocked", True),
+}
 
 
 def _needs_approval_message(tool_name: str, outcome: HeldRunCallOutcome | None) -> str:
@@ -399,52 +375,35 @@ def _evaluate_tool_call(
             f"Tool '{tool_name}' is no longer available on the upstream server",
         )
 
-    arguments = params.get("arguments") if isinstance(params, dict) else None
     if policy_context is not None:
         decision, blocked = _gateway_decision(policy_context, tool)
-        outcome = (
-            settle_held_call_for_run(
-                run_caller,
-                installation,
-                tool,
-                arguments,
-                policy_context,
-                caller_owns_installation=caller_owns_installation,
-            )
-            if decision == "pending"
-            else None
-        )
-        if outcome == "granted":
-            decision, blocked = "approved", False
-        if audit_entries is not None:
-            audit_entries.append((tool_name, decision))
-        if not blocked:
-            return None
-        if decision == "pending":
-            return _jsonrpc_error(request_id, TOOL_NEEDS_APPROVAL_CODE, _needs_approval_message(tool_name, outcome))
-        return _jsonrpc_error(
-            request_id,
-            TOOL_DISABLED_CODE,
-            f"Tool '{tool_name}' is blocked by team policy",
-        )
+        disabled_message = f"Tool '{tool_name}' is blocked by team policy"
+    else:
+        state = legacy_state_for_caller(tool.approval_state, caller_owns_installation=caller_owns_installation)
+        decision, blocked = _LEGACY_DECISIONS.get(state, ("approved", False))
+        disabled_message = f"Tool '{tool_name}' has been disabled by the user"
 
-    state = legacy_state_for_caller(tool.approval_state, caller_owns_installation=caller_owns_installation)
-    if state == "approved":
+    outcome = (
+        settle_held_run_call(
+            run_caller,
+            installation,
+            tool,
+            params.get("arguments") if isinstance(params, dict) else None,
+            policy_context,
+            caller_owns_installation=caller_owns_installation,
+        )
+        if decision == "pending"
+        else None
+    )
+    if outcome == "granted":
+        decision, blocked = "approved", False
+    if policy_context is not None and audit_entries is not None:
+        audit_entries.append((tool_name, decision))
+    if not blocked:
         return None
-    if state == "needs_approval":
-        outcome = settle_held_call_for_run(
-            run_caller, installation, tool, arguments, None, caller_owns_installation=caller_owns_installation
-        )
-        if outcome == "granted":
-            return None
+    if decision == "pending":
         return _jsonrpc_error(request_id, TOOL_NEEDS_APPROVAL_CODE, _needs_approval_message(tool_name, outcome))
-    if state == "do_not_use":
-        return _jsonrpc_error(
-            request_id,
-            TOOL_DISABLED_CODE,
-            f"Tool '{tool_name}' has been disabled by the user",
-        )
-    return None
+    return _jsonrpc_error(request_id, TOOL_DISABLED_CODE, disabled_message)
 
 
 def _requested_tool_names(data: dict[str, Any] | list[Any]) -> set[str]:

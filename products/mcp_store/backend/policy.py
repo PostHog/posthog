@@ -27,7 +27,14 @@ from django.db.models import Q
 
 from posthog.models.scoping.manager import resolve_effective_team_id
 
-from .models import MCPGatewayServer, MCPOrgRule, MCPServerInstallation, MCPToolPolicy, TeamMCPGatewayConfig
+from .models import (
+    MCPGatewayServer,
+    MCPOrgRule,
+    MCPServerInstallation,
+    MCPServerInstallationTool,
+    MCPToolPolicy,
+    TeamMCPGatewayConfig,
+)
 
 # What tool sync stamps on every freshly discovered row (see tools.py). Only
 # members have this legacy layer, so a row still sitting at the sync default
@@ -501,3 +508,15 @@ def mirror_tool_approval_to_gateway(installation: MCPServerInstallation, tool_na
         scope_service_account=None,
         defaults={"state": new_state},
     )
+
+
+def save_tool_approval_state(
+    installation: MCPServerInstallation, tool: MCPServerInstallationTool, new_state: str
+) -> bool:
+    """Store the owner's approval state for a tool, mirrored to the gateway. Returns whether it changed."""
+    if tool.approval_state == new_state:
+        return False
+    tool.approval_state = new_state
+    tool.save(update_fields=["approval_state", "updated_at"])
+    mirror_tool_approval_to_gateway(installation, tool.tool_name, new_state)
+    return True

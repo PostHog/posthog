@@ -1,51 +1,27 @@
-"""Single-use grants for a tool call that a run's sandbox makes, and the step that asks a person for one.
+"""Approvals for a tool call that a run's sandbox makes, and the step that asks a person for one.
 
 A run cannot pause while a person decides, so the proxy refuses the held call and asks for an approval. The person's
 answer reaches the agent as a new message, and the agent calls the tool again. A grant lets that same call through once.
 """
 
-import json
-import hashlib
-from dataclasses import field
-from typing import Any, Literal
+from typing import Literal
 
-from django.core.cache import cache
+from posthog.event_usage import report_user_action
 
-from posthog.dataclasses import frozen
-
-from .facade.contracts import RunCaller, ToolApprovalRequest
+from .connector_approvals import ConnectorApprovalBinding, consume_connector_call_grant
+from .facade.contracts import RunCaller, ToolApprovalOutcome, ToolApprovalRequest
 from .facade.tool_approval_hooks import request_tool_approval
 from .models import MCPServerInstallation, MCPServerInstallationTool
-from .policy import GatewayCaller, PolicyContext, is_policy_state_allowed, mirror_tool_approval_to_gateway
-
-# Longer than a person takes to answer, and the agent calls the tool again as soon as the answer reaches it.
-RUN_TOOL_GRANT_TTL_SECONDS = 30 * 60
+from .policy import GatewayCaller, PolicyContext, ResolvedPolicy, is_policy_state_allowed, save_tool_approval_state
 
 HeldRunCallOutcome = Literal["granted", "asked", "held"]
 
-
-@frozen
-class RunToolCall:
-    caller: RunCaller
-    installation_id: str
-    tool_name: str
-    arguments: dict[str, Any] = field(repr=False)
-
-    def fingerprint(self) -> str:
-        payload = json.dumps(
-            {
-                "team_id": self.caller.team_id,
-                "user_id": self.caller.user_id,
-                "sandbox_task_id": self.caller.sandbox_task_id,
-                "installation_id": self.installation_id,
-                "tool_name": self.tool_name,
-                "arguments": self.arguments,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-            default=str,
-        )
-        return hashlib.sha256(payload.encode()).hexdigest()
+# Read by the agent, which cannot wait for the person. It ends its turn, and the person's answer starts the next one.
+APPROVAL_REQUESTED_MESSAGE = (
+    "Tool '{tool_name}' requires approval before it can be called. The user was asked to approve this call. "
+    "Do not call the tool again now. Tell the user that you need their approval, then end your turn. "
+    "When they answer, you get a message. If they approved, call the tool again with the same arguments."
+)
 
 
 def _server_name(installation: MCPServerInstallation) -> str:
@@ -56,59 +32,68 @@ def _server_name(installation: MCPServerInstallation) -> str:
     return installation.url
 
 
-def _grant_key(team_id: int, call_fingerprint: str) -> str:
-    return f"mcp:run-tool-grant:{team_id}:{call_fingerprint}"
-
-
-def grant_run_tool_call(request: ToolApprovalRequest) -> None:
-    cache.set(_grant_key(request.team_id, request.call_fingerprint), True, timeout=RUN_TOOL_GRANT_TTL_SECONDS)
-
-
-def can_always_allow(
-    tool: MCPServerInstallationTool, policy_context: PolicyContext | None, *, caller_owns_installation: bool
-) -> bool:
+def can_always_allow(resolved: ResolvedPolicy | None, *, caller_owns_installation: bool) -> bool:
     """Whether the caller may approve the tool for good. An approval is stored on the caller's own connection, and a
     team rule or ceiling outranks it."""
     if not caller_owns_installation:
         return False
-    if policy_context is None:
-        return True
-    if policy_context.resolve(tool.tool_name, tool.annotations).locked:
-        return False
-    return is_policy_state_allowed("approved", policy_context.team_state(tool.tool_name, tool.annotations))
+    return resolved is None or (not resolved.locked and is_policy_state_allowed("approved", resolved.team_state))
 
 
 def settle_held_run_call(
-    call: RunToolCall,
+    run_caller: RunCaller | None,
     installation: MCPServerInstallation,
     tool: MCPServerInstallationTool,
+    arguments: object,
     policy_context: PolicyContext | None,
     *,
     caller_owns_installation: bool,
-) -> HeldRunCallOutcome:
-    """Let a held call through when a person granted it, else ask a person to approve it.
+) -> HeldRunCallOutcome | None:
+    """For a call that needs approval, let it through on a person's grant, else ask a person. None when no run made it.
 
     A team rule that requires approval stays held: it cannot be approved from a run.
     """
-    if policy_context is not None and policy_context.resolve(tool.tool_name, tool.annotations).locked:
+    if run_caller is None:
+        return None
+    resolved = policy_context.resolve(tool.tool_name, tool.annotations) if policy_context is not None else None
+    if resolved is not None and resolved.locked:
         return "held"
-    fingerprint = call.fingerprint()
-    if cache.delete(_grant_key(call.caller.team_id, fingerprint)):
+    # The run's task scopes the binding, so a grant cannot be used by another run of the same person.
+    binding = ConnectorApprovalBinding(
+        team_id=installation.team_id,
+        user_id=run_caller.user_id,
+        installation_id=str(installation.id),
+        server_url=installation.url,
+        tool_name=tool.tool_name,
+        arguments=arguments if isinstance(arguments, dict) else {},
+        scope=f"run:{run_caller.sandbox_task_id}",
+    )
+    if consume_connector_call_grant(binding):
         return "granted"
     asked = request_tool_approval(
         ToolApprovalRequest(
-            team_id=call.caller.team_id,
-            user_id=call.caller.user_id,
-            sandbox_task_id=call.caller.sandbox_task_id,
-            installation_id=call.installation_id,
+            team_id=installation.team_id,
+            user_id=run_caller.user_id,
+            sandbox_task_id=run_caller.sandbox_task_id,
+            installation_id=str(installation.id),
             server_name=_server_name(installation),
-            tool_name=call.tool_name,
-            arguments=call.arguments,
-            call_fingerprint=fingerprint,
-            can_always_allow=can_always_allow(tool, policy_context, caller_owns_installation=caller_owns_installation),
+            tool_name=tool.tool_name,
+            arguments=binding.arguments,
+            call_fingerprint=binding.fingerprint(),
+            can_always_allow=can_always_allow(resolved, caller_owns_installation=caller_owns_installation),
         )
     )
     return "asked" if asked else "held"
+
+
+def answer_message(request: ToolApprovalRequest, outcome: ToolApprovalOutcome) -> str:
+    """The person's reply to the agent. It names the tool, because the agent may have done other work since it asked."""
+    tool = f"`{request.tool_name}` on {request.server_name}"
+    if outcome == "deny":
+        return f"I denied the call to {tool}. Do not call it again. Continue without it."
+    if outcome == "always_allow":
+        return f"I approved {tool} for all calls. Call it again now with the same arguments."
+    return f"I approved the call to {tool} once. Call it again now with the same arguments."
 
 
 def always_allow_run_tool(request: ToolApprovalRequest) -> bool:
@@ -123,7 +108,7 @@ def always_allow_run_tool(request: ToolApprovalRequest) -> bool:
         MCPServerInstallation.objects.filter(
             id=request.installation_id, team_id=request.team_id, user_id=request.user_id
         )
-        .select_related("gateway_server")
+        .select_related("gateway_server", "team", "user")
         .first()
     )
     if installation is None:
@@ -131,20 +116,28 @@ def always_allow_run_tool(request: ToolApprovalRequest) -> bool:
     tool = installation.tools.filter(tool_name=request.tool_name, removed_at__isnull=True).first()
     if tool is None:
         return False
-    policy_context = (
+    resolved = (
         PolicyContext(
             team_id=installation.team_id,
             caller=GatewayCaller(kind="member", user_id=request.user_id),
             gateway_server=installation.gateway_server,
             installation=installation,
-        )
+        ).resolve(tool.tool_name, tool.annotations)
         if installation.gateway_server is not None
         else None
     )
-    if not can_always_allow(tool, policy_context, caller_owns_installation=True):
+    if not can_always_allow(resolved, caller_owns_installation=True):
         return False
-    if tool.approval_state != "approved":
-        tool.approval_state = "approved"
-        tool.save(update_fields=["approval_state", "updated_at"])
-        mirror_tool_approval_to_gateway(installation, tool.tool_name, "approved")
+    if save_tool_approval_state(installation, tool, "approved"):
+        report_user_action(
+            installation.user,
+            "mcp_store tool approval changed",
+            properties={
+                "server_name": request.server_name,
+                "server_url": installation.url,
+                "tool_name": tool.tool_name,
+                "approval_state": "approved",
+            },
+            team=installation.team,
+        )
     return True

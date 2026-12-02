@@ -4836,9 +4836,7 @@ def _handle_tool_approval_click(payload: dict) -> HttpResponse:
         return HttpResponse(status=200)
     pending = tool_approval.load_pending(click.request_id)
     if pending is None:
-        inbox_interactivity.post_response_url(
-            response_url, {"replace_original": True, "text": tool_approval.EXPIRED_TEXT}
-        )
+        _replace_prompt(response_url, tool_approval.EXPIRED_TEXT)
         return HttpResponse(status=200)
     if (
         pending.slack_team_id != slack_team_id
@@ -4856,9 +4854,7 @@ def _handle_tool_approval_click(payload: dict) -> HttpResponse:
         or posthog_user.id != pending.prompt.user_id
         or not _can_access_team(posthog_user, integration)
     ):
-        inbox_interactivity.post_response_url(
-            response_url, {"replace_original": True, "text": tool_approval.NOT_YOURS_TEXT}
-        )
+        _replace_prompt(response_url, tool_approval.NOT_YOURS_TEXT)
         return HttpResponse(status=200)
     if not tool_approval.claim_pending(click.request_id):
         return HttpResponse(status=200)
@@ -4866,10 +4862,7 @@ def _handle_tool_approval_click(payload: dict) -> HttpResponse:
     applied = tool_approval.apply_choice(pending, click.choice)
     if applied is None:
         return HttpResponse(status=200)
-    inbox_interactivity.post_response_url(
-        response_url,
-        {"replace_original": True, "text": tool_approval.answered_text(pending, click.choice, applied)},
-    )
+    _replace_prompt(response_url, tool_approval.answered_text(pending, click.choice, applied))
 
     client = SlackIntegration(integration).client
     client.timeout = SLACK_WEBHOOK_TIMEOUT_SECONDS

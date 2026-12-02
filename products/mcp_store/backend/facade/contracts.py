@@ -110,9 +110,11 @@ class SandboxInstallations:
 class RunCaller:
     """The run behind the sandbox token that made a call."""
 
-    team_id: int
     user_id: int
     sandbox_task_id: str
+
+
+ToolApprovalOutcome = Literal["allow_once", "always_allow", "deny"]
 
 
 @dataclass(frozen=True)

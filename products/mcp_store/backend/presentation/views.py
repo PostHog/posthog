@@ -82,13 +82,7 @@ from ..oauth import (
     resolve_template_oauth_credentials,
     select_token_endpoint_auth_method,
 )
-from ..policy import (
-    GatewayCaller,
-    PolicyContext,
-    ResolvedPolicy,
-    is_policy_state_allowed,
-    mirror_tool_approval_to_gateway,
-)
+from ..policy import GatewayCaller, PolicyContext, ResolvedPolicy, is_policy_state_allowed, save_tool_approval_state
 from ..proxy import (
     APPROVAL_REQUESTED_MESSAGE,
     borrowed_refusal_detail,
@@ -96,7 +90,7 @@ from ..proxy import (
     proxy_mcp_request,
     record_tool_call_audit,
     resolve_call_decision,
-    settle_held_call_for_run,
+    settle_held_run_call,
     validate_installation_auth,
 )
 from ..tasks import sync_installation_tools_task
@@ -697,7 +691,6 @@ class CallToolBlockedSerializer(serializers.Serializer):
 _BLOCKED_CALL_DETAIL = {
     "needs_approval": "Tool '{tool_name}' needs approval before it can run. "
     "Ask the user to approve it in PostHog under Settings → MCP servers.",
-    "approval_requested": APPROVAL_REQUESTED_MESSAGE,
     "disabled": "Tool '{tool_name}' is turned off by team policy. An admin controls this in PostHog.",
     "removed": "Tool '{tool_name}' is no longer available on the upstream server.",
 }
@@ -1351,7 +1344,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             caller=caller,
             gateway_server=gateway_server,
             actor_label=cast(User, request.user).email or "",
-            run_caller=request_run_caller(request, installation.team_id),
+            run_caller=request_run_caller(request),
         )
 
     @validated_request(
@@ -1415,26 +1408,21 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
             if gateway_server is not None
             else None
         )
-        caller_owns_installation = installation.user_id == request.user.id
-        decision, block_reason = resolve_call_decision(
-            tool, policy_context, caller_owns_installation=caller_owns_installation
-        )
+        decision, block_reason = resolve_call_decision(tool, policy_context, caller_owns_installation=not borrowed)
         held_outcome = (
-            settle_held_call_for_run(
-                request_run_caller(request, installation.team_id),
+            settle_held_run_call(
+                request_run_caller(request),
                 installation,
                 tool,
                 arguments,
                 policy_context,
-                caller_owns_installation=caller_owns_installation,
+                caller_owns_installation=not borrowed,
             )
             if block_reason == "needs_approval" and refusal_detail is None
             else None
         )
         if held_outcome == "granted":
             decision, block_reason = "approved", None
-        elif held_outcome == "asked":
-            block_reason = "approval_requested"
 
         if gateway_server is not None:
             record_tool_call_audit(
@@ -1451,8 +1439,10 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
         if block_reason is not None:
             return Response(
                 {
-                    "detail": _BLOCKED_CALL_DETAIL[block_reason].format(tool_name=tool_name),
-                    "reason": "needs_approval" if block_reason == "approval_requested" else block_reason,
+                    "detail": (
+                        APPROVAL_REQUESTED_MESSAGE if held_outcome == "asked" else _BLOCKED_CALL_DETAIL[block_reason]
+                    ).format(tool_name=tool_name),
+                    "reason": block_reason,
                 },
                 status=status.HTTP_404_NOT_FOUND if block_reason == "removed" else status.HTTP_403_FORBIDDEN,
             )
@@ -2294,10 +2284,7 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                         )
                     }
                 )
-        if tool.approval_state != new_state:
-            tool.approval_state = new_state
-            tool.save(update_fields=["approval_state", "updated_at"])
-            mirror_tool_approval_to_gateway(installation, tool.tool_name, new_state)
+        if save_tool_approval_state(installation, tool, new_state):
             report_user_action(
                 request.user,
                 "mcp_store tool approval changed",
