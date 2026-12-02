@@ -163,13 +163,13 @@ class TeamSignalGroupingInput:
     pending_signals: list["EmitSignalInputs"] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(frozen=True)
 class FlushBufferInput:
     team_id: int
     signals: list[EmitSignalInputs]
 
 
-@dataclass
+@dataclass(frozen=False)
 class SignalBacklogState:
     prefix: str
     check_at: datetime

@@ -1,10 +1,11 @@
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from datetime import datetime, timedelta
 
 from asgiref.sync import sync_to_async
 from temporalio import activity, workflow
 
+from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.models.integration.github_readiness import GitHubAccessUnavailable, GitHubReadinessStatus
 from posthog.storage import object_storage
@@ -65,7 +66,7 @@ def _backlog_deadline(signal: EmitSignalInputs) -> datetime:
     return min(observed, datetime.fromisoformat(signal.buffered_at)) + SIGNAL_BACKLOG_WINDOW
 
 
-@dataclass
+@frozen
 class StoreBacklogBatch:
     object_key: str
     signals: list[EmitSignalInputs]
@@ -135,7 +136,7 @@ class SignalBacklog:
         if incoming:
             await workflow.execute_activity(
                 store_signal_backlog_activity,
-                StoreBacklogBatch(f"{state.prefix}/{state.tail}", incoming),
+                StoreBacklogBatch(object_key=f"{state.prefix}/{state.tail}", signals=incoming),
                 start_to_close_timeout=timedelta(minutes=2),
             )
             if state.tail == state.head:
