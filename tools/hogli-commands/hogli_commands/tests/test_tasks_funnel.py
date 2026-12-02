@@ -26,7 +26,7 @@ _DEVBOX_ENV = f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_TOKEN}\n" + "".join(f"{key}={valu
 _FORWARD_PID = 4242
 _GATE = "http://127.0.0.1:8011"
 _REMOTE_OK = json.dumps({"writes": [], "remaining": [], "restart": None})
-_MCP = "http://127.0.0.1:8787"
+_MCP = "http://127.0.0.1:8012"
 _LAPTOP_ENV = f"SANDBOX_API_URL=https://{_DNS}\nSANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n"
 
 
@@ -123,7 +123,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
 
     def popen(argv: list[str], **_kwargs: Any) -> SimpleNamespace:
         fake.spawned.append(list(argv))
-        return SimpleNamespace(pid=_FORWARD_PID, poll=lambda: None)
+        return SimpleNamespace(pid=_FORWARD_PID, poll=lambda: None, wait=lambda timeout: 0)
 
     def token_status(_host: str, _token: str) -> dict[str, Any]:
         return {"status": "live", "expires_at": (datetime.now(UTC) + timedelta(days=5)).isoformat()}
@@ -278,7 +278,7 @@ def test_devbox_up_forwards_the_gate_and_down_stops_only_that_forward(system: Sy
 
     assert up.exit_code == 0, up.output
     assert down.exit_code == 0, down.output
-    assert system.spawned == [["/bin/coder", "port-forward", _BOX, "--tcp=28011:8011", "--tcp=28787:8787"]]
+    assert system.spawned == [["/bin/coder", "port-forward", _BOX, "--tcp=28011:8011", "--tcp=28012:8012"]]
     assert system.killed == [_FORWARD_PID]
     assert system.serve == {}
 
@@ -377,6 +377,34 @@ def test_devbox_with_an_outdated_checkout_asks_to_update_it(system: System, stde
     assert "checkout is too old" in " ".join(result.stdout.split())
 
 
+def test_up_checks_the_relays_again_on_a_rerun(system: System, monkeypatch: pytest.MonkeyPatch) -> None:
+    (system.root / ".env").write_text(_LAPTOP_ENV)
+    monkeypatch.setattr(funnel, "_wait_until_public", lambda _dns, _ports: False)
+
+    results = [system.run("up"), system.run("up")]
+
+    assert [funnel.PUBLIC_STEP in " ".join(result.stdout.split()) for result in results] == [True, True]
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+def test_interrupted_forward_startup_stops_the_forward(
+    system: System, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    (system.root / ".env").write_text(_DEVBOX_ENV)
+
+    def port_free(_port: int) -> bool:
+        if system.spawned:
+            raise interrupt()
+        return True
+
+    monkeypatch.setattr(funnel, "_local_port_is_available", port_free)
+
+    system.run("up", "--devbox", _BOX)
+
+    assert system.killed == [_FORWARD_PID]
+    assert system.state() is None
+
+
 def test_up_asks_to_restart_the_stack_when_the_gate_does_not_answer(system: System) -> None:
     (system.root / ".env").write_text(_LAPTOP_ENV)
     system.responses = {("/login", False): 502}
@@ -418,20 +446,29 @@ def test_devbox_without_a_live_token_lists_the_mint_step_when_non_interactive(sy
     assert not [argv for argv in system.argv if argv[0] == "ssh"]
 
 
+_SERVED = _merge(_listener(443, _GATE), _listener(10000, _MCP))
+_PRIVATE = {**_SERVED, "AllowFunnel": {f"{_DNS}:443": False, f"{_DNS}:10000": True}}
+
+
 @pytest.mark.parametrize(
-    "responses,healthy",
+    "responses,serve,healthy",
     [
-        ({("/api/users/@me/", True): 401, ("/mcp", False): 401}, True),
-        ({("/api/users/@me/", True): 401, ("/mcp", False): 401, ("/login", False): 200}, False),
-        ({("/api/users/@me/", True): 401, ("/api/users/@me/", False): 401, ("/mcp", False): 401}, False),
-        ({("/api/users/@me/", True): 502, ("/mcp", False): 401}, False),
-        ({("/mcp", False): 401}, False),
+        ({("/api/users/@me/", True): 401}, _SERVED, True),
+        ({("/api/users/@me/", True): 401, ("/login", False): 200}, _SERVED, False),
+        ({("/api/users/@me/", True): 401, ("/api/users/@me/", False): 401}, _SERVED, False),
+        ({("/api/users/@me/", True): 502}, _SERVED, False),
+        ({}, _SERVED, False),
+        ({("/api/users/@me/", True): 401, ("/mcp", False): 401}, _SERVED, False),
+        ({("/api/users/@me/", True): 401, ("/metrics", True): 200}, _SERVED, False),
+        ({("/api/users/@me/", True): 401}, _PRIVATE, False),
+        ({("/api/users/@me/", True): 401}, {}, False),
     ],
 )
 def test_status_checks_the_gate_locally_and_through_the_public_url(
-    system: System, responses: dict[tuple[str, bool], int], healthy: bool
+    system: System, responses: dict[tuple[str, bool], int], serve: dict[str, Any], healthy: bool
 ) -> None:
     system.responses = responses
+    system.serve = copy.deepcopy(serve)
 
     result = system.run("status", "--json")
 
@@ -455,22 +492,40 @@ def _caddyfile() -> str:
     return proxy["environment"]["CADDYFILE"]
 
 
-def test_gate_only_proxies_api_requests_that_carry_a_token() -> None:
-    gate = _caddyfile().split("http://:8011 {", 1)[1]
-    lines = [line.strip() for line in gate.splitlines() if line.strip()]
+def test_gates_only_proxy_requests_that_carry_a_sandbox_token() -> None:
+    gates = _caddyfile().split("http://:8011 {", 1)[1]
+    lines = [line.strip() for line in gates.splitlines() if line.strip()]
+    proxy = ["header_up -Cookie", "header_up -X-Internal-Api-Secret", "flush_interval -1", "}", "}"]
 
     assert lines == [
         "@tasks-gate {",
         "path /api/* /oauth/introspect/",
         "not path /api/login* /api/signup* /api/social_signup* /api/reset* /api/webauthn/* /api/cli-auth/* "
-        "/api/setup_test/* /api/users/verify_email* /api/users/request_email_verification*",
-        "not {",
-        "not header Authorization *",
-        "not header X-Task-Run-Token *",
+        "/api/setup_test/* /api/users/verify_email* /api/users/request_email_verification* /api/security/*",
+        "not path_regexp ^/api/(.+/)?internal(/|$)",
+        'header Authorization "Bearer pha_*"',
         "}",
+        "@tasks-events {",
+        "path /api/projects/*/tasks/*/runs/*/event_stream/",
+        'header Authorization "Bearer *"',
         "}",
         "handle @tasks-gate {",
         "reverse_proxy web:8000 {",
+        *proxy,
+        "handle @tasks-events {",
+        "reverse_proxy web:8000 {",
+        *proxy,
+        "handle {",
+        "respond 404",
+        "}",
+        "}",
+        "http://:8012 {",
+        "@tasks-mcp {",
+        "path /mcp /mcp/*",
+        'header Authorization "Bearer pha_*"',
+        "}",
+        "handle @tasks-mcp {",
+        "reverse_proxy mcp:8787 {",
         "header_up -Cookie",
         "flush_interval -1",
         "}",

@@ -372,22 +372,37 @@ def test_modal_keys_become_a_remaining_step_without_op_or_with_half_a_token(
     assert "MODAL_TOKEN_SECRET" not in env_file.values(sandbox.read(".env.local"))
 
 
-def test_lent_secrets_count_as_set_and_their_file_copies_are_commented_out(sandbox: Sandbox) -> None:
-    sandbox.write(".env", f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\n")
+@pytest.mark.parametrize(
+    "names,removed",
+    [
+        ("SANDBOX_AI_GATEWAY_DEV_TOKEN MODAL_TOKEN_ID MODAL_TOKEN_SECRET", (_OLD_TOKEN, _MODAL_ID, _MODAL_SECRET)),
+        ("SANDBOX_AI_GATEWAY_DEV_TOKEN", (_OLD_TOKEN,)),
+    ],
+)
+def test_lent_secrets_leave_disk_and_backups_without_a_mint(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, names: str, removed: tuple[str, ...]
+) -> None:
+    sandbox.write(".env", _CONFIGURED)
     lent = {
         "DEVBOX_SECRETS_LENT": "1",
+        "DEVBOX_SECRETS_NAMES": names,
         "SANDBOX_AI_GATEWAY_DEV_TOKEN": _NEW_TOKEN,
         "MODAL_TOKEN_ID": _MODAL_ID,
         "MODAL_TOKEN_SECRET": _MODAL_SECRET,
     }
+    for key, value in lent.items():
+        monkeypatch.setenv(key, value)
 
-    plan = _build(sandbox, environ=lent)
+    result = sandbox.run("--json", "--yes")
 
-    secret_keys = {*_shared.MODAL_KEYS, _shared.TOKEN_KEY}
-    assert {(row.key, row.file, row.action) for row in plan.rows if row.key in secret_keys} == {
-        ("SANDBOX_AI_GATEWAY_DEV_TOKEN", ".env", "disable")
-    }
-    assert not {"modal", "token"} & set(plan.remaining)
+    report = json.loads(result.stdout)
+    on_disk = "".join(sandbox.snapshot().values())
+    assert result.exit_code == 0, result.output
+    assert sandbox.minted == []
+    assert [secret for secret in removed if secret in on_disk] == []
+    assert [secret for secret in (_MODAL_ID, _MODAL_SECRET) if secret not in removed and secret not in on_disk] == []
+    assert not {"modal", "token"} & {item["topic"] for item in report["remaining"]}
+    assert report["restart"] == _shared.LENT_RESTART_COMMAND
 
 
 @pytest.mark.parametrize(

@@ -21,14 +21,14 @@ from hogli_commands import env_file
 from hogli_commands.devbox import coder, secrets_lend
 from hogli_commands.devbox.cli import _local_port_is_available, _skip_startup_wait, resolve_workspace_name
 from hogli_commands.tasks import _shared
-from hogli_commands.tasks._shared import ENV, ENV_LOCAL, TOKEN_KEY
+from hogli_commands.tasks._shared import ENV, ENV_LOCAL, LENT_RESTART_COMMAND, TOKEN_KEY
 
 API_PUBLIC_PORT = 443
 MCP_PUBLIC_PORT = 10000
 GATE_PORT = 8011
-MCP_PORT = 8787
+MCP_GATE_PORT = 8012
 DEVBOX_API_PORT = 28011
-DEVBOX_MCP_PORT = 28787
+DEVBOX_MCP_PORT = 28012
 STATE_PATH = Path.home() / ".hogli" / "tasks-funnel.json"
 FORWARD_LOG_PATH = Path.home() / ".hogli" / "tasks-funnel-forward.log"
 TAILSCALE_TIMEOUT_SECONDS = 30
@@ -41,13 +41,12 @@ PUBLIC_READY_SECONDS = 300
 PUBLIC_READY_ROUNDS = 3
 PUBLIC_PROBE_INTERVAL_SECONDS = 2
 PUBLIC_PROBE_TIMEOUT_SECONDS = 5
-PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
+PROBE_AUTHORIZATION = "Bearer pha_hogli-tasks-funnel-probe"
 
 TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
 GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbox)"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
-LENT_RESTART_COMMAND = "hogli stop && devbox-secrets run -- hogli up -d"
 LEND_HOURS = 12
 PUBLIC_STEP = "Funnel relays not public yet: retry hogli tasks:funnel up"
 SSH_STEP = "No ssh to the devbox: hogli devbox:setup"
@@ -144,7 +143,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
         _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
         owned[funnel.port] = funnel.target
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
-    public = not added or _wait_until_public(dns, sorted(targets))
+    public = _wait_until_public(dns, sorted(targets))
     _shared.print_done(f"Funnel up: https://{dns}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
@@ -204,6 +203,8 @@ def status(as_json: bool) -> None:
     healthy = (
         dns is not None
         and funnels_error is None
+        and len(funnels) == len(targets)
+        and all(funnel.served == funnel.target for funnel in funnels)
         and all(probe.ok for probe in probes)
         and (state.devbox is None or forward_alive)
     )
@@ -251,7 +252,7 @@ def _save_state(state: State) -> None:
 
 
 def _targets(devbox: str | None) -> dict[int, str]:
-    api_port, mcp_port = (DEVBOX_API_PORT, DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_PORT)
+    api_port, mcp_port = (DEVBOX_API_PORT, DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_GATE_PORT)
     return {API_PUBLIC_PORT: f"http://127.0.0.1:{api_port}", MCP_PUBLIC_PORT: f"http://127.0.0.1:{mcp_port}"}
 
 
@@ -345,7 +346,7 @@ def _print_up_plan(dns: str, devbox: str | None, funnels: list[Funnel], forward_
     if devbox is not None:
         _print_action(
             "keep" if forward_alive else "start",
-            f"coder port-forward {devbox} --tcp={DEVBOX_API_PORT}:{GATE_PORT} --tcp={DEVBOX_MCP_PORT}:{MCP_PORT}",
+            f"coder port-forward {devbox} --tcp={DEVBOX_API_PORT}:{GATE_PORT} --tcp={DEVBOX_MCP_PORT}:{MCP_GATE_PORT}",
         )
     for funnel in funnels:
         action = {"free": "add", "stale": "replace", "ours": "keep", "same": "keep"}[funnel.ownership]
@@ -381,18 +382,34 @@ def _start_forward(devbox: str) -> int:
     for port in (DEVBOX_API_PORT, DEVBOX_MCP_PORT):
         if not _local_port_is_available(port):
             raise click.ClickException(f"Port {port} in use: free it and retry")
-    args = coder.port_forward_args(devbox, [(DEVBOX_API_PORT, GATE_PORT), (DEVBOX_MCP_PORT, MCP_PORT)])
+    args = coder.port_forward_args(devbox, [(DEVBOX_API_PORT, GATE_PORT), (DEVBOX_MCP_PORT, MCP_GATE_PORT)])
     FORWARD_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with FORWARD_LOG_PATH.open("a") as log:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    previous = {number: signal.signal(number, _raise_exit) for number in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        _wait_for_forward(process)
+    except BaseException:
+        _stop_forward(process.pid)
+        process.wait(timeout=FORWARD_STOP_SECONDS)
+        raise
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    _shared.print_done(f"Port forward to {devbox} (pid {process.pid})")
+    return process.pid
+
+
+def _wait_for_forward(process: subprocess.Popen[bytes]) -> None:
     deadline = time.monotonic() + FORWARD_READY_SECONDS
     while _local_port_is_available(DEVBOX_API_PORT) or _local_port_is_available(DEVBOX_MCP_PORT):
         if process.poll() is not None or time.monotonic() > deadline:
-            process.terminate()
             raise click.ClickException(f"Port forward failed: see {FORWARD_LOG_PATH}")
         time.sleep(0.5)
-    _shared.print_done(f"Port forward to {devbox} (pid {process.pid})")
-    return process.pid
+
+
+def _raise_exit(number: int, _frame: object) -> NoReturn:
+    raise SystemExit(128 + number)
 
 
 def _stop_forward(pid: int) -> None:
@@ -499,11 +516,20 @@ def _probes(targets: Mapping[int, str], dns: str | None) -> list[Probe]:
     if dns is not None:
         checks.append(
             ProbeCheck(
-                name="public MCP needs a token",
+                name="public MCP blocks no token",
                 method="POST",
                 url=f"https://{dns}:{MCP_PUBLIC_PORT}/mcp",
                 authorized=False,
-                expected=401,
+                expected=404,
+            )
+        )
+        checks.append(
+            ProbeCheck(
+                name="public MCP blocks /metrics",
+                method="GET",
+                url=f"https://{dns}:{MCP_PUBLIC_PORT}/metrics",
+                authorized=True,
+                expected=404,
             )
         )
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:

@@ -166,12 +166,9 @@ def lend(
     _refuse_shared_box(name)
     if any("\n" in value or "\r" in value for value in values.values()):
         _fail("Lend single-line values only.")
-    names = {reference.name for reference in references} | set(values)
-    saved = _read_references(REFERENCES_FILE) if REFERENCES_FILE.exists() else []
-    own = [reference for reference in saved if reference.name not in names]
-    lent = _resolve([*own, *references]) if own or references else ""
-    _store(name, lent + "".join(f"{key}={value}\n" for key, value in values.items()), hours)
-    return sorted({reference.name for reference in own} | names)
+    resolved = _resolve(references) if references else ""
+    _store(name, resolved + "".join(f"{key}={value}\n" for key, value in values.items()), hours)
+    return sorted({reference.name for reference in references} | set(values))
 
 
 def _store(name: str, values: str, hours: int) -> None:
