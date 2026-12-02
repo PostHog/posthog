@@ -91,6 +91,7 @@ function AppSession({
         variables,
         chartFilterVariables,
         results,
+        queryStates,
         privateCells,
         publishedResults,
         refreshFailed: error,
@@ -229,6 +230,7 @@ function AppSession({
                                     sessionId={sessionId}
                                     draft={!!viewer.draft}
                                     current={results?.outputs[cell.id]}
+                                    state={queryStates[cell.id]}
                                     pinned={publishedResults[cell.id]}
                                     chartInputFilters={chartInputFilters}
                                     selectionColumn={selection?.column}

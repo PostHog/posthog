@@ -12,7 +12,7 @@ import type { QueryContext } from '~/queries/types'
 import { ChartDisplayType } from '~/types'
 
 import { type PublishedRunResult, type SavedRows, savedQueryResult } from './notebookAppPublishedResults'
-import type { ViewerOutput } from './notebookAppViewerLogic'
+import type { ViewerOutput, ViewerQueryState } from './notebookAppViewerLogic'
 
 function publishedVisualization(
     attributes: NotebookComponentProps,
@@ -90,6 +90,7 @@ function publishedQueryHeight(
 export function PublishedNotebookQuery({
     cell,
     current,
+    state,
     pinned,
     sessionId,
     chartInputFilters,
@@ -99,6 +100,7 @@ export function PublishedNotebookQuery({
 }: {
     cell: NotebookComponentBlockNode
     current?: ViewerOutput
+    state?: ViewerQueryState
     pinned?: PublishedRunResult
     sessionId: string
     draft?: boolean
@@ -106,21 +108,31 @@ export function PublishedNotebookQuery({
     selectionColumn?: string
     chartInputFilters: QueryContext['chartInputFilters']
 }): JSX.Element {
+    const status = state?.error ? (
+        <LemonBanner type="error">{state.error} The previous result is shown below when available.</LemonBanner>
+    ) : state?.loading ? (
+        <div role="status" className="flex items-center gap-2">
+            <Spinner />
+            <span>Updating this result…</span>
+        </div>
+    ) : null
     const attributes = { ...cell.props, ...getSqlV2PropsFromQueryProp(cell.props) }
     const output = current
         ? { result: current.result, rows: 'complete' as const }
         : savedQueryResult(attributes, pinned)
     if (output === 'loading') {
-        return <Spinner />
+        return status ?? <Spinner />
     }
     if (output === 'unavailable') {
-        return <LemonBanner type="info">The saved result is unavailable.</LemonBanner>
+        return status ?? <LemonBanner type="info">The saved result is unavailable.</LemonBanner>
     }
     if (!output) {
         return (
-            <LemonBanner type="info">
-                {draft ? 'No saved notebook result for this cell.' : 'No published result for this cell.'}
-            </LemonBanner>
+            status ?? (
+                <LemonBanner type="info">
+                    {draft ? 'No saved notebook result for this cell.' : 'No published result for this cell.'}
+                </LemonBanner>
+            )
         )
     }
     const { result, rows } = output
@@ -153,13 +165,14 @@ export function PublishedNotebookQuery({
             : chartInputFilters
     return (
         <div className="NotebookAppBuilder__published-query min-w-0">
+            {status}
             <div className="flex min-h-0 flex-col overflow-auto" style={{ height }}>
                 <Query
                     key={key}
                     uniqueKey={'SQLEditor-notebook-app-' + key}
                     query={viz}
                     cachedResults={result}
-                    context={{ chartInputFilters: filters, onSelectResultRow }}
+                    context={state?.loading || state?.error ? {} : { chartInputFilters: filters, onSelectResultRow }}
                     readOnly
                     embedded
                 />

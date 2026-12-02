@@ -50,7 +50,7 @@ export function WidgetArtifactFrame({
 }: WidgetArtifactFrameProps): JSX.Element {
     const inputs = canvas?.inputs ?? notebookInputs
     const frameUpdates = canvas?.frames ?? notebookFrames
-    const pendingFrames = canvas ? undefined : notebookPending
+    const pendingFrames = canvas ? canvas.pendingFrames : notebookPending
     const { isDarkModeOn } = useValues(themeLogic)
     const theme = isDarkModeOn ? 'dark' : 'light'
     const iframeRef = useRef<HTMLIFrameElement>(null)
@@ -115,12 +115,35 @@ export function WidgetArtifactFrame({
         const runIds = new Map<string, { revision: number | string; runId: string }>()
         const initialFrames = new Map<string, Promise<WidgetFrameApi>>()
         const pageRequests = new Map<string, Promise<WidgetFrameApi>>()
+        const waitingForFrames = new Set<() => void>()
+        const waitForFrame = (name: string, signal: AbortSignal): Promise<void> => {
+            if (!latest.current.pendingFrames?.includes(name)) {
+                return Promise.resolve()
+            }
+            return new Promise((resolve, reject) => {
+                const settle = (): void => {
+                    if (signal.aborted || !latest.current.pendingFrames?.includes(name)) {
+                        waitingForFrames.delete(settle)
+                        signal.removeEventListener('abort', settle)
+                        if (signal.aborted) {
+                            reject(new DOMException('Aborted', 'AbortError'))
+                        } else {
+                            resolve()
+                        }
+                    }
+                }
+                waitingForFrames.add(settle)
+                signal.addEventListener('abort', settle, { once: true })
+                settle()
+            })
+        }
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
         let sentInputs: string | undefined
         let sentRefresh: string | undefined
         let streaming: WidgetArtifactFrameProps['onStreamingChange']
         updatePort.current = () => {
+            waitingForFrames.forEach((settle) => settle())
             const { inputs, frameUpdates } = latest.current
             const frames = latest.current.allowedFrames.filter((name) => frameUpdates?.[name] !== lastUpdates?.[name])
             lastUpdates = frameUpdates
@@ -171,6 +194,7 @@ export function WidgetArtifactFrame({
                         latest.current.allowedFrames,
                         async (name, offset, limit, requestSignal) => {
                             if (latest.current.canvas) {
+                                await waitForFrame(name, requestSignal)
                                 return latest.current.onReadFrame(name, offset, limit, undefined, requestSignal)
                             }
                             const revision = latest.current.frameUpdates?.[name] ?? 0

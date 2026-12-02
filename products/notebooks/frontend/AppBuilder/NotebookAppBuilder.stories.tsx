@@ -410,7 +410,7 @@ export const Published: Story = {
         fireEvent.change(app.getByRole('slider', { name: 'Lookback (weeks)' }), { target: { value: '3' } })
         fireEvent.click(app.getByRole('button', { name: 'Apply filters' }))
         await app.findByText(/Could not update results/)
-        expect(metric('222')).toBeVisible()
+        await waitFor(() => expect(metric('324')).toBeVisible())
 
         const chart = app.getByRole('img', { name: /chart with 2 data series/i }).parentElement!
         expect(chart.closest('.NotebookAppBuilder__slot')?.getBoundingClientRect().height).toBe(360)

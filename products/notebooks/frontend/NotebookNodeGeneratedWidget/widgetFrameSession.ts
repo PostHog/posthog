@@ -17,6 +17,7 @@ export interface NotebookCanvasSession {
     exports?: NotebookAppBlockApi['canvas_exports']
     inputs: CanvasInput[]
     frames: Record<string, string>
+    pendingFrames?: string[]
     changeInput: (name: string, value: NotebookVariableValue) => void
     refreshState: { auto: boolean; busy: boolean; dirty: boolean; failed: boolean }
     apply: () => void

@@ -94,6 +94,34 @@ describe('viewer widget frames', () => {
         })
     })
 
+    it('reports loading and failure only for the affected canvas source', async () => {
+        const controls = {
+            inputs: [],
+            changeInput: jest.fn(),
+            apply: jest.fn(),
+            setAuto: jest.fn(),
+            setLegacyControls: jest.fn(),
+            refreshState: { auto: true, busy: true, dirty: false, failed: false },
+        }
+        const exports = [
+            { slot: 'records', source_node_id: 'weekly' },
+            { slot: 'pending', source_node_id: 'slow' },
+        ]
+        const loading = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
+            weekly: { loading: false },
+            slow: { loading: true },
+        })
+        expect(loading.canvas?.pendingFrames).toEqual(['pending'])
+        expect((await loading.read('records', 0, 1, async () => authorized)).rows).toEqual([['first']])
+        const failed = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
+            weekly: { loading: false },
+            slow: { loading: false, error: 'Source unavailable' },
+        })
+        expect(failed.canvas?.pendingFrames).toEqual([])
+        expect(failed.canvas?.frames.pending).not.toEqual(loading.canvas?.frames.pending)
+        await expect(failed.read('pending', 0, 1, async () => authorized)).rejects.toThrow('Source unavailable')
+    })
+
     it('pages viewer rows and refuses a changed source or an unexpected column', () => {
         expect(viewerWidgetPage(authorized, 'weekly', output, 0, 1)).toMatchObject({
             rows: [['first']],

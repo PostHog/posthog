@@ -9,7 +9,7 @@ import type {
 import { dropdownOptions, queryChoices, sqlChoiceSource } from './notebookAppChoices'
 import { appSourceCells } from './notebookAppLayout'
 import { type PublishedRunResult, savedQueryResult } from './notebookAppPublishedResults'
-import type { ViewerOutput } from './notebookAppViewerLogic'
+import type { ViewerOutput, ViewerQueryState } from './notebookAppViewerLogic'
 
 export function viewerCanvasInputs(
     variables: NotebookVariable[],
@@ -47,7 +47,8 @@ export function viewerWidgetSession(
     widgetId: string,
     versionId: string | null,
     canvasExports?: NotebookAppBlockApi['canvas_exports'],
-    controls?: Omit<NotebookCanvasSession, 'frames'>
+    controls?: Omit<NotebookCanvasSession, 'frames'>,
+    states: Record<string, ViewerQueryState> = {}
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
     const revisions = Object.fromEntries(
@@ -56,10 +57,30 @@ export function viewerWidgetSession(
             JSON.stringify([sourceNodeId, runId, output.generation]),
         ])
     )
+    for (const entry of canvasExports ?? []) {
+        if (states[entry.source_node_id]?.error) {
+            revisions[entry.slot] = JSON.stringify(['error', states[entry.source_node_id].error])
+        }
+    }
     return {
         revision: JSON.stringify(revisions),
-        canvas: canvasExports && controls ? { ...controls, frames: revisions, exports: canvasExports } : undefined,
+        canvas:
+            canvasExports && controls
+                ? {
+                      ...controls,
+                      frames: revisions,
+                      exports: canvasExports,
+                      pendingFrames: canvasExports
+                          .filter((entry) => states[entry.source_node_id]?.loading)
+                          .map((entry) => entry.slot),
+                  }
+                : undefined,
         read: async (slot, offset, limit, load) => {
+            const source = canvasExports?.find((entry) => entry.slot === slot)
+            const state = source && states[source.source_node_id]
+            if (state?.error || state?.loading) {
+                throw new Error(state.error || 'This source is updating. Wait for it to finish.')
+            }
             const viewer = frames.get(slot)
             if (
                 canvasExports &&
