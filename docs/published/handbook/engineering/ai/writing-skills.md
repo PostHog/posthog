@@ -69,7 +69,6 @@ Add `consumers: slack` when only a PostHog-run agent can use the skill. The name
 
 The MCP server reads the served product skills from `services/mcp/src/generated/served-skills.json`.
 When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit that file.
-CODEOWNERS requires a review from `team-context-and-mcp` for it.
 
 The `hog` CLI reads `audience` from each skill's header in the bundle it downloads, and serves `customer` and `scout` product skills.
 It can't evaluate feature flags, so it leaves out skills that set `feature_flag` or `consumers`.
