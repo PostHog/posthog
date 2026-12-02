@@ -149,6 +149,9 @@ function closingQuoteIndex(text: string, quote: string, from: number): number {
     return -1
 }
 
+const SCRIPT_OPEN = '<script'
+const SCRIPT_OPEN_LENGTH = SCRIPT_OPEN.length
+
 const URL_HOST = /(?:https?:)?\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi
 
 // Case-insensitive, so a Next.js `<Script>` counts. A plain scan with `indexOf`, so a template full of
@@ -158,11 +161,11 @@ function scriptElements(content: string): string[] {
     const elements: string[] = []
     let from = 0
     for (;;) {
-        const start = lower.indexOf('<script', from)
+        const start = lower.indexOf(SCRIPT_OPEN, from)
         if (start === -1) {
             return elements
         }
-        const after = lower.charAt(start + '<script'.length)
+        const after = lower.charAt(start + SCRIPT_OPEN_LENGTH)
         if (after !== '' && !/[\s>/]/.test(after)) {
             from = start + 1
             continue
