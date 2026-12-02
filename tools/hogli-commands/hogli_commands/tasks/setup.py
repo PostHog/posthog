@@ -25,6 +25,7 @@ from hogli_commands.tasks._shared import (
     GATEWAY_PRODUCT,
     GATEWAY_URL,
     LEGACY_KEYS,
+    LENT_RESTART_COMMAND,
     MODAL_KEYS,
     PROVIDER,
     RESTART_COMMAND,
@@ -51,6 +52,7 @@ JWT_KEY = "SANDBOX_JWT_PRIVATE_KEY"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
 LENT_MARKER = "DEVBOX_SECRETS_LENT"
+LENT_NAMES = "DEVBOX_SECRETS_NAMES"
 LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
@@ -69,12 +71,13 @@ REASON_INDENT = " " * 11
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 _HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$")
 
-Action = Literal["add", "update", "disable", "keep", "manual"]
+Action = Literal["add", "update", "disable", "remove", "keep", "manual"]
 NO_CHANGE_ACTIONS: tuple[Action, ...] = ("keep", "manual")
 ACTION_STYLES: dict[Action, dict[str, Any]] = {
     "add": {"fg": "green"},
     "update": {"fg": "yellow"},
     "disable": {"fg": "red"},
+    "remove": {"fg": "red"},
     "manual": {"fg": "magenta"},
     "keep": {"dim": True},
 }
@@ -82,6 +85,7 @@ SUMMARY_LABELS: dict[Action, str] = {
     "add": "to add",
     "update": "to update",
     "disable": "to disable",
+    "remove": "to remove",
     "manual": "manual",
     "keep": "unchanged",
 }
@@ -225,14 +229,20 @@ def tasks_setup(
     writes: tuple[Write, ...] = ()
     if plan.changes:
         _confirm(plan.changes, interactive=not unattended and _terminal(), yes=yes, force=force)
-        assign, disable = _edits(plan.changes)
-        mint_files = [row.file for row in plan.changes if row.key == TOKEN_KEY and row.new is None]
+        assign, disable, remove = _edits(plan.changes)
+        mint_files = [
+            row.file
+            for row in plan.changes
+            if row.key == TOKEN_KEY and row.action in ("add", "update") and row.new is None
+        ]
         if mint_files:
             token = mint_token(remaining)
             if token is not None:
                 for file in mint_files:
                     assign[file][TOKEN_KEY] = token
-        writes = write_env(root, texts, assign, disable, on_write=_ignore_write if as_json else print_write)
+        writes = write_env(
+            root, texts, assign, disable, remove=remove, on_write=_ignore_write if as_json else print_write
+        )
 
     final = parsed_env(read_env(root))
     checks = _checks(final, plan.funnel_dns, plan.verified_token, plan.lent)
@@ -300,7 +310,8 @@ def build_plan(
 def _lent(environ: Mapping[str, str]) -> dict[str, str]:
     if environ.get(LENT_MARKER) != "1":
         return {}
-    return {key: environ[key] for key in SECRET_KEYS if environ.get(key)}
+    names = set(environ.get(LENT_NAMES, "").split())
+    return {key: environ[key] for key in SECRET_KEYS & names if environ.get(key)}
 
 
 def _rows(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> list[Row]:
@@ -355,7 +366,7 @@ def _disable_rows(
         for key in sorted(lent):
             values = [value for value in parsed[file].get(key, []) if value]
             if values:
-                rows.append(Row(key, file, values[-1], None, "disable", LENT_REASON))
+                rows.append(Row(key, file, values[-1], None, "remove", LENT_REASON))
         for key, values in parsed[file].items():
             reason = _stale_reason(key, values, managed | set(lent))
             if reason is not None:
@@ -531,6 +542,8 @@ def _summary(rows: tuple[Row, ...]) -> str:
 def _placeholder(row: Row) -> str:
     if row.action == "disable":
         return "commented out"
+    if row.action == "remove":
+        return "removed"
     return "new token"
 
 
@@ -567,15 +580,20 @@ def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: b
         raise click.ClickException("Aborted, nothing changed")
 
 
-def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[str, set[str]]]:
+def _edits(
+    changes: tuple[Row, ...],
+) -> tuple[dict[str, dict[str, str]], dict[str, set[str]], dict[str, set[str]]]:
     assign: dict[str, dict[str, str]] = {ENV: {}, ENV_LOCAL: {}}
     disable: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
+    remove: dict[str, set[str]] = {ENV: set(), ENV_LOCAL: set()}
     for row in changes:
         if row.action == "disable":
             disable[row.file].add(row.key)
+        elif row.action == "remove":
+            remove[row.file].add(row.key)
         elif row.new is not None:
             assign[row.file][row.key] = row.new
-    return assign, disable
+    return assign, disable, remove
 
 
 def _checks(
@@ -603,14 +621,18 @@ def _render(plan: Plan, outcome: Outcome, *, as_json: bool) -> None:
     if as_json:
         echo(json.dumps(_json_report(plan, outcome), indent=2))
         return
-    _print_outcome(outcome)
+    _print_outcome(outcome, _restart_command(plan))
 
 
 def _ignore_write(_write: Write) -> None:
     return None
 
 
-def _print_outcome(outcome: Outcome) -> None:
+def _restart_command(plan: Plan) -> str:
+    return LENT_RESTART_COMMAND if plan.lent else RESTART_COMMAND
+
+
+def _print_outcome(outcome: Outcome, restart: str) -> None:
     if outcome.checks:
         echo()
         echo(click.style("Checks", bold=True))
@@ -620,7 +642,7 @@ def _print_outcome(outcome: Outcome) -> None:
     if outcome.writes:
         echo()
         echo(RESTART_TEXT)
-        echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+        echo(click.style(f"  {restart}", fg="cyan"))
     if outcome.dry_run:
         echo()
         echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
@@ -645,5 +667,5 @@ def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
         "writes": [{"file": write.file, "backup": write.backup} for write in outcome.writes],
         "checks": [{"label": check.label, "ok": check.ok} for check in outcome.checks],
         "remaining": [{"topic": topic, "step": step} for topic, step in outcome.remaining.items()],
-        "restart": RESTART_COMMAND if outcome.writes else None,
+        "restart": _restart_command(plan) if outcome.writes else None,
     }

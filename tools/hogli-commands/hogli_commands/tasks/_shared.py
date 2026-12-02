@@ -28,6 +28,7 @@ MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli start"
+LENT_RESTART_COMMAND = "hogli stop && devbox-secrets run -- hogli up -d"
 MODAL_TOML_PATH = Path.home() / ".modal.toml"
 OUTPUT_WIDTH = 100
 
@@ -159,14 +160,21 @@ def write_env(
     assign: Mapping[str, dict[str, str]],
     disable: Mapping[str, set[str]],
     *,
+    remove: Mapping[str, set[str]] | None = None,
     on_write: Callable[[Write], None],
 ) -> tuple[Write, ...]:
+    removed: Mapping[str, set[str]] = remove or {ENV: set(), ENV_LOCAL: set()}
     updates = {
         name: env_file.edit(
-            texts[name], assign=assign[name], disable=disable[name], disable_marker=DISABLE_MARKER, header=HEADER
+            texts[name],
+            assign=assign[name],
+            disable=disable[name],
+            remove=removed[name],
+            disable_marker=DISABLE_MARKER,
+            header=HEADER,
         )
         for name in (ENV, ENV_LOCAL)
-        if assign[name] or disable[name]
+        if assign[name] or disable[name] or removed[name]
     }
     stamp = _today()
     writes: list[Write] = []
@@ -176,6 +184,8 @@ def write_env(
         backed_up = path.exists() and not backup.exists()
         if backed_up:
             env_file.copy_private(path, backup)
+        if removed[name] and backup.exists():
+            env_file.write(backup, _without(env_file.read(backup), removed[name]))
         env_file.write(path, updated)
         writes.append(Write(name, backup.name if backed_up else None))
         on_write(writes[-1])
@@ -184,9 +194,13 @@ def write_env(
         for key, value in assign[name].items():
             assert key in written
             assert all(entry == value for entry in written[key])
-        for key in disable[name]:
+        for key in disable[name] | removed[name]:
             assert key not in written
     return tuple(writes)
+
+
+def _without(text: str, keys: set[str]) -> str:
+    return env_file.edit(text, assign={}, disable=(), remove=keys, disable_marker=DISABLE_MARKER, header=HEADER)
 
 
 def _today() -> str:
