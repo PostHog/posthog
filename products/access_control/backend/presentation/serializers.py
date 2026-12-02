@@ -8,8 +8,8 @@ talks to the facade.
 
 from rest_framework import serializers
 
+from posthog.constants import UserType
 from posthog.models.organization import OrganizationMembership
-from posthog.models.user import UserType
 
 from ..facade import contracts
 from ..facade.contracts import PropertyAccessLevel
@@ -219,7 +219,13 @@ class _AccessControlSettingsResponseSerializer(serializers.Serializer):
 
 
 class AccessControlMembersResponseSerializer(_AccessControlSettingsResponseSerializer):
-    results = AccessControlMemberAccessSerializer(many=True, help_text="One entry per organization member.")
+    results = AccessControlMemberAccessSerializer(
+        many=True, help_text="One entry per active human organization member."
+    )
+
+
+class AccessControlServiceAccountsResponseSerializer(_AccessControlSettingsResponseSerializer):
+    results = AccessControlMemberAccessSerializer(many=True, help_text="One entry per active service account.")
 
 
 class AccessControlRolesResponseSerializer(_AccessControlSettingsResponseSerializer):

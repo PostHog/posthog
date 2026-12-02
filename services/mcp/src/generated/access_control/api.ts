@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 12 enabled ops
+ * PostHog API - MCP 13 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -325,7 +325,7 @@ export const OrganizationsProjectsAccessControlMemberRulesUpdateBody = () => zod
     .describe('A rule for one organization member.')
 
 /**
- * Every organization member's access in this project. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
+ * Every active human organization member's access in this project. For the project and for each resource type, the response gives the member's own rule and the level that is enforced. It also says where the enforced level comes from: the member's rule, a role's rule, the project default, or full access as an organization admin. Pass `member_id` for one member.
  */
 export const organizationsProjectsAccessControlMembersRetrievePathIdMin = -2147483648
 export const organizationsProjectsAccessControlMembersRetrievePathIdMax = 2147483647
@@ -517,4 +517,30 @@ export const OrganizationsProjectsAccessControlRolesRetrieveParams = () => zod.o
 
 export const OrganizationsProjectsAccessControlRolesRetrieveQueryParams = () => zod.object({
     role_id: zod.string().optional().describe('Narrow the list to one role.'),
+})
+
+/**
+ * Active service accounts' access in this project, including project and product rules and effective levels. Pass `member_id` for one service account's organization membership.
+ */
+export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMin = -2147483648
+export const organizationsProjectsAccessControlServiceAccountsRetrievePathIdMax = 2147483647
+
+export const OrganizationsProjectsAccessControlServiceAccountsRetrieveParams = () => zod.object({
+    id: zod
+        .number()
+        .min(organizationsProjectsAccessControlServiceAccountsRetrievePathIdMin)
+        .max(organizationsProjectsAccessControlServiceAccountsRetrievePathIdMax)
+        .describe('A unique value identifying this project.'),
+    organization_id: zod
+        .string()
+        .describe(
+            "ID of the organization you're trying to access. To find the ID of the organization, make a call to \/api\/organizations\/."
+        ),
+})
+
+export const OrganizationsProjectsAccessControlServiceAccountsRetrieveQueryParams = () => zod.object({
+    member_id: zod
+        .string()
+        .optional()
+        .describe("Narrow the list to one service account's organization membership id, not its user UUID."),
 })

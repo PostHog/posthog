@@ -251,9 +251,9 @@ tools:
             destructive: false
             idempotent: true
         list: true
-        title: Resolve every member's access in the project
+        title: Resolve human member access in the project
         description: >
-            For every organization member, the access enforced in the project: to the project itself and to each tool
+            For every active human organization member, the access enforced in the project: to the project itself and to each tool
             (dashboards, insights, feature flags, and so on). Per entry, `access_level` is the member's own stored rule
             (null when none), `effective_access_level` is what is enforced, and `inherited_access` says where that level
             comes from when it is not the member's own rule: `source_subject` is `role` or `default`, and `source` is
@@ -274,6 +274,43 @@ tools:
             member_id:
                 description: |
                     Optional. Narrow the result to one member, by organization membership id.
+        feature_entitlement: access_control
+        response:
+            exclude:
+                - project.minimum
+                - project.maximum
+                - resources.*.minimum
+                - resources.*.maximum
+    access-control-service-accounts-list:
+        operation: organizations_projects_access_control_service_accounts_retrieve
+        enabled: true
+        scopes:
+            - access_control:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        list: true
+        title: Resolve service account access in the project
+        description: >
+            Resolve active service accounts' access to the project and each product. Each entry includes stored rules,
+            effective levels, and inherited access. Pass member_id to resolve one account, using its
+            organization_membership_id from this response, not its user UUID. Uses the same visibility rules as the
+            human member access list.
+        agent_note: >
+            For a question about one object, for example a dashboard or a table, call
+            access-control-member-objects-list; for a person or event property, access-control-member-properties-list.
+            Rules a role sets on objects or properties are only on the role-objects and role-properties tools. Level
+            bounds per tool are on access-control-defaults-get.
+        param_overrides:
+            id:
+                description: |
+                    Project id. If omitted, uses the active project.
+                optional: true
+                fallback: projectId
+            member_id:
+                description: |
+                    Optional. Narrow the result to one service account, by organization membership id.
         feature_entitlement: access_control
         response:
             exclude:

@@ -1395,7 +1395,7 @@ export interface AccessControlMembersResponseApi {
     available_resource_levels: string[]
     /** Whether the caller may change access rules in this project. */
     can_edit: boolean
-    /** One entry per organization member. */
+    /** One entry per active human organization member. */
     results: AccessControlMemberAccessApi[]
 }
 
@@ -1505,6 +1505,17 @@ export interface AccessControlRolesResponseApi {
     can_edit: boolean
     /** One entry per role in the organization. */
     results: AccessControlRoleAccessApi[]
+}
+
+export interface AccessControlServiceAccountsResponseApi {
+    /** The project access levels, lowest first. */
+    available_project_levels: string[]
+    /** The resource access levels, lowest first. */
+    available_resource_levels: string[]
+    /** Whether the caller may change access rules in this project. */
+    can_edit: boolean
+    /** One entry per active service account. */
+    results: AccessControlMemberAccessApi[]
 }
 
 /**
@@ -1792,6 +1803,13 @@ export type OrganizationsProjectsAccessControlRolesRetrieveParams = {
      * Narrow the list to one role.
      */
     role_id?: string
+}
+
+export type OrganizationsProjectsAccessControlServiceAccountsRetrieveParams = {
+    /**
+     * Narrow the list to one service account's organization membership id, not its user UUID.
+     */
+    member_id?: string
 }
 
 export type PropertyAccessControlsRetrieveParams = {
