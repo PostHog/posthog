@@ -1,8 +1,12 @@
+import { stripMarkdown } from 'lib/utils/markdown'
+
 import type { ChatTask } from './HogChatTasks'
-import { type HogSection } from './hogSections'
+import { hogContext, type HogSection } from './hogSections'
 import { type conversation, type HogSnapshot } from './replica'
 
-interface Reference {
+export interface ChatReference {
+    label?: string
+    fullText?: string
     text: string
     section?: HogSection
     item?: string
@@ -12,8 +16,8 @@ interface Reference {
 export function chatReferences(
     snapshot: HogSnapshot,
     messages: ReturnType<typeof conversation>
-): Map<string, Reference[]> {
-    const references = new Map<string, Reference[]>()
+): Map<string, ChatReference[]> {
+    const references = new Map<string, ChatReference[]>()
     const { state } = snapshot
     const threadIds = new Set(messages.filter((message) => message.fromUser).map((message) => message.id))
     const taskThreads = new Map<string, string>()
@@ -24,7 +28,7 @@ export function chatReferences(
             }
         }
     }
-    function add(id: string, value: Reference): void {
+    function add(id: string, value: ChatReference): void {
         const previous = references.get(id)
         if (previous) {
             previous.push(value)
@@ -96,7 +100,34 @@ export function chatReferences(
                           ? 'sources'
                           : undefined
                     : sections[kind]
-            add(msg.id, { text: activity.text, section, item })
+            const created = /^(Added the goal|Added the rule|Learned)\s+(.+)$/is.exec(activity.text)
+            const description = (created?.[2] ?? activity.text).replace(/^[“"]|[.”"]+$/g, '').trim()
+            const fullText = stripMarkdown(description)
+                .replace(/\s+/g, ' ')
+                .trim()
+                .replace(/[.”"]+$/, '')
+            const label = created
+                ? (
+                      {
+                          'Added the goal': 'Goal added',
+                          'Added the rule': 'Rule added',
+                          Learned: 'Fact learned',
+                      } as Record<string, string>
+                  )[created[1]]
+                : undefined
+            const goal =
+                created?.[1] === 'Added the goal' &&
+                hogContext(snapshot).topic.goals?.find(
+                    (g) => g.text === description || stripMarkdown(g.text).replace(/[.”"]+$/, '') === fullText
+                )
+            const short = fullText.length > 78 ? fullText.slice(0, 76).replace(/\s+\S*$/, '') + '…' : fullText
+            add(msg.id, {
+                text: short,
+                label,
+                fullText: short === fullText ? undefined : fullText,
+                section,
+                item: goal ? goal.id : item,
+            })
         }
     }
     return references

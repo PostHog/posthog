@@ -1,0 +1,82 @@
+.MeepReportDetail__head,
+.MeepReportDetail__controls,
+.MeepScoutFinding {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.MeepReportDetail__head {
+    justify-content: space-between;
+}
+
+.MeepReportDetail__head h2 {
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.4;
+}
+
+.MeepReportDetail__controls {
+    flex-wrap: wrap;
+    margin-block: 12px 20px;
+}
+
+.MeepReportDetail__messages {
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.MeepReportDetail__messages section {
+    padding: 12px 0;
+}
+
+.MeepScoutFindings {
+    display: grid;
+    gap: 6px;
+}
+
+.MeepScoutFinding {
+    position: relative;
+    align-items: flex-start;
+    padding: 14px;
+    background: var(--fill-hover);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+}
+
+.MeepScoutFinding > div {
+    flex: 1;
+    min-width: 0;
+}
+
+.MeepScoutFinding > svg {
+    flex-shrink: 0;
+    width: 14px;
+    margin-block: auto;
+    color: var(--muted-foreground);
+}
+
+.MeepScoutFinding__title {
+    font-weight: 600;
+    color: var(--foreground);
+}
+
+.MeepScoutFinding__title::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+}
+
+.MeepScoutFinding__preview {
+    display: -webkit-box;
+    margin-top: 5px;
+    overflow: hidden;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+.MeepScoutFinding__preview p {
+    margin: 0;
+}

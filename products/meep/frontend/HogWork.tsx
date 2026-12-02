@@ -83,20 +83,22 @@ function TaskRow({
                 )}
                 {task.title}
             </strong>
-            {subtasks > 0 && (
-                <small>
-                    {subtasks} {subtasks === 1 ? 'subtask' : 'subtasks'}
-                </small>
-            )}
-            {properties.includes('Source') && task.origin?.label && <small>{task.origin.label}</small>}
-            {task.column === 'InProgress' && <small>Working</small>}
-            {task.queued && task.column === 'Todo' && <small>Queued</small>}
-            {properties.includes('Model') && task.model && (
-                <span className="MeepModelMark" title={task.model} aria-label={task.model}>
-                    <IconSparkles />
-                </span>
-            )}
-            {properties.includes('Date') && <small>{dayjs(task.updated_at).fromNow()}</small>}
+            <span className="MeepWorkRow__meta">
+                {subtasks > 0 && (
+                    <small>
+                        {subtasks} {subtasks === 1 ? 'subtask' : 'subtasks'}
+                    </small>
+                )}
+                {properties.includes('Source') && task.origin?.label && <small>{task.origin.label}</small>}
+                {task.column === 'InProgress' && <small>Working</small>}
+                {task.queued && task.column === 'Todo' && <small>Queued</small>}
+                {properties.includes('Model') && task.model && (
+                    <span className="MeepModelMark" title={task.model} aria-label={task.model}>
+                        <IconSparkles />
+                    </span>
+                )}
+                {properties.includes('Date') && <small>{dayjs(task.updated_at).fromNow()}</small>}
+            </span>
         </button>
     )
 }
@@ -214,6 +216,7 @@ export function HogBoard(props: WorkProps): JSX.Element {
                             key={title}
                             open={board || source || title !== columns.Done || tasks.every((t) => t.column === 'Done')}
                             className="MeepWorkGroup"
+                            data-empty={rows.length === 0 || undefined}
                             onDragOver={(e) => {
                                 if (!source || board) {
                                     e.preventDefault()

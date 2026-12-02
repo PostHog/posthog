@@ -89,21 +89,81 @@
     }
 }
 
-.MeepWorkBoard {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(180px, 1fr));
+.MeepWorkRow__meta {
+    display: flex;
     gap: 8px;
+    align-items: center;
+}
+
+.MeepWorkBoard {
+    display: flex;
+    gap: 10px;
+    align-items: start;
+    padding-bottom: 12px;
     overflow-x: auto;
 
-    .MeepWorkRow {
-        flex-wrap: wrap;
-        padding: 10px;
+    .MeepWorkGroup {
+        flex: 2 0 165px;
+        container-type: inline-size;
+        padding: 6px;
+        background: var(--color-bg-surface-secondary);
+        border-radius: 10px;
+
+        &[data-empty] {
+            flex: 1 0 115px;
+        }
+    }
+
+    .MeepWorkGroup__heading {
+        gap: 4px;
+        padding-inline: 3px;
+    }
+
+    .MeepWorkGroup > .MeepWorkRow {
+        display: grid;
+        grid-template-columns: 14px minmax(0, 1fr);
+        gap: 6px 8px;
+        align-items: start;
+        padding: 12px;
         margin-top: 6px;
+        background: var(--color-bg-surface-primary);
         border: 1px solid var(--color-border-primary);
-        border-radius: 7px;
+        border-radius: 8px;
+
+        .MeepWorkMark {
+            margin-top: 3px;
+        }
 
         strong {
-            flex-basis: calc(100% - 24px);
+            line-height: 1.4;
+            overflow-wrap: break-word;
+        }
+
+        &:hover {
+            background: var(--color-bg-fill-button-tertiary-hover);
+        }
+    }
+
+    .MeepWorkRow__meta {
+        flex-wrap: wrap;
+        grid-column: 2;
+        gap: 4px 8px;
+    }
+
+    .MeepWorkGroup > .MeepWorkEmpty {
+        padding-left: 12px;
+    }
+
+    @media (max-width: 600px) {
+        .MeepWorkGroup:not([data-empty]) {
+            flex-basis: 215px;
+        }
+    }
+
+    @container (max-width: 154px) {
+        .MeepWorkGroup__heading small,
+        .MeepGroupChevron {
+            display: none;
         }
     }
 }
@@ -207,6 +267,7 @@
 }
 
 .MeepTaskTrail a {
+    min-width: 0;
     font-size: 12px;
     color: var(--color-text-tertiary);
 }
@@ -542,4 +603,45 @@
 
 .MeepWorkReview .MeepDetailRow {
     min-width: 0;
+}
+
+.MeepTaskTrail a span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepTaskActivity {
+    padding-block: 8px;
+    border-block-start: 1px solid var(--color-border-primary);
+}
+
+.MeepTaskActivity ol {
+    display: grid;
+    gap: 10px;
+    padding: 8px 0;
+    margin: 0;
+    list-style: none;
+}
+
+.MeepTaskActivity li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    align-items: baseline;
+}
+
+.MeepTaskActivity time {
+    font-size: 12px;
+    color: var(--color-text-secondary);
+}
+
+.MeepTaskResult,
+.MeepWorkAttempt {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.MeepTaskResult .LemonMarkdown {
+    overflow-x: auto;
 }

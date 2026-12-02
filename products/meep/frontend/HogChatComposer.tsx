@@ -1,15 +1,30 @@
 import './hogChat.scss'
 
 import { useActions, useValues } from 'kea'
-import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
+import {
+    type ClipboardEventHandler,
+    type ReactNode,
+    type RefObject,
+    useCallback,
+    useEffect,
+    useRef,
+    useState,
+} from 'react'
 
-import { IconFolder, IconUpload } from '@posthog/icons'
-import { Button, InputGroupTextarea } from '@posthog/quill'
+import { IconChevronDown, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
+import {
+    Button,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
+    DropdownMenuTrigger,
+} from '@posthog/quill'
 
 import api from 'lib/api'
-import { IconArrowUp } from 'lib/lemon-ui/icons'
 
-import { QuillComposerLayout } from 'products/posthog_ai/frontend/api/composer'
+import { Composer, QuillComposerLayout, QuillComposerSendButton } from 'products/posthog_ai/frontend/api/composer'
 
 import { attachExisting, type ChatAttachment, listChatFiles, uploadChatFile } from './chatFiles'
 import { meepLogic } from './meepLogic'
@@ -19,6 +34,66 @@ import { useMeepResource } from './useMeepResource'
 interface Models {
     models: { id: string; name: string }[]
     selected: string | null
+}
+
+export function HogComposerFrame({
+    value,
+    onChange,
+    onSubmit,
+    placeholder,
+    busy,
+    disabledReason,
+    hasAttachments,
+    submitLabel,
+    controls,
+    chips,
+    stop,
+    textAreaRef,
+    onPaste,
+}: {
+    value: string
+    onChange: (text: string) => void
+    onSubmit: () => void
+    placeholder: string
+    busy?: boolean
+    disabledReason?: string
+    hasAttachments?: boolean
+    submitLabel?: string
+    controls?: ReactNode
+    chips?: ReactNode
+    stop?: ReactNode
+    textAreaRef?: RefObject<HTMLTextAreaElement>
+    onPaste?: ClipboardEventHandler<HTMLTextAreaElement>
+}): JSX.Element {
+    const group = useRef<HTMLDivElement>(null)
+    const internalField = useRef<HTMLTextAreaElement>(null)
+    const field = textAreaRef ?? internalField
+    return (
+        <Composer.Root
+            value={value}
+            onChange={onChange}
+            onSubmit={onSubmit}
+            loading={busy}
+            disabled={busy}
+            hasAttachments={hasAttachments}
+            disabledReason={disabledReason}
+            textAreaRef={field}
+        >
+            <QuillComposerLayout
+                groupRef={group}
+                textAreaRef={field}
+                chips={chips}
+                controls={controls}
+                field={
+                    <Composer.Field>
+                        <Composer.Placeholder>{placeholder}</Composer.Placeholder>
+                        <Composer.Textarea aria-label="Message" onPaste={onPaste} />
+                    </Composer.Field>
+                }
+                send={stop ?? <QuillComposerSendButton data-attr="meep-send" label={submitLabel} />}
+            />
+        </Composer.Root>
+    )
 }
 
 export function HogChatComposer({
@@ -57,7 +132,6 @@ export function HogChatComposer({
     const [error, setError] = useState('')
     const lock = useRef(false)
     const picker = useRef<HTMLInputElement>(null)
-    const group = useRef<HTMLDivElement>(null)
     const field = useRef<HTMLTextAreaElement>(null)
     const pending = useRef<{ text: string; envelope: CommandEnvelope }>()
     const modelsUrl = `${replicaUrl(project)}/topics/${hog}/models/`
@@ -149,7 +223,7 @@ export function HogChatComposer({
     }
 
     return (
-        <form
+        <div
             className="MeepChatComposer"
             onDragOver={(event) => {
                 if (event.dataTransfer.types.includes('Files')) {
@@ -161,10 +235,6 @@ export function HogChatComposer({
                     event.preventDefault()
                     upload(Array.from(event.dataTransfer.files))
                 }
-            }}
-            onSubmit={(event) => {
-                event.preventDefault()
-                void send()
             }}
         >
             {starters.length > 0 && !text && (
@@ -236,9 +306,23 @@ export function HogChatComposer({
                     ))}
                 </div>
             )}
-            <QuillComposerLayout
-                groupRef={group}
+            <HogComposerFrame
+                value={text}
+                onChange={(value) => setText(value.slice(0, 32000))}
+                onSubmit={() => void send()}
+                busy={busy}
+                placeholder={placeholder}
+                disabledReason={queued ? 'A message is already queued' : undefined}
+                hasAttachments={attachments.length > 0}
+                submitLabel={waiting ? 'Queue message' : undefined}
+                stop={waiting && !message ? stop : undefined}
                 textAreaRef={field}
+                onPaste={(event) => {
+                    if (event.clipboardData.files.length) {
+                        event.preventDefault()
+                        upload(Array.from(event.clipboardData.files))
+                    }
+                }}
                 chips={
                     (context || attachments.length > 0) && (
                         <>
@@ -259,32 +343,6 @@ export function HogChatComposer({
                         </>
                     )
                 }
-                field={
-                    <div className="MeepChatComposer__field">
-                        <InputGroupTextarea
-                            ref={field}
-                            aria-label="Message"
-                            placeholder={placeholder}
-                            rows={2}
-                            maxLength={32000}
-                            value={text}
-                            readOnly={busy}
-                            onChange={(event) => setText(event.target.value)}
-                            onKeyDown={(event) => {
-                                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                                    event.preventDefault()
-                                    void send()
-                                }
-                            }}
-                            onPaste={(event) => {
-                                if (event.clipboardData.files.length) {
-                                    event.preventDefault()
-                                    upload(Array.from(event.clipboardData.files))
-                                }
-                            }}
-                        />
-                    </div>
-                }
                 controls={
                     <>
                         <input
@@ -297,73 +355,64 @@ export function HogChatComposer({
                                 event.target.value = ''
                             }}
                         />
-                        <Button
-                            type="button"
-                            size="icon-sm"
-                            title="Attach files"
-                            aria-label="Attach files"
-                            disabled={busy}
-                            onClick={() => picker.current?.click()}
-                        >
-                            <IconUpload />
-                        </Button>
-                        <Button
-                            type="button"
-                            size="sm"
-                            disabled={busy}
-                            title="Hog files"
-                            aria-label="Hog files"
-                            aria-expanded={paths !== undefined}
-                            onClick={() => {
-                                if (paths) {
-                                    setPaths(undefined)
-                                } else {
-                                    void perform(async () => setPaths(await listChatFiles(project, hog)))
+                        <DropdownMenu>
+                            <DropdownMenuTrigger
+                                render={
+                                    <Button type="button" size="icon-sm" aria-label="Add attachments" disabled={busy}>
+                                        <IconPlus />
+                                    </Button>
                                 }
-                            }}
-                        >
-                            <IconFolder />
-                        </Button>
+                            />
+                            <DropdownMenuContent side="top" align="start">
+                                <DropdownMenuItem onClick={() => picker.current?.click()}>
+                                    <IconUpload />
+                                    Attach files
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                    onClick={() =>
+                                        void perform(async () => setPaths(await listChatFiles(project, hog)))
+                                    }
+                                >
+                                    <IconFolder />
+                                    Hog files
+                                </DropdownMenuItem>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
                         {models && (
-                            <select
-                                aria-label="Chat model"
-                                disabled={busy}
-                                value={models.selected ?? ''}
-                                onChange={(event) => {
-                                    const model = event.target.value || null
-                                    void perform(async () => {
-                                        await api.put<Models>(modelsUrl, { model, billing: 'posthog-gateway' })
-                                        modelList.retry()
-                                    })
-                                }}
-                            >
-                                <option value="">Default model</option>
-                                {models.models.map(({ id, name }) => (
-                                    <option key={id} value={id}>
-                                        {name}
-                                    </option>
-                                ))}
-                            </select>
+                            <DropdownMenu>
+                                <DropdownMenuTrigger
+                                    render={
+                                        <Button type="button" size="sm" aria-label="Chat model" disabled={busy}>
+                                            {models.models.find((m) => m.id === models.selected)?.name ??
+                                                'Default model'}
+                                            <IconChevronDown />
+                                        </Button>
+                                    }
+                                />
+                                <DropdownMenuContent side="top" align="start" className="max-h-80 overflow-y-auto">
+                                    <DropdownMenuRadioGroup
+                                        value={models.selected ?? ''}
+                                        onValueChange={(selected) =>
+                                            void perform(async () => {
+                                                await api.put<Models>(modelsUrl, {
+                                                    model: selected || null,
+                                                    billing: 'posthog-gateway',
+                                                })
+                                                modelList.retry()
+                                            })
+                                        }
+                                    >
+                                        <DropdownMenuRadioItem value="">Default model</DropdownMenuRadioItem>
+                                        {models.models.map((model) => (
+                                            <DropdownMenuRadioItem key={model.id} value={model.id}>
+                                                {model.name}
+                                            </DropdownMenuRadioItem>
+                                        ))}
+                                    </DropdownMenuRadioGroup>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
                         )}
                     </>
-                }
-                send={
-                    waiting && !message ? (
-                        stop
-                    ) : (
-                        <Button
-                            type="submit"
-                            size="icon-sm"
-                            aria-label={waiting ? 'Queue message' : 'Send message'}
-                            title={waiting ? 'Queue message' : 'Send message'}
-                            className="MeepChatComposer__send"
-                            variant="primary"
-                            data-attr="meep-send"
-                            disabled={busy || Boolean(queued) || !message}
-                        >
-                            <IconArrowUp />
-                        </Button>
-                    )
                 }
             />
             {paths && (
@@ -390,6 +439,6 @@ export function HogChatComposer({
                     )}
                 </div>
             )}
-        </form>
+        </div>
     )
 }

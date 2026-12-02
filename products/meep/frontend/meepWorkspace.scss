@@ -17,16 +17,16 @@
     position: relative;
     display: grid;
     grid-template-columns: minmax(0, 1fr) clamp(245px, 24%, 296px);
-    column-gap: 6px;
     height: 100%;
     min-height: 0;
     overflow: hidden;
-    background: var(--chrome);
+    background: var(--meep-paper);
+    border: 1px solid var(--meep-border);
+    border-radius: 9px;
     transition: grid-template-columns 160ms ease;
 
     &[data-overview='false'] {
         grid-template-columns: minmax(0, 1fr) 0;
-        column-gap: 0;
     }
 }
 
@@ -69,8 +69,10 @@
 
 .MeepDesk__crumb {
     display: inline-flex;
+    flex-shrink: 0;
     gap: 8px;
     align-items: center;
+    max-width: 35%;
 }
 
 .MeepDesk__chat,
@@ -339,7 +341,7 @@
     flex-direction: column;
     gap: 7px;
     align-items: center;
-    padding: 12vh 0;
+    padding: 18px 0 7vh;
     text-align: center;
 }
 
@@ -440,13 +442,6 @@
 
 .MeepDesk[data-overview='false']:not([data-overlay='true']) .MeepOverview {
     visibility: hidden;
-}
-
-.MeepDesk__primary,
-.MeepOverview {
-    background: var(--meep-paper);
-    border: 1px solid var(--border);
-    border-radius: 9px;
 }
 
 .MeepDesk__primary {
@@ -612,4 +607,33 @@
     padding: 4px 12px;
     margin: 8px 0;
     border-inline-start: 2px solid var(--border);
+}
+
+.MeepHomeBar h1 {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.MeepHomeBar h1 svg {
+    width: 17px;
+}
+
+.MeepAttention:has(> .MeepQuiet) {
+    display: grid;
+    flex: 1;
+    place-items: center;
+}
+
+.MeepDesk__bar > svg,
+.MeepDesk__bar > a:not(.MeepDesk__crumb, .MeepDesk__parent) {
+    flex-shrink: 0;
+}
+
+.MeepDesk__crumb > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }

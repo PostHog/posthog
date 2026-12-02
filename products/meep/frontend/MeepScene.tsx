@@ -3,18 +3,18 @@ import './meepWorkspace.scss'
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { Link } from 'lib/lemon-ui/Link'
-import { themeLogic } from 'lib/logic/themeLogic'
+import { IconBell, IconFolder, IconPlus } from '@posthog/icons'
+import { Button } from '@posthog/quill'
+
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 
-import darkWordmark from '../desktop/apps/meep/assets/brand/wordmark-dark.png'
-import wordmark from '../desktop/apps/meep/assets/brand/wordmark.png'
 import floatingHog from '../desktop/apps/meep/assets/needs/float-1.png'
-import { HogForm } from './HogForm'
+import { FirstHog, HogForm } from './HogForm'
 import { HogList } from './HogList'
 import { HogPortrait } from './HogPortrait'
 import { HogSection, hogContext, hogUrl, sectionItems, sections } from './hogSections'
@@ -27,14 +27,14 @@ export const scene: SceneExport = {
 }
 
 function MeepHome({ project, area }: { project: number; area?: string }): JSX.Element {
-    const { isDarkModeOn } = useValues(themeLogic)
     const { hogs } = useValues(meepLogic({ project }))
     const { refresh } = useActions(meepLogic({ project }))
-    if (area === 'new') {
+    if (area === 'new' || (!area && hogs && Object.keys(hogs).length === 0)) {
+        const Form = area === 'new' ? HogForm : FirstHog
         return (
             <div className="MeepLanding">
                 <div className="MeepNew">
-                    <HogForm
+                    <Form
                         project={project}
                         onSaved={(id) => {
                             refresh()
@@ -54,17 +54,21 @@ function MeepHome({ project, area }: { project: number; area?: string }): JSX.El
     return (
         <div className="MeepLanding">
             <header className="MeepHomeBar">
-                <img src={isDarkModeOn ? darkWordmark : wordmark} width={86} alt="Meep" />
-                <Link to={urls.meep() + '?area=new'}>New Hog</Link>
+                <h1>
+                    {area === 'hogs' ? <IconFolder /> : <IconBell />}
+                    {area === 'hogs' ? 'Your Hogs' : 'Needs you'}
+                </h1>
+                <Button size="sm" variant="outline" render={<LinkPrimitive to={urls.meep() + '?area=new'} />}>
+                    <IconPlus />
+                    New Hog
+                </Button>
             </header>
             {area === 'hogs' ? (
                 <div className="MeepSection">
-                    <h1>Your Hogs</h1>
                     <HogList project={project} />
                 </div>
             ) : (
                 <div className="MeepAttention">
-                    <h1>Needs you</h1>
                     {!hogs ? (
                         <p role="status">Loading Hogs…</p>
                     ) : waiting.length ? (
@@ -107,10 +111,9 @@ function MeepHome({ project, area }: { project: number; area?: string }): JSX.El
                         ))
                     ) : (
                         <div className="MeepQuiet">
-                            <img src={floatingHog} className="MeepFloat" width={144} alt="" />
-                            <h2>All caught up</h2>
-                            <p>Your Hogs will let you know when they need you.</p>
-                            <Link to={urls.meep() + '?area=hogs'}>Your Hogs</Link>
+                            <img src={floatingHog} className="MeepFloat" width={188} alt="" />
+                            <h2>Nothing needs you</h2>
+                            <p>Your Hogs are working on their own.</p>
                         </div>
                     )}
                 </div>

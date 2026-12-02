@@ -44,36 +44,6 @@
     flex: none;
     width: 100%;
     padding-block: 8px 14px;
-
-    [data-slot='input-group'] {
-        border-radius: 12px;
-    }
-
-    .MeepChatComposer__field {
-        padding: 10px 16px 0;
-    }
-
-    textarea {
-        width: 100%;
-    }
-
-    select {
-        max-width: min(45vw, 180px);
-    }
-}
-
-.MeepChatComposer .MeepChatComposer__send {
-    width: 30px;
-    height: 30px;
-    color: var(--meep-paper);
-    background: var(--foreground) !important;
-    border-radius: 50%;
-
-    &:disabled,
-    &[data-disabled] {
-        color: var(--meep-muted);
-        background: var(--meep-border) !important;
-    }
 }
 
 .MeepSectionComposer {
@@ -177,16 +147,18 @@
     svg {
         width: 9px;
         height: 9px;
-        color: white;
+        color: currentColor;
     }
 
     &[data-state='Done'] {
-        background-color: var(--success);
+        color: color-mix(in sRGB, var(--color-text-success) 70%, var(--color-text-primary));
+        background-color: var(--color-bg-fill-success-secondary);
+        border: 1px solid currentColor;
     }
 
     &[data-state='Working'] {
         background: transparent;
-        border: 2px solid var(--warning);
+        border: 2px solid var(--color-text-warning);
     }
 
     &[data-state='Needs you'] {
@@ -194,6 +166,6 @@
     }
 
     &[data-state='Failed'] {
-        background-color: var(--danger);
+        background-color: var(--color-text-error);
     }
 }

@@ -6,7 +6,18 @@ import { router } from 'kea-router'
 import { useMemo, useState } from 'react'
 
 import { IconBell, IconChevronDown, IconEllipsis, IconFolder, IconPlus, IconSearch } from '@posthog/icons'
-import { Button, Input } from '@posthog/quill'
+import {
+    Button,
+    Input,
+    DropdownMenu,
+    DropdownMenuTrigger,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSub,
+    DropdownMenuSubTrigger,
+    DropdownMenuSubContent,
+    DropdownMenuSeparator,
+} from '@posthog/quill'
 
 import { useLocalStorage } from 'lib/hooks/useLocalStorage'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
@@ -35,7 +46,6 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
     const [query, setQuery] = useState('')
     const [editing, setEditing] = useState<string>()
     const [folderName, setFolderName] = useState('')
-    const [selected, setSelected] = useState<string>()
     const [settings, setSettings] = useState<string>()
     const [dragged, setDragged] = useState<string>()
     const previews = useMemo(
@@ -95,15 +105,44 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                         <small>{preview?.text || topic.mission}</small>
                     </span>
                 </Link>
-                <button
-                    type="button"
-                    className="MeepTool"
-                    title="Hog actions"
-                    aria-label={`Actions for ${topic.name}`}
-                    onClick={() => setSelected(topic.id)}
-                >
-                    <IconEllipsis />
-                </button>
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <button
+                                type="button"
+                                className="MeepTool"
+                                title="Hog actions"
+                                aria-label={`Actions for ${topic.name}`}
+                            />
+                        }
+                    >
+                        <IconEllipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem onClick={() => setSettings(topic.id)}>Hog settings</DropdownMenuItem>
+                        <DropdownMenuItem
+                            onClick={() =>
+                                void copyToClipboard(
+                                    new URL('/project/' + project + hogUrl(topic.id), window.location.origin).href
+                                )
+                            }
+                        >
+                            Copy link
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuSub>
+                            <DropdownMenuSubTrigger>Move to section</DropdownMenuSubTrigger>
+                            <DropdownMenuSubContent>
+                                <DropdownMenuItem onClick={() => move(topic.id)}>Hogs</DropdownMenuItem>
+                                {folders.map((folder) => (
+                                    <DropdownMenuItem key={folder.id} onClick={() => move(topic.id, folder.id)}>
+                                        {folder.name}
+                                    </DropdownMenuItem>
+                                ))}
+                            </DropdownMenuSubContent>
+                        </DropdownMenuSub>
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </div>
         )
     }
@@ -208,7 +247,7 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 </div>
             ) : (
                 <>
-                    <Link className="MeepSidebar__needs" to={urls.meep()} data-attr="meep-workspace">
+                    <Link className="MeepSidebar__needs" to={urls.meep() + '?area=needs'} data-attr="meep-workspace">
                         <IconBell />
                         Needs you
                     </Link>
@@ -286,48 +325,6 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                             </Button>
                         </div>
                     </form>
-                </LemonModal>
-            )}
-            {selected && snapshot(selected) && (
-                <LemonModal isOpen title={snapshot(selected)!.state.topic.name} onClose={() => setSelected(undefined)}>
-                    <div className="MeepSection">
-                        <Button
-                            onClick={() => {
-                                setSettings(selected)
-                                setSelected(undefined)
-                            }}
-                        >
-                            Hog settings
-                        </Button>
-                        <Button
-                            onClick={async () => {
-                                await copyToClipboard(
-                                    new URL('/project/' + project + hogUrl(selected), window.location.origin).href
-                                )
-                                setSelected(undefined)
-                            }}
-                        >
-                            Copy link
-                        </Button>
-                        <label>
-                            Move to section
-                            <select
-                                className="MeepSelect"
-                                value={folders.find((f) => f.members.includes(selected))?.id ?? ''}
-                                onChange={(e) => {
-                                    move(selected, e.target.value)
-                                    setSelected(undefined)
-                                }}
-                            >
-                                <option value="">Hogs</option>
-                                {folders.map((f) => (
-                                    <option key={f.id} value={f.id}>
-                                        {f.name}
-                                    </option>
-                                ))}
-                            </select>
-                        </label>
-                    </div>
                 </LemonModal>
             )}
             {settings && snapshot(settings) && (

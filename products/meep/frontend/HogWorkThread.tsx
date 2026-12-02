@@ -1,12 +1,25 @@
 import './hogWork.scss'
+import './hogReports.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 
-import { Button } from '@posthog/quill'
+import { IconArchive, IconChevronDown, IconEllipsis } from '@posthog/icons'
+import {
+    Button,
+    Collapsible,
+    CollapsibleTrigger,
+    CollapsibleContent,
+    DropdownMenu,
+    DropdownMenuTrigger,
+    DropdownMenuContent,
+    DropdownMenuItem,
+} from '@posthog/quill'
 
-import { Link } from 'lib/lemon-ui/Link'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+
+import { QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
 
 import { hogUrl } from './hogSections'
 import { Variant, WorkProps, WorkThread, reportThreads, useWorkState, variantName } from './hogWorkState'
@@ -68,7 +81,6 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
     const { thread } = props
     const { run, busy, error } = useHogCommand(props.project, props.hog)
     const [decision, setDecision] = useState<keyof typeof reasons>()
-    const [ask, setAsk] = useState('')
     const state = useWorkState(props.project, props.hog)
     const logic = meepLogic({ project: props.project })
     const { hogs, queuedChats } = useValues(logic)
@@ -109,44 +121,88 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
         }
     }
     return (
-        <article className="MeepWorkDetail space-y-3">
-            <div className="flex items-center gap-2">
-                <Button onClick={() => props.onItem(null)}>Back</Button>
-                {report && index >= 0 && (
-                    <>
-                        <Button disabled={index === 0} onClick={() => props.onItem(ordered[index - 1].id)}>
-                            Previous report
-                        </Button>
-                        <Button
-                            disabled={index === ordered.length - 1}
-                            onClick={() => props.onItem(ordered[index + 1].id)}
+        <article className="MeepWorkDetail MeepReportDetail space-y-3">
+            <header className="MeepReportDetail__head">
+                <h2>{thread.subject}</h2>
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={<Button size="icon-sm" variant="outline" aria-label="Report actions" />}
+                    >
+                        <IconEllipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        {thread.unseen && (
+                            <DropdownMenuItem
+                                disabled={busy}
+                                onClick={() => void run({ kind: 'MarkSeen', thread: thread.id })}
+                            >
+                                Mark as read
+                            </DropdownMenuItem>
+                        )}
+                        <DropdownMenuItem
+                            disabled={busy}
+                            onClick={async () => {
+                                if (await run({ kind: 'ArchiveThread', thread: thread.id })) {
+                                    props.onItem(null)
+                                }
+                            }}
                         >
-                            Next report
+                            <IconArchive />
+                            Archive thread
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </header>
+            {(report?.external?.url || (report && ordered.length > 1)) && (
+                <div className="MeepReportDetail__controls">
+                    {report && ordered.length > 1 && index >= 0 && (
+                        <>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={index === 0}
+                                onClick={() => props.onItem(ordered[index - 1].id)}
+                            >
+                                Previous report
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={index === ordered.length - 1}
+                                onClick={() => props.onItem(ordered[index + 1].id)}
+                            >
+                                Next report
+                            </Button>
+                        </>
+                    )}
+                    {report?.external?.url && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            render={<LinkPrimitive to={report.external.url} target="_blank" />}
+                        >
+                            Open in PostHog
                         </Button>
-                    </>
-                )}
-                {report?.external?.url && (
-                    <Link to={report.external.url} target="_blank">
-                        Open in PostHog
-                    </Link>
-                )}
-            </div>
-            <h3>{thread.subject}</h3>
+                    )}
+                </div>
+            )}
             {report?.priority && <small>{report.priority}</small>}
-            <p className="whitespace-pre-wrap">{thread.summary}</p>
+            <QuillAssistantMarkdown id={thread.id} content={thread.summary} />
             {report?.impact && (
-                <p>
-                    <strong>Impact</strong> {report.impact}
-                </p>
+                <section>
+                    <h4>Impact</h4>
+                    <QuillAssistantMarkdown id={thread.id + '-impact'} content={report.impact} />
+                </section>
             )}
             {report?.proposal && (
-                <p>
-                    <strong>Proposal</strong> {report.proposal}
-                </p>
+                <section>
+                    <h4>Proposal</h4>
+                    <QuillAssistantMarkdown id={thread.id + '-proposal'} content={report.proposal} />
+                </section>
             )}
             {report?.evidence?.map((e, i) => (
                 <div key={i} className="border-l pl-3">
-                    <p>{e.description}</p>
+                    <QuillAssistantMarkdown id={thread.id + '-evidence-' + i} content={e.description} />
                     <small>
                         {e.kind} {e.at && new Date(e.at).toLocaleDateString()}{' '}
                         {/^https?:\/\//i.test(e.source_id) ? (
@@ -242,6 +298,8 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                         <div className="flex flex-wrap gap-2">
                             {running && <Link to={hogUrl(props.hog, 'tasks', running.id)}>Open the running task</Link>}
                             <Button
+                                variant="outline"
+                                size="sm"
                                 disabled={busy || !!queued || !!running}
                                 onClick={() =>
                                     void chat(
@@ -252,6 +310,8 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                                 Implement
                             </Button>
                             <Button
+                                variant="outline"
+                                size="sm"
                                 disabled={busy || !!queued || !!running}
                                 onClick={() =>
                                     void chat(
@@ -261,8 +321,12 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                             >
                                 Investigate
                             </Button>
-                            <Button onClick={() => setDecision('Resolved')}>Resolve</Button>
-                            <Button onClick={() => setDecision('Dismissed')}>Dismiss</Button>
+                            <Button variant="outline" size="sm" onClick={() => setDecision('Resolved')}>
+                                Resolve
+                            </Button>
+                            <Button variant="outline" size="sm" onClick={() => setDecision('Dismissed')}>
+                                Dismiss
+                            </Button>
                         </div>
                     )}
                     {decision && !report.verdict && (
@@ -290,55 +354,24 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                             ))}
                         </fieldset>
                     )}
-                    <form
-                        onSubmit={(e) => {
-                            e.preventDefault()
-                            if (ask.trim()) {
-                                void chat(`About the report “${thread.subject}”: ${ask.trim()}`)
-                            }
-                        }}
-                    >
-                        <label>
-                            Ask about it
-                            <input
-                                className="mx-2 rounded border p-1"
-                                value={ask}
-                                onChange={(e) => setAsk(e.target.value)}
-                            />
-                        </label>
-                        <Button type="submit" disabled={!ask.trim() || busy || !!queued}>
-                            Ask
-                        </Button>
-                    </form>
                 </>
             )}
             {thread.messages.length > 0 && (
-                <details>
-                    <summary>Messages</summary>
-                    {thread.messages.map((m) => (
-                        <p key={m.id} className="whitespace-pre-wrap">
-                            <strong>{m.author}</strong>
-                            <br />
-                            {m.text}
-                        </p>
-                    ))}
-                </details>
+                <Collapsible className="MeepReportDetail__messages">
+                    <CollapsibleTrigger render={<Button size="sm" variant="outline" />}>
+                        <IconChevronDown />
+                        Messages <small>{thread.messages.length}</small>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        {thread.messages.map((m) => (
+                            <section key={m.id}>
+                                <strong>{m.author}</strong>
+                                <QuillAssistantMarkdown id={m.id} content={m.text} />
+                            </section>
+                        ))}
+                    </CollapsibleContent>
+                </Collapsible>
             )}
-            {thread.unseen && (
-                <Button disabled={busy} onClick={() => void run({ kind: 'MarkSeen', thread: thread.id })}>
-                    Mark as read
-                </Button>
-            )}
-            <Button
-                disabled={busy}
-                onClick={async () => {
-                    if (await run({ kind: 'ArchiveThread', thread: thread.id })) {
-                        props.onItem(null)
-                    }
-                }}
-            >
-                Archive thread
-            </Button>
             {error && <p role="alert">{error}</p>}
         </article>
     )

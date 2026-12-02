@@ -55,6 +55,7 @@ export function useComposerContext(): ComposerContextValue {
 }
 
 export interface ComposerRootProps {
+    hasAttachments?: boolean
     value: string
     onChange: (value: string) => void
     onSubmit: () => void
@@ -92,6 +93,7 @@ const ComposerRoot = forwardRef<HTMLFormElement, ComposerRootProps>(function Com
         stopLoading = false,
         disabled = false,
         disabledReason,
+        hasAttachments = false,
         isTurnActive = false,
         onStop,
         isSticky = false,
@@ -111,7 +113,7 @@ const ComposerRoot = forwardRef<HTMLFormElement, ComposerRootProps>(function Com
 
     const sendDisabledReason = stopLoading
         ? 'Stopping…'
-        : !value.trim()
+        : !value.trim() && !hasAttachments
           ? 'Type a message first'
           : loading
             ? 'Sending…'
@@ -119,7 +121,7 @@ const ComposerRoot = forwardRef<HTMLFormElement, ComposerRootProps>(function Com
 
     // While a turn is active with no drafted text, the send button becomes a Stop button (cancel the run)
     // rather than a disabled "Type a message first" — a follow-up with text still sends/queues as usual.
-    const showStop = !!onStop && (stopLoading || (isTurnActive && !value.trim() && !loading))
+    const showStop = !!onStop && (stopLoading || (isTurnActive && !value.trim() && !hasAttachments && !loading))
 
     // Focuses the textarea when blocked, otherwise submits — shared by the native form submit and the
     // textarea keyboard shortcuts.

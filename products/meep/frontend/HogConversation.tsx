@@ -1,10 +1,21 @@
 import './hogChat.scss'
+import './chatResources.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useRef, useState } from 'react'
 
-import { IconStopFilled, IconMessage } from '@posthog/icons'
+import {
+    IconStopFilled,
+    IconMessage,
+    IconTarget,
+    IconLightBulb,
+    IconShield,
+    IconListCheck,
+    IconRewind,
+    IconDirectedGraph,
+    IconCheck,
+} from '@posthog/icons'
 import {
     Button,
     ChatMessageFooter,
@@ -17,7 +28,7 @@ import {
 
 import { IconLink } from 'lib/lemon-ui/icons'
 import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
-import { Link } from 'lib/lemon-ui/Link'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import {
@@ -31,7 +42,7 @@ import {
 } from 'products/posthog_ai/frontend/api/primitives'
 
 import { ChatUserText, useChatMarkdown } from './chatMarkdown'
-import { chatReferences } from './chatReferences'
+import { chatReferences, type ChatReference } from './chatReferences'
 import { HogChatActivity } from './HogChatActivity'
 import { HogChatComposer } from './HogChatComposer'
 import { HogChatRun } from './HogChatRun'
@@ -41,6 +52,57 @@ import { meepLogic } from './meepLogic'
 import { conversation } from './replica'
 import { useHogCommand } from './useHogCommand'
 import { useHogFiles } from './useHogFiles'
+
+function ChatResources({ hog, entries }: { hog: string; entries: ChatReference[] }): JSX.Element | null {
+    const [expanded, setExpanded] = useState(false)
+    if (!entries.length) {
+        return null
+    }
+    const icons = {
+        mission: IconTarget,
+        facts: IconLightBulb,
+        rules: IconShield,
+        tasks: IconListCheck,
+        routines: IconRewind,
+        sources: IconDirectedGraph,
+        inbox: IconMessage,
+    }
+    return (
+        <ul className="MeepChatResource" aria-label="Changes from this reply">
+            {(expanded ? entries : entries.slice(0, 4)).map((entry, index) => {
+                const Icon = (entry.section && icons[entry.section as keyof typeof icons]) || IconCheck
+                const full = [entry.label, entry.fullText || entry.text].filter(Boolean).join(' · ')
+                const content = (
+                    <>
+                        <Icon aria-hidden />
+                        {entry.label && <span className="MeepChatResource__type">{entry.label}</span>}
+                        <span className="MeepChatResource__text">{entry.text}</span>
+                    </>
+                )
+                return (
+                    <li key={index}>
+                        {entry.section ? (
+                            <LinkPrimitive to={hogUrl(hog, entry.section, entry.item)} aria-label={full} title={full}>
+                                {content}
+                            </LinkPrimitive>
+                        ) : (
+                            <span className="MeepChatResource__note" title={full}>
+                                {content}
+                            </span>
+                        )}
+                    </li>
+                )
+            })}
+            {entries.length > 4 && (
+                <li>
+                    <Button size="xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                        {expanded ? 'Show fewer changes' : 'Show ' + (entries.length - 4) + ' more changes'}
+                    </Button>
+                </li>
+            )}
+        </ul>
+    )
+}
 
 function copyChatLink(item: string, label: string): void {
     const url = new URL(window.location.href)
@@ -184,20 +246,10 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                 .flatMap((ref) => (ref.task ? [ref.task] : []))}
                                         />
                                     )}
-                                    {references
-                                        .get(message.id)
-                                        ?.filter((ref) => !ref.task)
-                                        .map((reference, idx) => (
-                                            <div key={idx} className="text-sm text-muted">
-                                                {reference.section ? (
-                                                    <Link to={hogUrl(hog, reference.section, reference.item)}>
-                                                        {reference.text}
-                                                    </Link>
-                                                ) : (
-                                                    reference.text
-                                                )}
-                                            </div>
-                                        ))}
+                                    <ChatResources
+                                        hog={hog}
+                                        entries={(references.get(message.id) ?? []).filter((entry) => !entry.task)}
+                                    />
                                 </ChatMessageScrollerItem>
                             ))}
                             {waiting && (

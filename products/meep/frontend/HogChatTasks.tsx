@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { IconArrowUpRight, IconCheck, IconChevronDown, IconChevronRight, IconListCheck } from '@posthog/icons'
 
 import { Link } from 'lib/lemon-ui/Link'
+import { stripMarkdown } from 'lib/utils/markdown'
 
 import { hogUrl } from './hogSections'
 import type { HogSnapshot } from './replica'
@@ -92,8 +93,8 @@ export function HogChatTasks({ hog, tasks }: { hog: string; tasks: ChatTask[] })
                         >
                             {statuses[index] === 'Done' && <IconCheck />}
                         </span>
-                        <strong>{task.title}</strong>
-                        <span className="MeepChatTasks__detail">{detail(task, statuses[index])}</span>
+                        <strong>{stripMarkdown(task.title || 'Untitled task')}</strong>
+                        <span className="MeepChatTasks__detail">{stripMarkdown(detail(task, statuses[index]))}</span>
                         <small>{elapsed(task)}</small>
                         <IconArrowUpRight />
                     </Link>

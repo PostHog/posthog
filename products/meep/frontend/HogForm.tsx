@@ -1,18 +1,84 @@
+import './hogForm.scss'
+
+import { useValues } from 'kea'
+import { router } from 'kea-router'
 import { useRef, useState } from 'react'
 
+import { IconAtSign, IconGitBranch, IconRocket, IconTrends } from '@posthog/icons'
 import { Button, Input, Textarea } from '@posthog/quill'
 
+import { Link } from 'lib/lemon-ui/Link'
+import { themeLogic } from 'lib/logic/themeLogic'
+import { urls } from 'scenes/urls'
+
+import darkWordmark from '../desktop/apps/meep/assets/brand/wordmark-dark.png'
+import wordmark from '../desktop/apps/meep/assets/brand/wordmark.png'
 import { CommandEnvelope, submitCommand } from './replica'
 
 const missions = [
-    ['Onboarding launch', 'Ship the new onboarding and get activation above 40%'],
-    ['PR reviews', 'Keep every pull request review under a day'],
-    ['Retention', 'Find out why weekly retention dropped and fix it'],
-]
+    [IconRocket, 'Onboarding launch', 'Ship the new onboarding and get activation above 40%'],
+    [IconGitBranch, 'PR reviews', 'Keep every pull request review under a day'],
+    [IconTrends, 'Retention', 'Find out why weekly retention dropped and fix it'],
+] as const
 
-export function HogForm({ project, onSaved }: { project: number; onSaved: (id: string) => void }): JSX.Element {
-    const [name, setName] = useState('')
-    const [mission, setMission] = useState('')
+interface FormProps {
+    project: number
+    onSaved: (id: string) => void
+}
+
+function MissionIdeas({ onPick }: { onPick: (name: string, mission: string) => void }): JSX.Element {
+    return (
+        <div className="MeepNew__ideas">
+            <small>Or start from one of these</small>
+            {missions.map(([Icon, label, idea]) => (
+                <button type="button" key={label} onClick={() => onPick(label, idea)}>
+                    <Icon aria-hidden /> {idea}
+                </button>
+            ))}
+        </div>
+    )
+}
+
+export function FirstHog(props: FormProps): JSX.Element {
+    const { isDarkModeOn } = useValues(themeLogic)
+    const [draft, setDraft] = useState<{ name: string; mission: string } | null>(null)
+    if (draft) {
+        return <HogForm {...props} initial={draft} onCancel={() => setDraft(null)} />
+    }
+    return (
+        <div className="MeepHogForm MeepHogForm--welcome">
+            <img src={isDarkModeOn ? darkWordmark : wordmark} width={144} alt="Meep" />
+            <h1>Create your first Hog</h1>
+            <p className="MeepHogForm__intro">
+                Give your Hog a mission. It works on it with your PostHog data and tools and asks when it needs a
+                decision.
+            </p>
+            <Button
+                className="MeepHogForm__launch"
+                variant="outline"
+                aria-label="Create a Hog"
+                onClick={() => setDraft({ name: '', mission: '' })}
+            >
+                What do you want to get done?
+            </Button>
+            <MissionIdeas onPick={(name, mission) => setDraft({ name, mission })} />
+            <p className="MeepHogForm__connections">
+                Hogs work from what you connect to PostHog.{' '}
+                <Link to={urls.settings('mcp-servers', 'mcp-servers-manage')}>See connections →</Link>
+            </p>
+        </div>
+    )
+}
+
+export function HogForm({
+    project,
+    onSaved,
+    initial,
+    onCancel = () => router.actions.push(urls.meep()),
+}: FormProps & { initial?: { name: string; mission: string }; onCancel?: () => void }): JSX.Element {
+    const nameField = useRef<HTMLInputElement>(null)
+    const [name, setName] = useState(initial?.name ?? '')
+    const [mission, setMission] = useState(initial?.mission ?? '')
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState('')
     const pending = useRef<{ input: string; envelope: CommandEnvelope } | null>(null)
@@ -59,7 +125,23 @@ export function HogForm({ project, onSaved }: { project: number; onSaved: (id: s
         }
     }
     return (
-        <>
+        <div
+            className="MeepHogForm"
+            onKeyDown={(event) => {
+                if (event.key === 'Escape' && !busy.current) {
+                    event.preventDefault()
+                    onCancel()
+                }
+            }}
+        >
+            <span className="MeepHogForm__mark" aria-hidden>
+                <IconAtSign />
+            </span>
+            <h1>New Hog</h1>
+            <p className="MeepHogForm__intro">
+                Say what you want done. It works toward it with your PostHog data and tools, and asks you when it needs
+                a decision.
+            </p>
             <form
                 className="MeepNew__composer"
                 onSubmit={(e) => {
@@ -70,6 +152,7 @@ export function HogForm({ project, onSaved }: { project: number; onSaved: (id: s
                 <Textarea
                     aria-label="Mission"
                     placeholder="What do you want to get done?"
+                    autoFocus
                     required
                     maxLength={32000}
                     value={mission}
@@ -77,7 +160,9 @@ export function HogForm({ project, onSaved }: { project: number; onSaved: (id: s
                     onChange={(e) => setMission(e.target.value)}
                 />
                 <div>
+                    <IconAtSign aria-hidden />
                     <Input
+                        ref={nameField}
                         aria-label="Hog name (optional)"
                         placeholder="Hog name (optional)"
                         maxLength={255}
@@ -100,21 +185,19 @@ export function HogForm({ project, onSaved }: { project: number; onSaved: (id: s
                     </p>
                 )}
             </form>
-            <div className="MeepNew__ideas">
-                <small>Or start from an idea</small>
-                {missions.map(([label, idea]) => (
-                    <button
-                        type="button"
-                        key={label}
-                        onClick={() => {
-                            setName(label)
-                            setMission(idea)
-                        }}
-                    >
-                        {idea}
-                    </button>
-                ))}
+            <div className="MeepHogForm__destination">
+                <span>Lands in the sidebar.</span>
+                <Button size="sm" disabled={saving} onClick={onCancel}>
+                    <kbd>Esc</kbd> Cancel
+                </Button>
             </div>
-        </>
+            <MissionIdeas
+                onPick={(label, idea) => {
+                    setName(label)
+                    setMission(idea)
+                    nameField.current?.focus()
+                }}
+            />
+        </div>
     )
 }

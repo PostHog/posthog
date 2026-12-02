@@ -2,7 +2,7 @@ import './meepWorkspace.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 
 import { IconArrowLeft, IconChevronRight, IconCopy, IconEllipsis, IconSidePanel } from '@posthog/icons'
 import { Button } from '@posthog/quill'
@@ -51,6 +51,12 @@ export function HogWorkspace({
     const [overlay, setOverlay] = useState(false)
     const [settings, setSettings] = useState(false)
     const desk = useRef<HTMLDivElement>(null)
+    const page = useRef<HTMLDivElement>(null)
+    useLayoutEffect(() => {
+        if (section !== 'chat') {
+            page.current?.scrollTo(0, 0)
+        }
+    }, [section, item])
     const overviewToggle = useRef<HTMLButtonElement>(null)
     const toggleOverview = (): void => {
         if ((desk.current?.clientWidth ?? 0) <= 780) {
@@ -187,7 +193,7 @@ export function HogWorkspace({
                         <IconSidePanel />
                     </button>
                 </header>
-                <div className={section === 'chat' ? 'MeepDesk__chat' : 'MeepDesk__page'} key={section}>
+                <div ref={page} className={section === 'chat' ? 'MeepDesk__chat' : 'MeepDesk__page'} key={section}>
                     {snapshot.state.archived ? (
                         <div className="MeepSection">
                             <h2>Archived Hog</h2>
@@ -199,6 +205,9 @@ export function HogWorkspace({
                         <HogKnowledge {...props} section={section as 'mission' | 'facts' | 'rules'} context={context} />
                     )}
                 </div>
+                {!snapshot.state.archived && selectedTask && (
+                    <div id="meep-task-composer" className="MeepDesk__composer" />
+                )}
                 {!snapshot.state.archived && section !== 'chat' && (section !== 'needs' || !!item) && !selectedTask && (
                     <div className="MeepDesk__composer">
                         <HogSectionComposer key={section + ':' + (item ?? '')} {...props} section={section} />

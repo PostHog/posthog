@@ -1,16 +1,28 @@
 import './hogWork.scss'
 
 import { router } from 'kea-router'
-import { useState } from 'react'
+import Papa from 'papaparse'
+import { useLayoutEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 
-import { IconChevronRight } from '@posthog/icons'
-import { Button } from '@posthog/quill'
+import { IconChevronRight, IconEllipsis, IconClock } from '@posthog/icons'
+import {
+    Button,
+    Collapsible,
+    CollapsibleContent,
+    CollapsibleTrigger,
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuTrigger,
+} from '@posthog/quill'
 
 import api from 'lib/api'
 import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
 import { Link } from 'lib/lemon-ui/Link'
 
 import { ChatAttachment, uploadChatFile } from './chatFiles'
+import { HogComposerFrame } from './HogChatComposer'
 import { hogUrl } from './hogSections'
 import { WorkProps, WorkTask, columns, useWorkRead, useWorkState, variantName } from './hogWorkState'
 import { replicaUrl } from './replica'
@@ -152,6 +164,46 @@ export function NewHogTask(props: WorkProps): JSX.Element {
     )
 }
 
+function TaskReply({ text }: { text: string }): JSX.Element {
+    const blocks = text.split(/(^```[^\n]*\n[\s\S]*?^```[^\n]*$)/gm)
+    return (
+        <>
+            {blocks.map((block, i) => {
+                if (!block.trim()) {
+                    return null
+                }
+                const formatted = block.startsWith('```')
+                    ? block
+                    : block.replace(
+                          /^(?:(?:WITH|SELECT)\s+[^\n]*(?:\n(?!\s*$)[^\n]+)+|[\w -]+(?:,[\w -]+){1,}\n(?:[^\n]+,[^\n]+(?:\n|$))+)/gim,
+                          (part) => {
+                              if (/^(WITH|SELECT)\s/i.test(part)) {
+                                  return '\n```sql\n' + part.trimEnd() + '\n```\n'
+                              }
+                              const parsed = Papa.parse<string[]>(part.trimEnd())
+                              if (
+                                  parsed.errors.length ||
+                                  parsed.data.some((row) => row.length !== parsed.data[0].length)
+                              ) {
+                                  return part
+                              }
+                              const rows = parsed.data.map(
+                                  (row) => '| ' + row.map((cell) => cell.replaceAll('|', '\\|')).join(' | ') + ' |'
+                              )
+                              rows.splice(1, 0, '| ' + parsed.data[0].map(() => '---').join(' | ') + ' |')
+                              return '\n' + rows.join('\n') + '\n'
+                          }
+                      )
+                return (
+                    <LazyLemonMarkdown key={i} disableImages="all" disableMentions>
+                        {formatted}
+                    </LazyLemonMarkdown>
+                )
+            })}
+        </>
+    )
+}
+
 interface TaskStep {
     title: string
     status?: string
@@ -220,8 +272,8 @@ function TaskAttempt({ attempt, result }: { attempt: Conversation['attempts'][nu
                     ))}
                 </details>
             )}
-            {reply?.trim() && reply.trim() !== result?.trim() && <p className="whitespace-pre-wrap">{reply}</p>}
-            {attempt.followup && <p>{attempt.followup}</p>}
+            {reply?.trim() && reply.trim() !== result?.trim() && <TaskReply text={reply} />}
+            {attempt.followup && <TaskReply text={attempt.followup} />}
         </article>
     )
 }
@@ -239,6 +291,10 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
     const [always, setAlways] = useState(false)
     const [failure, setFailure] = useState('')
     const [sending, setSending] = useState(false)
+    const [footer, setFooter] = useState<HTMLElement | null>(null)
+    useLayoutEffect(() => {
+        setFooter(document.getElementById('meep-task-composer'))
+    }, [])
     const base = topicUrl(props) + '/tasks/' + encodeURIComponent(task.id)
     const history = useWorkRead<Conversation>(base + '/conversation/?revision=' + encodeURIComponent(task.updated_at))
     const review = { task: task.id, expected_review: task.review_version }
@@ -273,6 +329,37 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
             setSending(false)
         }
     }
+    const composer = (
+        <div className="MeepSectionComposer MeepChatComposer">
+            <HogComposerFrame
+                value={text}
+                onChange={setText}
+                onSubmit={() => void send()}
+                busy={sending || busy}
+                submitLabel={task.queued && task.column === 'Todo' ? 'Start with message' : 'Send message'}
+                placeholder={
+                    task.queued && task.column === 'Todo' ? 'Start this task with a message' : 'Message about this task'
+                }
+                controls={
+                    hold &&
+                    !stalled &&
+                    task.assignment !== 'Human' && (
+                        <Button
+                            size="sm"
+                            disabled={!text.trim() || busy}
+                            onClick={async () => {
+                                if (await run({ kind: 'SendBack', ...review, note: text.trim() })) {
+                                    setText('')
+                                }
+                            }}
+                        >
+                            Send back
+                        </Button>
+                    )
+                }
+            />
+        </div>
+    )
     return (
         <section className="MeepWorkDetail MeepTaskDetail">
             <div className="MeepTaskTrail">
@@ -281,10 +368,33 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                 </Button>
                 {origin && (
                     <Link to={hogUrl(props.hog, origin.report_sources ? 'inbox' : 'chat', origin.id)}>
-                        Original request · {origin.subject || origin.messages[0]?.text.split('\n')[0]}{' '}
+                        <span>Original request · {origin.subject || origin.messages[0]?.text.split('\n')[0]}</span>
                         <IconChevronRight />
                     </Link>
                 )}
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={<Button size="icon-sm" className="ml-auto" aria-label="Task actions" />}
+                    >
+                        <IconEllipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                            variant="destructive"
+                            disabled={busy}
+                            onClick={async () => {
+                                if (
+                                    window.confirm('Delete this task?') &&
+                                    (await run({ kind: 'DeleteTask', task: task.id }))
+                                ) {
+                                    props.onItem(null)
+                                }
+                            }}
+                        >
+                            Delete task
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
             </div>
             <div className="MeepTaskBrief">
                 <LazyLemonMarkdown disableImages="all" disableMentions>
@@ -297,9 +407,7 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
             {task.result && (
                 <section className="MeepTaskResult">
                     <h4>PostHog agent</h4>
-                    <LazyLemonMarkdown disableImages="all" disableMentions>
-                        {task.result}
-                    </LazyLemonMarkdown>
+                    <TaskReply text={task.result} />
                 </section>
             )}
             {relatives.length > 0 && (
@@ -439,59 +547,24 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                     ))}
                 </section>
             )}
-            <form
-                onSubmit={(e) => {
-                    e.preventDefault()
-                    void send()
-                }}
-            >
-                <label>
-                    Message
-                    <textarea
-                        rows={2}
-                        className="block w-full rounded border p-2"
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                    />
-                </label>
-                <div className="mt-2 flex gap-2">
-                    <Button type="submit" disabled={!text.trim() || sending || busy}>
-                        {task.queued && task.column === 'Todo' ? 'Start with message' : 'Send message'}
-                    </Button>
-                    {hold && !stalled && task.assignment !== 'Human' && (
-                        <Button
-                            disabled={!text.trim() || busy}
-                            onClick={async () => {
-                                if (await run({ kind: 'SendBack', ...review, note: text.trim() })) {
-                                    setText('')
-                                }
-                            }}
-                        >
-                            Send back
-                        </Button>
-                    )}
-                </div>
-            </form>
             {task.log?.length > 0 && (
-                <details>
-                    <summary>Activity</summary>
-                    {task.log.map((e, i) => (
-                        <p key={i}>
-                            {e.text} <small>{new Date(e.at).toLocaleString()}</small>
-                        </p>
-                    ))}
-                </details>
+                <Collapsible variant="folder" className="MeepTaskActivity">
+                    <CollapsibleTrigger>
+                        <IconClock /> Activity <span>{task.log.length}</span>
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        <ol>
+                            {task.log.map((e, i) => (
+                                <li key={i}>
+                                    <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+                                    <span>{e.text}</span>
+                                </li>
+                            ))}
+                        </ol>
+                    </CollapsibleContent>
+                </Collapsible>
             )}
-            <Button
-                disabled={busy}
-                onClick={async () => {
-                    if (window.confirm('Delete this task?') && (await run({ kind: 'DeleteTask', task: task.id }))) {
-                        props.onItem(null)
-                    }
-                }}
-            >
-                Delete task
-            </Button>
+            {footer ? createPortal(composer, footer) : composer}
             {(error || failure || history.error) && <p role="alert">{error || failure || history.error}</p>}
         </section>
     )

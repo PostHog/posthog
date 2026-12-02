@@ -1,4 +1,5 @@
 import './hogWork.scss'
+import './hogReports.scss'
 
 import { useActions } from 'kea'
 import { router } from 'kea-router'
@@ -16,9 +17,10 @@ import {
 } from '@posthog/icons'
 import { Button, Switch } from '@posthog/quill'
 
-import { Link } from 'lib/lemon-ui/Link'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
 import { signalsScoutConfigUpdate } from 'products/signals/frontend/generated/api'
 import {
     hogFlowsInvocationResultsRetrieve,
@@ -119,7 +121,6 @@ function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
     }
     return (
         <article className="MeepWorkDetail space-y-3">
-            <Button onClick={() => props.onItem(null)}>Back to routines</Button>
             <header className="MeepRoutineHead">
                 <span className="MeepRoutineTile">
                     <IconGitBranch />
@@ -131,7 +132,13 @@ function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
             </header>
             <p>{details.data?.trigger || routine.trigger}</p>
             <div className="flex flex-wrap gap-2">
-                <Link to={urls.workflow(routine.external_id, 'workflow')}>Open workflow</Link>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    render={<LinkPrimitive to={urls.workflow(routine.external_id, 'workflow')} />}
+                >
+                    Open workflow
+                </Button>
                 {details.data && (
                     <>
                         <Switch
@@ -223,40 +230,83 @@ function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
 }
 function ScoutPage(props: WorkProps & { scout: Scout }): JSX.Element {
     const { scout } = props
+    const state = useWorkState(props.project, props.hog)
     const { refresh } = useActions(meepLogic({ project: props.project }))
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     return (
         <article className="MeepWorkDetail space-y-3">
-            <Button onClick={() => props.onItem(null)}>Back to routines</Button>
-            <h3>{scout.name}</h3>
-            <Link to={`/project/${props.project}/inbox/scouts/${encodeURIComponent(scout.skill_name)}`}>
-                Open scout in PostHog
-            </Link>
-            <Button
-                disabled={busy}
-                onClick={async () => {
-                    setBusy(true)
-                    setError('')
-                    try {
-                        await signalsScoutConfigUpdate(String(props.project), scout.id, { enabled: !scout.enabled })
-                        refresh()
-                    } catch (e) {
-                        setError(e instanceof Error ? e.message : 'Could not update the scout.')
-                    } finally {
-                        setBusy(false)
+            <header className="MeepRoutineHead">
+                <span className="MeepRoutineTile">
+                    <IconSearch />
+                </span>
+                <div>
+                    <h3>{scout.name}</h3>
+                    <small>Scout</small>
+                </div>
+            </header>
+            <div className="MeepReportDetail__controls">
+                <Button
+                    variant="outline"
+                    size="sm"
+                    render={
+                        <LinkPrimitive
+                            to={`/project/${props.project}/inbox/scouts/${encodeURIComponent(scout.skill_name)}`}
+                        />
                     }
-                }}
-            >
-                {scout.enabled ? 'Turn off' : 'Turn on'}
-            </Button>
+                >
+                    Open scout in PostHog
+                </Button>
+                <Switch
+                    size="sm"
+                    checked={scout.enabled}
+                    aria-label="Scout enabled"
+                    disabled={busy}
+                    onCheckedChange={async (enabled) => {
+                        setBusy(true)
+                        setError('')
+                        try {
+                            await signalsScoutConfigUpdate(String(props.project), scout.id, { enabled })
+                            refresh()
+                        } catch (e) {
+                            setError(e instanceof Error ? e.message : 'Could not update the scout.')
+                        } finally {
+                            setBusy(false)
+                        }
+                    }}
+                >
+                    Enabled
+                </Switch>
+            </div>
             <h4>Recent findings</h4>
-            {(scout.reports ?? []).map((r) => (
-                <Link key={r.id} className="block border-b py-2" to={`/project/${props.project}/inbox/reports/${r.id}`}>
-                    <strong>{r.title}</strong>
-                    <p>{r.summary}</p>
-                </Link>
-            ))}
+            <div className="MeepScoutFindings">
+                {(scout.reports ?? []).map((r) => {
+                    const localThread = state?.threads.find((t) => t.report_sources?.external?.id === r.id)
+                    return (
+                        <article className="MeepScoutFinding" key={r.id}>
+                            <span className="MeepRoutineTile">
+                                <IconLetter />
+                            </span>
+                            <div>
+                                <LinkPrimitive
+                                    className="MeepScoutFinding__title"
+                                    to={
+                                        localThread
+                                            ? hogUrl(props.hog, 'inbox', localThread.id)
+                                            : `/project/${props.project}/inbox/reports/${r.id}`
+                                    }
+                                >
+                                    {r.title}
+                                </LinkPrimitive>
+                                <div className="MeepScoutFinding__preview">
+                                    <QuillAssistantMarkdown id={r.id} content={r.summary.split(/\n\s*\n/)[0]} />
+                                </div>
+                            </div>
+                            <IconChevronRight />
+                        </article>
+                    )
+                })}
+            </div>
             {!scout.reports?.length && <p>No findings yet.</p>}
             {error && <p role="alert">{error}</p>}
         </article>

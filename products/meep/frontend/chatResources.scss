@@ -1,0 +1,57 @@
+.MeepChatResource {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 0;
+    margin: 6px 0 0;
+    list-style: none;
+}
+
+.MeepChatResource li {
+    min-width: 0;
+}
+
+.MeepChatResource a,
+.MeepChatResource__note {
+    display: inline-flex;
+    gap: 7px;
+    align-items: center;
+    max-width: 100%;
+    min-height: 23px;
+    padding: 1px 5px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--meep-muted);
+    text-decoration: none;
+    border-radius: 5px;
+}
+
+.MeepChatResource a:hover,
+.MeepChatResource a:focus-visible {
+    color: var(--foreground);
+    text-decoration: none;
+    background: var(--color-bg-fill-secondary);
+}
+
+.MeepChatResource a:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}
+
+.MeepChatResource svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.MeepChatResource__type {
+    flex: none;
+    font-weight: 500;
+}
+
+.MeepChatResource__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

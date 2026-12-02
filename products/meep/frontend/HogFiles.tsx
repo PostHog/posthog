@@ -11,11 +11,10 @@ import {
     IconDownload,
     IconSidePanel,
     IconCopy,
-    IconChevronLeft,
+    IconChevronDown,
     IconChevronRight,
-    IconTrash,
 } from '@posthog/icons'
-import { Button } from '@posthog/quill'
+import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@posthog/quill'
 
 import api from 'lib/api'
 import { downloadBlob } from 'lib/components/ExportButton/exporter'
@@ -24,6 +23,7 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import { hogFileContentUrl, hogFileRevision } from './hogFileData'
 import { HogFileImage } from './HogFileImage'
+import { HogFileMedia, hogMediaType } from './HogFileMedia'
 import { HogFilePreview } from './HogFilePreview'
 import { hogUrl } from './hogSections'
 import { meepLogic } from './meepLogic'
@@ -142,14 +142,16 @@ export function HogFiles({
                     throw new Error(`Could not open this file (${response.status}).`)
                 }
                 const blob = await response.blob()
-                const text = blob.size <= 5 * 1024 * 1024 ? await blob.text() : null
+                const media = hogMediaType(activePath ?? '', blob.type)
+                const text = !media && blob.size <= 5 * 1024 * 1024 ? await blob.text() : null
                 return {
                     blob,
+                    media,
                     text: text?.includes('\0') ? null : text,
                     revision: response.headers.get('x-meep-revision'),
                 }
             },
-            [selectedUrl]
+            [activePath, selectedUrl]
         )
     )
     const tree = (entries: HogFileEntry[], prefix = ''): JSX.Element => {
@@ -188,7 +190,7 @@ export function HogFiles({
                         >
                             <IconChevronRight className="MeepFiles__chevron" />
                             <IconFolder />
-                            <span>{prefix ? name : name.charAt(0).toUpperCase() + name.slice(1)}</span>
+                            <span title={name}>{prefix ? name : name.charAt(0).toUpperCase() + name.slice(1)}</span>
                             <small>{children.length}</small>
                             <button
                                 type="button"
@@ -209,7 +211,7 @@ export function HogFiles({
                     <div className="MeepFiles__leaf" key={entry.path} data-selected={selected === entry}>
                         <button type="button" className="MeepFiles__select" onClick={() => choose(entry.path)}>
                             <IconDocument />
-                            <span>{entry.path.slice(prefix.length)}</span>
+                            <span title={entry.path}>{entry.path.slice(prefix.length)}</span>
                         </button>
                         <button
                             type="button"
@@ -256,16 +258,6 @@ export function HogFiles({
     const controls = selected && (
         <div className="MeepFiles__tools">
             <Button
-                className="MeepFiles__back"
-                size="icon-sm"
-                aria-label="All files"
-                title="All files"
-                onClick={() => choose(null)}
-            >
-                <IconChevronLeft />
-            </Button>
-
-            <Button
                 size="icon-sm"
                 title="Download"
                 aria-label="Download"
@@ -287,35 +279,29 @@ export function HogFiles({
             >
                 <IconSidePanel />
             </Button>
-            <Button
-                size="icon-sm"
-                title="Copy file link"
-                aria-label={/\.(csv|tsv)$/i.test(selected.path) ? 'Copy table link' : 'Copy file link'}
-                onClick={() => copyLink(selected.path)}
-            >
-                <IconCopy />
-            </Button>
-            {preview.value?.revision && (
-                <Button
-                    size="icon-sm"
-                    title={'Copy link to revision ' + preview.value.revision}
-                    aria-label="Copy revision link"
-                    onClick={() => copyLink(selected.path, preview.value?.revision)}
-                >
-                    <IconCopy />
-                </Button>
-            )}
-
-            {task && <Link to={hogUrl(hog, 'tasks', task)}>Open task</Link>}
-            {!selected.artifact && (
-                <Button
-                    size="icon-sm"
-                    title="Delete file"
-                    aria-label="Delete file"
-                    onClick={() => setConfirming(selected.path)}
-                >
-                    <IconTrash />
-                </Button>
+            {(task || !selected.artifact) && (
+                <DropdownMenu>
+                    <DropdownMenuTrigger render={<Button size="sm" aria-label="File actions" />}>
+                        File actions <IconChevronDown />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        {task && (
+                            <DropdownMenuItem onClick={() => router.actions.push(hogUrl(hog, 'tasks', task))}>
+                                Open task
+                            </DropdownMenuItem>
+                        )}
+                        {preview.value?.revision && (
+                            <DropdownMenuItem onClick={() => copyLink(selected.path, preview.value?.revision)}>
+                                Copy revision link
+                            </DropdownMenuItem>
+                        )}
+                        {!selected.artifact && (
+                            <DropdownMenuItem onClick={() => setConfirming(selected.path)}>
+                                Delete file
+                            </DropdownMenuItem>
+                        )}
+                    </DropdownMenuContent>
+                </DropdownMenu>
             )}
         </div>
     )
@@ -339,6 +325,13 @@ export function HogFiles({
                             </p>
                         ) : !preview.value ? (
                             <p role="status">Loading file…</p>
+                        ) : preview.value.media ? (
+                            <HogFileMedia
+                                key={selectedUrl}
+                                blob={preview.value.blob}
+                                path={selected.path}
+                                type={preview.value.media}
+                            />
                         ) : /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(selected.path) ? (
                             <HogFileImage blob={preview.value.blob} path={selected.path} />
                         ) : preview.value.text === null ? (

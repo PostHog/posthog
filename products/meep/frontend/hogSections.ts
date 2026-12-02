@@ -1,3 +1,4 @@
+import { stripMarkdown } from 'lib/utils/markdown'
 import { urls } from 'scenes/urls'
 
 import { groupedReviews, reportThreads, visibleTask, type WorkState } from './hogWorkState'
@@ -61,7 +62,7 @@ export function hogPreview(snapshot: HogSnapshot): { text: string; at?: string }
     for (const task of state.tasks ?? []) {
         consider(task.updated_at, task.result ?? undefined)
     }
-    return { text, at: at || undefined }
+    return { text: stripMarkdown(text), at: at || undefined }
 }
 
 export interface Goal {
