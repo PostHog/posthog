@@ -153,21 +153,24 @@ def _compile(value: dict[str, Any], *, is_dwh_source: bool) -> dict[str, Any]:
 
 
 def _template_error(value: dict[str, Any], error: Exception, *, is_dwh_source: bool) -> str:
-    failing = [path for path, text in _string_fields(value) if not _compiles(text, is_dwh_source=is_dwh_source)]
-    if not failing:
+    problems = [
+        f"'{path}': {problem}"
+        for path, text in _string_fields(value)
+        if (problem := _compile_error(text, is_dwh_source=is_dwh_source))
+    ]
+    if not problems:
         return f"Invalid template: {error}"
-    listed = ", ".join(f"'{path}'" for path in failing)
-    return f"Invalid template in {listed}: {error}"
+    return f"Invalid template in {'; '.join(problems)}"
 
 
-def _compiles(text: str, *, is_dwh_source: bool) -> bool:
+def _compile_error(text: str, *, is_dwh_source: bool) -> str | None:
     try:
         generate_template_bytecode(
             text, set(), function_type="destination", is_dwh_source=is_dwh_source, in_workflow=True
         )
-    except Exception:
-        return False
-    return True
+    except Exception as error:
+        return str(error)
+    return None
 
 
 def _string_fields(value: dict[str, Any], prefix: str = "") -> Iterator[tuple[str, str]]:

@@ -164,8 +164,8 @@ class TestSandboxEmailActionValidation(SimpleTestCase):
             ),
             (
                 "liquid_placeholders",
-                {"subject": "Hi {{ person.properties.name }}"},
-                "Invalid template in 'to.email', 'subject':",
+                {"to": {"email": "{record.email}"}, "subject": "Hi {{ person.properties.name }}"},
+                "; 'subject': Placeholders are not allowed",
             ),
             (
                 "escaped_hog_braces",
