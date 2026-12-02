@@ -82,8 +82,8 @@ def handle_dashboard_v2_board_change(
     was_impersonated: bool = False,
     **kwargs: Any,
 ) -> None:
-    # Boards share the classic dashboards' scope, so one filter and describer covers both. The describer tells them
-    # apart by their UUID ids and links to `short_id`.
+    # Boards share the classic dashboards' scope, so one filter and describer covers both. Only boards set
+    # `short_id`, and the describer links to a board through it.
     scope = "Dashboard"
     # A delete is a soft delete, so it reaches the receiver as an update.
     if before_update is not None and before_update.deleted != after_update.deleted:
