@@ -12,7 +12,7 @@ import {
 import { estimateTokens } from '@/lib/estimate-tokens'
 import { formatResponse } from '@/lib/response'
 import { CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
-import { withImages } from '@/tools/tool-utils'
+import { toolResultImages, withImages } from '@/tools/tool-utils'
 import { POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY, POSTHOG_META_KEY } from '@/tools/types'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
@@ -537,6 +537,16 @@ describe('buildToolResultPayload — non-query use cases', () => {
             expect(estimateResponseTokens(payload)).toBe(estimateTokens(payload.content[0].text))
         }
     )
+
+    it('keeps an array result an array when images are attached', () => {
+        const image = { data: 'iVBORw0KGgo', mimeType: 'image/png' as const }
+
+        const result = withImages([{ id: 1 }, { id: 2 }], [image])
+
+        expect(Array.isArray(result)).toBe(true)
+        expect(result).toHaveLength(2)
+        expect(toolResultImages(result)).toEqual([image])
+    })
 
     it('passes string handler results through verbatim (no character-indexed expansion)', () => {
         // Regression guard for the original bug: `execute-sql` and other
