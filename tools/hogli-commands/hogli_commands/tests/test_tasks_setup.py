@@ -11,7 +11,8 @@ import pytest
 
 import click
 from click.testing import CliRunner, Result
-from hogli_commands import env_file, posthog_auth, tasks_setup
+from hogli_commands import env_file, posthog_auth
+from hogli_commands.tasks import _shared, setup
 
 _DNS = "laptop.tail1234.ts.net"
 _MODAL_ID = "ak-modalidsecretvalue1"
@@ -46,7 +47,7 @@ class Sandbox:
         return {path.name: path.read_text() for path in sorted(self.root.iterdir())}
 
     def run(self, *args: str, answer: str | None = None, color: bool = False) -> Result:
-        return CliRunner(mix_stderr=False).invoke(tasks_setup.tasks_setup, list(args), input=answer, color=color)
+        return CliRunner(mix_stderr=False).invoke(setup.tasks_setup, list(args), input=answer, color=color)
 
 
 @pytest.fixture
@@ -67,15 +68,15 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         box.minted.append(ttl_seconds)
         return {"token": _NEW_TOKEN}
 
-    monkeypatch.setattr(tasks_setup, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(tasks_setup.shutil, "which", lambda name: "/bin/op" if name == "op" else None)
-    monkeypatch.setattr(tasks_setup.subprocess, "run", op_run)
-    monkeypatch.setattr(tasks_setup.gateway, "token_status", token_status)
-    monkeypatch.setattr(tasks_setup.gateway, "mint_token", mint_token)
-    monkeypatch.setattr(tasks_setup.coder, "tailscale_self_dns", lambda: _DNS)
-    monkeypatch.setattr(tasks_setup, "_terminal", lambda: box.terminal)
-    monkeypatch.setattr(tasks_setup, "_today", lambda: "20261127")
-    for key in (*tasks_setup.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
+    monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/bin/op" if name == "op" else None)
+    monkeypatch.setattr(setup.subprocess, "run", op_run)
+    monkeypatch.setattr(_shared.gateway, "token_status", token_status)
+    monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
+    monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
+    monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
+    monkeypatch.setattr(_shared, "_today", lambda: "20261127")
+    for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
         monkeypatch.delenv(key, raising=False)
     return box
 
@@ -84,14 +85,12 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _build(
-    sandbox: Sandbox, *, funnel_host: str | None = None, environ: dict[str, str] | None = None
-) -> tasks_setup.Plan:
+def _build(sandbox: Sandbox, *, funnel_host: str | None = None, environ: dict[str, str] | None = None) -> setup.Plan:
     texts = {name: sandbox.read(name) for name in (".env", ".env.local")}
-    return tasks_setup.build_plan(texts, _EXAMPLE, environ or {}, funnel_host, False, False)
+    return setup.build_plan(texts, _EXAMPLE, environ or {}, funnel_host, False, False)
 
 
-def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str, str], tasks_setup.Row]:
+def _plan(sandbox: Sandbox, *, funnel_host: str | None = None) -> dict[tuple[str, str], setup.Row]:
     return {(row.key, row.file): row for row in _build(sandbox, funnel_host=funnel_host).rows}
 
 
@@ -186,7 +185,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
     sandbox.run("--yes")
 
     assert sandbox.read(".env.local") == (
-        f"MINE=1\n\n{tasks_setup.HEADER}\nSANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\n"
+        f"MINE=1\n\n{_shared.HEADER}\nSANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\n"
         f"MODAL_TOKEN_SECRET={_MODAL_SECRET}\nSANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\n"
         f"SANDBOX_AI_GATEWAY_PRODUCTS=posthog_code\nSANDBOX_API_URL=https://{_DNS}\n"
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
@@ -272,7 +271,7 @@ def test_missing_op_leaves_modal_keys_as_a_remaining_step(
     result = sandbox.run(*args)
 
     assert result.exit_code == exit_code, result.output
-    assert tasks_setup.MODAL_STEP in _flat(result.stdout)
+    assert setup.MODAL_STEP in _flat(result.stdout)
     assert "MODAL_TOKEN_ID" not in env_file.values(sandbox.read(".env.local"))
 
 
@@ -299,11 +298,11 @@ def test_missing_op_still_lists_both_modal_keys_in_the_plan(
     sandbox.write(".env", env)
     sandbox.write(".env.local", env_local)
 
-    plan = _build(sandbox, environ=dict.fromkeys(tasks_setup.MODAL_KEYS, "exported-elsewhere"))
+    plan = _build(sandbox, environ=dict.fromkeys(_shared.MODAL_KEYS, "exported-elsewhere"))
 
-    modal_rows = {row.key: f"{row.file}:{row.action}" for row in plan.rows if row.key in tasks_setup.MODAL_KEYS}
+    modal_rows = {row.key: f"{row.file}:{row.action}" for row in plan.rows if row.key in _shared.MODAL_KEYS}
     assert modal_rows == expected
-    assert not [row for row in plan.changes if row.key in tasks_setup.MODAL_KEYS]
+    assert not [row for row in plan.changes if row.key in _shared.MODAL_KEYS]
     assert not [step for step in plan.remaining if step.startswith("shell:MODAL_")]
 
 
@@ -330,7 +329,7 @@ def test_a_failed_mint_still_writes_the_rest(
     def fail(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
         raise error
 
-    monkeypatch.setattr(tasks_setup.gateway, "mint_token", fail)
+    monkeypatch.setattr(_shared.gateway, "mint_token", fail)
 
     result = sandbox.run("--yes")
 
@@ -358,7 +357,7 @@ def test_unsafe_merged_value_becomes_a_manual_step_instead_of_a_write(sandbox: S
 
 
 def test_a_legacy_key_still_exported_after_disabling_asks_to_reactivate_flox(sandbox: Sandbox) -> None:
-    sandbox.write(".env", f"{tasks_setup.DISABLE_MARKER}SANDBOX_LLM_GATEWAY_URL=http://localhost:3308\n")
+    sandbox.write(".env", f"{_shared.DISABLE_MARKER}SANDBOX_LLM_GATEWAY_URL=http://localhost:3308\n")
 
     plan = _build(sandbox, environ={"SANDBOX_LLM_GATEWAY_URL": "http://localhost:3308"})
 
@@ -377,14 +376,14 @@ def test_writing_through_a_symlinked_env_file_updates_the_target(sandbox: Sandbo
 
 
 def test_keys_added_on_a_later_run_reuse_the_existing_header(sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tasks_setup.coder, "tailscale_self_dns", lambda: None)
+    monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: None)
     sandbox.run("--yes")
-    monkeypatch.setattr(tasks_setup.coder, "tailscale_self_dns", lambda: _DNS)
+    monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
 
     sandbox.run("--yes")
 
     text = sandbox.read(".env.local")
-    assert text.count(tasks_setup.HEADER) == 1
+    assert text.count(_shared.HEADER) == 1
     assert text.endswith(f"SANDBOX_API_URL=https://{_DNS}\nSANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n")
 
 
@@ -444,5 +443,5 @@ def test_json_reports_the_plan_checks_and_steps_with_secrets_masked(sandbox: San
     assert report["writes"] == [{"file": ".env.local", "backup": None}]
     assert {check["label"]: check["ok"] for check in report["checks"]}["Modal token present"] is True
     assert [step["topic"] for step in report["remaining"]] == ["token"]
-    assert report["restart"] == tasks_setup.RESTART_COMMAND
+    assert report["restart"] == _shared.RESTART_COMMAND
     assert not [secret for secret in _SECRETS if secret in result.stdout]
