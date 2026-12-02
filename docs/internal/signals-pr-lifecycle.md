@@ -35,8 +35,8 @@ PR-driven dismissals emit `dismissal_cause=pr_closed_without_merge` when all lin
 
 The project's `auto_close_inactive_reports_after_days` setting holds a number of days, and 0 turns it off.
 With the setting on, an hourly sweep dismisses a Ready or Pending input report that had no activity for that many days.
-Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review or state event on a linked PR.
-A plain conversation comment on the PR does not count, because no webhook records it.
+Activity is a new signal or research pass, a new or edited work-log entry other than a ranking rescore, a person's view or feedback, or a GitHub commit, review, state event or conversation comment on a linked PR.
+A comment from a bot does not count, because CI and review bots comment on every push.
 The sweep skips reports that a person wrote.
 The dismissal carries the reason `inactive` and emits `dismissal_cause=inactive`.
 It closes the open PRs that PostHog opened for the report on its own, with a comment that names the setting.
