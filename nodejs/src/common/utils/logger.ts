@@ -5,7 +5,7 @@ import type { LogLevel } from '~/types'
 
 import { SENSITIVE_KAFKA_KEYS } from '../kafka/sensitive-keys'
 import { isProdEnv, isTestEnv } from './env-utils'
-import { scrubLogText } from './scrub-url-for-logs'
+import { scrubLogFields, scrubLogText } from './scrub-url-for-logs'
 
 // Read from env directly instead of defaultConfig: that module throws at import when
 // Postgres env vars are missing, and entrypoints without them (e.g. the recording
@@ -29,56 +29,6 @@ function activeTraceContext(): { trace_id: string; span_id: string } | undefined
     }
     return { trace_id: spanContext.traceId, span_id: spanContext.spanId }
 }
-
-const hasDefaultUrlToJSON = (value: URL): boolean => {
-    for (let target: object | null = value; target; target = Object.getPrototypeOf(target)) {
-        const descriptor = Object.getOwnPropertyDescriptor(target, 'toJSON')
-        if (descriptor) {
-            return target === URL.prototype && descriptor.value === URL.prototype.toJSON
-        }
-    }
-    return false
-}
-
-const hasSerializer = (value: object): boolean => {
-    for (let target: object | null = value; target; target = Object.getPrototypeOf(target)) {
-        const descriptor = Object.getOwnPropertyDescriptor(target, 'toJSON')
-        if (descriptor) {
-            return descriptor.get !== undefined || typeof descriptor.value === 'function'
-        }
-    }
-    return false
-}
-
-const scrubLogValue = (value: unknown, depth: number): unknown => {
-    if (typeof value === 'string') {
-        return scrubLogText(value)
-    }
-    if (value === null || typeof value !== 'object') {
-        return value
-    }
-    try {
-        if (value instanceof URL) {
-            return hasDefaultUrlToJSON(value) ? scrubLogText(value.href) : value
-        }
-        if (depth <= 0 || hasSerializer(value)) {
-            return value
-        }
-        if (Array.isArray(value)) {
-            return Array.prototype.map.call(value, (item) => scrubLogValue(item, depth - 1))
-        }
-        const prototype = Object.getPrototypeOf(value)
-        if (prototype === Object.prototype || prototype === null) {
-            return scrubLogValues(value as Record<string, unknown>, depth - 1)
-        }
-    } catch {
-        return value
-    }
-    return value
-}
-
-const scrubLogValues = (values: Record<string, unknown>, depth = 2): Record<string, unknown> =>
-    Object.fromEntries(Object.entries(values).map(([key, value]) => [key, scrubLogValue(value, depth)]))
 
 export class Logger {
     private pino: ReturnType<typeof pino>
@@ -145,7 +95,7 @@ export class Logger {
         try {
             this.pino[level]({
                 ...activeTraceContext(),
-                ...(extra ? scrubLogValues(extra) : {}),
+                ...(extra ? scrubLogFields(extra) : {}),
                 msg,
             })
         } catch (error) {

@@ -89,36 +89,56 @@ describe('Logger', () => {
         })
     }
 
-    it('scrubs credentials from urls in the message and the extra values', () => {
+    it('scrubs credentials from the message and the extra values', () => {
         const { logger, records } = captureLogger()
+        class Request {
+            url = 'https://u:fake-pw@example.com/a?token=fake'
+        }
         logger.error('fetch failed for https://user:pw@example.com/a?token=abc', {
+            error: Object.assign(new Error('boom https://u:fake-pw@example.com'), {
+                config: { headers: { authorization: 'Bearer fake0token0value0x1' } },
+            }),
+            wrapped: new Error('outer', { cause: new Error('inner https://u:fake-pw@example.com') }),
+            request: new Request(),
             url: 'https://example.com/b?api_key=abc&page=2',
-            request: { headers: ['Bearer fake.jwt-token-0123456789'], retries: 2 },
+            headers: ['Bearer fake.jwt-token-0123456789'],
             target: new URL('https://user:pw@example.com/c?token=abc#setup'),
-            list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
-            headers: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
-            detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
             origin: Object.assign(new URL('https://user:pw@example.com/private?token=abc'), {
                 toJSON: () => 'https://example.com',
             }),
-            nested: {
-                status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
-                    value: () => ({ state: 'failed' }),
-                }),
-                report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
-            },
+            list: Object.assign(['https://example.com/d?token=abc'], { map: 1 }),
+            bare: Object.assign(Object.create(null), { location: 'https://example.com/e?token=abc' }),
+            detail: { toJSON: null, url: 'https://example.com/f?token=abc' },
+            status: Object.defineProperty({ state: 'failed', source: 'https://u:pw@example.com' }, 'toJSON', {
+                value: () => ({ state: 'failed' }),
+            }),
+            report: readOnceSerializer({ state: 'failed', source: 'https://u:pw@example.com' }),
         })
-        expect(records()).toEqual([
+        const logged = records()
+        expect(JSON.stringify(logged)).not.toMatch(/fake-pw|fake0token0value0x1|user:pw|=abc/)
+        expect(logged).toEqual([
             expect.objectContaining({
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
+                error: {
+                    name: 'Error',
+                    message: 'boom https://example.com',
+                    stack: expect.stringMatching(/^Error: boom https:\/\/example\.com\n/),
+                    config: { headers: { authorization: '[REDACTED]' } },
+                },
+                wrapped: expect.objectContaining({
+                    message: 'outer',
+                    cause: expect.objectContaining({ message: 'inner https://example.com' }),
+                }),
+                request: { url: 'https://example.com/a?token=[REDACTED]' },
                 url: 'https://example.com/b?api_key=[REDACTED]&page=2',
-                request: { headers: ['[REDACTED]'], retries: 2 },
+                headers: ['Bearer [REDACTED]'],
                 target: 'https://example.com/c?token=[REDACTED]#setup',
+                origin: 'https://example.com/private?token=[REDACTED]',
                 list: ['https://example.com/d?token=[REDACTED]'],
-                headers: { location: 'https://example.com/e?token=[REDACTED]' },
+                bare: { location: 'https://example.com/e?token=[REDACTED]' },
                 detail: { toJSON: null, url: 'https://example.com/f?token=[REDACTED]' },
-                origin: 'https://example.com',
-                nested: { status: { state: 'failed' }, report: { state: 'failed' } },
+                status: { state: 'failed' },
+                report: { state: 'failed' },
             }),
         ])
     })
@@ -145,7 +165,7 @@ describe('Logger', () => {
             (logger: Logger) => logger.error('lookup failed', { detail: { payload: withThrowingGetter({}) } }),
         ],
         ['a proxied function', 1, (logger: Logger) => logger.error('lookup failed', { handler: throwingProxy })],
-    ])('does not read throwing getters for %s', (_name, emitted, log) => {
+    ])('logs without throwing when a getter throws for %s', (_name, emitted, log) => {
         const { logger, records } = captureLogger(loggerAtLevel('info').Logger)
         expect(() => log(logger)).not.toThrow()
         expect(records()).toHaveLength(emitted)
@@ -167,15 +187,13 @@ describe('Logger', () => {
             error: new Error('nested error'),
             another: new Error('another error'),
         })
-        expect(jest.mocked(logger['pino'].info).mock.lastCall).toMatchInlineSnapshot(`
-            [
-              {
-                "another": [Error: another error],
-                "error": [Error: nested error],
-                "msg": "[TEST] Errored!!!",
-              },
-            ]
-        `)
+        expect(jest.mocked(logger['pino'].info).mock.lastCall).toEqual([
+            {
+                another: { name: 'Error', message: 'another error', stack: expect.stringContaining('another error') },
+                error: { name: 'Error', message: 'nested error', stack: expect.stringContaining('nested error') },
+                msg: '[TEST] Errored!!!',
+            },
+        ])
     })
 
     it('should add the active trace context', () => {
