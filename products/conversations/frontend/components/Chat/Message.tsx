@@ -1,20 +1,18 @@
 import { JSONContent } from '@tiptap/core'
-import posthog from 'posthog-js'
 
 import { IconCopy, IconPencil, IconTrash, IconWarning } from '@posthog/icons'
 import { LemonButton, LemonTag, Link, ProfilePicture, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import type { AiFeedbackReasonEnumApi } from '../../generated/api.schemas'
 import type { AITriageSource, AiReplyFeedbackRating, ChatMessage, MessageDeliveryStatus } from '../../types'
 import { AiReplyFeedback } from '../AiReplyFeedback/AiReplyFeedback'
 import { SupportMarkdown, SupportRichContentPreview } from '../Editor'
-import { richContentToHtml } from '../Editor/richContentToHtml'
 import { aiCitationClickProps } from './aiCitationClickProps'
 import { aiDraftAction } from './aiDraftAction'
 import { citationDisplay } from './citationDisplay'
+import { copyChatMessage } from './copyChatMessage'
 import { TeamOnlyBadge } from './TeamOnlyBadge'
 
 export interface MessageProps {
@@ -59,16 +57,6 @@ export function Message({
     const isPrivate = message.isPrivate
     const draftAction = aiDraftAction(message)
     const citations = (message.citations ?? []).filter((item) => item.trim())
-
-    function copyMessage(): void {
-        // Generated on demand rather than per render, since only a copy needs it.
-        const html = richContentToHtml(message.richContent as JSONContent | null)
-        void copyToClipboard(message.content, 'Message', { html: html ?? undefined })
-        if (isAgent) {
-            // pinned: analytics event name. Dashboards break when it is renamed.
-            posthog.capture('support ai note copied', { persist_as: message.persistAs ?? null })
-        }
-    }
 
     return (
         <div className={`flex ${isCustomer ? 'mr-10' : 'flex-row-reverse ml-10'} mb-4`}>
@@ -153,7 +141,7 @@ export function Message({
                                             size="xsmall"
                                             icon={<IconCopy />}
                                             noPadding
-                                            onClick={copyMessage}
+                                            onClick={() => copyChatMessage(message)}
                                         />
                                     </Tooltip>
                                 </div>
