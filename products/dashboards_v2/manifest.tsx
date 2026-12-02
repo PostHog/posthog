@@ -7,7 +7,7 @@ export const manifest: ProductManifest = {
             name: 'Dashboard v2',
             import: () => import('./frontend/scene/DashboardScene'),
             projectBased: true,
-            activityScope: ActivityScope.DASHBOARD_V2_BOARD,
+            activityScope: ActivityScope.DASHBOARD,
         },
     },
     routes: {

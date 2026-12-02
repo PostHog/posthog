@@ -1,5 +1,11 @@
+# v2 boards log under the "Dashboard" scope. Classic dashboards have no `spec`, `versions` or `title`, so these only
+# touch boards. `title` is renamed so the describer shows a board rename like a dashboard one.
 FIELD_EXCLUSIONS = {
-    "DashboardV2Board": ["spec", "versions"],
+    "Dashboard": ["spec", "versions"],
+}
+
+FIELD_NAME_OVERRIDES = {
+    "Dashboard": {"title": "name"},
 }
 
 SIGNAL_EXCLUSIONS = {

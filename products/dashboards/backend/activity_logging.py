@@ -82,6 +82,9 @@ def handle_dashboard_v2_board_change(
     was_impersonated: bool = False,
     **kwargs: Any,
 ) -> None:
+    # Boards share the classic dashboards' scope, so one filter and describer covers both. The describer tells them
+    # apart by their UUID ids and links to `short_id`.
+    scope = "Dashboard"
     # A delete is a soft delete, so it reaches the receiver as an update.
     if before_update is not None and before_update.deleted != after_update.deleted:
         activity = "deleted" if after_update.deleted else "restored"
@@ -97,5 +100,6 @@ def handle_dashboard_v2_board_change(
         detail=Detail(
             changes=changes_between(cast(ActivityScope, scope), previous=before_update, current=after_update),
             name=after_update.title,
+            short_id=after_update.uid,
         ),
     )

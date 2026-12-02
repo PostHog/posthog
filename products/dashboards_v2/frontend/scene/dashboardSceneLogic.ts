@@ -225,7 +225,7 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             (board: Board | null): SidePanelSceneContext | null =>
                 board
                     ? {
-                          activity_scope: ActivityScope.DASHBOARD_V2_BOARD,
+                          activity_scope: ActivityScope.DASHBOARD,
                           activity_item_id: board.id,
                           access_control_resource: 'dashboard',
                           access_control_resource_id: board.id,

@@ -108,11 +108,12 @@ class TestDashboardV2Boards(APIBaseTest):
         self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
         self.client.delete(self._url(uid))
 
-        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="DashboardV2Board").order_by("created_at")
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard").order_by("created_at")
         assert [row.activity for row in rows] == ["created", "updated", "deleted"]
         renamed = {change["field"]: change for change in rows[1].detail["changes"]}
         assert "spec" not in renamed
-        assert (renamed["title"]["before"], renamed["title"]["after"]) == ("First", "Second")
+        assert (renamed["name"]["before"], renamed["name"]["after"]) == ("First", "Second")
+        assert rows[1].detail["short_id"] == uid
         assert rows[2].user == self.user
 
     def test_a_save_outside_a_request_is_logged(self) -> None:
@@ -120,7 +121,7 @@ class TestDashboardV2Boards(APIBaseTest):
 
         api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
 
-        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="DashboardV2Board", activity="updated")
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
         assert rows.count() == 1
 
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
