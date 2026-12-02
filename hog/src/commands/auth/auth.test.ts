@@ -214,6 +214,111 @@ describe('hog auth login', () => {
         expect(result.error()).toMatchObject({ code, hint: expect.any(String) })
     })
 
+    const PROXY = { HTTPS_PROXY: 'http://agent:s3cret@proxy.example.com:3128' }
+    const PROXY_ORIGIN = 'http://proxy.example.com:3128'
+    const REFUSED_BY_PROXY = { status: 403, body: 'Host not in allowlist\n', headers: { 'Content-Type': 'text/plain' } }
+    const REFUSED_BY_POSTHOG = {
+        status: 403,
+        body: { error: 'access_denied', error_description: 'Logins from this client are paused.' },
+    }
+    const failWith = (fields: { name?: string; code?: string }) => () => {
+        throw Object.assign(new Error('fetch failed'), fields)
+    }
+
+    test.each([
+        [
+            'a proxy that refuses the tunnel names the host to allow through it',
+            PROXY,
+            () => REFUSED_BY_PROXY,
+            EXIT_NEEDS_PERSON,
+            {
+                code: 'host_unreachable',
+                message: `hog couldn't reach ${US} to start a login: the proxy at ${PROXY_ORIGIN} answered with HTTP 403 instead of PostHog.`,
+                hint: expect.stringContaining(
+                    `Allow us.posthog.com through the proxy at ${PROXY_ORIGIN}, which hog uses because HTTPS_PROXY is set`
+                ),
+                host: 'us.posthog.com',
+                proxy: PROXY_ORIGIN,
+            },
+        ],
+        [
+            'a connection through a proxy that fails names the host to allow through it',
+            PROXY,
+            failWith({ code: 'ECONNRESET' }),
+            EXIT_NEEDS_PERSON,
+            {
+                code: 'host_unreachable',
+                message: `hog couldn't reach ${US} to start a login: the connection through the proxy at ${PROXY_ORIGIN} failed (ECONNRESET).`,
+                hint: expect.stringContaining('Allow us.posthog.com through the proxy'),
+                proxy: PROXY_ORIGIN,
+            },
+        ],
+        [
+            'a connection that fails without a proxy names the host to allow through the firewall',
+            {},
+            failWith({ code: 'ConnectionRefused' }),
+            EXIT_NEEDS_PERSON,
+            {
+                code: 'host_unreachable',
+                message: `hog couldn't reach ${US} to start a login: the connection failed (ConnectionRefused).`,
+                hint: expect.stringContaining('Allow us.posthog.com through the firewall'),
+                host: 'us.posthog.com',
+                proxy: null,
+            },
+        ],
+        [
+            "PostHog's own refusal gives its reason, even behind a proxy",
+            PROXY,
+            () => REFUSED_BY_POSTHOG,
+            EXIT_FAILURE,
+            {
+                code: 'login_unavailable',
+                message: `${US} didn't start a login: it answered with HTTP 403. Logins from this client are paused.`,
+                hint: expect.stringContaining('HOG_PERSONAL_API_KEY'),
+            },
+        ],
+        [
+            'a refusal without a proxy that PostHog did not write points at a firewall',
+            {},
+            () => REFUSED_BY_PROXY,
+            EXIT_FAILURE,
+            {
+                code: 'login_unavailable',
+                message: `${US} didn't start a login: it answered with HTTP 403.`,
+                hint: expect.stringContaining('a firewall between hog and us.posthog.com may have sent it'),
+            },
+        ],
+        [
+            'NO_PROXY sends PostHog around the proxy, so its refusal is not blamed on the proxy',
+            { ...PROXY, NO_PROXY: 'localhost,.posthog.com' },
+            () => REFUSED_BY_PROXY,
+            EXIT_FAILURE,
+            { code: 'login_unavailable' },
+        ],
+        [
+            'a timeout says PostHog did not answer in time and can be retried',
+            PROXY,
+            failWith({ name: 'TimeoutError' }),
+            EXIT_FAILURE,
+            {
+                code: 'network_error',
+                message: `${US} didn't answer in time, so hog couldn't start a login.`,
+                hint: expect.stringContaining('Run `hog auth login` again. If it keeps timing out'),
+                proxy: PROXY_ORIGIN,
+            },
+        ],
+    ])('%s', async (_name, env, respond, exitCode, expected) => {
+        const result = await runHog(['auth', 'login', '--region', 'us'], {
+            env: { CLAUDECODE: '1', ...env },
+            respond,
+        })
+
+        expect(result.exitCode).toBe(exitCode)
+        expect(result.error()).toMatchObject(expected)
+        expect(result.error().hint).not.toContain('self-hosted')
+        expect(result.stderr).not.toContain('s3cret')
+    })
+
     test('--wait stores only the scopes the person approved', async () => {
         const result = await runHog(['auth', 'login', '--wait'], {
             env: { CLAUDECODE: '1' },

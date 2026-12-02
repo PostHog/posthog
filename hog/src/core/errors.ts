@@ -57,6 +57,7 @@ const EXIT_CODE_BY_ERROR: Readonly<Record<string, number>> = {
     scopes_not_granted: EXIT_NEEDS_PERSON,
     region_required: EXIT_NEEDS_PERSON,
     login_needs_a_person: EXIT_NEEDS_PERSON,
+    host_unreachable: EXIT_NEEDS_PERSON,
     not_in_ci: EXIT_NEEDS_PERSON,
     keychain_access_denied: EXIT_NEEDS_PERSON,
     keychain_access_timeout: EXIT_NEEDS_PERSON,

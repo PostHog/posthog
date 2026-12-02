@@ -6,9 +6,11 @@ import { escapeControls } from '@/core/output'
 import type { Runtime } from '@/core/runtime'
 import { parseOrThrow } from '@/core/schema'
 
-import { hostKey, HostSchema, hostUrl, type Host } from './host'
+import { NetworkError, type HttpResponse } from './api'
+import { hostKey, HostSchema, hostUrl, regionOf, type Host } from './host'
 import { ProjectIdSchema, type ProjectId } from './ids'
 import { HOG_CLIENT_ID, OAuthErrorBody, OAuthLogin, oauthPost, TokenResponse } from './oauth'
+import { proxyFor, type ProxyRoute } from './proxy'
 import { stepUpCommand } from './scope-challenge'
 import { OAuthRefreshTokenSchema } from './tokens'
 
@@ -117,6 +119,100 @@ function unauthorizedClient(host: Host, body: OAuthError | undefined): HogError 
 
 type OAuthError = z.output<typeof OAuthErrorBody>
 
+const PERSONAL_KEY_HINT =
+    'set HOG_PERSONAL_API_KEY, with the project ID in posthog.json as "projectId" or in HOG_PROJECT_ID.'
+
+function throughProxy(proxy: ProxyRoute): string {
+    return proxy.origin ? `the proxy at ${proxy.origin}` : `the proxy in ${proxy.variable}`
+}
+
+function allowHost(host: Host, proxy: ProxyRoute | undefined): string {
+    const name = new URL(host).host
+    const check = regionOf(host) === undefined ? `Check that ${host} is the right host. ` : ''
+    const allow = proxy
+        ? `Allow ${name} through ${throughProxy(proxy)}, which hog uses because ${proxy.variable} is set, or add ${name} to NO_PROXY if hog can reach it directly.`
+        : `Allow ${name} through the firewall or network policy that blocks it. If this network sends requests through a proxy, set HTTPS_PROXY to it.`
+    return `${check}${allow}`
+}
+
+function networkDetails(host: Host, proxy: ProxyRoute | undefined): Record<string, unknown> {
+    return { host: new URL(host).host, proxy: proxy?.origin ?? null }
+}
+
+function unreachable(host: Host, proxy: ProxyRoute | undefined, problem: string, command: string): HogError {
+    return new HogError(
+        'host_unreachable',
+        `hog couldn't reach ${host} to start a login: ${problem}`,
+        `${allowHost(host, proxy)} Then run \`${command}\` again.`,
+        undefined,
+        networkDetails(host, proxy)
+    )
+}
+
+// A proxy that refuses the tunnel answers in PostHog's place, so `fetch` returns the proxy's status
+// as if it were PostHog's. PostHog's own refusals carry an OAuth error body, and a proxy's don't.
+function notStarted(
+    runtime: Runtime,
+    host: Host,
+    response: HttpResponse,
+    error: OAuthError | undefined,
+    command: string
+): HogError {
+    const fromPostHog = error?.error !== undefined
+    const proxy = proxyFor(runtime.env, new URL(host))
+    if (!response.ok && !fromPostHog && proxy) {
+        return unreachable(
+            host,
+            proxy,
+            `${throughProxy(proxy)} answered with HTTP ${response.status} instead of PostHog.`,
+            command
+        )
+    }
+    const reason = error?.error_description ? ` ${escapeControls(error.error_description)}` : ''
+    const hint =
+        regionOf(host) === undefined
+            ? `Check the host. A self-hosted PostHog must be able to reach posthog.com to log hog in. Otherwise ${PERSONAL_KEY_HINT}`
+            : fromPostHog
+              ? `Run \`${command}\` again later. If PostHog keeps refusing, ${PERSONAL_KEY_HINT}`
+              : `The answer has no PostHog error in it, so a firewall between hog and ${new URL(host).host} may have sent it. If so, allow the host through it. Otherwise ${PERSONAL_KEY_HINT}`
+    return new HogError(
+        'login_unavailable',
+        `${host} didn't start a login: it answered with HTTP ${response.status}.${reason}`,
+        hint
+    )
+}
+
+async function requestDeviceCode(
+    runtime: Runtime,
+    host: Host,
+    form: Record<string, string>,
+    command: string
+): Promise<HttpResponse> {
+    try {
+        return await oauthPost(runtime, host, 'oauth/device-authorization/', form)
+    } catch (error) {
+        if (!(error instanceof NetworkError)) {
+            throw error
+        }
+        const proxy = proxyFor(runtime.env, new URL(host))
+        // A timeout can pass, so it stays a `network_error` that callers may retry.
+        if (error.timedOut) {
+            throw new HogError(
+                'network_error',
+                `${host} didn't answer in time, so hog couldn't start a login.`,
+                `Run \`${command}\` again. If it keeps timing out, something may be dropping the connection. ${allowHost(host, proxy)}`,
+                undefined,
+                networkDetails(host, proxy)
+            )
+        }
+        const code = error.reason === undefined ? '' : ` (${error.reason})`
+        const problem = proxy
+            ? `the connection through ${throughProxy(proxy)} failed${code}.`
+            : `the connection failed${code}.`
+        throw unreachable(host, proxy, problem, command)
+    }
+}
+
 // A new login has no earlier refresh token or project to fall back on.
 const DeviceTokenResponse = TokenResponse.extend({
     refresh_token: OAuthRefreshTokenSchema,
@@ -156,11 +252,16 @@ export async function startDeviceLogin(
     request: DeviceLoginRequest
 ): Promise<PendingLogin> {
     const { scopes, requiredScopes, command, projectId } = request
-    const response = await oauthPost(runtime, host, 'oauth/device-authorization/', {
-        client_id: HOG_CLIENT_ID,
-        scope: scopes.join(' '),
-        ...(requiredScopes.length > 0 ? { required_scopes: requiredScopes.join(' ') } : {}),
-    })
+    const response = await requestDeviceCode(
+        runtime,
+        host,
+        {
+            client_id: HOG_CLIENT_ID,
+            scope: scopes.join(' '),
+            ...(requiredScopes.length > 0 ? { required_scopes: requiredScopes.join(' ') } : {}),
+        },
+        command
+    )
     if (response.status === 429) {
         throw new HogError(
             'login_rate_limited',
@@ -182,11 +283,7 @@ export async function startDeviceLogin(
     }
     const body = response.ok ? DeviceAuthorizationResponse.safeParse(response.json).data : undefined
     if (body === undefined) {
-        throw new HogError(
-            'login_unavailable',
-            `${host} didn't start a login: it answered with HTTP ${response.status}.`,
-            'Check the host. A self-hosted PostHog must be able to reach posthog.com to log hog in. Otherwise set HOG_PERSONAL_API_KEY, with the project ID in posthog.json as "projectId" or in HOG_PROJECT_ID.'
-        )
+        throw notStarted(runtime, host, response, error, command)
     }
     return {
         host,
