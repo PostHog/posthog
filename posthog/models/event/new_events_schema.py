@@ -9,6 +9,7 @@ import posthoganalytics
 
 from posthog.cloud_utils import is_cloud
 from posthog.models.instance_setting import get_instance_setting
+from posthog.utils import get_instance_region
 
 if TYPE_CHECKING:
     from posthog.schema import HogQLQueryModifiers
@@ -109,7 +110,9 @@ def new_events_schema_for_request(enabled: bool = True) -> Iterator[None]:
 
 
 # Both flags match by the project group. Staff set the share of projects that read events_json, and the projects
-# to keep on the legacy table, in the rollout flag's release conditions, which can filter on the group property id.
+# to keep on the legacy table, in the rollout flag's release conditions, which can filter on the group properties
+# id and region. Both cloud regions evaluate the same flag definitions, so a share for one region needs a
+# condition on region.
 EVENTS_TABLE_ROLLOUT_FLAG = "new-events-table-rollout"
 # The browser also evaluates this flag, to show the setting, and it hashes a different project key. Open it to
 # every project or to projects listed by id, never to a percentage, or the browser and the API disagree.
@@ -118,6 +121,8 @@ EVENTS_TABLE_SELF_SERVE_FLAG = "new-events-table-self-serve"
 
 def _flag_enabled_for_project(flag: str, team_id: int) -> bool:
     # The flag is evaluated in this process and keyed on the project id, so the query path makes no network call.
+    # A release condition is matched only against the group properties passed here. A condition on any other
+    # property never matches.
     if not is_cloud():
         return False
     return bool(
@@ -125,7 +130,7 @@ def _flag_enabled_for_project(flag: str, team_id: int) -> bool:
             flag,
             str(team_id),
             groups={"project": str(team_id)},
-            group_properties={"project": {"id": str(team_id)}},
+            group_properties={"project": {"id": str(team_id), "region": get_instance_region()}},
             only_evaluate_locally=True,
             send_feature_flag_events=False,
         )

@@ -54,6 +54,7 @@ class TestEventsTableSwitch(SimpleTestCase):
     def _flag_on(self, flag_on: str | None) -> Iterator[MagicMock]:
         with (
             patch("posthog.models.event.new_events_schema.is_cloud", return_value=True),
+            patch("posthog.models.event.new_events_schema.get_instance_region", return_value="EU"),
             patch(
                 "posthog.models.event.new_events_schema.posthoganalytics.feature_enabled",
                 side_effect=lambda flag, *args, **kwargs: flag == flag_on,
@@ -62,7 +63,9 @@ class TestEventsTableSwitch(SimpleTestCase):
             yield feature_enabled
         for flag_call in feature_enabled.call_args_list:
             self.assertEqual(flag_call.kwargs["groups"], {"project": str(self.team.pk)})
-            self.assertEqual(flag_call.kwargs["group_properties"], {"project": {"id": str(self.team.pk)}})
+            self.assertEqual(
+                flag_call.kwargs["group_properties"], {"project": {"id": str(self.team.pk), "region": "EU"}}
+            )
 
     @parameterized.expand(
         [
