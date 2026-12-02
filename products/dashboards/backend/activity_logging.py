@@ -92,7 +92,8 @@ def handle_dashboard_v2_board_change(
     log_activity(
         organization_id=organization_id,
         team_id=after_update.team_id,
-        user=user,
+        # Outside a request there is no current user, but the board records who made the change.
+        user=user or after_update.last_modified_by,
         was_impersonated=was_impersonated,
         item_id=after_update.id,
         scope=scope,

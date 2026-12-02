@@ -124,7 +124,7 @@ class TestDashboardV2Boards(APIBaseTest):
         api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
 
         rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="Dashboard", activity="updated")
-        assert rows.count() == 1
+        assert [row.user for row in rows] == [self.user]
 
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}
