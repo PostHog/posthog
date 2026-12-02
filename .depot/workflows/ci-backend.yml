@@ -341,6 +341,7 @@ jobs:
                         - 'rust/hogql/parser/**'
                         - 'common/hogvm/**'
                         - 'common/ingestion/**'
+                        - 'common/log-scrubbing/**'
                         - 'common/migration_utils/**'
                         - 'common/plugin_transpiler/**'
                         # The personhog gRPC stubs that posthog/personhog_client imports
@@ -496,6 +497,7 @@ jobs:
                         - 'rust/hogql/parser/**'
                         - 'common/hogvm/**'
                         - 'common/ingestion/**'
+                        - 'common/log-scrubbing/**'
                         - 'common/migration_utils/**'
                         - 'common/plugin_transpiler/**'
                         # The personhog gRPC stubs that posthog/personhog_client imports
