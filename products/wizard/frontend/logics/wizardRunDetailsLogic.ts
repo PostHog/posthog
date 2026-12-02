@@ -41,6 +41,7 @@ type WizardRunDiffContent = {
 }
 
 export type WizardRunDetailSource =
+    | 'onboarding'
     | 'fab_click'
     | 'fab_expand_icon_click'
     | 'wizard_datatable'
