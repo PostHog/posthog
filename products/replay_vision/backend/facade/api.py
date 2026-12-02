@@ -1,8 +1,9 @@
 from collections.abc import Iterable
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import UUID
 
-from django.db.models import Case, When
+from django.db.models import Case, Count, When
 from django.utils import timezone
 
 from posthog.models.organization import OrganizationMembership
@@ -10,11 +11,13 @@ from posthog.models.team.team import Team as TeamModel
 from posthog.models.user import User
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.replay_vision.backend import billing, quota
 from products.replay_vision.backend.facade.contracts import (
     MAX_SESSION_ID_LENGTH,
     NoteWriteRejection,
     ObservationRequestRejected,
     StartedObservationRequest,
+    UnreportedSpend,
     WorkflowInlineScan,
 )
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
@@ -401,3 +404,35 @@ def scanner_ids_created_by(*, team_id: int, user_id: int, scanner_ids: frozenset
     if scanner_ids is not None:
         scanners = scanners.filter(id__in=[scanner_id for scanner_id in scanner_ids if is_uuid(scanner_id)])
     return frozenset(str(scanner_id) for scanner_id in scanners.values_list("id", flat=True))
+
+
+def credits_used_by_team(begin: datetime, end: datetime) -> list[tuple[int, int]]:
+    """Billed credits per team, from the usage receipts written in [begin, end)."""
+    return billing.get_replay_vision_credits_by_team(begin, end)
+
+
+def observations_billed_by_team(begin: datetime, end: datetime) -> list[tuple[int, int]]:
+    """Billed observations per team, counted over the same receipts as `credits_used_by_team`."""
+    return billing.get_replay_vision_observations_by_team(begin, end)
+
+
+def unreported_spend_by_org(report_cutoff: datetime) -> dict[UUID, UnreportedSpend]:
+    return quota.unreported_spend_by_org(report_cutoff=report_cutoff)
+
+
+def scanner_count_by_team() -> list[dict[str, int]]:
+    """Rows of `{"team_id", "total"}` ordered by team, as the usage report reads them."""
+    return cast(
+        list[dict[str, int]],
+        list(ReplayScanner.objects.values("team_id").annotate(total=Count("id")).order_by("team_id")),
+    )
+
+
+def enabled_scanner_count_by_team() -> list[dict[str, int]]:
+    """Rows of `{"team_id", "total"}` ordered by team, counting only enabled scanners."""
+    return cast(
+        list[dict[str, int]],
+        list(
+            ReplayScanner.objects.filter(enabled=True).values("team_id").annotate(total=Count("id")).order_by("team_id")
+        ),
+    )

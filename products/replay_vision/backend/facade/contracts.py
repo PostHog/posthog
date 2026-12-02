@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
+from posthog.dataclasses import frozen
+
 # Capped so `replay-vision-apply-scanner-{scanner_uuid:36}-{session_id}` fits the 255-char `ReplayObservation.workflow_id` column.
 MAX_SESSION_ID_LENGTH = 128
 
@@ -35,3 +37,12 @@ class ObservationRequestRejected(Exception):
         super().__init__(detail)
         self.detail = detail
         self.kind = kind
+
+
+@frozen
+class UnreportedSpend:
+    """An org's spend that a usage report has not counted yet, through to the period end."""
+
+    # Credits, not a rate, so billing needs no clock.
+    scanner_credits: int
+    backfill_credits: int
