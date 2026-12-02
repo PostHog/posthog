@@ -104,6 +104,28 @@ class TestDeleteStaleResumeSnapshots(TestCase):
         assert stale_run.updated_at == self.stale_updated_at
         assert fresh_run.state == {"snapshot_external_id": "im-fresh"}
 
+    def test_team_id_limits_the_cleanup_to_that_team(self) -> None:
+        other_team = Team.objects.create(organization=Organization.objects.create(name="Other"), name="Other")
+        self._stale_run(Task.objects.create(team=self.team, title="Mine"), {"snapshot_external_id": "im-mine"})
+        other_run = TaskRun.objects.create(
+            team=other_team,
+            task=Task.objects.create(team=other_team, title="Theirs"),
+            status=TaskRun.Status.COMPLETED,
+            state={"snapshot_external_id": "im-theirs"},
+        )
+        TaskRun.objects.filter(id=other_run.id).update(updated_at=self.stale_updated_at)
+        deleted: list[str] = []
+
+        with patch(SANDBOX_CLASS) as get_sandbox_class:
+            get_sandbox_class.return_value.delete_snapshot.side_effect = deleted.append
+            call_command(
+                "delete_stale_resume_snapshots", "--live-run", "--team-id", str(self.team.id), stdout=StringIO()
+            )
+
+        other_run.refresh_from_db()
+        assert deleted == ["im-mine"]
+        assert other_run.state == {"snapshot_external_id": "im-theirs"}
+
     def test_a_task_resumed_after_the_scan_keeps_its_snapshot(self) -> None:
         task = Task.objects.create(team=self.team, title="Resumed")
         stale_run = self._stale_run(task, {"snapshot_external_id": "im-stale"})
