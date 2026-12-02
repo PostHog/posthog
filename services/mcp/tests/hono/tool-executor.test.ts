@@ -1095,10 +1095,18 @@ describe('ToolExecutor', () => {
             apiHost?: string
             projectName?: string
             ingestedEvent?: boolean
-            ingestedEventWithinAMinute?: boolean
+            projectFreshness?: string
+            liveReadFails?: boolean
             rendersApps?: boolean
         }): ResolvedState {
             const base = makeToolExecutorState([])
+            const project = {
+                id: 7,
+                name: options.projectName ?? 'Example',
+                api_token: 'phc_example',
+                api_host: options.apiHost ?? 'https://us.i.posthog.com',
+                ingested_event: options.ingestedEvent ?? false,
+            }
             const state = makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
                 useSingleExec: true,
                 getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
@@ -1111,16 +1119,16 @@ describe('ToolExecutor', () => {
                         getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
                     }),
                     stateManager: {
-                        getCachedOrFetchProject: async ({ maxAgeMs }: { maxAgeMs?: number } = {}) => ({
-                            id: 7,
-                            name: options.projectName ?? 'Example',
-                            api_token: 'phc_example',
-                            api_host: options.apiHost ?? 'https://us.i.posthog.com',
-                            ingested_event:
-                                maxAgeMs !== undefined && maxAgeMs <= 60 * 1000
-                                    ? (options.ingestedEventWithinAMinute ?? options.ingestedEvent ?? false)
-                                    : (options.ingestedEvent ?? false),
-                        }),
+                        getCachedOrFetchProject: async () => project,
+                        fetchProject: async () => {
+                            if (options.liveReadFails) {
+                                throw new Error('Synthetic permission denied')
+                            }
+                            return project
+                        },
+                        getOrFetchOrgDataFreshness: async () => [
+                            { team_id: 7, freshness: options.projectFreshness ?? 'never' },
+                        ],
                         getOrFetchIntegrationKinds: async () => [],
                     },
                 } as any,
@@ -1194,11 +1202,26 @@ describe('ToolExecutor', () => {
                 excludes: ['hog setup'],
             },
             {
-                caller: 'Claude Code when a copy under a minute old shows the first event',
+                caller: 'Claude Code on a project that only has LLM analytics or error tracking data',
                 vendorClient: 'ClaudeCode',
-                ingestedEventWithinAMinute: true,
+                projectFreshness: 'live',
                 includes: ['received its first event'],
                 excludes: ['hog setup'],
+            },
+            {
+                caller: 'a member who lost access to the project since it was cached',
+                vendorClient: 'ClaudeCode',
+                liveReadFails: true,
+                includes: ['Synthetic permission denied'],
+                excludes: ['phc_example', 'hog setup'],
+            },
+            {
+                caller: 'the card arm for a member who lost access to the project',
+                vendorClient: 'ClaudeAI',
+                variant: 'card' as const,
+                liveReadFails: true,
+                includes: ['Synthetic permission denied'],
+                excludes: ['phc_example'],
             },
             {
                 caller: 'the control arm',
@@ -1216,7 +1239,8 @@ describe('ToolExecutor', () => {
                 apiHost,
                 projectName,
                 ingestedEvent,
-                ingestedEventWithinAMinute,
+                projectFreshness,
+                liveReadFails,
                 variant,
                 includes,
                 excludes,
@@ -1228,7 +1252,8 @@ describe('ToolExecutor', () => {
                     apiHost,
                     projectName,
                     ingestedEvent,
-                    ingestedEventWithinAMinute,
+                    projectFreshness,
+                    liveReadFails,
                     variant: variant ?? 'text',
                 })
 
@@ -1244,21 +1269,28 @@ describe('ToolExecutor', () => {
         )
 
         it.each([
-            { project: 'a project with no events', ingestedEvent: false },
-            { project: 'a project that received its first event', ingestedEvent: true },
+            { project: 'a project with no events', ingestedEvent: false, hasEvents: false },
+            { project: 'a project that received its first event', ingestedEvent: true, hasEvents: true },
+            {
+                project: 'a project that only has LLM analytics or error tracking data',
+                projectFreshness: 'live',
+                hasEvents: true,
+            },
         ])(
             'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
-            async ({ ingestedEvent }) => {
+            async ({ ingestedEvent, projectFreshness, hasEvents }) => {
                 const cardArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'card',
                     ingestedEvent,
+                    projectFreshness,
                     rendersApps: true,
                 })
                 const textArm = getStartedState({
                     vendorClient: 'ClaudeAI',
                     variant: 'text',
                     ingestedEvent,
+                    projectFreshness,
                     rendersApps: true,
                 })
 
@@ -1283,7 +1315,7 @@ describe('ToolExecutor', () => {
                 }).toEqual({
                     text: textArmResult.content[0].text,
                     structuredContent: undefined,
-                    hasEvents: ingestedEvent,
+                    hasEvents,
                     issuedAtIsDate: true,
                     shellAccess: 'no',
                     githubConnectUrl,

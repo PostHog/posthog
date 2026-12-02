@@ -1584,45 +1584,81 @@ describe('StateManager', () => {
 
     it.each([
         {
-            reader: 'a caller without a max age',
-            maxAgeMs: undefined,
-            age: 'two minutes',
-            ageMs: 2 * 60 * 1000,
-            expected: 'cached',
-        },
-        {
-            reader: 'a one-minute max age',
-            maxAgeMs: 60 * 1000,
-            age: 'two minutes',
-            ageMs: 2 * 60 * 1000,
+            read: 'succeeds',
+            response: { success: true, data: { id: 42, name: 'fresh', ingested_event: true } },
             expected: 'fresh',
         },
         {
-            reader: 'a one-minute max age',
-            maxAgeMs: 60 * 1000,
-            age: '30 seconds',
-            ageMs: 30 * 1000,
-            expected: 'cached',
+            read: 'fails',
+            response: { success: false, error: new Error('Synthetic permission denied') },
+            expected: 'Synthetic permission denied',
         },
     ])(
-        'serves $reader the $expected copy of a project without events read $age ago',
-        async ({ maxAgeMs, ageMs, expected }) => {
+        'reads the project from the API when a fresh copy is cached, and throws when the read $read',
+        async ({ response, expected }) => {
             await cache.set('projectId', '42')
             await cache.set('cachedProject:42', { id: 42, name: 'cached', ingested_event: false } as any)
-            await cache.set('cachedProjectFetchedAt:42', Date.now() - ageMs)
-            ;(stateManager as any)._api = {
-                projects: () => ({
-                    get: async () => ({ success: true, data: { id: 42, name: 'fresh', ingested_event: true } }),
-                }),
-            }
+            await cache.set('cachedProjectFetchedAt:42', Date.now())
+            ;(stateManager as any)._api = { projects: () => ({ get: async () => response }) }
 
-            const project = await stateManager.getCachedOrFetchProject(
-                maxAgeMs === undefined ? undefined : { maxAgeMs }
+            const outcome = await stateManager.fetchProject().then(
+                (project) => project.name,
+                (error: Error) => error.message
             )
 
-            expect(project?.name).toBe(expected)
+            expect(outcome).toBe(expected)
         }
     )
+
+    describe('getOrFetchOrgDataFreshness', () => {
+        beforeEach(async () => {
+            vi.useFakeTimers()
+            vi.spyOn(stateManager, 'getApiKey').mockResolvedValue({ ...mockApiKey, scopes: ['organization:read'] })
+            vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
+            await cache.set('orgId', 'org-1')
+        })
+
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        const answer = (freshness: string): { results: Record<string, unknown>[] } => ({
+            results: [{ team_id: 1, freshness, last_data_at: null, sources: [] }],
+        })
+
+        it('re-reads an organization without data after a minute, and keeps one with data for ten minutes', async () => {
+            const request = vi
+                .fn()
+                .mockResolvedValueOnce(answer('never'))
+                .mockResolvedValueOnce(answer('live'))
+                .mockResolvedValueOnce(answer('stale'))
+            ;(stateManager as any)._api = { request }
+
+            const reads = [await stateManager.getOrFetchOrgDataFreshness()]
+            vi.advanceTimersByTime(61 * 1000)
+            reads.push(await stateManager.getOrFetchOrgDataFreshness())
+            vi.advanceTimersByTime(9 * 60 * 1000)
+            reads.push(await stateManager.getOrFetchOrgDataFreshness())
+
+            expect(reads.map((read) => read?.[0]?.freshness)).toEqual(['never', 'live', 'live'])
+            expect(request).toHaveBeenCalledWith(
+                expect.objectContaining({ path: '/api/organizations/org-1/teams/data_freshness/' })
+            )
+        })
+
+        it('drops a cached answer without data when its refresh fails', async () => {
+            const request = vi
+                .fn()
+                .mockResolvedValueOnce(answer('never'))
+                .mockRejectedValueOnce(new Error('Synthetic data freshness failure'))
+            ;(stateManager as any)._api = { request }
+
+            await stateManager.getOrFetchOrgDataFreshness()
+            vi.advanceTimersByTime(61 * 1000)
+
+            expect(await stateManager.getOrFetchOrgDataFreshness()).toBeUndefined()
+        })
+    })
 
     describe('getOrFetchCached (via getOrFetchGroupTypes)', () => {
         const projectId = '42'

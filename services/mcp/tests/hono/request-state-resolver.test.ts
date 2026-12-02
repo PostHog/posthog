@@ -14,6 +14,7 @@ const {
     mockOrgLookups,
     mockAiConsent,
     mockProject,
+    mockOrgDataFreshness,
     flagsBoundary,
     mockContextApi,
 } = vi.hoisted(() => ({
@@ -32,6 +33,7 @@ const {
     mockDistinctId: { current: 'distinct-id' },
     mockAiConsent: { current: undefined as boolean | undefined },
     mockProject: { current: undefined as { ingested_event: boolean } | undefined },
+    mockOrgDataFreshness: { current: undefined as { team_id: number; freshness: string }[] | undefined },
     mockSessionStore: new Map<string, unknown>(),
     mockTokenStore: new Map<string, unknown>(),
     mockApiKey: {
@@ -189,6 +191,7 @@ vi.mock('@/hono/request-context', async () => {
                                 return undefined
                             }),
                             getCachedOrFetchProject: vi.fn(async () => mockProject.current),
+                            getOrFetchOrgDataFreshness: vi.fn(async () => mockOrgDataFreshness.current),
                         },
                     }
                 }),
@@ -277,6 +280,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         mockDistinctId.current = 'distinct-id'
         mockAiConsent.current = undefined
         mockProject.current = undefined
+        mockOrgDataFreshness.current = undefined
         mockGetApiKey.mockReset().mockImplementation(async () => mockApiKey)
         mockApiKey.scopes = ['*']
         mockApiKey.scoped_organizations = []
@@ -419,6 +423,30 @@ describe('RequestStateResolver MCP client contexts', () => {
             exposures: [],
         },
         {
+            caller: 'a Claude connector whose project only has LLM analytics or error tracking data',
+            variant: 'text',
+            orgDataFreshness: [{ team_id: 1, freshness: 'live' }],
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector in an organization whose other project has events',
+            variant: 'text',
+            orgDataFreshness: [
+                { team_id: 1, freshness: 'never' },
+                { team_id: 2, freshness: 'stale' },
+            ],
+            listed: false,
+            exposures: [],
+        },
+        {
+            caller: 'a Claude connector whose organization could not be read',
+            variant: 'text',
+            orgDataFreshness: null,
+            listed: false,
+            exposures: [],
+        },
+        {
             caller: 'Cursor in the text arm',
             variant: 'text',
             props: { clientUserAgent: 'Cursor/1.0', mcpClientName: 'cursor' },
@@ -448,10 +476,12 @@ describe('RequestStateResolver MCP client contexts', () => {
         },
     ])(
         'lists get-started and reports exposure only to the experiment audience: $caller',
-        async ({ caller, variant, ingestedEvent, impersonated, props, listed, card, exposures }) => {
+        async ({ caller, variant, ingestedEvent, orgDataFreshness, impersonated, props, listed, card, exposures }) => {
             mockDistinctId.current = `distinct-id for ${caller}`
             mockApiKey.is_impersonated = impersonated
             mockProject.current = { ingested_event: ingestedEvent ?? false }
+            mockOrgDataFreshness.current =
+                orgDataFreshness === null ? undefined : (orgDataFreshness ?? [{ team_id: 1, freshness: 'never' }])
             const actual = await vi.importActual<typeof import('@/lib/posthog/flags')>('@/lib/posthog/flags')
             vi.mocked(evaluateFeatureFlags).mockImplementationOnce(actual.evaluateFeatureFlags)
             flagsBoundary.events.length = 0

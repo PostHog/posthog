@@ -20,6 +20,7 @@ import { EXEC_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
 import {
     type CachedProject,
     type Context,
+    type OrgDataFreshness,
     POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
     type ZodObjectAny,
 } from '@/tools/types'
@@ -47,9 +48,6 @@ const CLOUDS = [
     { region: 'us', label: 'US Cloud', apiHost: 'https://us.i.posthog.com' },
     { region: 'eu', label: 'EU Cloud', apiHost: 'https://eu.i.posthog.com' },
 ] as const
-
-// The call re-reads a project without events once a minute, so it reports the first event soon after it arrives. Other callers keep the usual cache.
-const NO_EVENTS_PROJECT_MAX_AGE_MS = 60 * 1000
 
 const NO_EVENTS = 'PostHog project {project_id} has no events yet.'
 const FIRST_EVENT = 'PostHog project {project_id} received its first event, so event queries can return rows.'
@@ -118,9 +116,31 @@ export async function resolveGetStartedExperiment(
     if (!isGetStartedVariant(flag) || !isExperimentCaller(caller)) {
         return undefined
     }
-    // A project that could not be read counts as one with events, so a failed read neither lists the tool nor reports an exposure.
+    return { variant: flag, awaitingFirstEvent: !(await organizationHasData(context)) }
+}
+
+// The experiment is for organizations new to PostHog, so data of any kind in any of their projects counts.
+// LLM analytics and error tracking data never set `ingested_event`, and the data freshness lookup sees them.
+// A read that fails counts as data, so it neither lists the tool nor reports an exposure.
+async function organizationHasData(context: Context): Promise<boolean> {
     const project = await context.stateManager.getCachedOrFetchProject().catch(() => undefined)
-    return { variant: flag, awaitingFirstEvent: project?.ingested_event === false }
+    if (project?.ingested_event !== false) {
+        return true
+    }
+    const projects = await context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined)
+    return !projects?.length || projects.some(hasData)
+}
+
+async function projectHasData(context: Context, project: CachedProject): Promise<boolean> {
+    if (project.ingested_event) {
+        return true
+    }
+    const projects = await context.stateManager.getOrFetchOrgDataFreshness().catch(() => undefined)
+    return projects?.some((entry) => entry.team_id === project.id && hasData(entry)) ?? false
+}
+
+function hasData({ freshness }: OrgDataFreshness[number]): boolean {
+    return freshness !== 'never'
 }
 
 export function listsGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
@@ -178,27 +198,27 @@ export function createGetStartedTool(state: ResolvedState): GetStartedToolDefini
     })
 }
 
-async function readProject(context: Context): Promise<CachedProject> {
-    const cached = await context.stateManager.getCachedOrFetchProject()
-    const project =
-        cached?.ingested_event === false
-            ? await context.stateManager.getCachedOrFetchProject({ maxAgeMs: NO_EVENTS_PROJECT_MAX_AGE_MS })
-            : cached
-    if (!project) {
-        throw new Error('The active project could not be read.')
-    }
-    return project
+interface ProjectRead {
+    project: CachedProject
+    receivedData: boolean
+}
+
+// The steps carry the project token, so the read goes to the API, which checks that the user still has access.
+async function readProject(context: Context): Promise<ProjectRead> {
+    const project = await context.stateManager.fetchProject()
+    return { project, receivedData: await projectHasData(context, project) }
 }
 
 // The text goes to the model, and to the user on a client that cannot show the card.
 async function getStartedCard(context: Context, state: ResolvedState): Promise<GetStartedCardResult> {
-    const project = await readProject(context)
+    const read = await readProject(context)
+    const { project } = read
     const projectId = String(project.id)
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
     const card: GetStartedCardData = {
         project_id: project.id,
         project_name: project.name ?? '',
-        has_events: project.ingested_event,
+        has_events: read.receivedData,
         issued_at: new Date().toISOString(),
         shell_access: vendorShellAccess(mcpVendorClient),
         hog_prompt: `Set up PostHog in this app.\n\n${codingAgentSteps(context, project)}`,
@@ -207,12 +227,16 @@ async function getStartedCard(context: Context, state: ResolvedState): Promise<G
         _posthogUrl: settingsUrl(context, projectId),
         analytics_groups: state.analyticsContext ? buildMCPAnalyticsGroups(state.analyticsContext) : {},
     }
-    return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, project) }
+    return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, read) }
 }
 
-async function getStartedText(context: Context, state: ResolvedState, project: CachedProject): Promise<string> {
+async function getStartedText(
+    context: Context,
+    state: ResolvedState,
+    { project, receivedData }: ProjectRead
+): Promise<string> {
     const projectId = String(project.id)
-    if (project.ingested_event) {
+    if (receivedData) {
         return formatPrompt(FIRST_EVENT, { project_id: projectId })
     }
     const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
