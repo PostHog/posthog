@@ -1,9 +1,7 @@
-import inspect
-import pkgutil
+import ast
 import importlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 
 import pytest
 from unittest.mock import patch
@@ -14,12 +12,7 @@ import posthog.egress
 from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
 from posthog.egress.limiter.policies import _REGISTRY, Priority, resolve_policy
 from posthog.egress.observability.observability import EgressMetrics
-from posthog.egress.transport.transport import (
-    AsyncEgressClient,
-    EgressBudgetExhausted,
-    EgressClient,
-    RecordedEgressClient,
-)
+from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClient
 from posthog.egress.workos_radar.transport import WorkosRadarReportClient, workos_radar_report
 
 _EGRESS_ROOT = Path(posthog.egress.__file__).parent
@@ -30,6 +23,8 @@ _SHARED_PACKAGES = {"limiter", "observability", "transport", "test"}
 
 _FLAT_DOMAINS = {"google_workspace", "workos_radar"}
 
+_CLIENT_BASES = {"EgressClient", "RecordedEgressClient", "AsyncEgressClient"}
+
 
 def _domain_dirs() -> list[Path]:
     return sorted(
@@ -39,9 +34,63 @@ def _domain_dirs() -> list[Path]:
     )
 
 
-def _domain_modules(domain: Path) -> Iterator[ModuleType]:
-    for module_info in pkgutil.iter_modules([str(domain)]):
-        yield importlib.import_module(f"posthog.egress.{domain.name}.{module_info.name}")
+# The domain checks read source instead of importing each module, because an import built from a
+# directory name is an import Hoglint cannot follow.
+def _domain_trees(domain: Path) -> list[ast.Module]:
+    return [ast.parse(path.read_text()) for path in sorted(domain.glob("*.py"))]
+
+
+def _base_names(node: ast.ClassDef) -> set[str]:
+    names = set()
+    for base in node.bases:
+        if isinstance(base, ast.Name):
+            names.add(base.id)
+        elif isinstance(base, ast.Attribute):
+            names.add(base.attr)
+    return names
+
+
+def _client_classes(trees: list[ast.Module]) -> list[ast.ClassDef]:
+    classes = [node for tree in trees for node in ast.walk(tree) if isinstance(node, ast.ClassDef)]
+    client_names = set(_CLIENT_BASES)
+    clients: list[ast.ClassDef] = []
+    found_more = True
+    while found_more:
+        found_more = False
+        for node in classes:
+            if node.name in client_names or not _base_names(node) & client_names:
+                continue
+            client_names.add(node.name)
+            clients.append(node)
+            found_more = True
+    return clients
+
+
+def _declared_egress_domain(node: ast.ClassDef) -> str | None:
+    for statement in node.body:
+        if isinstance(statement, ast.Assign):
+            targets = statement.targets
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        if not any(isinstance(target, ast.Name) and target.id == "egress_domain" for target in targets):
+            continue
+        if isinstance(statement.value, ast.Constant) and isinstance(statement.value.value, str):
+            return statement.value.value
+    return None
+
+
+def _defaults_to_critical(function: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    arguments = function.args
+    positional = arguments.posonlyargs + arguments.args
+    pairs = list(zip(positional[len(positional) - len(arguments.defaults) :], arguments.defaults))
+    pairs += [(arg, default) for arg, default in zip(arguments.kwonlyargs, arguments.kw_defaults) if default]
+    for arg, default in pairs:
+        if arg.arg != "priority":
+            continue
+        return isinstance(default, ast.Attribute) and default.attr == "CRITICAL"
+    return False
 
 
 def _cites_sources(readme: Path) -> bool:
@@ -57,27 +106,25 @@ def test_every_domain_documents_itself_in_a_readme_with_sources() -> None:
 
 
 def test_every_domain_client_names_its_domain_on_spans() -> None:
-    mislabeled = []
-    for domain in _domain_dirs():
-        for module in _domain_modules(domain):
-            for name, cls in inspect.getmembers(module, inspect.isclass):
-                if cls.__module__ != module.__name__ or not issubclass(cls, (RecordedEgressClient, AsyncEgressClient)):
-                    continue
-                if vars(cls).get("egress_domain") != domain.name:
-                    mislabeled.append(name)
+    mislabeled = [
+        f"{domain.name}.{client.name}"
+        for domain in _domain_dirs()
+        for client in _client_classes(_domain_trees(domain))
+        if _declared_egress_domain(client) != domain.name
+    ]
     assert mislabeled == []
 
 
 def test_no_domain_request_helper_defaults_to_the_never_shed_lane() -> None:
-    critical_defaults = []
-    for domain in _domain_dirs():
-        for module in _domain_modules(domain):
-            helper = vars(module).get(f"{domain.name}_request")
-            if helper is None:
-                continue
-            priority = inspect.signature(helper).parameters.get("priority")
-            if priority is not None and priority.default is Priority.CRITICAL:
-                critical_defaults.append(f"{module.__name__}.{helper.__name__}")
+    critical_defaults = [
+        f"{domain.name}.{node.name}"
+        for domain in _domain_dirs()
+        for tree in _domain_trees(domain)
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.name == f"{domain.name}_request"
+        and _defaults_to_critical(node)
+    ]
     assert critical_defaults == []
 
 
