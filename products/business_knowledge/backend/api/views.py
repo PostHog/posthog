@@ -48,11 +48,11 @@ from ..models import AddedBy, GapStatus, KnowledgeDocument, KnowledgeGapSuggesti
 from ..models.constants import CrawlMode
 from ..temporal.coordinator import IngestSourceInputs, RefreshSourceInputs
 from ..usage import attach_source_citations, knowledge_usage
+from .notion_serializers import CreateNotionSourceSerializer
 from .serializers import (
     AggregatedGapSerializer,
     CreateCrawlSourceSerializer,
     CreateFileSourceSerializer,
-    CreateNotionSourceSerializer,
     CreateTextSourceSerializer,
     CreateUrlSourceSerializer,
     GapActionSerializer,
