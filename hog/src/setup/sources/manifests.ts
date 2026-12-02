@@ -3,7 +3,9 @@ import { z } from 'zod'
 import { parseJsonOrUndefined } from '@/core/json'
 
 // Ported from the Wizard's project discovery, so a codebase gets the same matches from both. The
-// parsers use regular expressions, so a malformed file gives fewer names instead of an error.
+// parsers use regular expressions, so a malformed file gives fewer names instead of an error. A pattern
+// that starts at `^` matches its indent with `[ \t]`, not `\s`, and a quoted name stops at the end of
+// its line. Otherwise a file of blank lines or unclosed quotes is read again from every line.
 
 const Dependencies = z.record(z.string(), z.unknown()).optional().catch(undefined)
 const PackageJson = z.looseObject({ dependencies: Dependencies, devDependencies: Dependencies })
@@ -44,14 +46,15 @@ function parseRequirementsTxt(content: string): string[] {
         .map(normalizePyName)
 }
 
-// A bracket inside a string, such as an extra, doesn't close the array.
-function tomlArrayStrings(content: string, start: number): string[] {
+// A bracket inside a string, such as an extra, doesn't close the array. An array that never closes
+// gives no strings and ends at the end of the file.
+function tomlArrayStrings(content: string, start: number): { strings: string[]; end: number } {
     const strings: string[] = []
     let i = start
     while (i < content.length) {
         const char = content[i]
         if (char === ']') {
-            return strings
+            return { strings, end: i + 1 }
         }
         if (char === '#') {
             const lineEnd = content.indexOf('\n', i)
@@ -70,7 +73,7 @@ function tomlArrayStrings(content: string, start: number): string[] {
             i += 1
         }
     }
-    return []
+    return { strings: [], end: content.length }
 }
 
 function closingQuote(content: string, open: number): number {
@@ -97,10 +100,22 @@ function tomlSectionKeys(body: string, skip: readonly string[] = []): string[] {
     })
 }
 
+// The search resumes after each array, and skips a commented-out marker, so a file of markers is read
+// once instead of once per marker.
 function parsePyprojectToml(content: string): string[] {
     const names: string[] = []
-    for (const header of content.matchAll(/dependencies\s*=\s*\[/g)) {
-        for (const spec of tomlArrayStrings(content, (header.index ?? 0) + header[0].length)) {
+    const header = /dependencies\s*=\s*\[/g
+    let read = 0
+    for (let match = header.exec(content); match; match = header.exec(content)) {
+        const before = content.slice(read, match.index)
+        if (before.slice(before.lastIndexOf('\n') + 1).includes('#')) {
+            const lineEnd = content.indexOf('\n', match.index)
+            read = header.lastIndex = lineEnd === -1 ? content.length : lineEnd
+            continue
+        }
+        const array = tomlArrayStrings(content, header.lastIndex)
+        read = header.lastIndex = array.end
+        for (const spec of array.strings) {
             const name = requirementName(spec)
             if (name) {
                 names.push(normalizePyName(name))
@@ -122,7 +137,7 @@ function parsePipfile(content: string): string[] {
 }
 
 function parseGemfile(content: string): string[] {
-    return [...content.matchAll(/^\s*gem\s+['"]([^'"]+)['"]/gm)].map((match) => match[1] ?? '')
+    return [...content.matchAll(/^[ \t]*gem[ \t]+['"]([^'"\n]+)['"]/gm)].map((match) => match[1] ?? '')
 }
 
 function parseCargoToml(content: string): string[] {
@@ -176,7 +191,7 @@ function parseCargoToml(content: string): string[] {
 }
 
 function parsePodfile(content: string): string[] {
-    return [...content.matchAll(/^\s*pod\s+['"]([^'"/]+)/gm)].map((match) => match[1] ?? '')
+    return [...content.matchAll(/^[ \t]*pod[ \t]+['"]([^'"/\n]+)/gm)].map((match) => match[1] ?? '')
 }
 
 // `// indirect` requirements are left out, because a dependency of a dependency says little about the
@@ -211,7 +226,7 @@ function parseMixExs(content: string): string[] {
 }
 
 const MAVEN_COORDINATE = /['"]([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)(?::[^'"\s]*)?['"]/g
-const GRADLE_MAP_NOTATION = /group\s*[:=]\s*['"]([^'"]+)['"]\s*,\s*name\s*[:=]\s*['"]([^'"]+)['"]/g
+const GRADLE_MAP_NOTATION = /group\s*[:=]\s*['"]([^'"\n]+)['"]\s*,\s*name\s*[:=]\s*['"]([^'"\n]+)['"]/g
 
 function coordinates(content: string, ...patterns: RegExp[]): string[] {
     return patterns.flatMap((pattern) => [...content.matchAll(pattern)].map((match) => `${match[1]}:${match[2]}`))
@@ -224,9 +239,9 @@ function parseGradleBuild(content: string): string[] {
 function parseGradleVersionCatalog(content: string): string[] {
     return coordinates(
         content,
-        /\bmodule\s*=\s*"([^":]+):([^":]+)"/g,
+        /\bmodule\s*=\s*"([^":\n]+):([^":\n]+)"/g,
         GRADLE_MAP_NOTATION,
-        /^\s*[A-Za-z0-9_.-]+\s*=\s*"([^":\s]+):([^":\s]+):[^"]*"/gm
+        /^[ \t]*[A-Za-z0-9_.-]+[ \t]*=[ \t]*"([^":\s]+):([^":\s]+):[^"\n]*"/gm
     )
 }
 
@@ -286,7 +301,7 @@ export function normalizeGitRemote(remote: string): string {
 }
 
 function parsePackageSwift(content: string): string[] {
-    return [...content.matchAll(/\burl\s*:\s*"([^"]+)"/g)].map((match) => normalizeGitRemote(match[1] ?? ''))
+    return [...content.matchAll(/\burl\s*:\s*"([^"\n]+)"/g)].map((match) => normalizeGitRemote(match[1] ?? ''))
 }
 
 interface ManifestParser {
