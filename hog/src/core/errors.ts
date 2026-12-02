@@ -30,7 +30,7 @@ export const EXIT_CODES: readonly ExitCodeEntry[] = [
     {
         code: EXIT_NEEDS_PERSON,
         meaning:
-            'A person has to act before the command can go on, such as logging in, approving in the browser or answering a question. The hint or the output says what',
+            'A person has to act before the command can go on, such as logging in, approving in the browser, letting hog through a proxy or answering a question. The hint or the output says what',
         noFail: true,
     },
     {
@@ -57,7 +57,6 @@ const EXIT_CODE_BY_ERROR: Readonly<Record<string, number>> = {
     scopes_not_granted: EXIT_NEEDS_PERSON,
     region_required: EXIT_NEEDS_PERSON,
     login_needs_a_person: EXIT_NEEDS_PERSON,
-    host_unreachable: EXIT_NEEDS_PERSON,
     not_in_ci: EXIT_NEEDS_PERSON,
     keychain_access_denied: EXIT_NEEDS_PERSON,
     keychain_access_timeout: EXIT_NEEDS_PERSON,

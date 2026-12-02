@@ -68,7 +68,8 @@ export async function sendRequest(fetchFn: RuntimeFetch, url: URL, request: Http
         throw new NetworkError(
             `hog couldn't reach ${url.origin}${reason === undefined ? '' : ` (${reason})`}.`,
             'Check the host and your network connection.',
-            reason
+            reason,
+            proxyRefusal(error)
         )
     }
     // Callers check `json` against a schema of their own. A body that isn't JSON leaves it undefined.
@@ -89,13 +90,19 @@ function transportReason(error: unknown): string | undefined {
     return typeof code === 'string' && /^[A-Z][A-Za-z0-9_]*$/.test(code) ? code : undefined
 }
 
-// A request that failed before PostHog's whole answer arrived. `reason` is the transport's error
-// code, like ECONNRESET, or "timed out".
+// Bun 1.4.3 and later reject a refused CONNECT with ERR_PROXY_TUNNEL and the proxy's status, where
+// earlier versions return the proxy's answer as the response.
+function proxyRefusal(error: unknown): number | undefined {
+    const { code, status } = error instanceof Error ? (error as Error & { code?: unknown; status?: unknown }) : {}
+    return code === 'ERR_PROXY_TUNNEL' && typeof status === 'number' ? status : undefined
+}
+
 export class NetworkError extends HogError {
     constructor(
         message: string,
         hint: string | undefined,
-        readonly reason: string | undefined
+        readonly reason: string | undefined,
+        readonly proxyStatus?: number
     ) {
         super('network_error', message, hint)
     }
@@ -105,7 +112,7 @@ export class NetworkError extends HogError {
     }
 
     protected override copy(patch: ErrorPatch): NetworkError {
-        return new NetworkError(patch.message ?? this.message, patch.hint ?? this.hint, this.reason)
+        return new NetworkError(patch.message ?? this.message, patch.hint ?? this.hint, this.reason, this.proxyStatus)
     }
 }
 

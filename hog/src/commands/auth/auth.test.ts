@@ -221,9 +221,11 @@ describe('hog auth login', () => {
         status: 403,
         body: { error: 'access_denied', error_description: 'Logins from this client are paused.' },
     }
-    const failWith = (fields: { name?: string; code?: string }) => () => {
+    const failWith = (fields: { name?: string; code?: string; status?: number }) => () => {
         throw Object.assign(new Error('fetch failed'), fields)
     }
+    const REFUSED_MESSAGE = `hog couldn't reach ${US} to start a login: the proxy at ${PROXY_ORIGIN} refused the connection with HTTP 403.`
+    const ALLOW_THROUGH_PROXY = `Allow us.posthog.com through the proxy at ${PROXY_ORIGIN}, which hog uses because HTTPS_PROXY is set`
 
     test.each([
         [
@@ -233,38 +235,78 @@ describe('hog auth login', () => {
             EXIT_NEEDS_PERSON,
             {
                 code: 'host_unreachable',
-                message: `hog couldn't reach ${US} to start a login: the proxy at ${PROXY_ORIGIN} answered with HTTP 403 instead of PostHog.`,
-                hint: expect.stringContaining(
-                    `Allow us.posthog.com through the proxy at ${PROXY_ORIGIN}, which hog uses because HTTPS_PROXY is set`
-                ),
-                host: 'us.posthog.com',
+                message: REFUSED_MESSAGE,
+                hint: expect.stringContaining(ALLOW_THROUGH_PROXY),
+                host: US,
                 proxy: PROXY_ORIGIN,
             },
         ],
         [
-            'a connection through a proxy that fails names the host to allow through it',
+            'a tunnel refusal that Bun throws instead of returning reads the same',
             PROXY,
-            failWith({ code: 'ECONNRESET' }),
+            failWith({ code: 'ERR_PROXY_TUNNEL', status: 403 }),
+            EXIT_NEEDS_PERSON,
+            { code: 'host_unreachable', message: REFUSED_MESSAGE, hint: expect.stringContaining(ALLOW_THROUGH_PROXY) },
+        ],
+        [
+            'a proxy that wants credentials says where to put them',
+            PROXY,
+            () => ({ ...REFUSED_BY_PROXY, status: 407 }),
             EXIT_NEEDS_PERSON,
             {
                 code: 'host_unreachable',
-                message: `hog couldn't reach ${US} to start a login: the connection through the proxy at ${PROXY_ORIGIN} failed (ECONNRESET).`,
-                hint: expect.stringContaining('Allow us.posthog.com through the proxy'),
-                proxy: PROXY_ORIGIN,
+                hint: expect.stringContaining('wants a user name and password. Put them in HTTPS_PROXY'),
+            },
+        ],
+        [
+            'a proxy that closes the connection names the host to allow through it',
+            PROXY,
+            failWith({ code: 'ECONNRESET' }),
+            EXIT_FAILURE,
+            {
+                code: 'host_unreachable',
+                message: `hog couldn't reach ${US} to start a login: the proxy at ${PROXY_ORIGIN} closed the connection (ECONNRESET).`,
+                hint: expect.stringContaining(ALLOW_THROUGH_PROXY),
+            },
+        ],
+        [
+            'a proxy hog cannot connect to is named as the thing to check',
+            PROXY,
+            failWith({ code: 'ConnectionRefused' }),
+            EXIT_FAILURE,
+            {
+                code: 'host_unreachable',
+                hint: expect.stringContaining(
+                    `Check that the proxy at ${PROXY_ORIGIN} is running and that HTTPS_PROXY names it.`
+                ),
             },
         ],
         [
             'a connection that fails without a proxy names the host to allow through the firewall',
             {},
             failWith({ code: 'ConnectionRefused' }),
-            EXIT_NEEDS_PERSON,
+            EXIT_FAILURE,
             {
                 code: 'host_unreachable',
                 message: `hog couldn't reach ${US} to start a login: the connection failed (ConnectionRefused).`,
                 hint: expect.stringContaining('Allow us.posthog.com through the firewall'),
-                host: 'us.posthog.com',
+                host: US,
                 proxy: null,
             },
+        ],
+        [
+            'a certificate error keeps the network error, since allowing the host would not fix it',
+            PROXY,
+            failWith({ code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }),
+            EXIT_FAILURE,
+            { code: 'network_error', message: `hog couldn't reach ${US} (DEPTH_ZERO_SELF_SIGNED_CERT).` },
+        ],
+        [
+            'an outage page behind a proxy is not blamed on the proxy',
+            PROXY,
+            () => ({ status: 502, body: '<html>Bad gateway</html>' }),
+            EXIT_FAILURE,
+            { code: 'login_unavailable', hint: 'Run `hog auth login` again in a minute.' },
         ],
         [
             "PostHog's own refusal gives its reason, even behind a proxy",
