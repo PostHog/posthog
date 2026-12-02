@@ -1,7 +1,7 @@
 # Event and property definitions, and their query usage
 
 Definitions list the events and properties a project knows.
-The usage tables record how often queries used each one, so you can tell what people look at and what nobody queries.
+The usage tables record how often queries used each one, so you can tell what people look at and what has no recorded query.
 
 ## Event definition (`system.event_definitions`)
 
@@ -57,11 +57,16 @@ Query runs that used a property in a filter, a breakdown, or a SQL expression.
   `source` is empty for rows recorded before sources were tracked, so do not filter on it for a period that has such rows.
 - Your own queries count too. A query that names an event to check on it adds one run to that event, with your source.
   Reading the usage tables does not add usage.
-- Usage rows are kept for 90 days. A definition with no usage row was not queried in that time.
+- Usage rows are kept for 90 days. A definition with no usage row has no recorded query in that time.
+- No recorded query does not mean unused. The tables record insights, events tables and SQL queries, wherever they run from.
+  They do not record experiment or web analytics queries.
+  They also do not record a use that is not a query, such as a cohort, a feature flag, a destination or a workflow.
+  Report such a definition as "no recorded queries", and check those uses before you call it unused.
+- A query that names more than 50 events, or more than 50 properties, records 50 of them.
 - Property usage recording starts later than event usage and can be off for a project.
-  Before you report a property as unused, read `min(timestamp)` and `sum(queries)` from `system.property_definition_usage`.
+  Before you report on properties without usage, read `min(timestamp)`, `max(timestamp)` and `sum(queries)` from `system.property_definition_usage`.
   When `sum(queries)` is 0, nothing is recorded: say so, and do not report the properties as unused.
-  When the first row is newer than the window you report on, say that the window is only partly recorded.
+  When the first row is newer than the start of the window you report on, or the last row is days older than its end, say that the window is only partly recorded.
 - Usage follows the name, not the definition id. A definition that was deleted and created again keeps the usage of its name.
 - An unmatched row of a LEFT JOIN returns 0 for a count and 1970-01-01 for a timestamp, not NULL.
   Filter on the count, and read a timestamp only where the count is above 0.
@@ -72,7 +77,7 @@ Query runs that used a property in a filter, a breakdown, or a SQL expression.
 
 ## Common Query Patterns
 
-**Events that still arrive but that nobody queried in the last 30 days:**
+**Events that still arrive but have no recorded query in the last 30 days:**
 
 ```sql
 SELECT d.name, d.last_seen_at
@@ -122,10 +127,10 @@ GROUP BY week
 ORDER BY week ASC
 ```
 
-**When property usage recording started for this project:**
+**The period that property usage is recorded for in this project:**
 
 ```sql
-SELECT min(timestamp) AS recorded_since, sum(queries) AS queries
+SELECT min(timestamp) AS recorded_since, max(timestamp) AS recorded_until, sum(queries) AS queries
 FROM system.property_definition_usage
 ```
 

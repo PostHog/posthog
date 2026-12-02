@@ -7241,7 +7241,7 @@
       },
       "system.event_definition_usage": {
           "certification": null,
-          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days. An event with no row has no recorded query in that time, but it can still be in use: experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.event_definitions` on `name`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -7256,7 +7256,7 @@
               },
               "timestamp": {
                   "chain": null,
-                  "description": "Start of the hour the queries ran in. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
                   "fields": null,
                   "hogql_value": "timestamp",
                   "id": null,
@@ -14377,7 +14377,7 @@
       },
       "system.property_definition_usage": {
           "certification": null,
-          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a missing row means 'no recorded query' only if the oldest and the newest row of the table span the period you look at. As for events, experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -14414,7 +14414,7 @@
               },
               "timestamp": {
                   "chain": null,
-                  "description": "Start of the hour the queries ran in. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
                   "fields": null,
                   "hogql_value": "timestamp",
                   "id": null,
@@ -25168,7 +25168,7 @@
       },
       "system.event_definition_usage": {
           "certification": null,
-          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not queried in that time. Join to `system.event_definitions` on `name`.",
+          "description": "How often queries used each event: insights, dashboards, SQL and API queries that name the event. One or more rows per event, user, source and hour. Rows are kept for 90 days. An event with no row has no recorded query in that time, but it can still be in use: experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.event_definitions` on `name`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -25183,7 +25183,7 @@
               },
               "timestamp": {
                   "chain": null,
-                  "description": "Start of the hour the queries ran in. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
                   "fields": null,
                   "hogql_value": "timestamp",
                   "id": null,
@@ -32304,7 +32304,7 @@
       },
       "system.property_definition_usage": {
           "certification": null,
-          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a property with no row is unused only if the table has rows that are older than the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
+          "description": "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be off for a project, so a missing row means 'no recorded query' only if the oldest and the newest row of the table span the period you look at. As for events, experiments, web analytics, cohorts, feature flags and destinations are not recorded here. Join to `system.property_definitions` on `name`, `type` and `group_type_index`.",
           "fields": {
               "name": {
                   "chain": null,
@@ -32341,7 +32341,7 @@
               },
               "timestamp": {
                   "chain": null,
-                  "description": "Start of the hour the queries ran in. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
+                  "description": "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`.",
                   "fields": null,
                   "hogql_value": "timestamp",
                   "id": null,

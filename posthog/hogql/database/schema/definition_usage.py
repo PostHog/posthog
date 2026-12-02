@@ -13,12 +13,18 @@ from posthog.hogql.property_access_types import RestrictedProperty
 
 PROPERTY_DEFINITION_TYPES: dict[int, str] = {1: "event", 2: "person", 3: "group", 4: "session"}
 
+# The storage table merges the counts of one UTC hour into one row, so the hour is taken in UTC. HogQL reads a
+# timestamp in the timezone of the project. In a timezone that is half an hour off UTC, an hour taken there would
+# split one stored hour in two, and the split would go away when the rows merge. The hour is then shown in the
+# timezone of the project, like every other timestamp.
+_USAGE_HOUR = "toTimeZone(toStartOfHour(toTimeZone(timestamp, 'UTC')), {timezone})"
+
 # The app sources and the instance id formats below are the ones `posthog/hogql_queries/utils/event_usage.py`
 # writes. The rows keep an id for as long as they live, so a change there needs the same change here.
-_EVENT_USAGE_SELECT = """
+_EVENT_USAGE_SELECT = f"""
     SELECT
         substring(instance_id, 7, length(instance_id)) AS name,
-        toStartOfHour(timestamp) AS timestamp,
+        {_USAGE_HOUR} AS timestamp,
         toInt(app_source_id) AS user_id,
         metric_kind AS source,
         count AS queries
@@ -46,7 +52,7 @@ _PROPERTY_USAGE_SELECT = f"""
         {_PROPERTY_NAME} AS name,
         {_PROPERTY_TYPE} AS type,
         {_PROPERTY_GROUP_INDEX} AS group_type_index,
-        toStartOfHour(timestamp) AS timestamp,
+        {_USAGE_HOUR} AS timestamp,
         toInt(app_source_id) AS user_id,
         metric_kind AS source,
         count AS queries
@@ -54,12 +60,20 @@ _PROPERTY_USAGE_SELECT = f"""
     WHERE app_source = 'property_usage' AND metric_name = 'viewed' AND startsWith(instance_id, 'property:')
 """
 
+
+def _usage_rows(select: str, context: HogQLContext) -> ast.SelectQuery:
+    timezone = context.database.get_timezone() if context.database else "UTC"
+    rows = parse_select(select, placeholders={"timezone": ast.Constant(value=timezone)})
+    assert isinstance(rows, ast.SelectQuery)
+    return rows
+
+
 _QUERIES_FIELD_DESCRIPTION = (
     "Number of query runs this row covers. Add rows up with `sum(queries)`: `count()` counts rows, not query runs."
 )
 _TIMESTAMP_FIELD_DESCRIPTION = (
-    "Start of the hour the queries ran in. Bound it with a constant range, such as "
-    "`timestamp >= now() - INTERVAL 30 DAY`."
+    "Start of the hour the queries ran in. Hours are UTC hours, so they start at half past in a timezone that is "
+    "half an hour off UTC. Bound it with a constant range, such as `timestamp >= now() - INTERVAL 30 DAY`."
 )
 _SOURCE_FIELD_DESCRIPTION = (
     "Where the queries came from: 'web' for a person in the PostHog app, 'api' for an API key, 'mcp' for an agent "
@@ -75,7 +89,7 @@ class _EventDefinitionUsageTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        return parse_select(_EVENT_USAGE_SELECT)
+        return _usage_rows(_EVENT_USAGE_SELECT, context)
 
     def to_printed_clickhouse(self, context: HogQLContext) -> str:
         return "event_definition_usage"
@@ -88,8 +102,9 @@ event_definition_usage: _EventDefinitionUsageTable = _EventDefinitionUsageTable(
     access_scope="event_definition",
     description=(
         "How often queries used each event: insights, dashboards, SQL and API queries that name the event. "
-        "One or more rows per event, user, source and hour. Rows are kept for 90 days, so an event with no row was not "
-        "queried in that time. Join to `system.event_definitions` on `name`."
+        "One or more rows per event, user, source and hour. Rows are kept for 90 days. An event with no row has no "
+        "recorded query in that time, but it can still be in use: experiments, web analytics, cohorts, feature flags "
+        "and destinations are not recorded here. Join to `system.event_definitions` on `name`."
     ),
     fields={
         "name": StringDatabaseField(name="name", description="Event name; joins to `system.event_definitions.name`."),
@@ -123,8 +138,8 @@ class _PropertyDefinitionUsageTable(ScopedLazyTable):
     def lazy_select(
         self, table_to_add: LazyTableToAdd, context: HogQLContext, node: ast.SelectQuery
     ) -> ast.SelectQuery | ast.SelectSetQuery:
-        rows = parse_select(_PROPERTY_USAGE_SELECT)
-        assert isinstance(rows, ast.SelectQuery) and rows.where is not None
+        rows = _usage_rows(_PROPERTY_USAGE_SELECT, context)
+        assert rows.where is not None
         # `system.property_definitions` hides these properties, so their usage rows must not name them either.
         if context.restricted_properties:
             rows.where = ast.And(exprs=[rows.where, _readable_properties_filter(context.restricted_properties)])
@@ -164,8 +179,10 @@ property_definition_usage: _PropertyDefinitionUsageTable = _PropertyDefinitionUs
     description=(
         "How often queries used each property, in a filter, breakdown, or SQL expression. One or more rows per "
         "property, user, source and hour. Rows are kept for 90 days. Recording starts later than for events and can be "
-        "off for a project, so a property with no row is unused only if the table has rows that are older than "
-        "the period you look at. Join to `system.property_definitions` on `name`, `type` and `group_type_index`."
+        "off for a project, so a missing row means 'no recorded query' only if the oldest and the newest row of the "
+        "table span the period you look at. As for events, experiments, web analytics, cohorts, feature flags and "
+        "destinations are not recorded here. Join to `system.property_definitions` on `name`, `type` and "
+        "`group_type_index`."
     ),
     fields=_PROPERTY_USAGE_FIELDS,
 )

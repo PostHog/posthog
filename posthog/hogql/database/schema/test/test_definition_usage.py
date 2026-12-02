@@ -35,7 +35,14 @@ QUERIED_HOUR = datetime(2026, 1, 2, 3, 0, tzinfo=UTC)
 
 
 def _log_usage(
-    team_id: int, app_source: str, instance_id: str, *, user: str = "anonymous", source: str = "", count: int = 1
+    team_id: int,
+    app_source: str,
+    instance_id: str,
+    *,
+    user: str = "anonymous",
+    source: str = "",
+    count: int = 1,
+    at: datetime = QUERIED_AT,
 ) -> None:
     create_app_metric2(
         team_id=team_id,
@@ -45,7 +52,7 @@ def _log_usage(
         metric_kind=source,
         metric_name="viewed",
         count=count,
-        timestamp=QUERIED_AT,
+        timestamp=at,
     )
 
 
@@ -137,6 +144,29 @@ class TestDefinitionUsageTables(BaseTest):
         )
 
         assert sorted(response.results, key=str) == [("plan", "person", None), ("tier", "group", 0)]
+
+    @parameterized.expand(
+        [
+            ("event_definition_usage", EVENT_USAGE_APP_SOURCE, event_usage_instance_id("signed_up")),
+            ("property_definition_usage", PROPERTY_USAGE_APP_SOURCE, property_usage_instance_id("event", "plan")),
+        ]
+    )
+    def test_usage_hours_are_the_utc_hours_the_rows_are_stored_by(
+        self, table_name: str, app_source: str, instance_id: str
+    ) -> None:
+        # 03:15 and 03:45 UTC are 08:45 and 09:15 in Kolkata: one stored hour, two local hours.
+        self.team.timezone = "Asia/Kolkata"
+        self.team.save()
+        _log_usage(self.team.pk, app_source, instance_id, count=2, at=datetime(2026, 1, 2, 3, 15, tzinfo=UTC))
+        _log_usage(self.team.pk, app_source, instance_id, count=3, at=QUERIED_AT)
+
+        response = execute_hogql_query(
+            f"SELECT timestamp, toString(timestamp), sum(queries) FROM system.{table_name} GROUP BY timestamp",
+            team=self.team,
+            user=self.user,
+        )
+
+        assert response.results == [(QUERIED_HOUR, "2026-01-02 08:30:00", 5)]
 
     @parameterized.expand(
         [

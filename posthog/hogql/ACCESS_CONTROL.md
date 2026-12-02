@@ -195,8 +195,8 @@ They're masked when the query is printed to ClickHouse SQL, so a restricted read
 
 Group restrictions retain their group type index, so a same-named property on another group type stays readable. The masking also applies to the Postgres-backed `system.groups.group_properties` field.
 
-Tables that list properties by name leave out the rows of a restricted property, so its name is not readable either.
-`system.property_definitions` does this, and so does `system.property_definition_usage`, which holds how often queries used each property.
+`system.property_definitions` leaves out the rows of a restricted property.
+So does `system.property_definition_usage`, which holds how often queries used each property.
 
 Native event JSON keeps parsing diagnostics in `$unparseable_properties`, which can embed raw property values as a string. If an event or person property is restricted, the shared restriction resolver also restricts that class's diagnostic marker. Blob reads omit it, and direct or JSON-extraction reads cannot retrieve it. Unrestricted readers retain diagnostic access.
 
