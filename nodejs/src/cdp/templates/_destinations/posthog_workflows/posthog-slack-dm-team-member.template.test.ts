@@ -73,19 +73,21 @@ describe('message team member on Slack template', () => {
         expect(response.error).toBeUndefined()
     })
 
-    it('sends a different idempotency key for each workflow run and each pass through the step', async () => {
+    it('sends the same idempotency key for a redelivered step and a new one for each pass and each workflow run', async () => {
         tester.mockInternalFetch.mockResolvedValue({
             status: 200,
             text: () => Promise.resolve('{"outcome": "sent", "detail": "The message was sent."}'),
         })
+        const run = { ...WORKFLOW_STEP, invocationId: '0193f4c1-7d2a-7b4e-9c3f-000000000001' }
 
-        await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
-        await tester.invoke(INPUTS, undefined, WORKFLOW_STEP)
-        await tester.invoke(INPUTS, undefined, { ...WORKFLOW_STEP, actionStepCount: 1 })
+        await tester.invoke(INPUTS, undefined, run)
+        await tester.invoke(INPUTS, undefined, run)
+        await tester.invoke(INPUTS, undefined, { ...run, actionStepCount: 1 })
+        await tester.invoke(INPUTS, undefined, { ...run, invocationId: '0193f4c1-7d2a-7b4e-9c3f-000000000002' })
 
-        const keys = sentBodies(tester).map((body) => body.idempotency_key)
-        expect(keys).toHaveLength(3)
-        expect(new Set(keys).size).toEqual(3)
+        const [first, redelivered, secondPass, otherRun] = sentBodies(tester).map((body) => body.idempotency_key)
+        expect(redelivered).toEqual(first)
+        expect(new Set([first, secondPass, otherRun]).size).toEqual(3)
     })
 
     it('does not send again after a timeout, because Django may still be sending', async () => {
