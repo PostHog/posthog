@@ -304,7 +304,7 @@ def launch_routed_batch(
     request, replacing_task_id = requests[0], batch[0].queued.replacing_task_id
     page_urls = tuple(dict.fromkeys(url for routed_launch in batch for url in routed_launch.routing.page_urls))
     routing = PageRouting(page_urls=page_urls)
-    writer_base_sha = claim.joined.head_sha if claim.joined is not None else base_sha
+    writer_base_sha = claim.start_sha or base_sha
     try:
         rules_text_by_path = docs_rules_texts(writer, writer_base_sha, rules_file_paths(request, routing, writer))
     except DOCS_READ_ERRORS as error:
@@ -326,6 +326,7 @@ def launch_routed_batch(
                 joined_head_branch=claim.joined.pull_request.head_branch if claim.joined is not None else None,
             ),
             joined_pull_request=claim.joined.pull_request if claim.joined is not None else None,
+            stacked_pull_request=claim.stacked,
             extra_requests=requests[1:],
         )
     except WriterCapReached:

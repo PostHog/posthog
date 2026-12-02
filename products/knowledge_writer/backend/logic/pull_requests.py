@@ -55,8 +55,10 @@ from .records import (
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
+    STACKED_PULL_REQUEST_STATE_KEY,
     DraftContent,
     SourceChange,
+    StackedPullRequest,
     WriterPullRequest,
     change_title,
     draft_content_json,
@@ -64,6 +66,7 @@ from .records import (
     source_authors_of,
     source_change_of,
     source_urls_of,
+    stacked_pull_request_json,
     task_requests,
 )
 from .routing import SOURCE_REPOSITORY
@@ -108,6 +111,7 @@ MAX_OPEN_PULL_REQUEST_QUERIES = 40
 OPEN_PULL_REQUESTS_QUERY = """
 query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int!, $reviews: Int!) {
   repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
     pullRequests(states: OPEN, first: $first, after: $after) {
       pageInfo { hasNextPage endCursor }
       nodes {
@@ -116,6 +120,8 @@ query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int
         body
         headRefName
         headRefOid
+        baseRefName
+        authorAssociation
         author { __typename login }
         headRepository { nameWithOwner }
         files(first: $files) { pageInfo { hasNextPage } nodes { path changeType } }
@@ -145,6 +151,8 @@ AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
 NO_HUMAN_AUTHOR = "no_human_author"
 REVIEW_REQUEST_FAILED = "review_request_failed"
 REVIEW_REQUEST_REJECTED = "review_request_rejected"
+STACKED_PULL_REQUEST_CLOSED = "stacked_pull_request_closed"
+STACKED_PULL_REQUEST_MOVED = "stacked_pull_request_moved"
 MAINTAINER_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 DraftOutcome = Literal["refused", "logged", "opened", "joined", "failed"]
 STALE_AFTER = timedelta(days=7)
@@ -313,6 +321,18 @@ def listed_writer_pull_request(node: dict, docs_repository: str, app_login: str 
     )
 
 
+def stackable_pull_request(node: dict, docs_repository: str, default_branch: str) -> StackedPullRequest | None:
+    head_repository = str((node.get("headRepository") or {}).get("nameWithOwner", ""))
+    is_by_trusted_person = (node.get("author") or {}).get("__typename") == "User" and node[
+        "authorAssociation"
+    ] in MAINTAINER_ASSOCIATIONS
+    if not is_by_trusted_person or node["baseRefName"] != default_branch:
+        return None
+    if head_repository.lower() != docs_repository.lower():
+        return None
+    return StackedPullRequest(number=node["number"], head_branch=node["headRefName"], head_sha=node["headRefOid"])
+
+
 def writer_pull_request_of(
     *,
     number: int,
@@ -344,6 +364,8 @@ def is_transient_status(status_code: int) -> bool:
 @frozen
 class OpenDocsPullRequest:
     writer_pull_request: WriterPullRequest | None
+    stackable: StackedPullRequest | None
+    stacked_base_branch: str | None
     head_sha: str
     is_approved: bool
     changed_paths: tuple[str, ...]
@@ -374,6 +396,13 @@ class JoinedEdits:
 @frozen
 class PageClaim:
     joined: JoinedPullRequest | None = None
+    stacked: StackedPullRequest | None = None
+
+    @property
+    def start_sha(self) -> str | None:
+        if self.joined is not None:
+            return self.joined.head_sha
+        return self.stacked.head_sha if self.stacked is not None else None
 
 
 FREE_PAGES = PageClaim()
@@ -388,9 +417,10 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
     found: list[OpenDocsPullRequest] = []
     after: str | None = None
     for _query in range(MAX_OPEN_PULL_REQUEST_QUERIES):
-        listing = open_pull_requests_page(github, owner, name, after)
-        if listing is None:
+        repository = open_pull_requests_page(github, owner, name, after)
+        if repository is None:
             return None
+        listing, default_branch = repository["pullRequests"], repository["defaultBranchRef"]["name"]
         for node in listing["nodes"]:
             pull_request_paths = changed_paths_of(github, writer.docs_repository, node)
             if pull_request_paths is None:
@@ -398,6 +428,8 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
             found.append(
                 OpenDocsPullRequest(
                     writer_pull_request=listed_writer_pull_request(node, writer.docs_repository, app_login),
+                    stackable=stackable_pull_request(node, writer.docs_repository, default_branch),
+                    stacked_base_branch=None if node["baseRefName"] == default_branch else node["baseRefName"],
                     head_sha=node["headRefOid"],
                     is_approved=any(
                         review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in node["reviews"]["nodes"]
@@ -434,11 +466,13 @@ def open_pull_requests_page(github: GitHubIntegration, owner: str, name: str, af
             return None
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
         raise OpenPullRequestsUnavailable(type(error).__name__) from error
-    listing = (listing_reply.get("repository") or {}).get("pullRequests")
-    if listing is None or not is_complete_listing(listing):
+    repository = listing_reply.get("repository") or {}
+    listing = repository.get("pullRequests")
+    default_branch = (repository.get("defaultBranchRef") or {}).get("name")
+    if listing is None or default_branch is None or not is_complete_listing(listing):
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type="partial_listing")
         raise OpenPullRequestsUnavailable("partial_listing")
-    return listing
+    return repository
 
 
 def is_complete_listing(listing: dict) -> bool:
@@ -521,20 +555,40 @@ def open_pull_request_page_claim(
         if listed.has_unlisted_paths
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
-    if not overlapping:
+    writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0]):
+        return joining_claim(writer_overlapping[0], open_pull_requests)
+    stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
+    if len(stackable_overlapping) == 1 and has_only_reviewable_paths(stackable_overlapping[0]):
+        return PageClaim(stacked=stackable_overlapping[0].stackable)
+    return FREE_PAGES
+
+
+def is_joinable(listed: OpenDocsPullRequest) -> bool:
+    return not listed.is_approved and has_only_reviewable_paths(listed)
+
+
+def has_only_reviewable_paths(listed: OpenDocsPullRequest) -> bool:
+    return not listed.has_unlisted_paths and not any(is_rules_file(path) for path in listed.changed_paths)
+
+
+def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:
+    if listed.writer_pull_request is None:
         return FREE_PAGES
-    only_overlapping = overlapping[0]
-    if (
-        len(overlapping) > 1
-        or only_overlapping.writer_pull_request is None
-        or only_overlapping.is_approved
-        or only_overlapping.has_unlisted_paths
-        or any(is_rules_file(path) for path in only_overlapping.changed_paths)
-    ):
-        return FREE_PAGES
-    return PageClaim(
-        joined=JoinedPullRequest(pull_request=only_overlapping.writer_pull_request, head_sha=only_overlapping.head_sha),
+    joined = JoinedPullRequest(pull_request=listed.writer_pull_request, head_sha=listed.head_sha)
+    if listed.stacked_base_branch is None:
+        return PageClaim(joined=joined)
+    base = next(
+        (
+            other.stackable
+            for other in open_pull_requests
+            if other.stackable is not None
+            and other.stackable.head_branch == listed.stacked_base_branch
+            and has_only_reviewable_paths(other)
+        ),
+        None,
     )
+    return PageClaim(joined=joined, stacked=base) if base is not None else FREE_PAGES
 
 
 class WriterPullRequestFailed(Exception):
@@ -669,6 +723,34 @@ def store_pull_request(task_id: UUID, team_id: int, pull_request: WriterPullRequ
     tasks_facade.update_task_state_entry(task_id, team_id, PULL_REQUEST_STATE_KEY, replace_entry_with(stored))
 
 
+def stored_stacked_pull_request(task_id: UUID, team_id: int) -> StackedPullRequest | None:
+    stored = tasks_facade.read_task_state_entry(task_id, team_id, STACKED_PULL_REQUEST_STATE_KEY)
+    return stacked_pull_request_json.validate_python(stored) if isinstance(stored, dict) else None
+
+
+def stacked_base_refusal(
+    github: GitHubIntegration, docs_repository: str, stacked: StackedPullRequest | None
+) -> str | None:
+    if stacked is None:
+        return None
+    listed = read_github_json(
+        github,
+        f"/repos/{docs_repository}/pulls/{stacked.number}",
+        endpoint="/repos/{owner}/{repo}/pulls/{pull_number}",
+    )
+    if not isinstance(listed, dict) or listed.get("state") != "open":
+        return STACKED_PULL_REQUEST_CLOSED
+    if listed["head"]["sha"] == stacked.head_sha:
+        return None
+    compared = read_github_json(
+        github,
+        f"/repos/{docs_repository}/compare/{stacked.head_sha}...{listed['head']['sha']}",
+        endpoint="/repos/{owner}/{repo}/compare/{basehead}",
+    )
+    is_head_kept = isinstance(compared, dict) and compared.get("status") == "ahead"
+    return None if is_head_kept else STACKED_PULL_REQUEST_MOVED
+
+
 def stored_joined_pull_request(task_id: UUID, team_id: int) -> WriterPullRequest | None:
     stored = tasks_facade.read_task_state_entry(task_id, team_id, JOINED_PULL_REQUEST_STATE_KEY)
     if not isinstance(stored, dict):
@@ -781,10 +863,16 @@ def publish_change(
     joined = stored_joined_pull_request(task_id, team_id)
     if joined is not None:
         return publish_joined_change(github, writer, draft, joined, commit, flags, is_final_attempt=is_final_attempt)
+    stacked = stored_stacked_pull_request(task_id, team_id)
+    if stacked is not None and github.get_open_pull_request_for_head(writer.docs_repository, head_branch) is None:
+        stack_refusal = stacked_base_refusal(github, writer.docs_repository, stacked)
+        if stack_refusal is not None:
+            refuse_draft(draft, stack_refusal)
+            return None
     if not publish_ref(github, writer.docs_repository, head_branch, commit):
         refuse_draft(draft, "branch_moved")
         return None
-    pull_request = open_pull_request(github, writer.docs_repository, requests, head_branch, flags)
+    pull_request = open_pull_request(github, writer.docs_repository, requests, head_branch, flags, stacked)
     if isinstance(pull_request, GitHubStepFailed):
         raise reported_step_failure(pull_request, team_id, task_run_id)
     store_pull_request(task_id, team_id, replace(pull_request, is_review_pending=True))
@@ -839,6 +927,11 @@ def publish_joined_commit(
 ) -> str | None:
     if branch_holds_commit(github, writer.docs_repository, joined.head_branch, commit):
         return None
+    stack_refusal = stacked_base_refusal(
+        github, writer.docs_repository, stored_stacked_pull_request(draft.task_id, draft.team_id)
+    )
+    if stack_refusal is not None:
+        return stack_refusal
     listed = read_github_json(
         github,
         f"/repos/{writer.docs_repository}/pulls/{joined.number}",
@@ -1243,12 +1336,14 @@ def open_pull_request(
     requests: Sequence[DocsRequest],
     head_branch: str,
     flags: DraftFlags,
+    stacked: StackedPullRequest | None,
 ) -> WriterPullRequest | GitHubStepFailed:
     created = github.create_pull_request(
         docs_repository.split("/", 1)[1],
         title=change_title(requests),
         body=pull_request_body(requests, flags),
         head_branch=head_branch,
+        base_branch=stacked.head_branch if stacked is not None else None,
         draft=not flags.is_ready_for_review,
     )
     if created.get("success"):

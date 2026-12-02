@@ -15,6 +15,7 @@ BASE_SHA_STATE_KEY = "knowledge_writer_base_sha"
 PULL_REQUEST_STATE_KEY = "knowledge_writer_pull_request"
 EXTRA_REQUESTS_STATE_KEY = "knowledge_writer_extra_requests"
 BATCHED_REQUEST_STATE_KEY_PREFIX = "knowledge_writer_batched_request:"
+STACKED_PULL_REQUEST_STATE_KEY = "knowledge_writer_stacked_pull_request"
 JOINED_PULL_REQUEST_STATE_KEY = "knowledge_writer_joined_pull_request"
 PULL_REQUEST_FAILURE_STATE_KEY = "knowledge_writer_pull_request_failure"
 DOCS_CONTENT_ROOT_STATE_KEY = "knowledge_writer_docs_content_root"
@@ -32,6 +33,13 @@ class WriterPullRequest:
     url: str
     head_branch: str
     is_review_pending: bool = False
+
+
+@dataclass(frozen=True)
+class StackedPullRequest:
+    number: int
+    head_branch: str
+    head_sha: str
 
 
 @dataclass(frozen=True)
@@ -57,6 +65,7 @@ class DraftContent:
 request_json = TypeAdapter(DocsRequest)
 extra_requests_json = TypeAdapter(tuple[DocsRequest, ...])
 pull_request_json = TypeAdapter(WriterPullRequest)
+stacked_pull_request_json = TypeAdapter(StackedPullRequest)
 source_change_json = TypeAdapter(SourceChange)
 draft_content_json = TypeAdapter(DraftContent)
 

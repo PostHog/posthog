@@ -10,7 +10,8 @@ An internal tool for now: it opens posthog.com docs pull requests for changes me
 
 The knowledge writer is not a security check.
 It assumes what it reads, merged pull requests and their discussion, has already been through a review that would have caught obvious problems.
-So every input that arrives through GitHub is a merged pull request, never an open one.
+So every source that arrives through GitHub is a merged pull request, never an open one.
+The one open pull request a run builds on besides the writer's own is a maintainer's docs pull request from a branch of the docs repository (below), because its author can already push to the docs repository.
 It still takes basic measures: a read-only docs token in the sandbox, a commit only the server makes, the path check below, and prompt markers around untrusted text.
 It does not claim to detect or stop a bad actor, and it never runs or validates the code in a page it writes.
 Whether a docs page is safe to build is the docs repository's call.
@@ -28,7 +29,8 @@ Publish checks the `writer-change.json` the run uploads before it commits anythi
 A nav or redirect edit it cannot tie to a page the change adds or removes is still plain data a reviewer can judge, so it opens a draft pull request that lists the edit instead of throwing the run away.
 The sandbox cannot push, so the server commits exactly what it checked, on the docs integration's token, to a branch it creates from the base the run started on.
 A run for a page that one open, unapproved writer pull request already changes starts from that pull request's head and joins it: the server fast-forwards its branch and adds the new source to its links, so related sources share one pull request instead of conflicting.
-A joining run with anything to flag turns that pull request into a draft, and a run never joins a pull request that changes a rules file, because its rules would reach the run unreviewed.
+A run for a page that one maintainer's open pull request already changes starts from that pull request's head and opens on its branch, so the two do not conflict.
+A joining run with anything to flag turns that pull request into a draft, and a run never joins or stacks on a pull request that changes a rules file, because its rules would reach the run unreviewed.
 The checks are a second layer under the review, not a replacement for it.
 
 ## Rollout

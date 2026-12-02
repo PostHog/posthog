@@ -73,6 +73,7 @@ from products.knowledge_writer.backend.logic.records import (
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
+    STACKED_PULL_REQUEST_STATE_KEY,
     SourceChange,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
@@ -145,6 +146,9 @@ MERGE_WORKFLOW_MODULE = "products.knowledge_writer.backend.temporal.merge_workfl
 START_PUBLISH = "products.knowledge_writer.backend.temporal.client.start_publish"
 CAPTURE_DRAFT = "products.knowledge_writer.backend.logic.pull_requests.ph_scoped_capture"
 GROUNDING_GATEWAY = "products.knowledge_writer.backend.logic.grounding.build_anthropic_client"
+PERSON_PULL_REQUEST_NUMBER = 77
+PERSON_HEAD_BRANCH = "docs/retention-rework"
+PERSON_HEAD_SHA = "e" * 40
 SHARING_PAGE_PATH = "contents/docs/session-replay/sharing.mdx"
 SHARING_PAGE = "https://posthog.com/docs/session-replay/sharing"
 NEW_PAGE_HEADING = "# Retention presets"
@@ -306,6 +310,8 @@ class DocsGitHub:
         ]
         self.approving_associations = approving_associations
         self.pull_request_state = "open"
+        self.person_head_sha = PERSON_HEAD_SHA
+        self.person_comparison = "identical"
         self.body_status_code = 200
         self.moved_branch_tip: str | None = None
         self.ref_update_status_code = 200
@@ -407,6 +413,16 @@ class DocsGitHub:
             first_index = (kwargs["params"]["page"] - 1) * per_page
             listed_files = self.listed_files(int(path.rsplit("/", 2)[1]))
             return _replied(listed_files[first_index : first_index + per_page])
+        if path.endswith(f"/pulls/{PERSON_PULL_REQUEST_NUMBER}"):
+            return _replied(
+                {
+                    "number": PERSON_PULL_REQUEST_NUMBER,
+                    "state": self.pull_request_state,
+                    "head": {"sha": self.person_head_sha},
+                }
+            )
+        if "/compare/" in path:
+            return _replied({"status": self.person_comparison})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             return _replied(
                 {
@@ -495,7 +511,7 @@ class DocsGitHub:
             return MagicMock(status_code=self.listing_status_code, text="unavailable")
         nodes = [self.open_pull_request_node(listed) for listed in self.listed]
         listing = {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}
-        return _replied({"data": {"repository": {"pullRequests": listing}}})
+        return _replied({"data": {"repository": {"defaultBranchRef": {"name": "master"}, "pullRequests": listing}}})
 
     def open_pull_request_node(self, listed: dict) -> dict:
         login = listed["user"]["login"]
@@ -506,6 +522,8 @@ class DocsGitHub:
             "body": listed["body"],
             "headRefName": listed["head"]["ref"],
             "headRefOid": listed["head"]["sha"],
+            "baseRefName": listed.get("base", "master"),
+            "authorAssociation": listed.get("author_association", "NONE"),
             "author": {
                 "__typename": "Bot" if login.endswith("[bot]") else "User",
                 "login": login.removesuffix("[bot]"),
@@ -1932,13 +1950,132 @@ def test_a_request_joins_only_a_writer_pull_request_it_can_take(
     assert (outcome.status, is_joined) == ("started", expected_is_joined)
 
 
+PERSON_PULL_REQUEST = {
+    "number": PERSON_PULL_REQUEST_NUMBER,
+    "html_url": f"https://github.com/PostHog/posthog.com/pull/{PERSON_PULL_REQUEST_NUMBER}",
+    "body": "Rework the retention page.",
+    "user": {"login": "octo-person"},
+    "author_association": "MEMBER",
+    "head": {"ref": PERSON_HEAD_BRANCH, "sha": PERSON_HEAD_SHA, "repo": {"full_name": "PostHog/posthog.com"}},
+}
+PERSON_STACK = {"number": PERSON_PULL_REQUEST_NUMBER, "head_branch": PERSON_HEAD_BRANCH, "head_sha": PERSON_HEAD_SHA}
+
+
+@pytest.mark.parametrize(
+    "github_state_at_publish, expected_base",
+    [
+        pytest.param({}, PERSON_HEAD_BRANCH, id="opens_on_their_branch"),
+        pytest.param({"pull_request_state": "closed"}, None, id="refuses_once_theirs_closed"),
+        pytest.param(
+            {"person_head_sha": "f" * 40, "person_comparison": "ahead"},
+            PERSON_HEAD_BRANCH,
+            id="opens_after_they_pushed_more",
+        ),
+        pytest.param(
+            {"person_head_sha": "f" * 40, "person_comparison": "diverged"}, None, id="refuses_after_they_force_pushed"
+        ),
+    ],
+)
+@pytest.mark.django_db
+def test_a_request_for_a_page_a_person_is_changing_opens_a_pull_request_on_their_branch(
+    team,
+    writer_env,
+    django_capture_on_commit_callbacks,
+    monkeypatch,
+    github_state_at_publish: dict[str, object],
+    expected_base: str | None,
+) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
+    docs_github = DocsGitHub(changed_paths_by_number={PERSON_PULL_REQUEST_NUMBER: (DOCS_PAGE_PATH,)})
+    docs_github.listed = [PERSON_PULL_REQUEST]
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        started = intake.submit(
+            _verdict(suggested_page_urls=(RETENTION_PAGE,), author_login="octo-person"), team_id=team.id
+        )
+    assert started.task_id is not None
+    assert tasks_facade.read_task_state_entry(started.task_id, team.id, BASE_SHA_STATE_KEY) == PERSON_HEAD_SHA
+    for attribute_name, value in github_state_at_publish.items():
+        setattr(docs_github, attribute_name, value)
+    with patch(CREATE_PULL_REQUEST, return_value=OPENED) as create_pull_request, patch(CAPTURE_DRAFT):
+        _finish_run(started.task_id, django_capture_on_commit_callbacks, github=docs_github)
+
+    assert [call.kwargs["base_branch"] for call in create_pull_request.call_args_list] == (
+        [expected_base] if expected_base else []
+    )
+    assert [commit["parents"] for commit in docs_github.commits] == [[PERSON_HEAD_SHA]]
+    assert len(docs_github.created_branches) == (1 if expected_base else 0)
+
+
+@pytest.mark.parametrize(
+    "person_changes, changed_paths, writer_base, expected_stack, expected_is_joined",
+    [
+        pytest.param({}, (DOCS_PAGE_PATH,), None, PERSON_STACK, False, id="stacks_on_a_maintainer"),
+        pytest.param({"author_association": "NONE"}, (DOCS_PAGE_PATH,), None, None, False, id="skips_an_outsider"),
+        pytest.param(
+            {"head": {**PERSON_PULL_REQUEST["head"], "repo": {"full_name": "octo-person/posthog.com"}}},
+            (DOCS_PAGE_PATH,),
+            None,
+            None,
+            False,
+            id="skips_a_fork",
+        ),
+        pytest.param({"base": "docs/other"}, (DOCS_PAGE_PATH,), None, None, False, id="skips_one_on_another_branch"),
+        pytest.param({}, (DOCS_PAGE_PATH, RULES_FILE_PATH), None, None, False, id="skips_a_rules_file_change"),
+        pytest.param({}, (DOCS_PAGE_PATH,), "master", None, True, id="joins_a_writer_pull_request_first"),
+        pytest.param({}, (DOCS_PAGE_PATH,), PERSON_HEAD_BRANCH, PERSON_STACK, True, id="joins_one_stacked_on_a_person"),
+        pytest.param(
+            {"changed_paths": (DOCS_PAGE_PATH, RULES_FILE_PATH)},
+            (DOCS_PAGE_PATH,),
+            PERSON_HEAD_BRANCH,
+            None,
+            False,
+            id="skips_one_stacked_on_a_rules_file_change",
+        ),
+        pytest.param(
+            {}, (DOCS_PAGE_PATH,), "docs/closed", None, False, id="skips_one_stacked_on_a_closed_pull_request"
+        ),
+    ],
+)
+@pytest.mark.django_db
+def test_a_request_stacks_only_on_a_pull_request_it_can_take(
+    team,
+    writer_env,
+    person_changes: dict[str, object],
+    changed_paths: tuple[str, ...],
+    writer_base: str | None,
+    expected_stack: dict[str, object] | None,
+    expected_is_joined: bool,
+) -> None:
+    docs_github = DocsGitHub(
+        *([] if writer_base is None else [(OPENED_PULL_REQUEST_NUMBER, link_back_block([EARLIER_SOURCE_URL]))]),
+        changed_paths_by_number={
+            OPENED_PULL_REQUEST_NUMBER: changed_paths,
+            PERSON_PULL_REQUEST_NUMBER: person_changes.get("changed_paths", changed_paths),
+        },
+    )
+    docs_github.listed = [
+        *({**listed, "base": writer_base} for listed in docs_github.listed),
+        {**PERSON_PULL_REQUEST, **person_changes},
+    ]
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        outcome = intake.submit(_verdict(suggested_page_urls=(RETENTION_PAGE,)), team_id=team.id)
+
+    assert outcome.task_id is not None
+    stacked = tasks_facade.read_task_state_entry(outcome.task_id, team.id, STACKED_PULL_REQUEST_STATE_KEY)
+    joined = tasks_facade.read_task_state_entry(outcome.task_id, team.id, JOINED_PULL_REQUEST_STATE_KEY)
+    assert (stacked, joined is not None) == (expected_stack, expected_is_joined)
+
+
 PARTIAL_OPEN_PULL_REQUEST_LISTING = {
     "data": {
         "repository": {
+            "defaultBranchRef": {"name": "master"},
             "pullRequests": {
                 "pageInfo": {"hasNextPage": False, "endCursor": None},
                 "nodes": [{"number": 9, "url": "", "body": "", "headRefName": "docs/retention", "files": None}],
-            }
+            },
         }
     },
     "errors": [{"path": ["repository", "pullRequests", "nodes", 0, "files"], "message": "timeout"}],
