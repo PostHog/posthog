@@ -176,6 +176,9 @@ class SignalBacklogState:
     head: int = 0
     tail: int = 0
     head_expires_at: datetime | None = None
+    retained: int = 0
+    head_offset: int = 0
+    replay_at: datetime | None = None
 
 
 @frozen
