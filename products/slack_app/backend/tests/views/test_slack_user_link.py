@@ -20,6 +20,7 @@ from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.slack_app.backend.services.slack_user_oauth import (
+    INVITE_TOKEN_MAX_AGE_SECONDS,
     CallbackState,
     InviteToken,
     SlackIdentity,
@@ -69,7 +70,8 @@ class TestAuthorizeView:
             pytest.param(lambda _team_id: "garbage", "invalid_invite", "bad_signature", id="bad_signature"),
             pytest.param(
                 lambda team_id: encoded_minutes_ago(
-                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=team_id), 16
+                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=team_id),
+                    INVITE_TOKEN_MAX_AGE_SECONDS // 60 + 1,
                 ),
                 "invite_expired",
                 "expired",

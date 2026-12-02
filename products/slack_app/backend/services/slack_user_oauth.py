@@ -190,11 +190,15 @@ def find_linked_posthog_user(
 # Signed-state Pydantic models
 # ---------------------------------------------------------------------------
 
-# Short-lived invite tokens carry the Slack-side context (user id, workspace,
-# thread) to the PostHog authorize view; longer would let the same Slack DM
-# be replayed by anyone who scrapes it from a forwarded message.
+# Invite tokens carry the Slack-side context (user id, workspace, thread) to
+# the PostHog authorize view. The token grants no access: the callback checks
+# the PostHog session, the Slack identity and the organization membership
+# before it writes a link. Slack keeps the button in DMs, threads and App Home,
+# and people often read those days later, so a short expiry breaks the button
+# before it is used. The expiry stays finite because a signed token cannot be
+# revoked, and an old button can point to a workspace or team that changed.
 INVITE_TOKEN_SALT = "slack_user_link_invite"
-INVITE_TOKEN_MAX_AGE_SECONDS = 15 * 60
+INVITE_TOKEN_MAX_AGE_SECONDS = 7 * 24 * 60 * 60
 
 # Distinct salt from the invite token: an invite leaked from a Slack DM must
 # not be replayable as a callback state.

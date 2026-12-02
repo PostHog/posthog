@@ -24,6 +24,7 @@ from posthog.models.user_integration import UserIntegration
 
 from products.slack_app.backend.api import resolve_slack_user
 from products.slack_app.backend.services.slack_user_oauth import (
+    INVITE_TOKEN_MAX_AGE_SECONDS,
     CallbackState,
     InviteToken,
     SignedStateFailure,
@@ -398,7 +399,10 @@ class TestExchangeCode:
 
 @pytest.mark.django_db(transaction=False)
 class TestInviteToken:
-    def test_round_trips(self):
+    @pytest.mark.parametrize(
+        "minutes_ago", [pytest.param(0, id="fresh"), pytest.param(3 * 24 * 60, id="three_days_old")]
+    )
+    def test_round_trips(self, minutes_ago):
         original = InviteToken(
             slack_user_id=SLACK_USER_ID,
             slack_team_id=SLACK_TEAM_ID,
@@ -406,7 +410,7 @@ class TestInviteToken:
             channel="C001",
             thread_ts="1.2",
         )
-        decoded = InviteToken.decode(original.encode())
+        decoded = InviteToken.decode(encoded_minutes_ago(original, minutes_ago))
         assert decoded == original
 
     def test_settings_initiated_invite_omits_slack_user_id(self):
@@ -432,7 +436,9 @@ class TestInviteToken:
                 id="other_salt",
             ),
             pytest.param(
-                lambda: encoded_minutes_ago(InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42), 16),
+                lambda: encoded_minutes_ago(
+                    InviteToken(slack_team_id=SLACK_TEAM_ID, posthog_team_id=42), INVITE_TOKEN_MAX_AGE_SECONDS // 60 + 1
+                ),
                 SignedStateFailure(cause="expired", slack_team_id=SLACK_TEAM_ID, posthog_team_id=42),
                 id="expired",
             ),
