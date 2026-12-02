@@ -20,6 +20,8 @@ const detected = (kind: string, type: string): Record<string, string> => ({
     last_seen_at: '2026-06-02T00:00:00Z',
 })
 
+const EXISTING_SOURCES = { results: [{ id: 'existing', source_type: 'Hubspot' }], count: 1, next: null, previous: null }
+
 describe('sourceConnectIndexLogic', () => {
     let unmount: () => void
 
@@ -27,19 +29,14 @@ describe('sourceConnectIndexLogic', () => {
         useMocks({
             get: {
                 '/api/environments/:team_id/external_data_sources/wizard/': AVAILABLE_SOURCES,
-                '/api/projects/:team_id/wizard/scans/detected_sources/': [
+                '/api/projects/:team_id/wizard/discovery/detected_sources/': [
                     detected('Stripe', 'Stripe'),
                     detected('Supabase', 'Supabase'),
                     detected('stripe-js', 'Stripe'),
                     detected('NotAWarehouseSource', 'Unknown'),
                     detected('Hubspot', 'Hubspot'),
                 ],
-                '/api/environments/:team_id/external_data_sources/': {
-                    results: [{ id: 'existing', source_type: 'Hubspot' }],
-                    count: 1,
-                    next: null,
-                    previous: null,
-                },
+                '/api/environments/:team_id/external_data_sources/': EXISTING_SOURCES,
             },
         })
         initKeaTests()
@@ -66,6 +63,27 @@ describe('sourceConnectIndexLogic', () => {
 
         expect(sourceConnectIndexLogic.values.selectedSourceTypes).toEqual(['Supabase'])
     })
+
+    it.each([
+        ['the source catalog', '/api/environments/:team_id/external_data_sources/wizard/', AVAILABLE_SOURCES],
+        ['the connected sources', '/api/environments/:team_id/external_data_sources/', EXISTING_SOURCES],
+    ])(
+        'shows an error instead of an empty list when %s fails to load, until a retry loads it',
+        async (_name, url, body) => {
+            let requests = 0
+            useMocks({ get: { [url]: () => (requests++ === 0 ? [500, { detail: 'Server error.' }] : [200, body]) } })
+            unmount = sourceConnectIndexLogic.mount()
+            await expectLogic(sourceConnectIndexLogic).toFinishAllListeners()
+
+            expect(sourceConnectIndexLogic.values.loadFailed).toBe(true)
+
+            sourceConnectIndexLogic.actions.retryLoad()
+            await expectLogic(sourceConnectIndexLogic).toFinishAllListeners()
+
+            expect(sourceConnectIndexLogic.values.loadFailed).toBe(false)
+            expect(sourceConnectIndexLogic.values.selectedSourceTypes).toEqual(['Stripe', 'Supabase'])
+        }
+    )
 
     it('sends the person to the form of each picked source in turn', async () => {
         unmount = sourceConnectIndexLogic.mount()

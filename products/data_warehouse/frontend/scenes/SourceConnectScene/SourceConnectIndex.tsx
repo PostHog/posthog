@@ -10,8 +10,8 @@ import { sourceConnectIndexLogic } from './sourceConnectIndexLogic'
 import { SourceConnectIndexRow } from './SourceConnectIndexRow'
 
 export function SourceConnectIndex(): JSX.Element {
-    const { loading, detectedSourcesFailed, rows, allConnected } = useValues(sourceConnectIndexLogic)
-    const { loadDetectedSources } = useActions(sourceConnectIndexLogic)
+    const { loading, loadFailed, rows, allConnected } = useValues(sourceConnectIndexLogic)
+    const { retryLoad } = useActions(sourceConnectIndexLogic)
 
     return (
         <>
@@ -30,8 +30,8 @@ export function SourceConnectIndex(): JSX.Element {
                 <div className="flex flex-col gap-2">
                     <LemonSkeleton className="h-16" repeat={3} />
                 </div>
-            ) : detectedSourcesFailed ? (
-                <LemonBanner type="error" action={{ children: 'Try again', onClick: loadDetectedSources }}>
+            ) : loadFailed ? (
+                <LemonBanner type="error" action={{ children: 'Try again', onClick: retryLoad }}>
                     Couldn't load the sources found in your code. Try again, or browse all sources instead.
                 </LemonBanner>
             ) : rows.length === 0 ? (

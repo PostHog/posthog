@@ -409,27 +409,31 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                       })
                     : {},
             submit: async (formValues) => {
-                if (!values.sourceConfig) {
+                // The person can open another source while a request runs, so the result of this submit
+                // uses the source it started with, and is dropped once that form is gone.
+                const { sourceConfig, kind, returnToIndex, migrationPrefill, migrationItem } = values
+                const stale = (): boolean => values.kind !== kind
+                if (!sourceConfig) {
                     return
                 }
                 // The secret goes to the prefilled server, so the user must confirm that server first.
-                if (values.migrationPrefill && !values.prefillConfirmed) {
+                if (migrationPrefill && !values.prefillConfirmed) {
                     return
                 }
                 const eventProperties = connectEventProperties(
                     router.values.searchParams,
-                    values.sourceConfig.name,
+                    sourceConfig.name,
                     values.migrationParams !== null
                 )
                 posthog.capture(CONNECT_SUBMITTED, eventProperties)
                 let payload: Record<string, any>
                 try {
                     payload = await buildCredentialsPayload(
-                        values.sourceConfig.fields,
+                        sourceConfig.fields,
                         // Prefilled values are read-only, and the API rejects a payload that changes one.
                         mergeDeep(
-                            withShownDefaults(values.sourceConfig.fields, formValues.payload ?? {}),
-                            values.migrationPrefill ?? {}
+                            withShownDefaults(sourceConfig.fields, formValues.payload ?? {}),
+                            migrationPrefill ?? {}
                         )
                     )
                 } catch (e: any) {
@@ -439,6 +443,9 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                         error_class: 'file_unreadable' satisfies ConnectFailureClass,
                         status_code: null,
                     })
+                    if (stale()) {
+                        return
+                    }
                     const fieldName = e instanceof FileUploadParseError ? e.fieldName : null
                     lemonToast.error(
                         fieldName
@@ -450,11 +457,9 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                 let credential: SourceCredentialApi
                 try {
                     credential = await externalDataSourcesStoreCredentialsCreate(String(ApiConfig.getCurrentTeamId()), {
-                        source_type: values.sourceConfig.name,
+                        source_type: sourceConfig.name,
                         payload,
-                        ...(values.migrationPrefill && values.migrationItem
-                            ? { migration_item_id: values.migrationItem.id }
-                            : {}),
+                        ...(migrationPrefill && migrationItem ? { migration_item_id: migrationItem.id } : {}),
                     })
                 } catch (e: any) {
                     // The endpoint tests the credentials against a live connection, so a rejection
@@ -463,15 +468,20 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                         posthog.captureException(e)
                     }
                     posthog.capture(CONNECT_FAILED, { ...eventProperties, ...storeFailureProperties(e) })
-                    lemonToast.error(resolveConnectErrorMessage(e))
+                    if (!stale()) {
+                        lemonToast.error(resolveConnectErrorMessage(e))
+                    }
                     return
                 }
                 posthog.capture(CONNECT_SAVED, eventProperties)
-                if (!values.returnToIndex) {
+                if (stale()) {
+                    return
+                }
+                if (!returnToIndex) {
                     actions.setStoredCredential(credential)
                     return
                 }
-                const sourceType = values.sourceConfig.name
+                const sourceType = sourceConfig.name
                 try {
                     await externalDataSourcesSetupCreate(String(ApiConfig.getCurrentTeamId()), {
                         source_type: sourceType,
@@ -486,11 +496,15 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                         source_type: sourceType,
                         status_code: typeof e?.status === 'number' ? e.status : null,
                     })
-                    lemonToast.error(resolveConnectErrorMessage(e))
+                    if (!stale()) {
+                        lemonToast.error(resolveConnectErrorMessage(e))
+                    }
                     return
                 }
                 posthog.capture(INDEX_SOURCE_CREATED, { source_type: sourceType })
-                router.actions.push(urls.dataWarehouseSourceConnect())
+                if (!stale()) {
+                    router.actions.push(urls.dataWarehouseSourceConnect())
+                }
             },
         },
     })),
@@ -725,6 +739,10 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                 router.actions.replace(urls.dataWarehouseSourceConnect(kind), rest, hashParams)
                 return
             }
+            // The index and the forms share this logic, so the next form opened from the index must
+            // not keep this one's values, such as a password.
+            actions.resetCredentialsForm()
+            actions.clearStoredCredential()
             actions.setKind(null)
         },
         [`${urls.dataWarehouseSourceConnect()}/:kind`]: ({ kind: pathKind }, searchParams) => {

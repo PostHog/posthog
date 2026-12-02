@@ -71,7 +71,7 @@ function mocks(detectedSources: MockSignature, connected: string[] = ['Hubspot']
             '/api/projects/:team_id/external_data_sources/wizard/': AVAILABLE_SOURCES,
             '/api/environments/:team_id/external_data_sources/': sources,
             '/api/projects/:team_id/external_data_sources/': sources,
-            '/api/projects/:team_id/wizard/scans/detected_sources/': detectedSources,
+            '/api/projects/:team_id/wizard/discovery/detected_sources/': detectedSources,
         },
     })
 }

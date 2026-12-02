@@ -195,6 +195,58 @@ describe('sourceConnectSceneLogic', () => {
         expect(router.values.searchParams).not.toHaveProperty('credential_id')
     })
 
+    it('opens the next source from the index without the values typed into the last one', () => {
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        router.actions.push('/data-warehouse/connect')
+        router.actions.push('/data-warehouse/connect/MySQL?return_to=index')
+
+        expect(sourceConnectSceneLogic.values.credentialsForm.payload).toEqual({})
+    })
+
+    it('drops the result of a submit once the person has opened another source', async () => {
+        const errorToast = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
+        let release: () => void = () => {}
+        const stored = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const setupBodies: unknown[] = []
+        useMocks({
+            post: {
+                '/api/projects/:team_id/external_data_sources/store_credentials/': async () => {
+                    await stored
+                    return [
+                        201,
+                        {
+                            credential_id: 'ba07775f-8eaf-4d09-aa6f-50e37f17f243',
+                            source_type: 'Postgres',
+                            created_at: '2026-06-10T00:00:00Z',
+                            expires_at: '2026-06-11T00:00:00Z',
+                        },
+                    ]
+                },
+                '/api/projects/:team_id/external_data_sources/setup/': async ({ request }) => {
+                    setupBodies.push(await request.json())
+                    return [201, { id: 'new-source' }]
+                },
+            },
+        })
+        router.actions.push('/data-warehouse/connect/Postgres?return_to=index')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue('payload', { host: 'db.example.com' })
+
+        sourceConnectSceneLogic.actions.submitCredentialsForm()
+        router.actions.push('/data-warehouse/connect')
+        router.actions.push('/data-warehouse/connect/MySQL?return_to=index')
+        release()
+        await expectLogic(sourceConnectSceneLogic).toFinishAllListeners()
+
+        expect(setupBodies).toEqual([])
+        expect(errorToast).not.toHaveBeenCalled()
+        expect(router.values.location.pathname).toMatch(/\/data-warehouse\/connect\/MySQL$/)
+        errorToast.mockRestore()
+    })
+
     it.each([
         ['Hubspot', 'oauth'],
         ['Postgres', 'credentials'],
