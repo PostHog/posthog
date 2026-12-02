@@ -1859,14 +1859,12 @@ class FeatureFlagSerializer(
         if self.context.get("skip_team_flag_requirements"):
             return attrs
 
-        self._validate_evaluation_contexts_requirement(attrs, request, team, creation_context)
+        self._validate_evaluation_contexts_requirement(attrs, team, creation_context)
         self._validate_tags_requirement(attrs, team, creation_context)
 
         return attrs
 
-    def _validate_evaluation_contexts_requirement(
-        self, attrs: dict, request: Any, team: Team, creation_context: str | None
-    ) -> None:
+    def _validate_evaluation_contexts_requirement(self, attrs: dict, team: Team, creation_context: str | None) -> None:
         """Enforce the team's "require evaluation contexts" setting."""
         # Survey flags are exempt from evaluation tag requirements
         # They are created automatically by the survey system and don't need manual tagging
@@ -1881,12 +1879,14 @@ class FeatureFlagSerializer(
 
         evaluation_contexts = attrs.get("evaluation_contexts")
 
-        if request.method == "POST":
+        # Branch on the instance rather than request.method, for the same reason as the tags check:
+        # launching an experiment updates its flag with the real POST request that triggered it.
+        if self.instance is None:
             if not evaluation_contexts:
                 raise serializers.ValidationError(
                     "At least one evaluation context is required to create a new feature flag."
                 )
-        elif request.method in ["PUT", "PATCH"] and self.instance:
+        else:
             # Flags that already have evaluation contexts can't have them all removed,
             # but flags without contexts aren't required to add them on update (only on creation).
             if (
