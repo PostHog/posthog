@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from _pytest.pathlib import visit
 from parameterized import parameterized
 
 from tools.runtime_test_map import FORMAT_VERSION
@@ -77,6 +78,8 @@ def test_recorder_maps_file_reads_and_listings_to_the_running_test(tmp_path: Pat
     package_dir.mkdir()
     (package_dir / "__init__.py").write_text("")
     (package_dir / "child.py").write_text("")
+    collected_dir = tmp_path / "collected"
+    collected_dir.mkdir()
     sys.path.insert(0, str(tmp_path))
     recorder = RuntimeTestMapRecorder(tmp_path / "out")
     recorder.repo_prefix = f"{tmp_path}/"
@@ -87,6 +90,7 @@ def test_recorder_maps_file_reads_and_listings_to_the_running_test(tmp_path: Pat
         (data_dir / "rows.csv").read_text()
         os.listdir(data_dir)
         __import__("recorded_package.child")
+        list(visit(str(collected_dir), lambda entry: True))
     finally:
         recorder.stop()
         sys.path.remove(str(tmp_path))

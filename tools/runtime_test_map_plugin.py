@@ -42,6 +42,7 @@ EXCLUDED_PATH_PARTS = (
 PYTHON_SUFFIXES = (".py", ".pyc")
 LISTING_EVENTS = frozenset({"os.listdir", "os.scandir"})
 IMPORT_MACHINERY = "<frozen importlib._bootstrap_external>"
+COLLECTION_PATH_PARTS = ("/_pytest/", "/pluggy/")
 CANDIDATE_TOOL_IDS = (4, 3, 5)
 UNRESOLVED = -1
 
@@ -101,8 +102,10 @@ class RuntimeTestMapRecorder:
         if event == "open":
             kind = READ_UNIT
         elif event in LISTING_EVENTS:
-            # The import system lists every package directory it searches; only listings by code count.
-            if sys._getframe(1).f_code.co_filename == IMPORT_MACHINERY:
+            # The import system and pytest's collection list every directory they search; only listings
+            # by the code under test count, or every added file would request a full run.
+            caller = sys._getframe(1).f_code.co_filename
+            if caller == IMPORT_MACHINERY or any(part in caller for part in COLLECTION_PATH_PARTS):
                 return
             kind = LISTDIR_UNIT
         else:
