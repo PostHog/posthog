@@ -56,7 +56,7 @@ Gotchas:
 ### Modal token
 
 Use only the shared **"Modal Development Token"** in the **General** vault of PostHog's 1Password.
-`hogli tasks:setup` reads it with the 1Password CLI (`op`), only once you confirm the plan, and never prompts in the terminal. If `op` isn't installed, has no account, isn't signed in, or takes too long, it tells you to copy the two values from that item.
+When both keys are unset and the 1Password CLI (`op`) is installed, `hogli tasks:setup` writes `op://` references to that item into `.env.local`, and `hogli start` / `hogli up` resolve them through `op run`. `tasks:setup` itself never runs `op`. Without `op` (on a devbox, say), copy the two values from that item by hand.
 
 Do not create a personal Modal token (`modal token new`): we keep to one shared token to avoid token sprawl.
 
@@ -79,7 +79,7 @@ It plans, asks, then writes these keys:
 | Key                                     | Value                                                                                 |
 | --------------------------------------- | ------------------------------------------------------------------------------------- |
 | `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                        |
-| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | The shared Modal token                                                                |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | `op://` references to the shared Modal token, in `.env.local`. Values you set stay    |
 | `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                   |
 | `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is |
 | `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing or within a day of expiry                    |
@@ -107,19 +107,19 @@ A plan that moves an old gateway host to the new one:
 
 ```text
 $ hogli tasks:setup --dry-run --verbose
-Plan for local Tasks runs on Modal
+Plan
   update   SANDBOX_AI_GATEWAY_URL       https://gatew…us.posthog.com → https://ai-gat…us.posthog.com
-           .env.local · production AI gateway · needs --force
+           .env.local · AI gateway · needs --force
   keep     SANDBOX_PROVIDER             MODAL_DOCKER
-           .env · Modal sandboxes, like production
+           .env · like production
   keep     MODAL_TOKEN_ID               …1a2b
-           .env · shared Modal dev token
+           .env · shared dev token
   keep     MODAL_TOKEN_SECRET           …3c4d
-           .env · shared Modal dev token
+           .env · shared dev token
   keep     SANDBOX_AI_GATEWAY_PRODUCTS  *
-           .env.local · routes every product (DEBUG-only)
+           .env.local · all products (DEBUG)
   keep     SANDBOX_AI_GATEWAY_DEV_TOKEN phe_…5e6f
-           .env.local · dev token is live for more than a day
+           .env.local · live
   keep     SANDBOX_API_URL              https://<machine>.<tailnet>.ts.net
            .env · Tailscale Funnel on port 443
   keep     SANDBOX_MCP_URL              https://<machine>.<tailnet>.ts.net:10000/mcp
@@ -152,14 +152,14 @@ $ hogli tasks:funnel status
 Tailscale: <laptop>.<tailnet>.ts.net
   Funnel on port 443: http://127.0.0.1:28011 (ours)
   Funnel on port 10000: http://127.0.0.1:28787 (ours)
-  ✓ coder port-forward to <devbox>: running
+  ✓ port forward to <devbox>: running
   ✓ gate blocks /login: 404 (expected 404)
   ✓ gate blocks /api without a token: 404 (expected 404)
   ✓ gate passes /api with a token: 401 (expected not 404)
   ✓ public URL blocks /login: 404 (expected 404)
   ✓ public URL blocks /api without a token: 404 (expected 404)
   ✓ public URL passes /api with a token: 401 (expected not 404)
-  ✓ public MCP asks for a token: 401 (expected 401)
+  ✓ public MCP needs a token: 401 (expected 401)
 ```
 
 #### Why the token gate
@@ -201,24 +201,24 @@ It exits 1 when a check fails; warnings don't fail it. `--json` prints the same 
 $ hogli tasks:doctor
 Local Tasks on Modal
   ✓ provider          MODAL_DOCKER (from .env)
-  ✓ shadowing         no .env value hides a different .env.local value
-  ✓ modal             Modal accepts token …1a2b
-  ✗ gateway_url       https://gateway.us.posthog.com is the legacy gateway, which answers 404 for dev tokens
-  ✓ gateway_products  * (every product)
+  ✓ shadowing         none
+  ✓ modal             accepted (…1a2b)
+  ✗ gateway_url       https://gateway.us.posthog.com is the legacy gateway
+  ✓ gateway_products  * (all)
   ✓ dev_token         phe_…5e6f expires in 5d 21h, $23.84 of $25.00 left
-  ✓ funnel_api        https://<machine>.<tailnet>.ts.net answers 404 without a token, as expected
-  ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp answers 401 without a token, as expected
-  ✓ legacy_keys       no legacy gateway keys
-  ! ngrok             ngrok URLs left over: OBJECT_STORAGE_PUBLIC_ENDPOINT in .env
-  ✓ funnel_public     Funnel is public on port 443, 10000
-  ✓ shell             this shell matches the env files
-  - worker            cannot read the worker's environment on darwin
-  - devbox            not on a devbox (pass --devbox NAME from your laptop to check one)
-  - org_plan          local Postgres is not reachable
+  ✓ funnel_api        https://<machine>.<tailnet>.ts.net gated (404)
+  ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp gated (401)
+  ✓ legacy_keys       none
+  ! ngrok             OBJECT_STORAGE_PUBLIC_ENDPOINT in .env
+  ✓ funnel_public     public on 443, 10000
+  ✓ shell             matches env files
+  - worker            unreadable on darwin
+  - devbox            not on a devbox
+  - org_plan          Postgres unreachable
 
 Needs you:
   • hogli tasks:setup
-  • comment out or replace OBJECT_STORAGE_PUBLIC_ENDPOINT
+  • replace OBJECT_STORAGE_PUBLIC_ENDPOINT
 ```
 
 ### `hogli tasks:run` and `hogli tasks:logs`
