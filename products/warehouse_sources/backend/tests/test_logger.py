@@ -1,11 +1,16 @@
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 
 from unittest import mock
 
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
 
-from products.warehouse_sources.backend.logger import get_customer_logger
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import scoped_job_context
+from products.warehouse_sources.backend.logger import flush_customer_log, get_customer_logger
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import (
+    JobContext,
+    scoped_job_context,
+)
 
 
 class RecordingProducer:
@@ -18,23 +23,27 @@ class RecordingProducer:
             raise self._error
         self.sent.append((topic, data))
 
+    def flush(self, timeout: float | None = None) -> int:
+        if self._error is not None:
+            raise self._error
+        return 0
 
-def _sync(**overrides: Any):
+
+def _sync(workflow_run_id: str | None = "run-1") -> AbstractContextManager[JobContext]:
     return scoped_job_context(
-        **{
-            "team_id": 7,
-            "source_type": "Postgres",
-            "external_data_source_id": "source-1",
-            "external_data_schema_id": "schema-1",
-            "external_data_job_id": "job-1",
-            "workflow_run_id": "run-1",
-            **overrides,
-        }
+        team_id=7,
+        source_type="Postgres",
+        external_data_source_id="source-1",
+        external_data_schema_id="schema-1",
+        external_data_job_id="job-1",
+        workflow_run_id=workflow_run_id,
     )
 
 
-def _patched(producer: RecordingProducer):
-    return mock.patch("products.warehouse_sources.backend.logger.get_producer", return_value=producer)
+@contextmanager
+def _patched(producer: RecordingProducer) -> Iterator[None]:
+    with mock.patch("products.warehouse_sources.backend.logger.get_producer", return_value=producer):
+        yield
 
 
 def test_customer_line_lands_where_the_sync_log_viewer_reads_it() -> None:
@@ -67,6 +76,7 @@ def test_customer_line_without_a_bound_sync_is_not_sent() -> None:
     assert producer.sent == []
 
 
-def test_failed_send_does_not_raise() -> None:
+def test_kafka_errors_do_not_raise() -> None:
     with _patched(RecordingProducer(error=BufferError("queue full"))), _sync():
         get_customer_logger().error("Sync failed")
+        flush_customer_log()
