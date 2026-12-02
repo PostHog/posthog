@@ -18,7 +18,7 @@ from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
-from posthog.schema import HogQLQueryModifiers, InCohortVia, InlineCohortCalculation
+from posthog.schema import AccessControlFilterWarning, HogQLQueryModifiers, InCohortVia, InlineCohortCalculation
 
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
@@ -574,7 +574,11 @@ class TestInCohortAccessControl(BaseTest):
             pretty=False,
         )
         assert [row[0] for row in response.results or []] == [visible.pk]
-        assert [warning.resources for warning in response.warnings or []] == [["cohort"]]
+        warnings = response.warnings or []
+        assert all(isinstance(warning, AccessControlFilterWarning) for warning in warnings)
+        assert [warning.resources for warning in warnings if isinstance(warning, AccessControlFilterWarning)] == [
+            ["cohort"]
+        ]
 
     def test_hidden_cohort_gives_no_notice_and_loses_name_ties(self):
         same_name = Cohort.objects.create(team=self.team, name=self.static_hidden.name, is_static=True)
