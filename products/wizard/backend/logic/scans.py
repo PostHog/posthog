@@ -244,19 +244,20 @@ def _report_posthog_alternative_changes(scan: WizardScan, changes: _ScanChanges)
 def _set_organization_email_providers(organization_id: str) -> None:
     try:
         with organization_email_providers_lock([organization_id], wait_seconds=SCAN_LOCK_WAIT_SECONDS):
-            send_organization_email_providers(organization_id, organization_email_providers(organization_id))
-            return
-    except OperationalError as error:
-        if not _is_lock_timeout(error):
-            raise
-    # A wait this long means the fill's send is stuck. The fill then times out and tells staff to run it again, and
-    # that run resends this list after any events of the stuck one.
-    logger.warning("wizard_email_providers_lock_timeout", organization_id=organization_id)
-    send_organization_email_providers(organization_id, organization_email_providers(organization_id))
+            providers = organizations_email_providers([organization_id]).get(organization_id, [])
+            send_organization_email_providers(organization_id, providers)
+    except EmailProvidersLockTimeout:
+        # Sending without the lock could arrive before the fill's older list, so this scan sends nothing. The
+        # organization's next scan sends the list, and a fill that held the lock this long fails and asks for a rerun.
+        logger.warning("wizard_email_providers_lock_timeout", organization_id=organization_id)
 
 
-# Longer than the fill holds a batch's locks: reading the batch plus its flush timeout.
+# Longer than the fill holds a batch's locks: one read of the batch plus its flush timeout.
 SCAN_LOCK_WAIT_SECONDS = 10
+
+
+class EmailProvidersLockTimeout(Exception):
+    pass
 
 
 @contextmanager
@@ -268,31 +269,40 @@ def organization_email_providers_lock(
     # after them. Sorted, so that two holders of several locks cannot deadlock.
     with transaction.atomic(using="default"), connections["default"].cursor() as cursor:
         if wait_seconds is not None:
+            cursor.execute("SELECT current_setting('lock_timeout')")
+            previous = cursor.fetchone()[0]
             cursor.execute("SELECT set_config('lock_timeout', %s, true)", [f"{int(wait_seconds * 1000)}ms"])
-        for organization_id in sorted(organization_ids):
-            cursor.execute(
-                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                [f"wizard-email-providers:{organization_id}"],
-            )
+        try:
+            for organization_id in sorted(organization_ids):
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    [f"wizard-email-providers:{organization_id}"],
+                )
+        except OperationalError as error:
+            cause = error.__cause__
+            if (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) == "55P03":
+                raise EmailProvidersLockTimeout from error
+            raise
+        if wait_seconds is not None:
+            cursor.execute("SELECT set_config('lock_timeout', %s, true)", [previous])
         yield
 
 
-def _is_lock_timeout(error: OperationalError) -> bool:
-    cause = error.__cause__
-    return (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) == "55P03"
-
-
-def organization_email_providers(organization_id: str) -> list[str]:
+def organizations_email_providers(organization_ids: Collection[str]) -> dict[str, list[str]]:
     # Removed tools count too, so a later scan that finds fewer providers keeps the ones found before. Matched by
     # kind rather than the stored `alternative_to`, which is empty on rows written before a provider was tagged.
-    return sorted(
+    rows = (
         WizardDetectedTool.objects.unscoped()
         .using("default")
-        .filter(team__organization_id=organization_id, kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
+        .filter(team__organization_id__in=organization_ids, kind__in=kinds_alternative_to(ProductKey.WORKFLOWS))
         .order_by()
-        .values_list("kind", flat=True)
+        .values_list("team__organization_id", "kind")
         .distinct()
     )
+    providers: dict[str, list[str]] = {}
+    for organization_id, kind in rows:
+        providers.setdefault(str(organization_id), []).append(kind)
+    return {organization_id: sorted(kinds) for organization_id, kinds in providers.items()}
 
 
 def send_organization_email_providers(

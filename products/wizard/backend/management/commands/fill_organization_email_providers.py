@@ -21,9 +21,9 @@ import posthoganalytics
 from posthog.ph_client import self_hosted_capture_reaches_posthog
 
 from products.wizard.backend.facade.api import (
-    organization_email_providers,
     organization_email_providers_lock,
     organization_ids_with_email_providers,
+    organizations_email_providers,
     send_organization_email_providers,
 )
 
@@ -51,8 +51,9 @@ class Command(BaseCommand):
         try:
             for batch in organization_ids_with_email_providers(limit=limit, organization_id=options["organization_id"]):
                 with organization_email_providers_lock(batch) if client else nullcontext():
+                    providers_by_organization = organizations_email_providers(batch)
                     for organization_id in batch:
-                        providers = organization_email_providers(organization_id)
+                        providers = providers_by_organization.get(organization_id)
                         if not providers:
                             # The replica can still list rows that the writer has deleted.
                             continue

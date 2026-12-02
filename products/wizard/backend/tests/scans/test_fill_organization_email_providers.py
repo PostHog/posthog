@@ -162,7 +162,7 @@ def test_a_scan_during_the_send_publishes_its_newer_list_after_the_fill(organiza
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_scan_sends_without_the_lock_when_a_stuck_fill_holds_it(organizations: dict[str, list[str]]) -> None:
+def test_a_scan_sends_nothing_when_a_stuck_fill_holds_the_lock(organizations: dict[str, list[str]]) -> None:
     organization_id = sorted(organizations)[0]
     team = Team.objects.filter(organization_id=organization_id).first()
     assert team is not None
@@ -190,9 +190,7 @@ def test_a_scan_sends_without_the_lock_when_a_stuck_fill_holds_it(organizations:
         release.set()
         fill_thread.join()
 
-    assert group_identify.call_args.kwargs["properties"]["email_providers"] == sorted(
-        [*organizations[organization_id], "Mailgun"]
-    )
+    group_identify.assert_not_called()
 
 
 def _record_scan(team: Team, kind: str) -> None:

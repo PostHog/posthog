@@ -84,8 +84,9 @@ def organization_ids_with_email_providers(
     return scans.organization_ids_with_email_providers(limit=limit, organization_id=organization_id)
 
 
-def organization_email_providers(organization_id: str) -> list[str]:
-    return scans.organization_email_providers(organization_id)
+def organizations_email_providers(organization_ids: Collection[str]) -> dict[str, list[str]]:
+    """Each organization's stored email providers. Organizations with none are left out."""
+    return scans.organizations_email_providers(organization_ids)
 
 
 def organization_email_providers_lock(organization_ids: Collection[str]) -> AbstractContextManager[None]:
