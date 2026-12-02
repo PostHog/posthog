@@ -240,16 +240,17 @@ export class GuidanceEngine {
         if (!suppressing && !triggerMatches(rule, call)) {
             return RuleResult.None
         }
+        if (suppressing) {
+            await productState.withinBudget('rule_suppress', async () => {
+                await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'suppress', canFire)
+                await this.mirrorRule(rule, scopes, 'suppress', false)
+            })
+            return RuleResult.None
+        }
         const { condition } = rule
-        if (suppressing || !condition) {
-            const mode = suppressing ? 'suppress' : 'match'
-            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, mode, canFire)
-            const mirrored = await this.mirrorRule(
-                rule,
-                scopes,
-                suppressing ? 'suppress' : 'mirror',
-                result !== RuleResult.None
-            )
+        if (!condition) {
+            const result = await this.runRuleScript(rule, scopes.primary, scopes.ttl, 'match', canFire)
+            const mirrored = await this.mirrorRule(rule, scopes, 'mirror', result !== RuleResult.None)
             return keepUnlessMirrorTaken(result, mirrored)
         }
         // `touch` keeps a capped rule's counters alive without the `match` count, so a rejected call
