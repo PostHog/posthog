@@ -345,7 +345,7 @@ def retire_orphaned_endpoint_saved_query(saved_query: DataWarehouseSavedQuery, e
     """
     try:
         # Readers that name the table without a DAG edge (other views, active endpoints) are checked too.
-        check_orphaned_saved_query_deletable(saved_query)
+        check_orphaned_saved_query_deletable(saved_query.team_id, saved_query.id)
         with transaction.atomic():
             delete_node_from_dag(saved_query)
             saved_query.revert_materialization()

@@ -26,8 +26,9 @@ class EndpointMaterializationDependencyService:
             return
         self._check_saved_query_deletable(saved_query, source_version_id=version.id)
 
-    def check_orphan_deletable(self, saved_query: DataWarehouseSavedQuery) -> None:
+    def check_orphan_deletable(self, saved_query_id: UUID) -> None:
         """Like `check_deletable`, for an endpoint saved query that no version points at."""
+        saved_query = DataWarehouseSavedQuery.objects.get(id=saved_query_id, team_id=self.team_id)
         self._check_saved_query_deletable(saved_query, source_version_id=None)
 
     def _check_saved_query_deletable(
@@ -112,3 +113,8 @@ class EndpointMaterializationDependencyService:
             key = (dependent.kind, dependent.saved_query_id or dependent.name)
             unique.setdefault(key, dependent)
         return tuple(unique.values())
+
+
+def check_orphaned_saved_query_deletable(team_id: int, saved_query_id: UUID) -> None:
+    """Raise HasDependentsError when a DAG edge, saved query or active endpoint still reads the saved query."""
+    EndpointMaterializationDependencyService(team_id).check_orphan_deletable(saved_query_id)
