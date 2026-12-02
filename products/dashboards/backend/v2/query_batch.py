@@ -433,10 +433,13 @@ def fill_named_variables(sql: str, named: dict[str, Any]) -> tuple[str, dict[str
     values: dict[str, Any] = {}
 
     def replace(match: re.Match[str]) -> str:
-        value = _picked_value(match.group(1), named.get(match.group(1)))
+        name = match.group(1)
+        key = f"dashboard_variable_{name}"
+        if key in values:
+            return f"{{{key}}}"
+        value = _picked_value(name, named.get(name))
         if value is None:
             return match.group(0)
-        key = f"dashboard_variable_{match.group(1)}"
         values[key] = value
         return f"{{{key}}}"
 
