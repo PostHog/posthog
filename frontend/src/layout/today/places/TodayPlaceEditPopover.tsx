@@ -17,17 +17,17 @@ import {
     cn,
 } from '@posthog/quill'
 
-import { TODAY_PLACE_ICONS, TODAY_PLACE_ICON_LABELS, TodayPlaceIcon, placeItemLabel } from './todayPlaces'
+import { TODAY_PLACE_ICONS, TodayPlaceIcon, placeItemLabel } from './todayPlaces'
 import { todayPlacesLogic } from './todayPlacesLogic'
 
 function IconGrid({ value, onChange }: { value?: string; onChange: (icon: string) => void }): JSX.Element {
     return (
         <div role="group" aria-label="Icon" className="-mx-1 grid grid-cols-8 gap-0.5">
-            {Object.keys(TODAY_PLACE_ICONS).map((icon) => (
+            {Object.entries(TODAY_PLACE_ICONS).map(([icon, { label }]) => (
                 <Button
                     key={icon}
                     size="icon"
-                    aria-label={TODAY_PLACE_ICON_LABELS[icon] ?? icon}
+                    aria-label={label}
                     aria-pressed={value === icon}
                     onClick={() => onChange(icon)}
                     className={cn(

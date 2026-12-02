@@ -5,7 +5,6 @@ import { useRef, useState } from 'react'
 import { IconCopy, IconPencil, IconPlus, IconSidebarOpen, IconTrash } from '@posthog/icons'
 import {
     ContextMenu,
-    ContextMenuCheckboxItem,
     ContextMenuContent,
     ContextMenuGroup,
     ContextMenuItem,
@@ -23,6 +22,7 @@ import {
 import { TodayRailTile } from '../TodayRailTile'
 import { todayShellLogic } from '../todayShellLogic'
 import { TodayRailDisplay } from '../todayShellSizes'
+import { TodayPlaceAutoSectionsMenuGroup } from './TodayPlaceAutoSectionsMenuGroup'
 import { TodayPlaceEditPopover } from './TodayPlaceEditPopover'
 import {
     TODAY_PLACE_MIME,
@@ -51,7 +51,7 @@ interface RailDropSlot {
 }
 
 export function TodayPlaceRail(): JSX.Element {
-    const { places, activePlace, legacyPane, sidebarVisible, dropTargetPlaceId } = useValues(todayPlacesLogic)
+    const { places, activePlace, legacyPane, sidebarVisible } = useValues(todayPlacesLogic)
     const { railDisplay, railIconOnly: iconOnly } = useValues(todayShellLogic)
     const { setRailDisplay } = useActions(todayShellLogic)
     const { location } = useValues(router)
@@ -60,7 +60,6 @@ export function TodayPlaceRail(): JSX.Element {
         createPlace,
         createLinkPlace,
         convertLinkToPlace,
-        updatePlace,
         removePlace,
         duplicatePlace,
         movePlace,
@@ -68,13 +67,15 @@ export function TodayPlaceRail(): JSX.Element {
         moveItem,
         resetPlaces,
         setEditTarget,
-        setDropTargetPlaceId,
         setActivePlaceId,
     } = useActions(todayPlacesLogic)
     const [menuPlaceId, setMenuPlaceId] = useState<string | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
     const [draggingId, setDraggingId] = useState<string | null>(null)
-    const [slot, setSlot] = useState<RailDropSlot | null>(null)
+    const [slot, setSlotState] = useState<RailDropSlot | null>(null)
+    const [dropTargetPlaceId, setDropTargetPlaceId] = useState<string | null>(null)
+    const setSlot = (next: RailDropSlot | null): void =>
+        setSlotState((prev) => (prev?.index === next?.index && prev?.top === next?.top ? prev : next))
     const springRef = useRef<{ placeId: string; timer: number } | null>(null)
     const lastMenuPlace = useRef<TodayPlace | null>(null)
 
@@ -312,33 +313,7 @@ export function TodayPlaceRail(): JSX.Element {
                         <ContextMenuSeparator />
                         {!menuPlace.link && (
                             <>
-                                <ContextMenuGroup>
-                                    <ContextMenuLabel>Automatic sections</ContextMenuLabel>
-                                    <ContextMenuCheckboxItem
-                                        checked={menuPlace.showPinned}
-                                        onCheckedChange={() =>
-                                            updatePlace(menuPlace.id, { showPinned: !menuPlace.showPinned })
-                                        }
-                                    >
-                                        Pinned
-                                    </ContextMenuCheckboxItem>
-                                    <ContextMenuCheckboxItem
-                                        checked={menuPlace.showRecents}
-                                        onCheckedChange={() =>
-                                            updatePlace(menuPlace.id, { showRecents: !menuPlace.showRecents })
-                                        }
-                                    >
-                                        Recents
-                                    </ContextMenuCheckboxItem>
-                                    <ContextMenuCheckboxItem
-                                        checked={!!menuPlace.allProducts}
-                                        onCheckedChange={() =>
-                                            updatePlace(menuPlace.id, { allProducts: !menuPlace.allProducts })
-                                        }
-                                    >
-                                        From all products
-                                    </ContextMenuCheckboxItem>
-                                </ContextMenuGroup>
+                                <TodayPlaceAutoSectionsMenuGroup place={menuPlace} />
                                 <ContextMenuSeparator />
                             </>
                         )}

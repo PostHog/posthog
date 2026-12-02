@@ -33,7 +33,7 @@ import {
     IconWrench,
 } from '@posthog/icons'
 
-import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
+import { removeProjectIdIfPresent, stripTrailingSlash } from 'lib/utils/kea-router'
 import { urls } from 'scenes/urls'
 
 import { getNavProductPages } from '~/layout/panel-layout/navbar/tabs/navProductItems'
@@ -57,96 +57,51 @@ import { MONITOR_PANE } from '../todayMonitor'
 import { TodayProductPaneConfig, paneProducts } from '../todayPaneProducts'
 import { todayRecordType } from '../todayRecordTypes'
 
-export const TODAY_PLACE_ICONS: Record<string, () => JSX.Element> = {
-    home: () => <IconTodayHome />,
-    chats: () => <IconTodayChats />,
-    analytics: () => <IconTodayAnalytics />,
-    people: () => <IconTodayPeople />,
-    release: () => <IconTodayRelease />,
-    monitor: () => <IconTodayMonitor />,
-    automate: () => <IconTodayAutomate />,
-    data: () => <IconTodayData />,
-    star: () => <IconStar />,
-    bolt: () => <IconBolt />,
-    bug: () => <IconBug />,
-    flask: () => <IconFlask />,
-    rocket: () => <IconRocket />,
-    heart: () => <IconHeart />,
-    target: () => <IconTarget />,
-    book: () => <IconBook />,
-    globe: () => <IconGlobe />,
-    letter: () => <IconLetter />,
-    sparkles: () => <IconSparkles />,
-    folder: () => <IconFolder />,
-    bell: () => <IconBell />,
-    code: () => <IconCode />,
-    shield: () => <IconShield />,
-    stack: () => <IconStack />,
-    dashboard: () => <IconDashboard />,
-    list: () => <IconList />,
-    graph: () => <IconGraph />,
-    pulse: () => <IconPulse />,
-    bulb: () => <IconLightBulb />,
-    calendar: () => <IconCalendar />,
-    cake: () => <IconCake />,
-    megaphone: () => <IconMegaphone />,
-    wrench: () => <IconWrench />,
-    testtube: () => <IconTestTube />,
-    notebook: () => <IconNotebook />,
-    piggy: () => <IconPiggyBank />,
-    coffee: () => <IconCoffee />,
-    puzzle: () => <IconPuzzle />,
-    lock: () => <IconLock />,
-    headset: () => <IconHeadset />,
+export const TODAY_PLACE_ICONS: Record<string, { label: string; render: () => JSX.Element }> = {
+    home: { label: 'Home', render: () => <IconTodayHome /> },
+    chats: { label: 'Chats', render: () => <IconTodayChats /> },
+    analytics: { label: 'Analytics', render: () => <IconTodayAnalytics /> },
+    people: { label: 'People', render: () => <IconTodayPeople /> },
+    release: { label: 'Release', render: () => <IconTodayRelease /> },
+    monitor: { label: 'Monitor', render: () => <IconTodayMonitor /> },
+    automate: { label: 'Automate', render: () => <IconTodayAutomate /> },
+    data: { label: 'Data', render: () => <IconTodayData /> },
+    star: { label: 'Star', render: () => <IconStar /> },
+    bolt: { label: 'Bolt', render: () => <IconBolt /> },
+    bug: { label: 'Bug', render: () => <IconBug /> },
+    flask: { label: 'Flask', render: () => <IconFlask /> },
+    rocket: { label: 'Rocket', render: () => <IconRocket /> },
+    heart: { label: 'Heart', render: () => <IconHeart /> },
+    target: { label: 'Target', render: () => <IconTarget /> },
+    book: { label: 'Book', render: () => <IconBook /> },
+    globe: { label: 'Globe', render: () => <IconGlobe /> },
+    letter: { label: 'Letter', render: () => <IconLetter /> },
+    sparkles: { label: 'Sparkles', render: () => <IconSparkles /> },
+    folder: { label: 'Folder', render: () => <IconFolder /> },
+    bell: { label: 'Bell', render: () => <IconBell /> },
+    code: { label: 'Code', render: () => <IconCode /> },
+    shield: { label: 'Shield', render: () => <IconShield /> },
+    stack: { label: 'Stack', render: () => <IconStack /> },
+    dashboard: { label: 'Dashboard', render: () => <IconDashboard /> },
+    list: { label: 'List', render: () => <IconList /> },
+    graph: { label: 'Graph', render: () => <IconGraph /> },
+    pulse: { label: 'Pulse', render: () => <IconPulse /> },
+    bulb: { label: 'Light bulb', render: () => <IconLightBulb /> },
+    calendar: { label: 'Calendar', render: () => <IconCalendar /> },
+    cake: { label: 'Cake', render: () => <IconCake /> },
+    megaphone: { label: 'Megaphone', render: () => <IconMegaphone /> },
+    wrench: { label: 'Wrench', render: () => <IconWrench /> },
+    testtube: { label: 'Test tube', render: () => <IconTestTube /> },
+    notebook: { label: 'Notebook', render: () => <IconNotebook /> },
+    piggy: { label: 'Piggy bank', render: () => <IconPiggyBank /> },
+    coffee: { label: 'Coffee', render: () => <IconCoffee /> },
+    puzzle: { label: 'Puzzle', render: () => <IconPuzzle /> },
+    lock: { label: 'Lock', render: () => <IconLock /> },
+    headset: { label: 'Headset', render: () => <IconHeadset /> },
 }
-
-export const TODAY_PLACE_ICON_LABELS: Record<string, string> = {
-    home: 'Home',
-    chats: 'Chats',
-    analytics: 'Analytics',
-    people: 'People',
-    release: 'Release',
-    monitor: 'Monitor',
-    automate: 'Automate',
-    data: 'Data',
-    star: 'Star',
-    bolt: 'Bolt',
-    bug: 'Bug',
-    flask: 'Flask',
-    rocket: 'Rocket',
-    heart: 'Heart',
-    target: 'Target',
-    book: 'Book',
-    globe: 'Globe',
-    letter: 'Letter',
-    sparkles: 'Sparkles',
-    folder: 'Folder',
-    bell: 'Bell',
-    code: 'Code',
-    shield: 'Shield',
-    stack: 'Stack',
-    dashboard: 'Dashboard',
-    list: 'List',
-    graph: 'Graph',
-    pulse: 'Pulse',
-    bulb: 'Light bulb',
-    calendar: 'Calendar',
-    cake: 'Cake',
-    megaphone: 'Megaphone',
-    wrench: 'Wrench',
-    testtube: 'Test tube',
-    notebook: 'Notebook',
-    piggy: 'Piggy bank',
-    coffee: 'Coffee',
-    puzzle: 'Puzzle',
-    lock: 'Lock',
-    headset: 'Headset',
-}
-
-export type TodayPlaceIconKey = keyof typeof TODAY_PLACE_ICONS
 
 export function TodayPlaceIcon({ icon }: { icon: string }): JSX.Element {
-    return (TODAY_PLACE_ICONS[icon] ?? TODAY_PLACE_ICONS.folder)()
+    return (TODAY_PLACE_ICONS[icon] ?? TODAY_PLACE_ICONS.folder).render()
 }
 
 export interface TodayPlaceLink {
@@ -221,7 +176,7 @@ export function placeItemMeta(item: TodayPlaceLink): string | undefined {
 }
 
 export function placePath(href: string): string {
-    return removeProjectIdIfPresent(href.split(/[?#]/)[0]).replace(/\/$/, '') || '/'
+    return stripTrailingSlash(removeProjectIdIfPresent(href.split(/[?#]/)[0])) || '/'
 }
 
 export function productLink(page: FileSystemImport): Omit<TodayPlaceLink, 'id'> {
@@ -255,10 +210,30 @@ export function productPageForHref(href: string): FileSystemImport | undefined {
     return best
 }
 
+export function linkMatchStrength(linkHref: string, path: string): number {
+    const linkPath = placePath(linkHref)
+    if (linkPath === path) {
+        return linkPath.length + 1000
+    }
+    return linkPath !== '/' && path.startsWith(`${linkPath}/`) ? linkPath.length : -1
+}
+
+export function placeHasLink(place: TodayPlace, draft: TodayPlaceItemDraft): boolean {
+    return (
+        draft.kind === 'link' &&
+        place.items.some(
+            (item) =>
+                item.kind === 'link' && placePath(item.href) === placePath(draft.href) && !item.type === !draft.type
+        )
+    )
+}
+
+export function recordDraft(record: { href: string; name: string; type: string }): TodayPlaceItemDraft {
+    return { kind: 'link', href: record.href, label: record.name, type: record.type }
+}
+
 export function placeLinkMatches(link: TodayPlaceLink, href: string, type?: string): boolean {
-    const linkPath = placePath(link.href)
-    const path = placePath(href)
-    if (linkPath !== '/' && (path === linkPath || path.startsWith(`${linkPath}/`))) {
+    if (placePath(link.href) !== '/' && linkMatchStrength(link.href, placePath(href)) >= 0) {
         return true
     }
     if (!link.type && type && link.iconType) {
@@ -274,17 +249,8 @@ export function placeContains(place: TodayPlace, href: string, type?: string): b
 
 export function placeMatchStrength(place: TodayPlace, href: string): number {
     const path = placePath(href)
-    let strength = -1
     const links = place.link ? [place.link] : place.items.filter((item): item is TodayPlaceLink => item.kind === 'link')
-    for (const item of links) {
-        const linkPath = placePath(item.href)
-        if (linkPath === path) {
-            strength = Math.max(strength, linkPath.length + 1000)
-        } else if (linkPath !== '/' && path.startsWith(`${linkPath}/`)) {
-            strength = Math.max(strength, linkPath.length)
-        }
-    }
-    return strength
+    return Math.max(-1, ...links.map((link) => linkMatchStrength(link.href, path)))
 }
 
 function pagesByIconType(iconTypes: string[]): TodayPlaceItemDraft[] {

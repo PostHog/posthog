@@ -26,10 +26,11 @@ import { getNavProductPages } from '~/layout/panel-layout/navbar/tabs/navProduct
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import {
-    TodayPlace,
     TodayPlaceItemDraft,
+    placeHasLink,
     placePath,
     productLink,
+    recordDraft,
     productPageForHref,
 } from '~/layout/today/places/todayPlaces'
 import { todayPlacesLogic } from '~/layout/today/places/todayPlacesLogic'
@@ -78,16 +79,6 @@ function AddRow({
     )
 }
 
-function inPlace(place: TodayPlace, draft: TodayPlaceItemDraft): boolean {
-    return (
-        draft.kind === 'link' &&
-        place.items.some(
-            (item) =>
-                item.kind === 'link' && placePath(item.href) === placePath(draft.href) && !item.type === !draft.type
-        )
-    )
-}
-
 function currentPageDraft(pathname: string, search: string): TodayPlaceItemDraft | null {
     const page = productPageForHref(pathname)
     if (page && placePath(page.href ?? '') === placePath(pathname)) {
@@ -126,10 +117,7 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
         .filter((page) => page.href)
         .sort((a, b) => productLink(a).label.localeCompare(productLink(b).label))
     const thisPage = currentPageDraft(location.pathname, location.search)
-    const records: HomeObjectRow[] = [
-        ...pinnedRows,
-        ...matchingRecentRows.filter((row) => !pinnedRows.some((pin) => pin.href === row.href)),
-    ]
+    const records: HomeObjectRow[] = [...pinnedRows, ...matchingRecentRows]
         .filter((row) => !thisPage || thisPage.kind !== 'link' || placePath(row.href) !== placePath(thisPage.href))
         .slice(0, 30)
 
@@ -185,7 +173,7 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
                                         label={thisPage.label}
                                         meta="This page"
                                         icon={iconForType(thisPage.iconType as FileSystemIconType, thisPage.iconColor)}
-                                        addedTo={inPlace(place, thisPage) ? place.name : undefined}
+                                        addedTo={placeHasLink(place, thisPage) ? place.name : undefined}
                                         onClick={() => add(thisPage)}
                                     />
                                 )}
@@ -195,19 +183,14 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
                                 <DropdownMenuGroup>
                                     <DropdownMenuLabel>Pinned and recent</DropdownMenuLabel>
                                     {records.map((row) => {
-                                        const draft: TodayPlaceItemDraft = {
-                                            kind: 'link',
-                                            href: row.href,
-                                            label: row.name,
-                                            type: row.type,
-                                        }
+                                        const draft = recordDraft(row)
                                         return (
                                             <AddRow
                                                 key={row.href}
                                                 label={row.name}
                                                 meta={row.typeCopy.label}
                                                 icon={row.icon}
-                                                addedTo={inPlace(place, draft) ? place.name : undefined}
+                                                addedTo={placeHasLink(place, draft) ? place.name : undefined}
                                                 onClick={() => add(draft)}
                                             />
                                         )
@@ -223,7 +206,7 @@ export function TodayPlaceHeaderActions(): JSX.Element | null {
                                             key={page.href}
                                             label={draft.label}
                                             icon={iconForType(draft.iconType as FileSystemIconType, draft.iconColor)}
-                                            addedTo={inPlace(place, draft) ? place.name : undefined}
+                                            addedTo={placeHasLink(place, draft) ? place.name : undefined}
                                             onClick={() => add(draft)}
                                         />
                                     )

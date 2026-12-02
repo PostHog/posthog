@@ -22,10 +22,7 @@ _PLACES = TypeAdapter(list[contracts.Place])
 
 
 def get_places(*, team: Team, user_id: int) -> contracts.Places:
-    row = _row(team, user_id)
-    if row is None:
-        return contracts.Places(places=None, rail_display=RailDisplay.ICONS_AND_LABELS, version=0)
-    return _from_row(row)
+    return _from_row(_row(team, user_id))
 
 
 def replace_places(
@@ -39,27 +36,23 @@ def replace_places(
     if places is not None:
         _check(places)
     with transaction.atomic():
-        row = _locked_row(team, user_id)
-        current = row.version if row is not None else 0
-        if current != base_version:
-            raise contracts.PlacesConflict(
-                _from_row(row) if row is not None else get_places(team=team, user_id=user_id)
-            )
+        row = _row(team, user_id, lock=True)
+        current = _from_row(row)
+        if current.version != base_version:
+            raise contracts.PlacesConflict(current)
         return _save(team, user_id, row, places, rail_display)
 
 
 def set_rail_display(*, team: Team, user_id: int, rail_display: RailDisplay) -> contracts.Places:
     with transaction.atomic():
-        row = _locked_row(team, user_id)
-        places = _from_row(row).places if row is not None else None
-        return _save(team, user_id, row, places, rail_display)
+        row = _row(team, user_id, lock=True)
+        return _save(team, user_id, row, _from_row(row).places, rail_display)
 
 
 def reset_places(*, team: Team, user_id: int) -> contracts.Places:
     with transaction.atomic():
-        row = _locked_row(team, user_id)
-        display = RailDisplay(row.rail_display) if row is not None else RailDisplay.ICONS_AND_LABELS
-        return _save(team, user_id, row, None, display)
+        row = _row(team, user_id, lock=True)
+        return _save(team, user_id, row, None, _from_row(row).rail_display)
 
 
 def create_place(
@@ -102,18 +95,14 @@ def update_place(
 ) -> contracts.Place:
     if "name" in changes:
         changes = {**changes, "name": _label(changes["name"])}
-    updated: list[contracts.Place] = []
 
     def change(places: list[contracts.Place]) -> list[contracts.Place]:
         place = replace(_find(places, place_id), **changes)
-        updated.append(place)
-        rest = [candidate if candidate.id != place_id else place for candidate in places]
         if position is None:
-            return rest
-        return _insert([candidate for candidate in rest if candidate.id != place_id], place, position)
+            return [place if candidate.id == place_id else candidate for candidate in places]
+        return _insert([candidate for candidate in places if candidate.id != place_id], place, position)
 
-    _edit(team, user_id, change)
-    return updated[0]
+    return _find(_edit(team, user_id, change), place_id)
 
 
 def delete_place(*, team: Team, user_id: int, place_id: str) -> None:
@@ -137,30 +126,20 @@ def add_items(
 
 
 def update_item(*, team: Team, user_id: int, place_id: str, item_id: str, changes: dict[str, Any]) -> contracts.Place:
-    def apply(item: contracts.PlaceItem) -> contracts.PlaceItem:
-        if "label" in changes and item.kind == PlaceItemKind.LINK:
-            return replace(item, name=_label(changes["label"]), **{k: v for k, v in changes.items() if k != "label"})
+    def apply(place: contracts.Place) -> contracts.Place:
+        item = _find_item(place, item_id)
+        fields = {key: value for key, value in changes.items() if key != "label"}
         if "label" in changes:
-            return replace(item, **{**changes, "label": _label(changes["label"])})
-        return replace(item, **changes)
+            fields["name" if item.kind == PlaceItemKind.LINK else "label"] = _label(changes["label"])
+        updated = replace(item, **fields)
+        return replace(place, items=[updated if candidate.id == item_id else candidate for candidate in place.items])
 
-    return _change_place(
-        team,
-        user_id,
-        place_id,
-        lambda place: replace(
-            place,
-            items=[apply(item) if item.id == item_id else item for item in place.items]
-            if any(item.id == item_id for item in place.items)
-            else _missing_item(item_id),
-        ),
-    )
+    return _change_place(team, user_id, place_id, apply)
 
 
 def remove_item(*, team: Team, user_id: int, place_id: str, item_id: str) -> contracts.Place:
     def apply(place: contracts.Place) -> contracts.Place:
-        if not any(item.id == item_id for item in place.items):
-            _missing_item(item_id)
+        _find_item(place, item_id)
         return replace(place, items=[item for item in place.items if item.id != item_id])
 
     return _change_place(team, user_id, place_id, apply)
@@ -177,31 +156,22 @@ def move_item(
     copy: bool,
 ) -> contracts.Place:
     target_id = to_place_id or place_id
-    moved: list[contracts.Place] = []
 
     def change(places: list[contracts.Place]) -> list[contracts.Place]:
-        source = _find(places, place_id)
-        item = next((candidate for candidate in source.items if candidate.id == item_id), None)
-        if item is None:
-            _missing_item(item_id)
-        assert item is not None
-        target = _link_place_check(_find(places, target_id))
+        item = _find_item(_find(places, place_id), item_id)
+        _link_place_check(_find(places, target_id))
         placed = replace(item, id=_new_id()) if copy else item
         result: list[contracts.Place] = []
         for place in places:
             items = place.items
             if place.id == place_id and not copy:
                 items = [candidate for candidate in items if candidate.id != item_id]
-            if place.id == target.id:
+            if place.id == target_id:
                 items = _insert(items, placed, position)
-            updated = replace(place, items=items)
-            if place.id == target.id:
-                moved.append(updated)
-            result.append(updated)
+            result.append(replace(place, items=items))
         return result
 
-    _edit(team, user_id, change)
-    return moved[0]
+    return _find(_edit(team, user_id, change), target_id)
 
 
 def delete_for_teams(team_ids: list[int]) -> None:
@@ -211,26 +181,25 @@ def delete_for_teams(team_ids: list[int]) -> None:
 def _change_place(
     team: Team, user_id: int, place_id: str, apply: Callable[[contracts.Place], contracts.Place]
 ) -> contracts.Place:
-    changed: list[contracts.Place] = []
-
     def change(places: list[contracts.Place]) -> list[contracts.Place]:
         place = apply(_find(places, place_id))
-        changed.append(place)
         return [place if candidate.id == place_id else candidate for candidate in places]
 
-    _edit(team, user_id, change)
-    return changed[0]
+    return _find(_edit(team, user_id, change), place_id)
 
 
-def _edit(team: Team, user_id: int, change: Callable[[list[contracts.Place]], list[contracts.Place]]) -> None:
+def _edit(
+    team: Team, user_id: int, change: Callable[[list[contracts.Place]], list[contracts.Place]]
+) -> list[contracts.Place]:
     with transaction.atomic():
-        row = _locked_row(team, user_id)
-        current = _from_row(row) if row is not None else None
-        if current is None or current.places is None:
+        row = _row(team, user_id, lock=True)
+        current = _from_row(row)
+        if current.places is None:
             raise contracts.PlacesNotStarted()
         places = change(list(current.places))
         _check(places)
         _save(team, user_id, row, places, current.rail_display)
+        return places
 
 
 def _check(places: list[contracts.Place]) -> None:
@@ -284,7 +253,10 @@ def _find(places: list[contracts.Place], place_id: str) -> contracts.Place:
     raise contracts.PlaceNotFound(f"No place with id {place_id}.")
 
 
-def _missing_item(item_id: str) -> Any:
+def _find_item(place: contracts.Place, item_id: str) -> contracts.PlaceItem:
+    for item in place.items:
+        if item.id == item_id:
+            return item
     raise contracts.PlaceNotFound(f"No item with id {item_id} in this place.")
 
 
@@ -308,20 +280,14 @@ def _new_id() -> str:
     return f"p{uuid.uuid4().hex[:12]}"
 
 
-def _row(team: Team, user_id: int) -> TodayPlaces | None:
-    return TodayPlaces.objects.for_team(_canonical(team), canonical=True).filter(user_id=user_id).first()
+def _row(team: Team, user_id: int, *, lock: bool = False) -> TodayPlaces | None:
+    rows = TodayPlaces.objects.for_team(_canonical(team), canonical=True)
+    return (rows.select_for_update() if lock else rows).filter(user_id=user_id).first()
 
 
-def _locked_row(team: Team, user_id: int) -> TodayPlaces | None:
-    return (
-        TodayPlaces.objects.for_team(_canonical(team), canonical=True)
-        .select_for_update()
-        .filter(user_id=user_id)
-        .first()
-    )
-
-
-def _from_row(row: TodayPlaces) -> contracts.Places:
+def _from_row(row: TodayPlaces | None) -> contracts.Places:
+    if row is None:
+        return contracts.Places(places=None, rail_display=RailDisplay.ICONS_AND_LABELS, version=0)
     try:
         places = None if row.places is None else _PLACES.validate_python(row.places)
     except ValidationError:
@@ -349,12 +315,12 @@ def _save(
                 )
         except IntegrityError:
             raise contracts.PlacesConflict(get_places(team=team, user_id=user_id))
-        return _from_row(row)
-    row.places = stored
-    row.rail_display = rail_display.value
-    row.version += 1
-    row.save(update_fields=["places", "rail_display", "version", "updated_at"])
-    return _from_row(row)
+    else:
+        row.places = stored
+        row.rail_display = rail_display.value
+        row.version += 1
+        row.save(update_fields=["places", "rail_display", "version", "updated_at"])
+    return contracts.Places(places=places, rail_display=rail_display, version=row.version)
 
 
 def _canonical(team: Team) -> int:

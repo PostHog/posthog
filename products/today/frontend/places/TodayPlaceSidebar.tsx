@@ -15,7 +15,6 @@ import {
 import {
     Button,
     ContextMenu,
-    ContextMenuCheckboxItem,
     ContextMenuContent,
     ContextMenuGroup,
     ContextMenuItem,
@@ -34,6 +33,7 @@ import {
 } from '@posthog/quill'
 
 import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
+import { TodayPlaceAutoSectionsMenuGroup } from '~/layout/today/places/TodayPlaceAutoSectionsMenuGroup'
 import { TodayPlaceEditPopover } from '~/layout/today/places/TodayPlaceEditPopover'
 import {
     TodayPlace,
@@ -42,6 +42,7 @@ import {
     TodayPlaceLink,
     isPlaceDrag,
     isPlaceReorder,
+    linkMatchStrength,
     placeContains,
     placeItemIcon,
     placeItemLabel,
@@ -49,6 +50,7 @@ import {
     placeRailIcon,
     placePath,
     readPlaceDrop,
+    recordDraft,
     setPlaceItemDrag,
 } from '~/layout/today/places/todayPlaces'
 import { todayPlacesLogic } from '~/layout/today/places/todayPlacesLogic'
@@ -104,10 +106,6 @@ function groupItems(items: TodayPlaceItem[]): PlaceGroup[] {
     return groups
 }
 
-function recordDraft(row: HomeObjectRow): TodayPlaceItemDraft {
-    return { kind: 'link', href: row.href, label: row.name, type: row.type }
-}
-
 type MenuTarget = { kind: 'item'; itemId: string } | { kind: 'record'; row: HomeObjectRow } | { kind: 'empty' }
 
 function PlaceTargetsSub({
@@ -152,7 +150,6 @@ export function TodayPlaceSidebar(): JSX.Element | null {
         setAddMenuOpen,
         toggleCollapsed,
         createPlace,
-        updatePlace,
         updateItem,
         loadPlaces,
     } = useActions(todayPlacesLogic)
@@ -219,25 +216,11 @@ export function TodayPlaceSidebar(): JSX.Element | null {
 
     const groups = groupItems(place.items)
     const activePath = placePath(location.pathname)
-    const activeItemId = (() => {
-        let best: { id: string; length: number } | null = null
-        for (const item of place.items) {
-            if (item.kind !== 'link') {
-                continue
-            }
-            const linkPath = placePath(item.href)
-            const length =
-                linkPath === activePath
-                    ? linkPath.length + 1000
-                    : linkPath !== '/' && activePath.startsWith(`${linkPath}/`)
-                      ? linkPath.length
-                      : -1
-            if (length >= 0 && (!best || length > best.length)) {
-                best = { id: item.id, length }
-            }
-        }
-        return best?.id
-    })()
+    const activeItemId = place.items
+        .filter((item): item is TodayPlaceLink => item.kind === 'link')
+        .map((item) => ({ id: item.id, strength: linkMatchStrength(item.href, activePath) }))
+        .filter((match) => match.strength >= 0)
+        .sort((a, b) => b.strength - a.strength)[0]?.id
 
     const indexAt = (clientY: number): { index: number; top: number } => {
         const container = document.querySelector<HTMLElement>('.TodayPlaceList')
@@ -628,31 +611,7 @@ export function TodayPlaceSidebar(): JSX.Element | null {
                                     {editMode ? 'Done editing' : `Edit ${place.name}`}
                                 </ContextMenuItem>
                                 <ContextMenuSeparator />
-                                <ContextMenuGroup>
-                                    <ContextMenuLabel>Automatic sections</ContextMenuLabel>
-                                    <ContextMenuCheckboxItem
-                                        checked={place.showPinned}
-                                        onCheckedChange={() => updatePlace(place.id, { showPinned: !place.showPinned })}
-                                    >
-                                        Pinned
-                                    </ContextMenuCheckboxItem>
-                                    <ContextMenuCheckboxItem
-                                        checked={place.showRecents}
-                                        onCheckedChange={() =>
-                                            updatePlace(place.id, { showRecents: !place.showRecents })
-                                        }
-                                    >
-                                        Recents
-                                    </ContextMenuCheckboxItem>
-                                    <ContextMenuCheckboxItem
-                                        checked={!!place.allProducts}
-                                        onCheckedChange={() =>
-                                            updatePlace(place.id, { allProducts: !place.allProducts })
-                                        }
-                                    >
-                                        From all products
-                                    </ContextMenuCheckboxItem>
-                                </ContextMenuGroup>
+                                <TodayPlaceAutoSectionsMenuGroup place={place} />
                             </>
                         )}
                     </ContextMenuContent>

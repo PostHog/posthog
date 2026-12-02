@@ -104,8 +104,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
         railWidth,
     } = useValues(todayShellLogic)
     const { setMobileSidebarOpen, setSidebarOpen, setSidebarWidth, toggleSidebar } = useActions(todayShellLogic)
-    const { placesEnabled, legacyPane, activePlace } = useValues(todayPlacesLogic)
-    const placeMode = placesEnabled && !phoneLayout && !legacyPane && !!activePlace && !activePlace.link
+    const { placesEnabled, legacyPane, activePlace, placeMode } = useValues(todayPlacesLogic)
     const shownPane: TodayRailPane = placesEnabled && legacyPane ? legacyPane : activePane
     const paneRef = useRef<HTMLDivElement>(null)
     useTodayPaneTransition((placeMode ? activePlace?.id : shownPane) as TodayRailPane, paneRef, {
