@@ -88,7 +88,7 @@ def _activity_name(activity_fn: Any) -> str:
     return definition.name if definition and definition.name else activity_fn.__name__
 
 
-# The legacy stuck-counter name is registered only outside DEBUG, which tests run under.
+# The legacy stuck-counter name is registered only when the replay vision queue is its own.
 _REPLAY_VISION_ACTIVITY_NAMES = {_activity_name(fn) for fn in [*ACTIVITIES, legacy_bump_stuck_counter_activity]}
 
 
