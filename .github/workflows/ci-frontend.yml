@@ -775,8 +775,10 @@ jobs:
         # Not on the hourly cron: the vs-base comparison build is pull_request-only,
         # so a cron run measures an absolute size with nothing to compare it against.
         if: needs.changes.outputs.frontend_code == 'true' && github.event_name != 'schedule'
-        runs-on: ${{ (github.event_name == 'push' || startsWith(github.head_ref, 'trunk-merge/')) && (vars.FRONTEND_CHECKS_RUNNER || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/'))) && (vars.FRONTEND_CHECKS_RUNNER || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04' }}
         timeout-minutes: 15
+        outputs:
+            master_reports_staged: ${{ steps.stage-master.outputs.complete }}
         steps:
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
@@ -905,17 +907,15 @@ jobs:
                   du -sb frontend/dist | cut -f1 > .base-reports/dist-size-base.txt
                   echo "complete=true" >> "$GITHUB_OUTPUT"
 
-            - name: Save master branch reports
+            - name: Upload master branch reports
               continue-on-error: true
-              if: >-
-                  github.event_name == 'push' &&
-                  github.ref == 'refs/heads/master' &&
-                  github.repository == 'PostHog/posthog' &&
-                  steps.stage-master.outputs.complete == 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              if: steps.stage-master.outputs.complete == 'true'
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
-                  path: .base-reports
-                  key: frontend-base-reports-${{ github.sha }}
+                  name: frontend-master-base-reports
+                  path: .base-reports/
+                  include-hidden-files: true
+                  retention-days: 1
 
             - name: Check eager graph budgets and forbidden imports
               if: always() && github.event_name == 'pull_request'
@@ -982,6 +982,27 @@ jobs:
               run: |
                   echo "::error::The frontend layer check failed. Read the log of the 'Check frontend layer imports' step for the cause. A layer failure there names each new upward import or fixed baseline entry, and the command that fixes it."
                   exit 1
+
+    frontend-master-base-reports-cache:
+        name: Cache master base reports in GitHub Actions cache
+        needs: [frontend-bundle-size]
+        if: ${{ !cancelled() && needs.frontend-bundle-size.outputs.master_reports_staged == 'true' }}
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - name: Download master branch reports
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+              with:
+                  name: frontend-master-base-reports
+                  path: .base-reports
+
+            - name: Save master branch reports
+              continue-on-error: true
+              if: github.ref == 'refs/heads/master'
+              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              with:
+                  path: .base-reports
+                  key: frontend-base-reports-${{ github.sha }}
 
     frontend-typescript-checks:
         name: Frontend typechecking

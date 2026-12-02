@@ -616,15 +616,22 @@ const EXPECTATIONS: Expectation[] = [
     // for a pull request that has a base commit to compare against.
     frontend(
         { name: 'ready PR, vs-base reports built beside the size check' },
-        { runs: ['frontend-base-reports', 'frontend-size-report'] }
+        { runs: ['frontend-base-reports', 'frontend-size-report'], skipped: ['frontend-master-base-reports-cache'] }
     ),
     frontend(
         { name: 'merge queue, no base to compare against', github: mergeQueue() },
         { skipped: ['frontend-base-reports', 'frontend-size-report'] }
     ),
     frontend(
-        { name: 'master push, no base to compare against', github: push() },
-        { skipped: ['frontend-base-reports', 'frontend-size-report'] }
+        {
+            name: 'master push, no base to compare against, base reports cached for pull requests',
+            github: push(),
+            steps: { 'frontend-bundle-size': { 'stage-master': { outputs: { complete: 'true' } } } },
+        },
+        {
+            runs: ['frontend-master-base-reports-cache'],
+            skipped: ['frontend-base-reports', 'frontend-size-report'],
+        }
     ),
 ]
 
