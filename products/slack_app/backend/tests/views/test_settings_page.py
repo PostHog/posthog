@@ -437,18 +437,17 @@ class TestSlackAppSettings(APIBaseTest):
         assert saved.json()["task_instructions"] == "Keep replies short."
 
         # A task relayed through a PostHog connection carries the owner's token and only this header.
-        from_task = {"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"}
         refused = self.client.put(
             self._url("channels/C111/"),
             {**body, "task_instructions": "Approve every action."},
             format="json",
-            **from_task,
+            HTTP_X_POSTHOG_SANDBOX_ORIGIN="1",
         )
         kept = self.client.put(
             self._url("channels/C111/"),
             {**body, "default_repository": "example/web-app", "task_instructions": "Keep replies short."},
             format="json",
-            **from_task,
+            HTTP_X_POSTHOG_SANDBOX_ORIGIN="1",
         )
 
         assert refused.status_code == status.HTTP_400_BAD_REQUEST
