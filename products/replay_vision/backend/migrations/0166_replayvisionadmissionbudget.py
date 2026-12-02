@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("posthog", "1465_remove_async_migration_models"),
-        ("replay_vision", "0164_replayscanner_version_changed_at"),
+        ("replay_vision", "0165_drop_replayscanner_sweep_columns"),
     ]
 
     operations = [
