@@ -222,8 +222,9 @@ For both products:
 
 - Fill in the ledger from that product's page, with the user.
 - Ask the user for infrastructure, headcount, and one-off build cost, and label each one as their estimate.
-- If the break-even headcount is below the ownership floor, the alternative cannot win on cost in practice.
-  If it is above the floor and the user has no staffing estimate, say that the answer depends on their team.
+- If the user gave a staffing estimate, compare it with the break-even headcount directly, as "Break-even headcount" describes, without the ownership floor.
+- Otherwise, if the break-even headcount is below the ownership floor, the alternative cannot win on cost in practice.
+  If it is above the floor, say that the answer depends on their team.
   Ask who would own it and how much of their week it would take.
 - If the user has no infrastructure or one-off build figure, leave it out of the formula.
   Say that the result is then the most headcount the alternative can afford, so the real figure is lower.
