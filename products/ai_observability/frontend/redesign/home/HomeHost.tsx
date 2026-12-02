@@ -16,6 +16,7 @@ import { KpiTileChartPanel } from './components/KpiTileChartPanel'
 import { KpiTileRow } from './components/KpiTileRow'
 import { OpenDashboardLink } from './components/OpenDashboardLink'
 import { ToReviewSection } from './components/ToReviewSection'
+import { EvalsToInspectHost } from './EvalsToInspectHost'
 import { homeLogic } from './homeLogic'
 import { homeToReviewLogic } from './homeToReviewLogic'
 
@@ -123,6 +124,7 @@ export function HomeHost(): JSX.Element {
                     viewAllHref={toReview.viewAllHref}
                 />
             }
+            evals={<EvalsToInspectHost />}
             instrumentation={
                 <InstrumentationRow
                     checklist={checklist}

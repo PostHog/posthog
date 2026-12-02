@@ -7,12 +7,13 @@ import { mswDecorator } from '~/mocks/browser'
 
 import { makePersonListPage, PEOPLE_URL } from '../people/testFixtures'
 import { traceCellsMocks } from '../traces/testFixtures'
-import { METRICS, RANGE_TOO_LONG_DETAIL, TO_REVIEW_PAGE } from './homeFixtures'
+import { EVALS_OVERVIEW, METRICS, RANGE_TOO_LONG_DETAIL, TO_REVIEW_PAGE } from './homeFixtures'
 import { HomeHost } from './HomeHost'
 
 const METRICS_URL = '/api/projects/:team_id/ai_observability/traces/metrics/'
 const DASHBOARDS_URL = '/api/projects/:team_id/dashboards/'
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
+const EVALS_OVERVIEW_URL = '/api/projects/:team_id/evaluations/overview/'
 const DASHBOARDS = { count: 1, results: [{ id: 42, name: 'LLM analytics' }] }
 
 const PEOPLE = makePersonListPage(['0192f3c9-0000-7000-8000-000000000001', '0192f3c9-0000-7000-8000-000000000002'])
@@ -29,6 +30,7 @@ const meta: Meta<typeof HomeHost> = {
                     [DASHBOARDS_URL]: DASHBOARDS,
                     [PEOPLE_URL]: PEOPLE,
                     [TRACES_URL]: TO_REVIEW_PAGE,
+                    [EVALS_OVERVIEW_URL]: EVALS_OVERVIEW,
                 },
                 post: traceCellsMocks(),
             },
@@ -54,6 +56,7 @@ export const RangeTooLong: Story = {
                     [DASHBOARDS_URL]: DASHBOARDS,
                     [PEOPLE_URL]: PEOPLE,
                     [TRACES_URL]: TO_REVIEW_PAGE,
+                    [EVALS_OVERVIEW_URL]: EVALS_OVERVIEW,
                 },
                 post: traceCellsMocks(),
             },
@@ -71,6 +74,7 @@ export const NothingToReview: Story = {
                     [DASHBOARDS_URL]: DASHBOARDS,
                     [PEOPLE_URL]: PEOPLE,
                     [TRACES_URL]: { ...TO_REVIEW_PAGE, items: [] },
+                    [EVALS_OVERVIEW_URL]: EVALS_OVERVIEW,
                 },
             },
         },
@@ -87,9 +91,28 @@ export const ToReviewFailed: Story = {
                     [DASHBOARDS_URL]: DASHBOARDS,
                     [PEOPLE_URL]: PEOPLE,
                     [TRACES_URL]: () => [500, { detail: 'boom' }],
+                    [EVALS_OVERVIEW_URL]: EVALS_OVERVIEW,
                 },
             },
         },
         testOptions: { snapshotBrowsers: [], waitForSelector: '[data-attr="home-to-review-retry"]' },
+    },
+}
+
+export const EvalsNoAccess: Story = {
+    parameters: {
+        msw: {
+            mocks: {
+                get: {
+                    [METRICS_URL]: METRICS,
+                    [DASHBOARDS_URL]: DASHBOARDS,
+                    [PEOPLE_URL]: PEOPLE,
+                    [TRACES_URL]: TO_REVIEW_PAGE,
+                    [EVALS_OVERVIEW_URL]: () => [403, { detail: 'You do not have access to evaluations.' }],
+                },
+                post: traceCellsMocks(),
+            },
+        },
+        testOptions: { snapshotBrowsers: [], waitForSelector: "text=You don't have access to evals" },
     },
 }
