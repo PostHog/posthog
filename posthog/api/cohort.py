@@ -117,7 +117,7 @@ from posthog.utils import format_query_params_absolute_url, safe_int, str_to_boo
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import CheckRequest, Resource
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.filters import build_behavioral_event_expr
 from products.cohorts.backend.cohort_enablement import (
@@ -156,7 +156,7 @@ from products.cohorts.backend.models.util import (
     validate_actors_query_for_cohort,
 )
 from products.cohorts.backend.models.validation import CohortTypeValidationSerializer
-from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit
+from products.cohorts.backend.parity.eligibility import behavioral_history_over_limit, structural_exclusion
 from products.cohorts.backend.parity.tzdates import day_of_instant, resolve_zoneinfo
 from products.cohorts.backend.realtime_state import (
     CohortHistoryBuildPhase,
@@ -610,8 +610,9 @@ def _canonical_criteria(node: Any) -> Any:
         return [_canonical_criteria(item) for item in node]
     if not isinstance(node, dict):
         return node
+    # A criterion's value is a literal, so a key inside it is part of the criteria even when it shares a computed key's name.
     canonical = {
-        key: _canonical_criteria(value)
+        key: value if key == "value" else _canonical_criteria(value)
         for key, value in node.items()
         if key not in _COMPUTED_FILTER_KEYS and not (key in _FALSE_MEANS_ABSENT_KEYS and value is False)
     }
@@ -646,6 +647,7 @@ def _criteria_edit_queues_behavioral_run(cohort: Cohort, previous_filters: Any) 
         current.behavioral != previous.behavioral
         or (stored_behavioral is not None and current.behavioral != stored_behavioral)
         or "behavioral" in current.composition_repair_kinds(previous, cohort.filters)
+        or (structural_exclusion(previous_filters) is not None and structural_exclusion(cohort.filters) is None)
     )
 
 
@@ -1588,6 +1590,115 @@ def _completed_calculations_newest_first(cohort: Any) -> QuerySet[CohortCalculat
     )
 
 
+def _effective_filters(filters: dict | None, groups: list | None) -> dict | None:
+    # Mirrors Cohort.properties precedence: filters win over the legacy groups field, so clearing
+    # filters re-activates preserved groups.
+    if filters:
+        return filters
+    return legacy_groups_to_filters(groups) if groups else None
+
+
+def _referenced_cohort_ids(filters: dict) -> list[Any]:
+    return [
+        prop.value
+        for prop in parse_property_group_data(filters.get("properties")).flat
+        if prop.type in ("cohort", "static-cohort", "precalculated-cohort", "dynamic-cohort")
+    ]
+
+
+def _viewable_cohort_ids(cohorts: list[Cohort], subject: Optional[Subject]) -> set[int]:
+    if not cohorts:
+        return set()
+    viewable = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.COHORT,
+                    id=str(cohort.pk),
+                    project_id=cohort.team_id,
+                    created_by_id=cohort.created_by_id,
+                ),
+                action=Action.VIEW,
+                subject=subject,
+            )
+            for cohort in cohorts
+        ]
+    )
+    return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
+
+
+def _cohort_label(cohort: Cohort, viewable: bool) -> str:
+    # An error message names a cohort only when the member can view it.
+    if viewable and cohort.name:
+        return f"'{cohort.name}' (ID {cohort.pk})"
+    return f"with id {cohort.pk}"
+
+
+def _validate_referenced_cohorts(
+    team: Team,
+    referenced_ids: list[Any],
+    subject: Optional[Subject],
+    *,
+    restoring: bool,
+    check_view: bool,
+    restored_with_it: frozenset[int] = frozenset(),
+) -> None:
+    # The lookup includes deleted cohorts so that the error can name the cohort.
+    cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
+        {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
+    )
+    viewable_ids = _viewable_cohort_ids(list(cohorts_by_id.values()), subject) if check_view else set()
+    # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
+    for value in referenced_ids:
+        cohort = cohorts_by_id.get(safe_int(value))
+        if cohort is None:
+            detail = (
+                f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
+                if restoring
+                else f"Cohort with id {value} does not exist. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_does_not_exist")
+        if check_view and cohort.pk not in viewable_ids:
+            detail = (
+                f"This cohort can't be restored because it includes cohort with id {cohort.pk}, which you don't have access to."
+                if restoring
+                else f"You don't have access to cohort with id {cohort.pk}. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_access_denied")
+        if cohort.deleted and cohort.pk not in restored_with_it:
+            # When check_view is set, the loop has already raised for a cohort the subject can't view.
+            label = _cohort_label(cohort, check_view or bool(_viewable_cohort_ids([cohort], subject)))
+            detail = (
+                f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
+                if restoring
+                else f"Cohort {label} has been deleted. Choose another cohort or remove this criterion."
+            )
+            raise ValidationError(detail=detail, code="cohort_does_not_exist")
+
+
+def validate_cohort_restorable(cohort: Cohort, subject: Optional[Subject], *, restored_with_it: frozenset[int]) -> None:
+    """Refuse to restore a cohort whose criteria include a cohort that is missing, deleted, or hidden from the subject.
+
+    Undoing a delete from the project tree restores the cohort without the cohort API, so it calls this.
+    It applies the rules that the cohort API applies to a restore.
+    A cohort in `restored_with_it` is deleted now but the same undo request restores it, so it does not count as deleted.
+    """
+    # Static criteria run once, when the cohort is created, so a restore does not calculate them.
+    if cohort.is_static:
+        return
+    filters = _effective_filters(cohort.filters, cohort.groups)
+    if not filters:
+        return
+    _validate_referenced_cohorts(
+        cohort.team,
+        _referenced_cohort_ids(filters),
+        subject,
+        restoring=True,
+        check_view=True,
+        restored_with_it=restored_with_it,
+    )
+
+
 class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializer):
     created_by = UserBasicSerializer(read_only=True)
     _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
@@ -2098,18 +2209,11 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         return instance is not None and instance.is_static and attrs.get("is_static") is False
 
     def _effective_filters_after_update(self, attrs: dict) -> dict | None:
-        # Derive the properties that survive the save, mirroring Cohort.properties precedence: filters
-        # win over the legacy groups field, so clearing filters re-activates preserved groups.
         instance = cast(Optional[Cohort], self.instance)
-        filters = attrs.get("filters", instance.filters if instance else None)
-        if filters:
-            return filters
-
-        groups = attrs.get("groups", instance.groups if instance else None)
-        if not groups:
-            return None
-
-        return legacy_groups_to_filters(groups)
+        return _effective_filters(
+            attrs.get("filters", instance.filters if instance else None),
+            attrs.get("groups", instance.groups if instance else None),
+        )
 
     def validate_filters(self, raw: dict):
         """
@@ -2197,20 +2301,22 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             return
 
     def _validate_cohort_references(self, attrs: dict) -> None:
-        """Reject criteria that include a cohort that is deleted or does not exist.
+        """Reject criteria that include a cohort that is deleted, does not exist, or that the caller can't view.
 
         The flag evaluator loads only non-deleted cohorts. A flag on a cohort that includes a
-        deleted one therefore fails on every request. This check covers only this cohort's own
-        references. Each included cohort's own save checks its references. A deeper check here
-        would block this save because of a fault in another cohort.
+        deleted one therefore fails on every request. A cohort that includes another cohort lists
+        the other cohort's members, so the caller must be able to view every cohort it includes.
+
+        This check covers only this cohort's own references. Each included cohort's own save checks
+        its references. A deeper check here would block this save because of a fault in another
+        cohort. A caller who can view an included cohort can already list its members, nested
+        cohorts included, so the view check also stops at direct references.
         """
         instance = cast(Optional[Cohort], self.instance)
-        # The delete call sends the whole cohort, criteria included. Checking it would block
-        # deleting a cohort that includes a deleted cohort.
-        if instance is not None and attrs.get("deleted"):
-            return
+        deleting = instance is not None and bool(attrs.get("deleted"))
         restoring = instance is not None and instance.deleted and attrs.get("deleted") is False
-        if not (restoring or self._reactivates_static_cohort(attrs) or "filters" in attrs or "groups" in attrs):
+        reactivating = self._reactivates_static_cohort(attrs)
+        if not (restoring or reactivating or "filters" in attrs or "groups" in attrs):
             return
         # Static criteria run once, when the cohort is created. The editor resends them on every save.
         if instance is not None and self._cohort_will_be_static():
@@ -2222,34 +2328,43 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         effective = self._effective_filters_after_update(attrs)
         if not effective:
             return
-        referenced_ids = [
-            prop.value for prop in parse_property_group_data(effective.get("properties")).flat if prop.type == "cohort"
-        ]
+        referenced_ids = _referenced_cohort_ids(effective)
         if not referenced_ids:
             return
-
-        # The lookup includes deleted cohorts so that the error can name the cohort.
-        cohorts_by_id = Cohort.objects.filter(team__project_id=team.project_id).in_bulk(
-            {cohort_id for cohort_id in map(safe_int, referenced_ids) if cohort_id is not None}
+        # A save that resends the stored criteria adds no reference, so it skips the view check.
+        # Restoring a cohort or making a static cohort dynamic starts to calculate the stored
+        # criteria. A save of a static cohort skips this check, and stored criteria can predate this
+        # check. Both cases therefore get the full check.
+        criteria_unchanged = (
+            instance is not None
+            and not restoring
+            and not reactivating
+            and _criteria_key(effective) == self._stored_criteria_key()
         )
-        # A deleted cohort's page has no criteria editor. The restore messages therefore do not ask the user to remove the criterion.
-        for value in referenced_ids:
-            cohort = cohorts_by_id.get(safe_int(value))
-            if cohort is None:
-                detail = (
-                    f"This cohort can't be restored because it includes cohort with id {value}, which does not exist. Create a new cohort instead."
-                    if restoring
-                    else f"Cohort with id {value} does not exist. Choose another cohort or remove this criterion."
-                )
-                raise ValidationError(detail=detail, code="cohort_does_not_exist")
-            if cohort.deleted:
-                label = f"'{cohort.name}' (ID {cohort.pk})" if cohort.name else f"with id {cohort.pk}"
-                detail = (
-                    f"This cohort includes cohort {label}, which has been deleted. Restore that cohort first."
-                    if restoring
-                    else f"Cohort {label} has been deleted. Choose another cohort or remove this criterion."
-                )
-                raise ValidationError(detail=detail, code="cohort_does_not_exist")
+        # The delete call sends the whole cohort, criteria included. Checking it would block
+        # deleting a cohort that includes a deleted cohort. A delete that changes the criteria
+        # still saves them, so it gets the full check.
+        if deleting and criteria_unchanged:
+            return
+
+        _validate_referenced_cohorts(
+            team,
+            referenced_ids,
+            request_subject(self.context["request"]),
+            restoring=restoring,
+            check_view=not criteria_unchanged,
+        )
+
+    def _stored_criteria_key(self) -> str:
+        # Incoming criteria pass through validate_filters, which turns a legacy string cohort ID
+        # into an int. The stored criteria go through the same model, so that a save that resends
+        # them compares equal. No team context is passed, so validation skips the bytecode that the key drops.
+        stored = _coerce_stored_filter_values(self._effective_filters_after_update({}))
+        try:
+            stored = CohortFilters.model_validate(stored).model_dump(exclude_none=True)
+        except PydanticValidationError:
+            pass
+        return _criteria_key(stored)
 
     def validate(self, attrs: dict) -> dict:
         # Field-level validate_filters only runs when the PATCH body includes `filters`. This
@@ -2399,9 +2514,12 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if dependency_cohort.is_static:
                 continue
             if any(p.type == "behavioral" for p in dependency_cohort.properties.flat):
+                # This check runs before _validate_cohort_references refuses a cohort the member can't view.
+                visible = _viewable_cohort_ids([dependency_cohort], request_subject(self.context["request"]))
+                label = _cohort_label(dependency_cohort, bool(visible))
                 raise self._flag_lock_error(
                     flags,
-                    f"It includes cohort '{dependency_cohort.name}', which has event criteria, "
+                    f"It includes cohort {label}, which has event criteria, "
                     "so this cohort's criteria can't change while these flags use it.",
                 )
 

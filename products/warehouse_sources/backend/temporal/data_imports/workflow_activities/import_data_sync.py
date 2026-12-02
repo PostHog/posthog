@@ -652,6 +652,7 @@ async def _import_data_with_reporting(
             schema_name=model.schema.name if model.schema is not None else None,
             sync_type=model.schema.sync_type if model.schema is not None else None,
             pipeline_version=model.pipeline_version,
+            workflow_run_id=activity.info().workflow_run_id if activity.in_activity() else None,
         )
         shutdown_monitor.run_on_shutdown(functools.partial(_log_worker_shutdown_during_import, logger))
 

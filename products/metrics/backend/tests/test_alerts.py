@@ -17,6 +17,7 @@ from parameterized import parameterized
 from pydantic import ValidationError
 from rest_framework import status
 
+from posthog import redis
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.models import Team, User
@@ -24,7 +25,6 @@ from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.temporal.alerts.admission import hold_evaluation_slot, release_evaluation_slot
 
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -44,7 +44,13 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
-from products.metrics.backend.alerts.evaluation import ABSENT_RESOLVE_AFTER, INFLIGHT_KEY, evaluate_metrics_alert_batch
+from products.alerts_platform.backend.facade.fair_share_pool import FairSharePool, release_token, take_token
+from products.metrics.backend.alerts.evaluation import (
+    ABSENT_RESOLVE_AFTER,
+    BATCH_POOL_KEY,
+    QUERY_POOL_KEY,
+    evaluate_metrics_alert_batch,
+)
 from products.metrics.backend.alerts.freshness import (
     CHECKPOINT_EVAL_DELAY,
     IngestionReach,
@@ -52,7 +58,12 @@ from products.metrics.backend.alerts.freshness import (
     fetch_partition_checkpoint,
     freshness_workload,
 )
-from products.metrics.backend.alerts.source_config import MetricsPlatformAlertConfig
+from products.metrics.backend.alerts.source_config import (
+    RAISED_CAP_FLAG,
+    MetricsPlatformAlertConfig,
+    max_alerts_per_team,
+)
+from products.metrics.backend.query_counts import list_metric_query_counts
 from products.metrics.backend.tests._seeder import seed_metric, truncate_metrics_tables
 from products.product_analytics.backend.facade.models import Insight
 
@@ -143,6 +154,21 @@ class TestMetricsAlertCreate(APIBaseTest):
         )
 
         assert response.status_code == expected, response.json()
+
+    @parameterized.expand([("flag_on", True, 500), ("flag_off", False, 20), ("flag_lookup_failed", RuntimeError, 20)])
+    def test_the_raised_cap_flag_decides_how_many_alerts_a_project_can_have(
+        self, _name: str, raised: bool | type[Exception], expected: int
+    ) -> None:
+        def feature_enabled(key: str, *_args: object, **_kwargs: object) -> bool:
+            if key != RAISED_CAP_FLAG:
+                return True
+            if isinstance(raised, bool):
+                return raised
+            raise raised
+
+        self.enterContext(patch("posthoganalytics.feature_enabled", side_effect=feature_enabled))
+
+        assert max_alerts_per_team(self.team.id) == expected
 
     def test_a_project_without_the_metrics_rollout_flag_cannot_create_one(self) -> None:
         self.enterContext(
@@ -301,6 +327,9 @@ class TestPartitionCheckpointRead(ClickhouseTestMixin, APIBaseTest):
 class TestMetricsAlertEvaluation(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        redis.get_client().delete(
+            *(f"{key}:{part}" for key in (BATCH_POOL_KEY, QUERY_POOL_KEY) for part in ("inflight", "teams", "wanting"))
+        )
         self.cutoff = timezone.now().replace(second=0, microsecond=0) + timedelta(minutes=5)
         self.enterContext(patch("posthoganalytics.feature_enabled", return_value=True))
         self.snuffle = MagicMock()
@@ -405,6 +434,9 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         lag.assert_called_once_with(SourceKind.METRICS.value, int((self.cutoff - self.due_at).total_seconds()))
         assert self._kinds(first) == {"a": AlertEventKind.FIRING, "b": AlertEventKind.FIRING}
         assert self.snuffle.call_args.kwargs["data"]["time"] == str((self.due_at - CHECKPOINT_EVAL_DELAY).timestamp())
+        assert [(count.metric_name, count.query_count) for count in list_metric_query_counts(self.team)] == [
+            ("kafka_consumer_group_lag", 1)
+        ]
 
         self._next_check(first)
         self.checkpoint.return_value = self.due_at
@@ -524,6 +556,44 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert self._kinds(self._evaluate()) == {}
 
+    def test_each_check_in_a_parallel_batch_gets_its_own_query_result(self) -> None:
+        queries = {"single": "sum(up)", "rejected": "sum(rate(broken"}
+        with team_scope(self.team.id):
+            ids = {
+                name: create_configuration(
+                    team_id=self.team.id,
+                    source_kind=SourceKind.METRICS,
+                    edit=PlatformAlertConfigurationEdit(
+                        name=name,
+                        enabled=True,
+                        source_config={"query": query, "condition": {"operator": "gt", "threshold": 1}},
+                        grouping=Grouping(mode=GroupingMode.SINGLE, keys=()),
+                        schedule_restriction=None,
+                        evaluation_periods=1,
+                        datapoints_to_alarm=1,
+                        cooldown_minutes=0,
+                    ),
+                    created_by_id=self.user.id,
+                ).id
+                for name, query in queries.items()
+            }
+            for configuration_id in ids.values():
+                platform_testing.set_due_at(configuration_id, self.due_at)
+        responses = {
+            _QUERY: lambda: _response(200, _vector(({"group": "a"}, "2000"), ({"group": "b"}, "10"))),
+            queries["single"]: lambda: _response(200, _vector(({"job": "api"}, "5"))),
+            queries["rejected"]: lambda: _response(400, {"status": "error", "error": "parse error"}),
+        }
+        # Threads call Snuffle in any order, so each response follows the query it answers.
+        self.snuffle.side_effect = lambda *args, **kwargs: responses[kwargs["data"]["query"]]()
+
+        outcomes = {str(outcome.configuration_id): outcome for outcome in self._evaluate_batch().outcomes}
+
+        assert self._kinds(outcomes[str(self.configuration_id)]) == {"a": AlertEventKind.FIRING}
+        assert outcomes[str(ids["single"])].failure is None
+        assert [group.kind for group in outcomes[str(ids["single"])].groups] == [AlertEventKind.FIRING]
+        assert outcomes[str(ids["rejected"])].failure is not None
+
     def test_team_missing_counts_skipped(self) -> None:
         # Deleting the team would cascade its configurations, leaving no check due, so the read misses instead.
         with team_scope(self.team.id):
@@ -554,15 +624,16 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         assert (evaluation.outcomes, self.snuffle.call_count) == ((), 0)
         assert [call.args for call in skipped.call_args_list] == [("metrics", "team_missing")] * 2
 
-    @override_settings(ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES=1)
-    def test_a_batch_over_the_pool_limit_stays_due_for_a_later_tick(self) -> None:
+    @parameterized.expand([("batch_pool", BATCH_POOL_KEY), ("query_pool", QUERY_POOL_KEY)])
+    @override_settings(ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES=1, ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES=1)
+    def test_a_batch_a_full_pool_turns_away_stays_due_for_a_later_tick(self, _name: str, key: str) -> None:
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "2000")))
-        slot = slot_of(self.due_at, self.cutoff)
-        held_until = hold_evaluation_slot("other-batch", limit=1, key=INFLIGHT_KEY)
-        assert held_until is not None
-        with team_scope(self.team.id):
-            deferred = evaluate_metrics_alert_batch(self.team.id, slot, self.cutoff)
-        release_evaluation_slot("other-batch", held_until=held_until, key=INFLIGHT_KEY)
+        pool = FairSharePool(key=key, limit=1, lease_seconds=60)
+        other_team = take_token(pool, self.team.id + 1)
+        assert other_team is not None
+        with patch("products.metrics.backend.alerts.evaluation.FIRST_TOKEN_WAIT_SECONDS", 0):
+            deferred = self._evaluate_batch()
+        release_token(pool, other_team)
 
         assert (deferred.outcomes, deferred.omitted, self.snuffle.call_count) == ((), 1, 0)
         assert self._kinds(self._evaluate()) == {"a": AlertEventKind.FIRING}

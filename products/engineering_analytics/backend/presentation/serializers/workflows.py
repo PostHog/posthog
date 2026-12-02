@@ -580,8 +580,9 @@ class TimeToGreenBucketSerializer(DataclassSerializer):
             },
             "p50_seconds": {
                 "help_text": "Median wall-clock seconds from a PR push round's first run start until every "
-                "workflow on that head SHA first completed benign, over rounds started in this bucket "
-                "(merge-queue gates and partially-attributed fork rounds excluded). Null when the bucket had "
+                "workflow on that head SHA first completed as success or neutral, over rounds started in this "
+                "bucket (merge-queue gates and partially-attributed fork rounds excluded). A workflow whose runs on "
+                "the push all skipped, or finished in seconds without failing, is left out. Null when the bucket had "
                 "no fully green round (a gap, not instant CI).",
                 "allow_null": True,
             },
@@ -645,7 +646,8 @@ class RevertShareBucketSerializer(DataclassSerializer):
             },
             "merged_pr_count": {"help_text": "PRs merged in this bucket, all authors and bots included."},
             "reverting_pr_count": {
-                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"', the same wording "
+                "after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title."
             },
             "revert_share": {
@@ -782,7 +784,8 @@ class RepoOverviewSerializer(DataclassSerializer):
             },
             "merged_pr_count_prev": {"help_text": "Merged-PR count over the previous window."},
             "reverting_pr_count": {
-                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"', the "
+                "same wording after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, "
                 "not the change it undid, which may have merged in an earlier window. Same population as "
                 "merged_pr_count."

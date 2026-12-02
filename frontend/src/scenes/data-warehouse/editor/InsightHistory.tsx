@@ -178,7 +178,6 @@ function SqlDiffViewer({ before, after }: { before: string; after: string }): JS
                 language="hogQL"
                 width={width}
                 options={{
-                    renderOverviewRuler: false,
                     scrollBeyondLastLine: false,
                     renderGutterMenu: false,
                     scrollbar: {

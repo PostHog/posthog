@@ -72,6 +72,7 @@ minimumReleaseAgeExclude:
     # PostHog packages are released by our own workflows, so dependency automation
     # should not delay these package updates.
     - '@posthog/*'
+    - hog
     - posthog-js
     - posthog-node
     - posthog-react-native

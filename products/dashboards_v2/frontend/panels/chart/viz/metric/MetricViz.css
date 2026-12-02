@@ -1,0 +1,30 @@
+.MetricViz__empty {
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    line-height: var(--text-2xl--line-height);
+}
+
+.MetricViz {
+    display: flex;
+    flex: 1 1 0%;
+    flex-direction: column;
+    width: 100%;
+    min-height: 0;
+}
+
+.MetricViz__headline {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 0.5rem;
+    align-items: center;
+}
+
+.MetricViz__subtitle {
+    margin-top: 0.25rem;
+}
+
+.MetricViz__sparkline {
+    flex: 1 1 0%;
+    min-height: 0;
+    margin-top: 0.5rem;
+}
