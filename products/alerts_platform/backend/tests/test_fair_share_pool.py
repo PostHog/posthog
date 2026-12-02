@@ -106,12 +106,12 @@ class TestFairSharePool(SimpleTestCase):
         assert take_token(pool, TEAM_A) is None
 
     def test_a_release_wakes_the_waiting_team_with_the_fewest_tokens_before_its_retry(self) -> None:
-        pool = _pool(limit=2)
+        # A wanting lease that outlasts the patched retry, as production keeps it, so a slow runner cannot drop a waiter.
+        pool = FairSharePool(key=_KEY, limit=2, lease_seconds=60, wanting_seconds=120)
         team_a = take_token(pool, TEAM_A)
         team_c = take_token(pool, TEAM_C)
         assert team_a is not None and team_c is not None
 
-        # Far longer than the waits below, so only a wake can end them in time.
         with patch.object(fair_share_pool, "_RETRY_SECONDS", (30, 30)):
             waiting_a = _wait_in_background(pool, TEAM_A, seconds=60)
             waiting_b = _wait_in_background(pool, TEAM_B, seconds=60)
