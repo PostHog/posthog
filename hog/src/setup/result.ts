@@ -27,8 +27,6 @@ export type NextAction =
           url: string
           code: string | null
           expiresAt: string
-          // `waitSeconds` is how long the next run waits for the approval, and `maxRunSeconds` how long it
-          // can take in all. `maxRuns` counts the runs in a row that return this link.
           waitSeconds: number
           maxRunSeconds: number
           pollAfterSeconds: number
