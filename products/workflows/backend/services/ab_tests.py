@@ -34,7 +34,7 @@ class _ArmSerializer(serializers.Serializer):
 class ABTestConfigSerializer(serializers.Serializer):
     arms = _ArmSerializer(many=True)
     metric = serializers.ChoiceField(choices=HogFlowABTestMetric.choices)
-    goal = serializers.JSONField(required=False, allow_null=True)
+    goal = serializers.DictField(required=False, allow_null=True)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         goal = attrs.get("goal") or {}

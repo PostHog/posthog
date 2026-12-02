@@ -76,6 +76,16 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal={"filters": [{"key": "plan"}], "window": "0d"})),
                 "longer than zero",
             ),
+            (
+                "goal_not_an_object",
+                _with(lambda g, c: c.update(metric="conversion", goal="invalid")),
+                "Expected a dictionary",
+            ),
+            (
+                "goal_event_filters_not_an_object",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": "invalid"}]})),
+                "Expected an object of filters",
+            ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
@@ -89,6 +99,25 @@ class TestABTestSteps(APIBaseTest):
         else:
             assert response.status_code == 400
             assert error in str(response.json())
+
+    def test_saving_compiles_the_goal_and_drops_client_bytecode(self):
+        goal = {
+            "events": [
+                {
+                    "filters": {
+                        "events": [{"id": "signed_up", "name": "signed_up", "type": "events"}],
+                        "bytecode": ["_H", 1, 32, "client"],
+                    }
+                }
+            ]
+        }
+        with _flag(True):
+            response = self._create(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
+
+        assert response.status_code == 201, response.json()
+        stored = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
+        bytecode = stored["events"][0]["filters"]["bytecode"]
+        assert bytecode and "client" not in bytecode
 
     @parameterized.expand([("unchanged", False, 200), ("changed", True, 400)])
     def test_with_the_flag_off_only_a_stored_step_saves_unchanged(self, _name: str, change: bool, expected: int):

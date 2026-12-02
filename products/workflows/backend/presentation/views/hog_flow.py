@@ -1496,6 +1496,48 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
+def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
+    """Compile a conversion goal's filters in place, replacing any bytecode the client sent."""
+    filters = conversion.get("filters")
+    if filters:
+        serializer = HogFunctionFiltersSerializer(data={"properties": filters}, context=context)
+        if not strict:
+            if serializer.is_valid():
+                compiled_filters = serializer.validated_data
+                conversion["filters"] = compiled_filters.get("properties", [])
+                conversion["bytecode"] = compiled_filters.get("bytecode", [])
+        else:
+            serializer.is_valid(raise_exception=True)
+            compiled_filters = serializer.validated_data
+            conversion["filters"] = compiled_filters.get("properties", [])
+            conversion["bytecode"] = compiled_filters.get("bytecode", [])
+    if "bytecode" not in conversion:
+        conversion["bytecode"] = []
+
+    # Drop conversion "events" entries that target neither events nor actions, for the same
+    # always-true reason as the wait_until_condition guard: an empty entry would mark
+    # every incoming event as a conversion. Action-based entries (events empty, actions set)
+    # are kept.
+    conversion_events = [ec for ec in (conversion.get("events") or []) if _event_config_has_event_or_action(ec)]
+    conversion["events"] = conversion_events
+    for event_config in conversion_events:
+        event_filters = event_config.get("filters")
+        if event_filters is not None:
+            event_serializer = HogFunctionFiltersSerializer(data=event_filters, context=context)
+            if not strict:
+                if event_serializer.is_valid():
+                    event_config["filters"] = event_serializer.validated_data
+                elif isinstance(event_filters, dict):
+                    # Draft with invalid filters: never keep client-supplied bytecode.
+                    # Conversion isn't revalidated on a status-only activation, so stored
+                    # bytecode would activate unvalidated and the matcher would execute it.
+                    # Strip it so the filter fails closed (no bytecode = never matches).
+                    event_filters.pop("bytecode", None)
+            else:
+                event_serializer.is_valid(raise_exception=True)
+                event_config["filters"] = event_serializer.validated_data
+
+
 UTM_APPLY_BATCH_SIZE = 100
 # (workflow id, edited at) pairs for the realtime "edited" signal. An alias, because `list` is a method on the viewset.
 EditedWorkflows = list[tuple[str, str]]
@@ -2458,21 +2500,26 @@ class HogFlowActionSerializer(serializers.Serializer):
 
         if data.get("type") == AB_TEST_ACTION_TYPE:
             get_team = self.context.get("get_team")
+
+            def _ab_tests_enabled_once() -> bool:
+                if "_ab_tests_enabled" not in self.context:
+                    self.context["_ab_tests_enabled"] = ab_tests_enabled(self.context["get_team"]())
+                return self.context["_ab_tests_enabled"]
+
             stored_config = (self.context.get("stored_ab_test_configs") or {}).get(data.get("id"))
             validate_ab_test_step(
                 data,
                 # Outside a request (internal re-saves) nothing new is authored, and a stored step keeps
                 # saving when the flag is dialled down.
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
-                enabled=lambda: self.context.setdefault(
-                    "_ab_tests_enabled", ab_tests_enabled(self.context["get_team"]())
-                ),
+                enabled=_ab_tests_enabled_once,
             )
             if data["config"].get("goal") is not None:
                 goal = HogFlowConversionSerializer(data=data["config"]["goal"])
                 if not goal.is_valid():
                     raise serializers.ValidationError({"config": {"goal": goal.errors}})
                 data["config"]["goal"] = goal.validated_data
+                _compile_conversion(data["config"]["goal"], self.context, strict)
             return data
 
         trigger_is_function = False
@@ -3036,7 +3083,10 @@ class HogFlowActionSerializer(serializers.Serializer):
 class HogFlowConversionEventFiltersField(serializers.JSONField):
     # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
     # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
-    pass
+    def to_internal_value(self, data: Any) -> Any:
+        if not isinstance(data, dict):
+            raise serializers.ValidationError("Expected an object of filters.")
+        return super().to_internal_value(data)
 
 
 class HogFlowConversionEventSerializer(serializers.Serializer):
@@ -4755,44 +4805,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         conversion = data.get("conversion")
         if conversion is not None:
-            filters = conversion.get("filters")
-            if filters:
-                serializer = HogFunctionFiltersSerializer(data={"properties": filters}, context=self.context)
-                if not strict:
-                    if serializer.is_valid():
-                        compiled_filters = serializer.validated_data
-                        data["conversion"]["filters"] = compiled_filters.get("properties", [])
-                        data["conversion"]["bytecode"] = compiled_filters.get("bytecode", [])
-                else:
-                    serializer.is_valid(raise_exception=True)
-                    compiled_filters = serializer.validated_data
-                    data["conversion"]["filters"] = compiled_filters.get("properties", [])
-                    data["conversion"]["bytecode"] = compiled_filters.get("bytecode", [])
-            if "bytecode" not in data["conversion"]:
-                data["conversion"]["bytecode"] = []
-
-            # Drop conversion "events" entries that target neither events nor actions, for the same
-            # always-true reason as the wait_until_condition guard above: an empty entry would mark
-            # every incoming event as a conversion. Action-based entries (events empty, actions set)
-            # are kept.
-            conversion_events = [ec for ec in (conversion.get("events") or []) if _event_config_has_event_or_action(ec)]
-            data["conversion"]["events"] = conversion_events
-            for event_config in conversion_events:
-                event_filters = event_config.get("filters")
-                if event_filters is not None:
-                    event_serializer = HogFunctionFiltersSerializer(data=event_filters, context=self.context)
-                    if not strict:
-                        if event_serializer.is_valid():
-                            event_config["filters"] = event_serializer.validated_data
-                        elif isinstance(event_filters, dict):
-                            # Draft with invalid filters: never keep client-supplied bytecode.
-                            # Conversion isn't revalidated on a status-only activation, so stored
-                            # bytecode would activate unvalidated and the matcher would execute it.
-                            # Strip it so the filter fails closed (no bytecode = never matches).
-                            event_filters.pop("bytecode", None)
-                    else:
-                        event_serializer.is_valid(raise_exception=True)
-                        event_config["filters"] = event_serializer.validated_data
+            _compile_conversion(conversion, self.context, strict)
 
         return data
 
