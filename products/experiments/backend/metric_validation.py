@@ -275,6 +275,19 @@ def event_last_seen(project_id: int, event_names: Collection[str]) -> dict[str, 
     return {name: last_seen for name, last_seen in definitions if last_seen is not None}
 
 
+def event_first_seen(project_id: int, event_names: Collection[str]) -> dict[str, datetime]:
+    """When ingestion first saw each of `event_names` in the project, in the scope of `event_last_seen`: the time
+    ingestion created the definition. A definition that Wizard planned is older than the first event."""
+    if not event_names:
+        return {}
+    definitions = _event_definitions(project_id, event_names).values_list("name", "created_at", "last_seen_at")
+    return {
+        name: created_at
+        for name, created_at, last_seen in definitions
+        if created_at is not None and last_seen is not None
+    }
+
+
 def _event_definitions(project_id: int, event_names: Collection[str]) -> QuerySet[EventDefinition]:
     # `COALESCE(project_id, team_id)` falls back to `team_id` (not the caller's team id) on purpose: legacy
     # EventDefinitions (project_id IS NULL) belong to the *primary* team, and primary_team.id == project.id by
