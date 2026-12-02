@@ -1,17 +1,15 @@
 import { captureElementImage } from 'lib/utils/captureElementImage'
 
-// A full-height phone story, whatever size the card renders at on screen.
-const IMAGE_WIDTH = 1080
-const IMAGE_HEIGHT = 1920
+// A square post, the shape LinkedIn and X show in full in the feed.
+const IMAGE_SIZE = 1080
 const IMAGE_TYPE = 'image/png'
 
 export function captureShareCard(element: HTMLElement): Promise<Blob> {
     return captureElementImage(element, {
-        // Square corners, so the picture fills the whole frame when it is posted.
-        style: { transform: 'none', margin: '0', borderRadius: '0' },
+        style: { transform: 'none', margin: '0' },
         type: IMAGE_TYPE,
-        canvasWidth: IMAGE_WIDTH,
-        canvasHeight: IMAGE_HEIGHT,
+        canvasWidth: IMAGE_SIZE,
+        canvasHeight: IMAGE_SIZE,
         pixelRatio: 1,
     })
 }
