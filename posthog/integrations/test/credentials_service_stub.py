@@ -49,6 +49,8 @@ EVERY_ROW = RowScope(kinds=None, source_rows=SourceRows.INCLUDE)
 MIRROR_ORIGINS = frozenset({"write", "retry", "backfill", "repair"})
 MAX_MIRROR_ROWS = 100
 MAX_BODY_BYTES = 1024 * 1024
+# `MAX_ERRORS_LENGTH` of the service. A longer `errors` refuses the whole mirror request.
+MAX_MIRROR_ERRORS_LENGTH = 10_000
 
 STATUS = {
     "validation": 400,
@@ -120,6 +122,10 @@ class CredentialsServiceStub:
         self.mirror_bodies: list[dict[str, Any]] = []
         # Results, by legacy id, that the mirror route answers in order instead of writing the row.
         self.mirror_answers: dict[int, list[dict[str, Any]]] = {}
+        # The body of each `POST /mirror/purge` that passed the token check.
+        self.purge_bodies: list[dict[str, Any]] = []
+        # Answers that the purge route gives in order instead of deleting rows.
+        self.purge_answers: list[Any] = []
 
     def request(
         self,
@@ -299,6 +305,8 @@ class CredentialsServiceStub:
             return self._upsert(body, headers)
         if method == "PUT" and segments == ["mirror"]:
             return self._mirror(body, headers)
+        if method == "POST" and segments == ["mirror", "purge"]:
+            return self._mirror_purge(body, headers)
         if len(segments) == 1 and method in ("GET", "PATCH", "DELETE"):
             return self._one(method, segments[0], body, headers)
         raise StubError("not_found")
@@ -425,6 +433,7 @@ class CredentialsServiceStub:
             or not 1 <= len(rows) <= MAX_MIRROR_ROWS
             or len(set(legacy_ids)) != len(legacy_ids)
             or len(json.dumps(body)) > MAX_BODY_BYTES
+            or any(len(row.get("errors") or "") > MAX_MIRROR_ERRORS_LENGTH for row in rows)
         ):
             raise StubError("validation")
         self.mirror_bodies.append(body)
@@ -465,6 +474,41 @@ class CredentialsServiceStub:
             outcome = "updated" if stored is not None else "created"
             self.mirrored[legacy_id] = {**row, "owner": owner}
         return {"legacy_id": legacy_id, "outcome": outcome, "id": str(uuid.UUID(int=legacy_id))}
+
+    def _mirror_purge(self, body: Any, headers: dict[str, str]) -> requests.Response:
+        """`MirrorService.purge` of the service, over `self.mirrored`."""
+        kind = body.get("kind")
+        claims = self._authorize("POST", "/mirror/purge", headers, "mirror_purge", kinds=[kind])
+        if "kinds" not in claims or kind not in claims["kinds"]:
+            raise StubError("forbidden_kind")
+        limit, after, team_ids = body.get("limit", 500), body.get("after_legacy_id"), body.get("team_ids")
+        if (
+            not set(body) <= {"kind", "after_legacy_id", "limit", "team_ids", "dry_run"}
+            or not 1 <= limit <= 500
+            or (team_ids is not None and not 1 <= len(team_ids) <= 1000)
+        ):
+            raise StubError("validation")
+        self.purge_bodies.append(body)
+        if self.purge_answers:
+            return response(200, self.purge_answers.pop(0))
+        legacy_ids = sorted(
+            legacy_id
+            for legacy_id, row in self.mirrored.items()
+            if row["kind"] == kind
+            and (after is None or legacy_id > after)
+            and (team_ids is None or row["owner"] in team_ids)
+        )[:limit]
+        if not body.get("dry_run", False):
+            for legacy_id in legacy_ids:
+                del self.mirrored[legacy_id]
+        return response(
+            200,
+            {
+                "purged": 0 if body.get("dry_run", False) else len(legacy_ids),
+                "legacy_ids": legacy_ids,
+                "next_after_legacy_id": legacy_ids[-1] if len(legacy_ids) == limit else None,
+            },
+        )
 
     def _one(self, method: str, ref: str, body: Any, headers: dict[str, str]) -> requests.Response:
         op = {"GET": "read", "PATCH": "write", "DELETE": "delete"}[method]

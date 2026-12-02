@@ -657,6 +657,22 @@ message GetDistinctIdRowsResponse {
   repeated DistinctIdRow rows = 1;
 }
 
+message ResolvePersonIdsRequest {
+  int64 team_id = 1;
+  // At most 250. A distinct ID with no live mapping is left out of the response.
+  repeated string distinct_ids = 2;
+  ReadOptions read_options = 3;
+}
+
+message ResolvedPersonId {
+  string distinct_id = 1;
+  int64 person_id = 2;
+}
+
+message ResolvePersonIdsResponse {
+  repeated ResolvedPersonId results = 1;
+}
+
 // One persons-database person row, live or tombstoned, without properties.
 message PersonListEntry {
   int64 id = 1;

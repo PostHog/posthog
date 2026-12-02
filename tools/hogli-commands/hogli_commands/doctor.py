@@ -1877,32 +1877,52 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     # are a known dev executable whose cwd still needs checking. Defer the cwd
     # lookups so they resolve in a single batched lsof call below instead of
     # spawning lsof once per process — the dominant cost on a busy machine.
-    candidates: list[tuple[_PsLine, bool]] = []
-    cwd_pids: list[int] = []
+    candidates: list[_PsLine] = []
+    cwd_pids: set[int] = set()
     for entry in parsed:
         pid, _, _, _, _, args = entry
         if pid in own_tree or _is_excluded(args):
             continue
-        if _matches_repo_path(args, repo_str, repo_prefix):
-            candidates.append((entry, True))
-        elif _has_known_executable(args):
-            candidates.append((entry, False))
-            cwd_pids.append(pid)
+        repo_match = _matches_repo_path(args, repo_str, repo_prefix)
+        if not (repo_match or _has_known_executable(args)):
+            continue
+        candidates.append(entry)
+        if not repo_match:
+            cwd_pids.add(pid)
 
-    cwd_by_pid = process_cwds(cwd_pids)
+    candidate_pids = {entry[0] for entry in candidates}
+    owner_by_pid = {pid: _find_owner(pid, all_procs) for pid in candidate_pids}
+    # launchd and a container's init also adopt live processes such as apps, login shells
+    # and editor helpers. Only a dev process or a shell running a script counts as abandoned.
+    abandonable_roots = {
+        owner
+        for owner in set(owner_by_pid.values())
+        if all_procs[owner][0] <= 1
+        and not _identify_manager(all_procs[owner][1])
+        and (owner in candidate_pids or _is_scripted_shell(all_procs[owner][1]))
+    }
+    cwd_by_pid = process_cwds(sorted(cwd_pids | abandonable_roots))
+
+    def runs_from_repo(pid: int) -> bool:
+        cwd = cwd_by_pid.get(pid, "")
+        return (
+            cwd == repo_str
+            or cwd.startswith(repo_prefix)
+            or _matches_repo_path(all_procs[pid][1], repo_str, repo_prefix)
+        )
+
+    orphan_roots = {root for root in abandonable_roots if runs_from_repo(root)}
 
     processes: list[DevProcess] = []
-    for entry, repo_match in candidates:
+    for entry in candidates:
         pid, ppid, cpu, rss, start_time, args = entry
-
-        if not repo_match:
-            cwd = cwd_by_pid.get(pid)
-            if cwd is None or not (cwd == repo_str or cwd.startswith(repo_prefix)):
-                continue
-
+        if not runs_from_repo(pid):
+            continue
+        owner = owner_by_pid[pid]
+        is_orphan = owner in orphan_roots
+        manager = "" if is_orphan else _describe_owner(pid, ppid, owner, all_procs)
         name = _extract_process_name(args)
         category = _categorize_process(args)
-        is_orphan, manager = _resolve_orphan_status(pid, all_procs)
 
         processes.append(
             DevProcess(
@@ -1922,37 +1942,42 @@ def _scan_posthog_processes(repo_root: Path) -> list[DevProcess]:
     return processes
 
 
-def _resolve_orphan_status(pid: int, all_procs: dict[int, tuple[int, str]]) -> tuple[bool, str]:
-    """Walk the ancestor chain to determine if a process is orphaned or managed.
-
-    Returns (is_orphan, manager_description).
-    A process is orphaned if any ancestor has PPID=1 (reparented to launchd).
-    Otherwise, identifies the nearest recognizable manager.
-    """
+def _find_owner(pid: int, all_procs: dict[int, tuple[int, str]]) -> int:
+    """Walk up from pid, the process itself included, to the nearest known process manager,
+    or to the topmost ancestor in the process table when there is none."""
 
     visited: set[int] = {pid}
     current = pid
 
-    while current in all_procs:
+    while True:
         ppid, args = all_procs[current]
-
-        if ppid <= 1:
-            # Reached launchd — this process (or ancestor) is orphaned
-            return True, ""
-
-        # Check if the parent is a known process manager
-        manager_name = _identify_manager(args)
-        if manager_name:
-            return False, f"{manager_name} (PID {current})"
-
-        if ppid in visited:
-            break
+        # Check the manager before the parent: a detached phrocs is itself adopted by launchd.
+        if _identify_manager(args):
+            return current
+        if ppid <= 1 or ppid not in all_procs or ppid in visited:
+            return current
         visited.add(ppid)
         current = ppid
 
-    # Could not determine — treat as managed by unknown parent
-    ppid_of_pid = all_procs[pid][0] if pid in all_procs else 0
-    return False, f"PID {ppid_of_pid}"
+
+def _describe_owner(pid: int, ppid: int, owner: int, all_procs: dict[int, tuple[int, str]]) -> str:
+    owner_args = all_procs[owner][1]
+    manager_name = _identify_manager(owner_args)
+    if manager_name:
+        return f"{manager_name} (PID {owner})"
+    if owner == pid:
+        return f"PID {ppid}"
+    return f"{_extract_process_name(owner_args)} (PID {owner})"
+
+
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+
+
+def _is_scripted_shell(args: str) -> bool:
+    """Match a shell that runs a script or a `-c` command string, such as `bash -c ...` or
+    `bash ./bin/start-backend`. An interactive shell has flags at most, such as `-zsh` or `zsh -il`."""
+    shell, *rest = args.split() or [""]
+    return shell.rsplit("/", 1)[-1].lstrip("-") in _SHELLS and any(not arg.startswith("-") for arg in rest)
 
 
 _KNOWN_MANAGERS = (

@@ -427,10 +427,8 @@ jobs:
                         # resolver at tools/owners.
                         - 'tools/owners/**'
                         # A product's turbo.json overrides its backend:test task, which
-                        # turbo-discover reads. product:lint --all checks the isolation baseline
-                        # against the ledger's level lines, so a baseline-only edit must run it.
+                        # turbo-discover reads.
                         - 'products/*/turbo.json'
-                        - products/isolation_baseline.txt
                         # Make sure we run if someone is explicitly changing the workflow
                         - .depot/workflows/ci-backend.yml
                         - .github/new-events-schema-targets.txt
@@ -599,17 +597,19 @@ jobs:
                       tasks_temporal:
                         - 'products/tasks/backend/temporal/**/*'
                       repo_invariants:
-                        # posthog/test/repo_invariants/ reads AGENTS.md, the .agents/
-                        # guides, and the semgrep rule ids they name. All are excluded
-                        # from the backend filter (markdown is dropped outright,
-                        # .semgrep is not listed), so a change to any would skip repo-checks and report green while
-                        # leaving a tag pointing at a rule that no longer exists.
                         # The out-of-band domain ratchet reads these trees, so a resolver added there must run it.
                         - 'nodejs/src/**'
                         - 'rust/**'
                         - 'products/desktop/**'
-                        - 'AGENTS.md'
-                        - '.agents/*.md'
+                        # posthog/test/repo_invariants/ reads every agent instruction file, and the semgrep
+                        # rule ids and repo paths they name. The backend filter drops markdown and does not list
+                        # .semgrep, so without these lines a change would skip repo-checks and leave a stale reference.
+                        # An instruction file can name any path, so deleting or renaming any file can break a reference.
+                        - deleted: '**'
+                        - '**/AGENTS.md'
+                        - '**/CLAUDE.md'
+                        - '**/.agents/**/*.md'
+                        - '**/.claude/**/*.md'
                         - '.semgrep/**'
                         - 'pyproject.toml'
                         # A generated file in a frontend-only PR still needs a known producer.
@@ -1170,9 +1170,10 @@ jobs:
               run: nohup bin/ci-wait-for-docker launch --background --down db redis7 clickhouse </dev/null >"${RUNNER_TEMP:-/tmp}/compose-launch.log" 2>&1
             - name: Set up Python
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The base commit can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ secrets.POSTHOG_BOT_PAT }}
             - name: Install uv
               id: setup-uv
@@ -1333,7 +1334,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Needs pnpm from the step above.
             - name: Install turbo
@@ -1856,7 +1857,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Install uv
               uses: ./.depot/actions/setup-uv
@@ -1988,8 +1989,18 @@ jobs:
             # secrets — fork PRs get validated too (the --live slug check runs in
             # the fork-gated validate-product-yamls job instead).
             - parallel:
+                  # A pull request is judged against its base, the merge commit's first parent that
+                  # "Fetch the pull request base" makes readable: a product that does not pass Hoglint's
+                  # Isolated level there may not start failing it here. A base that git cannot resolve
+                  # or read fails the step. A push to master runs without --base, because its pull
+                  # request was judged already.
                   - name: Lint product structure
-                    run: ./bin/hogli product:lint --all
+                    run: |
+                        if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                            ./bin/hogli product:lint --all --base HEAD^1
+                        else
+                            ./bin/hogli product:lint --all
+                        fi
                   - name: Lint owners.yaml files
                     run: ./bin/hogli owners:lint
                   - name: Check version specifiers
@@ -2127,7 +2138,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.app-token.outputs.token || github.token }}
             - name: Install uv
               uses: ./.depot/actions/setup-uv
@@ -2209,7 +2220,7 @@ jobs:
             - name: Set up Python
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: The job later checks out the PR head, which may predate the local action, so its post step would fail.
             - name: Install uv
@@ -2337,6 +2348,12 @@ jobs:
                   # Trunk can delete a trunk-merge/ branch before this step runs.
                   ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || github.ref }}
                   clean: false
+            # The PR head can pin a different Python than this workflow.
+            - name: Set up Python for this PR
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              with:
+                  python-version-file: pyproject.toml
+                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Install python dependencies for this PR
               timeout-minutes: 5
               retry: 1
@@ -2929,9 +2946,10 @@ jobs:
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up Python
-              uses: ./.depot/actions/setup-python-cached
+              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: 3.14.7
+                  # The PR head can pin a different Python than this workflow.
+                  python-version-file: pyproject.toml
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             # Direct install: Generated changes target the PR head, which may predate the local action.
             - name: Install uv
@@ -3182,7 +3200,7 @@ jobs:
               if: steps.detect.outputs.needed == 'true'
               uses: ./.depot/actions/setup-python-cached
               with:
-                  python-version: 3.14.7
+                  python-version: 3.14.10
             - name: Install Rust
               if: steps.detect.outputs.needed == 'true'
               uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
@@ -3299,7 +3317,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3312,7 +3330,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3327,7 +3345,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3340,7 +3358,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3355,7 +3373,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3368,7 +3386,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $n,
                           group: .,
@@ -3390,7 +3408,7 @@ jobs:
                                   segment: "Core",
                                   "person-on-events": false,
                                   "new-events-schema": false,
-                                  "python-version": "3.14.7",
+                                  "python-version": "3.14.10",
                                   concurrency: 1,
                                   group: 1,
                                   compat: true,
@@ -3447,7 +3465,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3461,7 +3479,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3475,7 +3493,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3489,7 +3507,7 @@ jobs:
                           segment: "Core",
                           "person-on-events": true,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3503,7 +3521,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": false,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3517,7 +3535,7 @@ jobs:
                           segment: "Temporal",
                           "person-on-events": false,
                           "new-events-schema": true,
-                          "python-version": "3.14.7",
+                          "python-version": "3.14.10",
                           "clickhouse-server-image": $image,
                           concurrency: $shards,
                           group: .,
@@ -3535,7 +3553,7 @@ jobs:
                               segment: "Core",
                               "person-on-events": false,
                               "new-events-schema": false,
-                              "python-version": "3.14.7",
+                              "python-version": "3.14.10",
                               compat: true,
                               artifact_key: ("compat-" + ((.key + 1)|tostring))
                             }
@@ -3575,7 +3593,7 @@ jobs:
                       "json-targets": true,
                       "person-on-events": false,
                       "new-events-schema": true,
-                      "python-version": "3.14.7",
+                      "python-version": "3.14.10",
                       "clickhouse-server-image": $image,
                       concurrency: $n,
                       group: .,

@@ -1,0 +1,66 @@
+.PropertyFilter__operator {
+    color: var(--color-text-secondary);
+}
+
+.PropertyFilter__popover {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    width: 24rem;
+    padding: 0.5rem;
+}
+
+.PropertyFilter__title {
+    overflow: hidden;
+    font-size: var(--text-xs);
+    font-weight: 500;
+    line-height: var(--text-xs--line-height);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.PropertyFilter__row {
+    display: flex;
+    gap: 0.5rem;
+    align-items: flex-start;
+}
+
+.PropertyFilter__joiner {
+    flex-shrink: 0;
+    width: 2.25rem;
+    padding-top: 0.25rem;
+    font-size: var(--text-xs);
+    line-height: var(--text-xs--line-height);
+    color: var(--muted-foreground);
+    text-align: right;
+}
+
+.PropertyFilter__condition {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.PropertyFilter__summary-group {
+    width: 100%;
+}
+
+.PropertyFilter__summary {
+    flex: 1;
+    justify-content: flex-start;
+    min-width: 0;
+}
+
+.PropertyFilter__incomplete {
+    color: var(--color-text-tertiary);
+}
+
+.PropertyFilter__footer {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: space-between;
+    margin-left: 2.75rem;
+}

@@ -219,11 +219,18 @@ export class RequestStateResolver {
     private readonly catalog: ToolCatalog
     private readonly redis: RedisLike
     private readonly env: Env
+    private readonly servedSkillFeatureFlags: () => string[]
 
-    constructor(catalog: ToolCatalog, redis: RedisLike, env: Env) {
+    constructor(
+        catalog: ToolCatalog,
+        redis: RedisLike,
+        env: Env,
+        servedSkillFeatureFlags: () => string[] = getServedSkillFeatureFlags
+    ) {
         this.catalog = catalog
         this.redis = redis
         this.env = env
+        this.servedSkillFeatureFlags = servedSkillFeatureFlags
     }
 
     async resolve(props: RequestProperties, lookups?: StateLookupCache): Promise<ResolvedState> {
@@ -280,7 +287,7 @@ export class RequestStateResolver {
         const allFlagKeys = [
             ...new Set([
                 ...getRequiredFeatureFlags(),
-                ...getServedSkillFeatureFlags(),
+                ...this.servedSkillFeatureFlags(),
                 MCP_GATEWAY_FLAG,
                 MCP_EXEC_SKILLS_FEATURE_FLAG,
                 MCP_SERVED_SKILLS_LIST_FLAG,
@@ -296,15 +303,18 @@ export class RequestStateResolver {
         const flagAnalyticsContext = await timed('analytics_context', () => reqCtx.safelyGetAnalyticsContext(context))
         const flagGroups = flagAnalyticsContext ? buildMCPAnalyticsGroups(flagAnalyticsContext) : undefined
 
-        const [{ flags: allFlags, payloads, reportExposure }, _apiKey, distinctId] = await Promise.all([
-            timed('flags', () =>
-                usesProjectSecretKey
-                    ? Promise.resolve<FlagEvaluation>({ flags: {}, payloads: {} })
-                    : this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups)
-            ),
-            timed('api_key', () => context.stateManager.getApiKey()),
-            timed('distinct_id', () => reqCtx.getDistinctId()),
-        ])
+        const [{ flags: allFlags, payloads, reportExposure }, _apiKey, distinctId, aiConsentGiven, availableFeatures] =
+            await Promise.all([
+                timed('flags', () =>
+                    usesProjectSecretKey
+                        ? Promise.resolve<FlagEvaluation>({ flags: {}, payloads: {} })
+                        : this.resolveAllFlags(reqCtx, allFlagKeys, flagGroups)
+                ),
+                timed('api_key', () => context.stateManager.getApiKey()),
+                timed('distinct_id', () => reqCtx.getDistinctId()),
+                timed('ai_consent', () => context.stateManager.getAiConsentGiven()),
+                timed('available_features', () => context.stateManager.getAvailableFeatures()),
+            ])
         const oauthClientId = await reqCtx.tokenCache.get('oauthClientId')
         props.suppressAnalytics = _apiKey?.suppress_analytics === true
         const liveClient = getEffectiveMCPClientIdentity(requestContext, sessionContext)
@@ -391,8 +401,6 @@ export class RequestStateResolver {
 
         const apiKeyScopes = _apiKey?.scopes ?? []
         const apiKeyScopedTeams = _apiKey?.scoped_teams ?? []
-        const aiConsentGiven = await timed('ai_consent', () => context.stateManager.getAiConsentGiven())
-        const availableFeatures = await timed('available_features', () => context.stateManager.getAvailableFeatures())
         const isCloud = isCloudApi()
 
         const excludeTools = [
