@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { IconArrowRight } from '@posthog/icons'
 import { LemonSegmentedButton, LemonSelect, LemonSlider } from '@posthog/lemon-ui'
 
-import { LemonField } from 'lib/lemon-ui/LemonField'
+import { LemonField, LemonFieldError } from 'lib/lemon-ui/LemonField'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { workflowLogic } from '../../workflowLogic'
@@ -137,12 +137,14 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
             </LemonField.Pure>
 
             {action.config.metric === 'conversion' && (
-                <LemonField.Pure label="Goal" error={goalError}>
+                // Not the field's error prop, which would mark every input in the goal editor as invalid.
+                <LemonField.Pure label="Goal">
                     <ConversionGoalEditor
                         conversion={action.config.goal}
                         onChange={(goal) => setConfig({ goal })}
                         pageKey={`ab-test-goal-${action.id}`}
                     />
+                    {goalError && <LemonFieldError error={goalError} />}
                 </LemonField.Pure>
             )}
 

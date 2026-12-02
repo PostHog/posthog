@@ -31,7 +31,7 @@ export type LemonPureFieldProps = {
     labelClassName?: string
 }
 
-const LemonFieldError = ({ error }: { error: string }): JSX.Element => {
+export const LemonFieldError = ({ error }: { error: string }): JSX.Element => {
     return (
         <div className="Field__error text-danger flex items-center gap-1 text-sm">
             <IconErrorOutline className="text-xl shrink-0" /> {error}
