@@ -1,7 +1,7 @@
 import re
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Literal
 from urllib.parse import quote, urlparse
@@ -54,16 +54,17 @@ from .records import (
     JOINED_PULL_REQUEST_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
-    REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
-    SOURCE_CHANGE_STATE_KEY,
     DraftContent,
     SourceChange,
     WriterPullRequest,
+    change_title,
     draft_content_json,
     pull_request_json,
-    stored_request,
-    stored_source_change,
+    source_authors_of,
+    source_change_of,
+    source_urls_of,
+    task_requests,
 )
 from .routing import SOURCE_REPOSITORY
 from .server_commit import (
@@ -178,10 +179,15 @@ class DraftFlags:
         )
 
 
-def pull_request_body(request: DocsRequest, flags: DraftFlags) -> str:
-    requester = f" for {request.requested_by}" if request.requested_by else ""
+def pull_request_body(requests: Sequence[DocsRequest], flags: DraftFlags) -> str:
+    requesters = dict.fromkeys(request.requested_by for request in requests if request.requested_by)
+    requester = f" for {', '.join(requesters)}" if requesters else ""
     return "\n\n".join(
-        [f"The knowledge writer opened this{requester}.", *flag_sections(flags), link_back_block([request.source_url])]
+        [
+            f"The knowledge writer opened this{requester}.",
+            *flag_sections(flags),
+            link_back_block(source_urls_of(requests)),
+        ]
     )
 
 
@@ -195,10 +201,11 @@ def flag_sections(flags: DraftFlags) -> list[str]:
     return ["This is a draft. Check what is listed below before you mark it ready for review.", *flag_details(flags)]
 
 
-def joined_flag_sections(source_url: str, flags: DraftFlags) -> list[str]:
+def joined_flag_sections(source_urls: list[str], flags: DraftFlags) -> list[str]:
     if flags.is_ready_for_review:
         return []
-    return [f"Check what is listed below for the change from {source_url} before you merge.", *flag_details(flags)]
+    listed_urls = ", ".join(source_urls)
+    return [f"Check what is listed below for the change from {listed_urls} before you merge.", *flag_details(flags)]
 
 
 def flag_details(flags: DraftFlags) -> list[str]:
@@ -261,6 +268,15 @@ def source_github(team_id: int, source: SourceChange, docs_repository: str) -> G
     return docs_github(team_id, source.repository.split("/", 1)[0], priority=Priority.NORMAL) or docs_github(
         team_id, docs_repository.split("/", 1)[0], priority=Priority.NORMAL
     )
+
+
+def source_github_by_change(
+    team_id: int, requests: Sequence[DocsRequest], docs_repository: str
+) -> dict[SourceChange, GitHubIntegration | None]:
+    return {
+        source: source_github(team_id, source, docs_repository)
+        for source in (source_change_of(request) for request in requests)
+    }
 
 
 def github_app_login() -> str | None:
@@ -580,7 +596,7 @@ def settle_publication(task_run_id: UUID, *, team_id: int, has_failed: bool, fai
 
 @dataclass(frozen=True)
 class DraftAttempt:
-    request: DocsRequest
+    requests: tuple[DocsRequest, ...]
     task_id: UUID
     task_run_id: UUID
     team_id: int
@@ -591,12 +607,12 @@ class DraftAttempt:
 
 def settled_draft(run: TaskRunDTO, team_id: int) -> DraftAttempt | None:
     try:
-        request = stored_request(tasks_facade.read_task_state_entry(run.task_id, team_id, REQUEST_STATE_KEY))
+        requests = task_requests(run.task_id, team_id)
     except ValidationError:
         logger.warning("knowledge_writer_settled_request_unreadable", task_run_id=str(run.id), team_id=team_id)
         return None
     return DraftAttempt(
-        request=request,
+        requests=requests,
         task_id=run.task_id,
         task_run_id=run.id,
         team_id=team_id,
@@ -628,7 +644,7 @@ def finish_published_pull_request(
     if github is None:
         raise WriterPullRequestFailed("knowledge writer lost its docs GitHub integration before requesting review")
     draft = DraftAttempt(
-        request=stored_request(tasks_facade.read_task_state_entry(run.task_id, team_id, REQUEST_STATE_KEY)),
+        requests=task_requests(run.task_id, team_id),
         task_id=run.task_id,
         task_run_id=run.id,
         team_id=team_id,
@@ -669,13 +685,16 @@ def request_review_and_capture(
     outcome: DraftOutcome,
     is_final_attempt: bool,
 ) -> None:
-    source = stored_source_change(
-        tasks_facade.read_task_state_entry(draft.task_id, draft.team_id, SOURCE_CHANGE_STATE_KEY)
-    )
-    review = request_author_review(github, writer.docs_repository, pull_request.number, source.author_login)
-    if not is_final_attempt and is_transient_review_failure(review):
-        raise WriterPullRequestFailed(f"knowledge writer could not request the author's review: {review.status_code}")
-    capture_draft(draft, outcome=outcome, pull_request_url=pull_request.url, review=review)
+    reviews = [
+        request_author_review(github, writer.docs_repository, pull_request.number, author_login)
+        for author_login in source_authors_of(draft.requests)
+    ]
+    for review in reviews:
+        if not is_final_attempt and is_transient_review_failure(review):
+            raise WriterPullRequestFailed(
+                f"knowledge writer could not request the author's review: {review.status_code}"
+            )
+    capture_draft(draft, outcome=outcome, pull_request_url=pull_request.url, reviews=reviews)
     store_pull_request(draft.task_id, draft.team_id, replace(pull_request, is_review_pending=False))
 
 
@@ -683,15 +702,14 @@ def publish_change(
     run: TaskRunDTO, team_id: int, writer: WriterSettings, *, is_final_attempt: bool
 ) -> PublishedPullRequest | None:
     task_id, task_run_id = run.task_id, run.id
-    request = stored_request(tasks_facade.read_task_state_entry(task_id, team_id, REQUEST_STATE_KEY))
-    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
+    requests = task_requests(task_id, team_id)
+    draft = DraftAttempt(requests=requests, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
     docs_owner = writer.docs_repository.split("/", 1)[0]
     github = docs_github(team_id, docs_owner, priority=Priority.CRITICAL)
     if github is None:
         logger.warning("knowledge_writer_no_docs_github_integration", team_id=team_id, task_run_id=str(task_run_id))
         fail_draft(draft, "no_github_integration")
         return None
-    source_change = stored_source_change(tasks_facade.read_task_state_entry(task_id, team_id, SOURCE_CHANGE_STATE_KEY))
     base_sha = tasks_facade.read_task_state_entry(task_id, team_id, BASE_SHA_STATE_KEY)
     head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
     if not isinstance(base_sha, str) or not isinstance(head_branch, str):
@@ -718,7 +736,7 @@ def publish_change(
         refuse_draft(draft, "unsafe_base_entry")
         return None
     draft = DraftAttempt(
-        request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id, changed_files=changed_files
+        requests=requests, task_id=task_id, task_run_id=task_run_id, team_id=team_id, changed_files=changed_files
     )
     docs_folders = docs_folders_for(writer, task_id, team_id)
     publication = publication_check(changed_files, docs_folders, writer.docs_repository, tree.texts, head_texts(change))
@@ -726,9 +744,7 @@ def publish_change(
         refuse_draft(draft, publication.refusal)
         return None
     flags = DraftFlags(
-        grounding=ground_draft(
-            source_github(team_id, source_change, writer.docs_repository), source_change, changed_files
-        ),
+        grounding=ground_draft(source_github_by_change(team_id, requests, writer.docs_repository), changed_files),
         extra_pages=extra_pages(changed_files, docs_folders, routed_page_keys(task_id, team_id)),
         companion_flags=publication.flags,
         rules_flags=publication.rules_flags,
@@ -743,7 +759,7 @@ def publish_change(
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
         return None
-    is_author_opted_in = author_opt_in_state(source_change.author_login)
+    is_author_opted_in = authors_opt_in_state(source_authors_of(requests))
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:
@@ -760,7 +776,7 @@ def publish_change(
         writer.docs_repository,
         change,
         base_sha,
-        message=f"docs: update for {request.source_url}"[:255],
+        message=change_title(requests),
     )
     joined = stored_joined_pull_request(task_id, team_id)
     if joined is not None:
@@ -768,7 +784,7 @@ def publish_change(
     if not publish_ref(github, writer.docs_repository, head_branch, commit):
         refuse_draft(draft, "branch_moved")
         return None
-    pull_request = open_pull_request(github, writer.docs_repository, request, head_branch, flags)
+    pull_request = open_pull_request(github, writer.docs_repository, requests, head_branch, flags)
     if isinstance(pull_request, GitHubStepFailed):
         raise reported_step_failure(pull_request, team_id, task_run_id)
     store_pull_request(task_id, team_id, replace(pull_request, is_review_pending=True))
@@ -874,7 +890,7 @@ def link_joined_source(
     draft: DraftAttempt,
     flags: DraftFlags,
 ) -> bool:
-    joined_body = joined_pull_request_body(body, draft.request.source_url, flags)
+    joined_body = joined_pull_request_body(body, source_urls_of(draft.requests), flags)
     if joined_body == body:
         return False
     updated = github.update_pull_request_body(docs_repository, pull_request_number, joined_body)
@@ -911,12 +927,13 @@ def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str,
     return changed.get("isDraft") is is_draft
 
 
-def joined_pull_request_body(body: str, source_url: str, flags: DraftFlags) -> str:
+def joined_pull_request_body(body: str, source_urls: list[str], flags: DraftFlags) -> str:
     link_back = LINK_BACK_PATTERN.search(body)
     linked_urls = linked_source_urls(link_back)
-    if source_url in linked_urls:
+    new_urls = [source_url for source_url in source_urls if source_url not in linked_urls]
+    if not new_urls:
         return body
-    sections = [*joined_flag_sections(source_url, flags), link_back_block([*linked_urls, source_url])]
+    sections = [*joined_flag_sections(new_urls, flags), link_back_block([*linked_urls, *new_urls])]
     if link_back is None:
         return "\n\n".join([body.rstrip(), *sections])
     return "\n\n".join([body[: link_back.start()].rstrip(), *sections]) + body[link_back.end() :]
@@ -932,6 +949,13 @@ def author_opt_in_state(author_login: str | None) -> bool | None:
     if author_login is None or author_login.lower() == github_app_login():
         return False
     return open_pull_requests_author_flag_state(author_login)
+
+
+def authors_opt_in_state(author_logins: list[str | None]) -> bool | None:
+    states = {author_opt_in_state(author_login) for author_login in author_logins}
+    if False in states:
+        return False
+    return None if None in states else True
 
 
 @dataclass(frozen=True)
@@ -1044,26 +1068,35 @@ def capture_draft(
     refusal: str | None = None,
     failure: str | None = None,
     pull_request_url: str | None = None,
-    review: AuthorReview | None = None,
+    reviews: Sequence[AuthorReview] = (),
 ) -> None:
+    lead = draft.requests[0]
+    lead_review = reviews[0] if reviews else None
     capture_writer_event(
         DRAFT_EVENT,
         team_id=draft.team_id,
         event_key=f"draft:{draft.task_run_id}:{outcome}",
         failure_log="knowledge_writer_draft_capture_failed",
         properties={
-            "dedupe_id": draft.request.dedupe_id,
-            "source": draft.request.source,
-            "source_url": draft.request.source_url,
-            "routed_page_urls": list(draft.request.suggested_page_urls),
+            "dedupe_id": lead.dedupe_id,
+            "source": lead.source,
+            "source_url": lead.source_url,
+            "source_urls": source_urls_of(draft.requests),
+            "routed_page_urls": list(
+                dict.fromkeys(url for request in draft.requests for url in request.suggested_page_urls)
+            ),
             "task_id": str(draft.task_id),
             "outcome": outcome,
             "refusal": refusal,
             "failure": failure,
             "pull_request_url": pull_request_url,
-            "review_requested": review.requested_login if review is not None else None,
-            "review_request_skipped": review.skip_reason if review is not None else None,
-            "review_request_status_code": review.status_code if review is not None else None,
+            "review_requested": lead_review.requested_login if lead_review is not None else None,
+            "review_requests": [
+                {"author_login": author_login, **asdict(review)}
+                for author_login, review in zip(source_authors_of(draft.requests), reviews)
+            ],
+            "review_request_skipped": lead_review.skip_reason if lead_review is not None else None,
+            "review_request_status_code": lead_review.status_code if lead_review is not None else None,
             **draft_content_json.dump_python(draft_content(draft), mode="json"),
             "team_id": draft.team_id,
         },
@@ -1205,12 +1238,16 @@ def record_pull_request_failure(task_id: UUID, team_id: int, reason: str) -> Non
 
 
 def open_pull_request(
-    github: GitHubIntegration, docs_repository: str, request: DocsRequest, head_branch: str, flags: DraftFlags
+    github: GitHubIntegration,
+    docs_repository: str,
+    requests: Sequence[DocsRequest],
+    head_branch: str,
+    flags: DraftFlags,
 ) -> WriterPullRequest | GitHubStepFailed:
     created = github.create_pull_request(
         docs_repository.split("/", 1)[1],
-        title=f"docs: update for {request.source_url}"[:255],
-        body=pull_request_body(request, flags),
+        title=change_title(requests),
+        body=pull_request_body(requests, flags),
         head_branch=head_branch,
         draft=not flags.is_ready_for_review,
     )

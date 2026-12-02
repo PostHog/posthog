@@ -74,7 +74,6 @@ from products.knowledge_writer.backend.logic.records import (
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
     SourceChange,
-    request_json,
 )
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
@@ -812,7 +811,7 @@ def test_a_request_starts_one_read_only_writer_task_and_a_repeat_even_after_a_fa
     with (
         patch(FLAG_CHECK, return_value=True),
         patch(START_WORKFLOW) as start_workflow,
-        patch.object(intake, "read_source_diff", return_value=SOURCE_DIFF_BACKING_RETENTION),
+        patch.object(intake, "read_source_diffs", return_value=SOURCE_DIFF_BACKING_RETENTION),
         patch(GITHUB_REQUEST, side_effect=DocsGitHub(base_files={**BASE_FILES, "CLAUDE.md": OVERSIZED_RULES_TEXT})),
     ):
         started = intake.submit(verdict, team_id=team.id)
@@ -1223,7 +1222,7 @@ def test_a_source_owner_without_a_github_integration_is_grounded(
     source = SourceChange(repository="PostHog/posthog", commit_sha="a" * 40)
     added_page = {"filename": NEW_PAGE_PATH, "patch": page_patch}
     with patch(GITHUB_REQUEST, side_effect=DocsGitHub()):
-        grounding = ground_draft(source_github(team.id, source, "posthog-docs/posthog.com"), source, [added_page])
+        grounding = ground_draft({source: source_github(team.id, source, "posthog-docs/posthog.com")}, [added_page])
     assert (grounding.ran, grounding.unsupported_lines) == (True, expected_unsupported_lines)
 
 
@@ -1474,7 +1473,7 @@ def test_a_run_launched_before_the_base_was_recorded_relaunches_its_request_once
     with (
         patch(FLAG_CHECK, return_value=True),
         patch(START_WORKFLOW) as start_workflow,
-        patch.object(intake, "read_source_diff", return_value=SOURCE_DIFF_BACKING_RETENTION),
+        patch.object(intake, "read_source_diffs", return_value=SOURCE_DIFF_BACKING_RETENTION),
     ):
         recorded = intake.submit(_verdict(124), team_id=team.id)
         assert recorded.task_id is not None
@@ -1507,7 +1506,7 @@ def test_a_relaunch_that_cannot_start_leaves_the_old_task_holding_its_request(
     with (
         patch(FLAG_CHECK, return_value=True),
         patch(START_WORKFLOW),
-        patch.object(intake, "read_source_diff", return_value=SOURCE_DIFF_BACKING_RETENTION),
+        patch.object(intake, "read_source_diffs", return_value=SOURCE_DIFF_BACKING_RETENTION),
     ):
         request, legacy_run = _legacy_writer_run(team)
         with blocker, contextlib.suppress(intake.WriterLaunchDeferred):
@@ -1978,19 +1977,72 @@ def test_a_transient_lookup_failure_defers_the_queued_launch(team, writer_env, f
             return MagicMock(status_code=502, text="unavailable")
         return healthy_github(method, path, **kwargs)
 
-    request_json_text = request_json.dump_json(_verdict().request).decode()
+    queued = [_queued_launch(_verdict())]
     with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW) as start_workflow:
         with patch(GITHUB_REQUEST, side_effect=failing_github), pytest.raises(intake.WriterLaunchDeferred):
-            intake.launch_queued_request(request_json_text, team_id=team.id)
+            intake.launch_queued_requests(queued, team_id=team.id)
         with patch(GITHUB_REQUEST, side_effect=healthy_github):
-            task_id = intake.launch_queued_request(request_json_text, team_id=team.id)
-            repeated_task_id = intake.launch_queued_request(request_json_text, team_id=team.id)
+            launched = intake.launch_queued_requests(queued, team_id=team.id)
+            repeated = intake.launch_queued_requests(queued, team_id=team.id)
+            task_id = launched.outcome.task_id
             assert task_id is not None
             TaskRun.objects.filter(task_id=task_id).update(status=TaskRun.Status.FAILED)
-            task_id_after_the_run = intake.launch_queued_request(request_json_text, team_id=team.id)
+            after_the_run = intake.launch_queued_requests(queued, team_id=team.id)
 
-    assert (repeated_task_id, task_id_after_the_run) == (task_id, None)
+    assert (repeated.outcome, after_the_run.outcome.status) == (launched.outcome, "duplicate")
     start_workflow.assert_called_once()
+
+
+def _queued_launch(verdict) -> intake.QueuedLaunch:
+    assert verdict.request is not None
+    return intake.QueuedLaunch(request=verdict.request)
+
+
+@pytest.mark.django_db
+def test_waiting_requests_become_one_writer_run_whose_pull_request_links_every_source(
+    team, writer_env, django_capture_on_commit_callbacks, monkeypatch
+) -> None:
+    monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    queued = [
+        _queued_launch(
+            _verdict(
+                number, (RETENTION_PAGE,), commit_sha=sha * 40, author_login=f"octo-{number}", note=f"Note {number}."
+            )
+        )
+        for number, sha in ((123, "a"), (124, "b"))
+    ]
+    held_back = [
+        _queued_launch(_verdict(125, (RETENTION_PAGE,), commit_sha="c" * 40, docs_content_root="app/")),
+        _queued_launch(_verdict(126, (SHARING_PAGE,), commit_sha="d" * 40)),
+    ]
+    source_urls = [launch.request.source_url for launch in queued]
+    docs_github = DocsGitHub(
+        (OPENED_PULL_REQUEST_NUMBER, "Other change."),
+        changed_paths_by_number={OPENED_PULL_REQUEST_NUMBER: (SHARING_PAGE_PATH,)},
+    )
+    with patch(FLAG_CHECK, return_value=True), patch(GITHUB_REQUEST, side_effect=docs_github), patch(START_WORKFLOW):
+        launched = intake.launch_queued_requests([*queued, *held_back], team_id=team.id)
+        repeated = intake.launch_queued_requests([*queued, *held_back], team_id=team.id)
+        task_id = launched.outcome.task_id
+        assert task_id is not None
+        with patch(CREATE_PULL_REQUEST, return_value=OPENED) as create_pull_request:
+            _finish_run(task_id, django_capture_on_commit_callbacks, github=docs_github)
+
+        resubmitted = [
+            intake.submit_to_queue(_verdict(number), team_id=team.id, enqueue=MagicMock()).status
+            for number in (123, 124)
+        ]
+        relaunched = intake.launch_queued_requests(queued[1:], team_id=team.id)
+
+    assert launched.held_back_dedupe_ids == tuple(launch.request.dedupe_id for launch in held_back)
+    assert repeated == launched
+    assert (resubmitted, relaunched.outcome.status) == (["duplicate", "duplicate"], "duplicate")
+    prompt = Task.objects.get(id=task_id).description
+    assert [prompt.count(text) for text in (*source_urls, "Note 123.", "Note 124.")] == [1, 1, 1, 1]
+    body = create_pull_request.call_args.kwargs["body"]
+    assert link_back_block(source_urls) in body
+    assert docs_github.requested_reviewers == ["octo-123", "octo-124"]
 
 
 @pytest.mark.django_db

@@ -53,6 +53,7 @@ from ...feature_flags import (
     team_flag_state,
 )
 from ...logic import intake
+from ...logic.intake import release_request, request_task_ids
 from ...logic.launch import start_writer
 from ...logic.pull_requests import (
     LINK_BACK_START,
@@ -244,18 +245,18 @@ class Command(BaseCommand):
         if pull_request["base"]["repo"].get("private") is not False:
             raise CommandError(f"{source.repository} is private; the merge check only reads public repositories")
         dedupe_id = pull_request_dedupe_id(source.repository, source.number)
-        free_pull_request_for_rerun(team.id, commit_sha, dedupe_id)
+        free_pull_request_for_rerun(writer, commit_sha, dedupe_id)
         branches: list[str] = []
         failures: list[str] = []
         try:
             run = run_from_merge(
-                source_github, team, pull_request, dedupe_id, timeout_minutes, branches, self.stdout.write
+                source_github, writer, team, pull_request, dedupe_id, timeout_minutes, branches, self.stdout.write
             )
             changed_files = pull_request_files(github, writer.docs_repository, run.opened) if run.opened else []
             failures = check_pull_request(github, writer.docs_repository, run.opened) if run.opened else []
         finally:
             cleanup_problems = clean_up(github, writer, writer.docs_repository, branches)
-            free_pull_request_for_rerun(team.id, commit_sha, dedupe_id)
+            free_pull_request_for_rerun(writer, commit_sha, dedupe_id)
             for problem in cleanup_problems:
                 self.stderr.write(f"CLEANUP FAILED {problem}")
         record = merge_run_record(run, changed_files)
@@ -482,6 +483,7 @@ def connected_github(team_id: int, repository: str, installation_id: str | None)
 
 def run_from_merge(
     source_github: GitHubIntegration,
+    writer: WriterSettings,
     team: Team,
     pull_request: dict[str, Any],
     dedupe_id: str,
@@ -507,7 +509,7 @@ def run_from_merge(
     if finished.status != "queued":
         return MergeRun(commit_sha=commit_sha, finished=finished, page_keys=(), opened=None)
     deadline = time.monotonic() + timeout_minutes * 60
-    task_id = wait_for_queued_task(team.id, dedupe_id, deadline)
+    task_id = wait_for_queued_task(writer, dedupe_id, deadline)
     head_branch = issued_head_branch(task_id, team.id)
     if head_branch is not None:
         branches.append(head_branch)
@@ -534,9 +536,9 @@ async def merge_check_result(commit_sha: str) -> FinishedDocsCheck | None:
         ) from error
 
 
-def free_pull_request_for_rerun(team_id: int, commit_sha: str, dedupe_id: str) -> None:
+def free_pull_request_for_rerun(writer: WriterSettings, commit_sha: str, dedupe_id: str) -> None:
     asyncio.run(delete_merge_check(commit_sha))
-    tasks_facade.release_task_origin_key(team_id, dedupe_id)
+    release_request(dedupe_id, writer)
 
 
 async def delete_merge_check(commit_sha: str) -> None:
@@ -771,11 +773,11 @@ def issued_head_branch(task_id: UUID, team_id: int) -> str | None:
     return head_branch if isinstance(head_branch, str) else None
 
 
-def wait_for_queued_task(team_id: int, dedupe_id: str, deadline: float) -> UUID:
+def wait_for_queued_task(writer: WriterSettings, dedupe_id: str, deadline: float) -> UUID:
     while time.monotonic() < deadline:
-        task = tasks_facade.get_task_by_origin_key(team_id, dedupe_id, include_latest_run=False)
-        if task is not None:
-            return task.id
+        task_ids = request_task_ids(dedupe_id, writer)
+        if task_ids:
+            return next(iter(task_ids))
         time.sleep(AGENT_POLL_INTERVAL_SECONDS)
     raise CommandError(f"Timed out waiting for the docs queue to start a writer task for {dedupe_id}")
 

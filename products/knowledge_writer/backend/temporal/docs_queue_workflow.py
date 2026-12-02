@@ -19,7 +19,7 @@ from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.utils import close_db_connections
 
 from ..logic.caps import in_flight_task_ids
-from ..logic.intake import WriterLaunchDeferred, launch_queued_request, writer_task_of_run
+from ..logic.intake import WriterLaunchDeferred, launch_queued_requests, queued_launch, writer_task_of_run
 from ..logic.records import DocsRequest, request_json
 from ..settings import docs_source, writer_settings
 
@@ -54,29 +54,46 @@ class DocsQueueInputs:
 @frozen
 class LaunchQueuedInputs:
     team_id: int
-    queued: QueuedRequest
+    queued: list[QueuedRequest]
+
+
+@frozen
+class LaunchedBatch:
+    task_id: str | None = None
+    held_back_dedupe_ids: list[str] = field(default_factory=list)
 
 
 def docs_queue_workflow_id(docs_repository: str) -> str:
     return f"knowledge_writer:docs_queue:{docs_repository.lower()}"
 
 
-@activity.defn(name="knowledge-writer-launch-queued-request")
+@activity.defn(name="knowledge-writer-launch-queued-requests")
 @close_db_connections
-async def launch_queued_request_activity(inputs: LaunchQueuedInputs) -> str | None:
-    replacing_task_id = UUID(inputs.queued.replacing_task_id) if inputs.queued.replacing_task_id else None
+async def launch_queued_requests_activity(inputs: LaunchQueuedInputs) -> LaunchedBatch:
     try:
-        task_id = await database_sync_to_async(launch_queued_request, thread_sensitive=False)(
-            inputs.queued.request_json, team_id=inputs.team_id, replacing_task_id=replacing_task_id
+        queued = [
+            queued_launch(
+                waiting.request_json,
+                replacing_task_id=UUID(waiting.replacing_task_id) if waiting.replacing_task_id else None,
+            )
+            for waiting in inputs.queued
+        ]
+        launched = await database_sync_to_async(launch_queued_requests, thread_sensitive=False)(
+            queued, team_id=inputs.team_id
         )
     except Exception as error:
         if activity.info().attempt < LAUNCH_ATTEMPTS:
             raise
-        capture_exception(error, {"team_id": inputs.team_id, "dedupe_id": inputs.queued.dedupe_id})
+        dedupe_ids = [waiting.dedupe_id for waiting in inputs.queued]
+        capture_exception(error, {"team_id": inputs.team_id, "dedupe_ids": dedupe_ids})
         if isinstance(error, WriterLaunchDeferred):
             raise
-        raise ApplicationError("the queued docs request could not be launched", non_retryable=True) from error
-    return str(task_id) if task_id is not None else None
+        raise ApplicationError("the queued docs requests could not be launched", non_retryable=True) from error
+    task_id = launched.outcome.task_id if launched.outcome.status == "started" else None
+    return LaunchedBatch(
+        task_id=str(task_id) if task_id is not None else None,
+        held_back_dedupe_ids=list(launched.held_back_dedupe_ids),
+    )
 
 
 def is_run_in_flight(task_id: UUID) -> bool:
@@ -95,6 +112,7 @@ class DocsQueueWorkflow:
     def __init__(self) -> None:
         self.waiting: list[QueuedRequest] = []
         self.ended_task_ids: set[str] = set()
+        self.launching_alone_dedupe_ids: set[str] = set()
         self.is_recheck_requested = False
 
     @workflow.signal(name=ENQUEUE_SIGNAL)
@@ -117,10 +135,19 @@ class DocsQueueWorkflow:
             *self.waiting,
         ]
         while self.waiting:
-            queued = self.waiting.pop(0)
-            task_id = await self.launch(LaunchQueuedInputs(team_id=inputs.team_id, queued=queued))
-            if task_id is not None:
-                await self.wait_for_run_end(task_id)
+            batch = self.next_batch()
+            self.waiting = [queued for queued in self.waiting if queued not in batch]
+            launched = await self.launch(LaunchQueuedInputs(team_id=inputs.team_id, queued=batch))
+            if launched is None:
+                launched = self.hold_back_failed_batch(batch)
+            requeued_dedupe_ids = {waiting.dedupe_id for waiting in self.waiting}
+            still_waiting_dedupe_ids = set(launched.held_back_dedupe_ids) - requeued_dedupe_ids
+            self.waiting = [
+                *(queued for queued in batch if queued.dedupe_id in still_waiting_dedupe_ids),
+                *self.waiting,
+            ]
+            if launched.task_id is not None:
+                await self.wait_for_run_end(launched.task_id)
             if workflow.info().is_continue_as_new_suggested():
                 await workflow.wait_condition(workflow.all_handlers_finished)
                 workflow.continue_as_new(
@@ -151,10 +178,22 @@ class DocsQueueWorkflow:
             workflow.logger.warning("knowledge_writer_in_flight_check_failed", extra={"task_id": task_id})
             return True
 
-    async def launch(self, inputs: LaunchQueuedInputs) -> str | None:
+    def hold_back_failed_batch(self, batch: list[QueuedRequest]) -> LaunchedBatch:
+        if len(batch) == 1:
+            return LaunchedBatch()
+        dedupe_ids = [queued.dedupe_id for queued in batch]
+        self.launching_alone_dedupe_ids.update(dedupe_ids)
+        return LaunchedBatch(held_back_dedupe_ids=dedupe_ids)
+
+    def next_batch(self) -> list[QueuedRequest]:
+        if self.waiting[0].dedupe_id in self.launching_alone_dedupe_ids:
+            return self.waiting[:1]
+        return [queued for queued in self.waiting if queued.dedupe_id not in self.launching_alone_dedupe_ids]
+
+    async def launch(self, inputs: LaunchQueuedInputs) -> LaunchedBatch | None:
         try:
             return await workflow.execute_activity(
-                launch_queued_request_activity,
+                launch_queued_requests_activity,
                 inputs,
                 start_to_close_timeout=LAUNCH_TIMEOUT,
                 retry_policy=RetryPolicy(
@@ -163,7 +202,8 @@ class DocsQueueWorkflow:
             )
         except ActivityError:
             workflow.logger.warning(
-                "knowledge_writer_queued_request_not_launched", extra={"dedupe_id": inputs.queued.dedupe_id}
+                "knowledge_writer_queued_requests_not_launched",
+                extra={"dedupe_ids": [waiting.dedupe_id for waiting in inputs.queued]},
             )
             return None
 
