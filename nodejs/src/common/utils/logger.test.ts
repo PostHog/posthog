@@ -57,6 +57,7 @@ describe('Logger', () => {
             { msg: '[TEST] test 2 Error: error', extra: 'extra' },
         ],
         ['an error value', [new Error('error')], { msg: '[TEST] Error: error' }],
+        ['an array value', ['test', Object.assign(['first'], { status: 503 })], { 0: 'first', status: 503 }],
     ])('should log %s', (_name, args, expected) => {
         const { logger, records } = captureLogger(atDebug.Logger)
         logger.info(...args)
@@ -190,6 +191,12 @@ describe('Logger', () => {
             error: new Error('nested error'),
         })
         logger.info('Timed out', { err: new DOMException('timeout https://u:fake-pw@example.com', 'TimeoutError') })
+        class StatusError extends Error {
+            toJSON(): unknown {
+                return { status: 503 }
+            }
+        }
+        logger.info('Unavailable', { err: new StatusError('upstream down') })
         expect(records()).toEqual([
             expect.objectContaining({
                 err: expect.objectContaining({
@@ -202,6 +209,9 @@ describe('Logger', () => {
             }),
             expect.objectContaining({
                 err: expect.objectContaining({ type: 'DOMException', message: 'timeout https://example.com' }),
+            }),
+            expect.objectContaining({
+                err: expect.objectContaining({ type: 'StatusError', message: 'upstream down' }),
             }),
         ])
     })

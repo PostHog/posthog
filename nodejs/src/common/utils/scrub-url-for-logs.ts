@@ -79,7 +79,9 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
         return '[Circular]'
     }
     try {
-        const toJSON = serialized ? undefined : (value as { toJSON?: unknown }).toJSON
+        const errorLike = typeof (value as { message?: unknown }).message === 'string'
+        const pinoSerializesError = depth === 1 && key === 'err' && errorLike
+        const toJSON = serialized || pinoSerializesError ? undefined : (value as { toJSON?: unknown }).toJSON
         if (typeof toJSON === 'function') {
             return walk(key, toJSON.call(value, key), depth, ancestors, true)
         }
@@ -94,7 +96,7 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
                     walk(name, item, depth + 1, ancestors),
                 ])
             )
-            if (typeof (value as { message?: unknown }).message === 'string' && !serialized) {
+            if (errorLike && !serialized) {
                 Object.setPrototypeOf(walked, Error.prototype)
                 if (!Object.hasOwn(walked, 'constructor')) {
                     Object.defineProperty(walked, 'constructor', { value: value.constructor, configurable: true })
@@ -119,6 +121,9 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
 }
 
 export const scrubLogFields = (fields: object): Record<string, unknown> => {
-    const scrubbed = walk('', fields, 0, new WeakSet(), true)
-    return typeof scrubbed === 'object' && scrubbed !== null ? (scrubbed as Record<string, unknown>) : {}
+    try {
+        return walk('', { ...fields }, 0, new WeakSet(), true) as Record<string, unknown>
+    } catch {
+        return {}
+    }
 }
