@@ -43,6 +43,7 @@ import type {
     NotebookRunStatusResponseApi,
 } from '../generated/api.schemas'
 import type { NotebookAppBlockKindEnumApi } from '../generated/api.schemas'
+import { buildAnalysisTemplate, type AnalysisTemplateOptions } from './analysisTemplates'
 import { buildLaunchReview, type LaunchReviewSources } from './launchReview'
 import {
     appCellTitle,
@@ -147,6 +148,21 @@ export interface notebookAppLogicActions {
     ) => {
         releaseReview: NotebookAppReleaseReviewApi
         payload?: NotebookAppLayoutApi
+    }
+    createAnalysisTemplate: (sources: AnalysisTemplateOptions) => AnalysisTemplateOptions
+    createAnalysisTemplateFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    createAnalysisTemplateSuccess: (
+        savedNotebook: NotebookApi,
+        payload?: AnalysisTemplateOptions
+    ) => {
+        savedNotebook: NotebookApi
+        payload?: AnalysisTemplateOptions
     }
     createLaunchReview: (sources: LaunchReviewSources) => LaunchReviewSources
     createLaunchReviewFailure: (
@@ -431,6 +447,33 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
                     lemonToast.success('Launch review draft saved')
                     return saved
                 },
+                createAnalysisTemplate: async (sources: AnalysisTemplateOptions) => {
+                    const source = notebookLogic({ shortId: props.shortId })
+                    const { notebook, notebookLoading, localContent, markdownEditorNodeId, markdownEditorValue } =
+                        source.values
+                    if (!notebook || !values.canEditNotebook || values.isTemplate) {
+                        throw new Error('This notebook is read-only.')
+                    }
+                    if (notebookLoading || localContent !== null) {
+                        throw new Error('Wait for the notebook to finish saving, then try again.')
+                    }
+                    const review = buildAnalysisTemplate(markdownEditorValue, values.layout, sources)
+                    const saved = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                        version: notebook.version,
+                        content: buildMarkdownNotebookContent(review.markdown, markdownEditorNodeId),
+                        app_revision: values.savedNotebook?.app_revision ?? 0,
+                        app_draft: normalizeAppLayout(review.layout),
+                    })
+                    actions.loadAppSuccess(saved)
+                    actions.selectTab(review.tabId)
+                    source.actions.loadNotebook()
+                    posthog.capture('notebook app template created', {
+                        short_id: props.shortId,
+                        template: sources.kind,
+                    })
+                    lemonToast.success('Analysis template saved to draft')
+                    return saved
+                },
                 saveApp: async (publish: boolean = false) => {
                     if (!values.canEditNotebook || values.isTemplate) {
                         throw new Error('This notebook is read-only.')
@@ -540,6 +583,8 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             null as string | null,
             {
                 loadApp: () => null,
+                createAnalysisTemplate: () => null,
+                createAnalysisTemplateFailure: (_, { error }) => error,
                 createLaunchReview: () => null,
                 createLaunchReviewFailure: (_, { error }) => error,
                 saveApp: () => null,
@@ -645,6 +690,9 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             } else {
                 actions.loadApp()
             }
+        },
+        createAnalysisTemplateFailure: () => {
+            posthog.capture('notebook app template failed', { short_id: props.shortId })
         },
         changeLayout: () => {
             posthog.capture('notebook app layout changed', { short_id: props.shortId })

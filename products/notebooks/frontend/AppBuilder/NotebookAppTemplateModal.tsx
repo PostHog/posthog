@@ -7,6 +7,8 @@ import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 
 import type { LaunchReviewSources } from './launchReview'
+import { ANALYSIS_TEMPLATES, type AnalysisTemplateKind } from './analysisTemplates'
+import { NotebookAnalysisTemplateForm } from './NotebookAnalysisTemplateForm'
 import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
 
 export function NotebookAppTemplateModal({
@@ -30,13 +32,27 @@ export function NotebookAppTemplateModal({
     showBlankSlate?: boolean
     onClose: () => void
 }): JSX.Element {
+    const [analysis, setAnalysis] = useState<AnalysisTemplateKind | null>(null)
     const [configuringReview, setConfiguringReview] = useState(false)
     return (
         <LemonModal simple onClose={onClose} closable={!saving}>
             <LemonModal.Header>
-                <h3>{configuringReview ? 'Feature launch review' : 'Choose a template'}</h3>
+                <h3>
+                    {analysis
+                        ? ANALYSIS_TEMPLATES[analysis].title
+                        : configuringReview
+                          ? 'Feature launch review'
+                          : 'Choose a template'}
+                </h3>
             </LemonModal.Header>
-            {configuringReview ? (
+            {analysis ? (
+                <NotebookAnalysisTemplateForm
+                    shortId={shortId}
+                    kind={analysis}
+                    saving={savedNotebookLoading}
+                    onClose={onClose}
+                />
+            ) : configuringReview ? (
                 <NotebookLaunchReviewForm
                     cells={cells}
                     onSubmit={onSubmit}
@@ -88,6 +104,28 @@ export function NotebookAppTemplateModal({
                             </span>
                         </span>
                     </LemonButton>
+                    {(Object.keys(ANALYSIS_TEMPLATES) as AnalysisTemplateKind[]).map((kind) => (
+                        <LemonButton
+                            key={kind}
+                            type="secondary"
+                            fullWidth
+                            sideIcon={<IconChevronRight />}
+                            onClick={() => {
+                                setAnalysis(kind)
+                                posthog.capture('notebook app template started', {
+                                    short_id: shortId,
+                                    template: kind,
+                                })
+                            }}
+                        >
+                            <span className="flex flex-col gap-1 py-1">
+                                <strong>{ANALYSIS_TEMPLATES[kind].title}</strong>
+                                <span className="font-normal text-secondary">
+                                    {ANALYSIS_TEMPLATES[kind].description}
+                                </span>
+                            </span>
+                        </LemonButton>
+                    ))}
                 </LemonModal.Content>
             )}
         </LemonModal>
