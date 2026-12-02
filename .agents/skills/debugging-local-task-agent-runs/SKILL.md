@@ -31,7 +31,7 @@ After `tasks:setup` writes anything, re-activate flox and run `hogli stop && hog
 
 Stop and ask the user only for the steps that need a human:
 
-- **The Modal token.** `tasks:setup` reads the shared "Modal Development Token" from the General vault of PostHog's 1Password with `op`. If `op` isn't installed or is locked, the user has to install it or unlock 1Password. Never create a personal Modal token (`modal token new`).
+- **The Modal token.** `tasks:setup` reads the shared "Modal Development Token" from the General vault of PostHog's 1Password with `op`, after the plan is confirmed and without ever prompting. If `op` isn't installed, has no account or isn't signed in, setup lists a manual step: the user copies the two values or signs in to `op` and re-runs. Never create a personal Modal token (`modal token new`).
 - **The gateway token.** Approving `hogli gateway:token` happens in the user's browser.
 - **The Funnel.** `hogli tasks:funnel up` runs on the user's laptop, which needs Tailscale connected.
 

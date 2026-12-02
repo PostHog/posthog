@@ -5,7 +5,7 @@
 ## Quickstart
 
 Local task runs use Modal sandboxes (`SANDBOX_PROVIDER=MODAL_DOCKER`), the same sandboxes production uses.
-Five `hogli` commands set them up, check them and run them:
+Five `hogli` commands set them up, check them and run them. `hogli tasks` lists them in this order:
 
 ```bash
 hogli tasks:setup                 # write the sandbox env (Modal token, gateway token, Funnel URLs)
@@ -56,7 +56,7 @@ Gotchas:
 ### Modal token
 
 Use only the shared **"Modal Development Token"** in the **General** vault of PostHog's 1Password.
-`hogli tasks:setup` reads it with the 1Password CLI (`op`). If `op` isn't installed or signed in, it tells you to copy the two values from that item.
+`hogli tasks:setup` reads it with the 1Password CLI (`op`), only once you confirm the plan, and never prompts in the terminal. If `op` isn't installed, has no account, isn't signed in, or takes too long, it tells you to copy the two values from that item.
 
 Do not create a personal Modal token (`modal token new`): we keep to one shared token to avoid token sprawl.
 
