@@ -19,6 +19,7 @@ import { ToReviewSection } from './components/ToReviewSection'
 import { EvalsToInspectHost } from './EvalsToInspectHost'
 import { homeLogic } from './homeLogic'
 import { homeToReviewLogic } from './homeToReviewLogic'
+import { TopTopicsHost } from './TopTopicsHost'
 
 const FALLBACK_PEOPLE_DOCS_URL = shellDocsUrl({ tab: 'people', scope: null })
 
@@ -100,6 +101,7 @@ export function HomeHost(): JSX.Element {
             dashboardLink={<OpenDashboardLink dashboardId={dashboardId} />}
             tiles={tiles}
             showComparison={metrics !== null && !metricsLoading}
+            topics={<TopTopicsHost />}
             expensivePeople={
                 <ExpensivePeopleSection
                     people={expensivePeople}

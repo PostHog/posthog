@@ -1,13 +1,12 @@
 import { ReactNode } from 'react'
 
-import { HomeSectionPlaceholder } from './HomeSectionPlaceholder'
-
 export interface HomeLayoutProps {
     filters: ReactNode
     dashboardLink: ReactNode
     tiles: ReactNode
     showComparison: boolean
     instrumentation: ReactNode
+    topics: ReactNode
     expensivePeople: ReactNode
     toReview: ReactNode
     evals: ReactNode
@@ -19,6 +18,7 @@ export function HomeLayout({
     tiles,
     showComparison,
     instrumentation,
+    topics,
     expensivePeople,
     toReview,
     evals,
@@ -39,7 +39,7 @@ export function HomeLayout({
             {toReview}
             {evals}
             <div className="grid grid-cols-1 gap-4 @3xl:grid-cols-2">
-                <HomeSectionPlaceholder section="topics" title="Top topics" />
+                {topics}
                 {expensivePeople}
             </div>
         </div>

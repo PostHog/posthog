@@ -6,6 +6,7 @@ import { makeLoadedTraceCells } from '../../traces/testFixtures'
 import { EVALS_PAGE_PIECES } from '../EvalsToInspectHost'
 import {
     EVALS_OVERVIEW,
+    LATEST_CLUSTER_RUN,
     METRICS,
     METRICS_NOT_SET_UP,
     RANGE_TOO_LONG_DETAIL,
@@ -13,11 +14,12 @@ import {
     TO_REVIEW_PAGE,
 } from '../homeFixtures'
 import { EvalsToInspectSection } from './EvalsToInspectSection'
+import { ExpensivePeopleSection } from './ExpensivePeopleSection'
 import { HomeLayout } from './HomeLayout'
 import { HomeRangeTooLong } from './HomeRangeTooLong'
-import { HomeSectionPlaceholder } from './HomeSectionPlaceholder'
 import { KpiTileRow } from './KpiTileRow'
 import { OpenDashboardLink } from './OpenDashboardLink'
+import { TopTopicsSection } from './TopTopicsSection'
 import { ToReviewSection } from './ToReviewSection'
 
 const TO_REVIEW_CELLS = makeLoadedTraceCells(TO_REVIEW_PAGE.items.map((item) => item.id))
@@ -40,7 +42,29 @@ const meta: Meta<typeof HomeLayout> = {
         ),
         showComparison: true,
         instrumentation: <LemonBanner type="info">Instrumentation slot</LemonBanner>,
-        expensivePeople: <HomeSectionPlaceholder section="expensive-users" title="Most expensive users" />,
+        topics: (
+            <TopTopicsSection
+                latest={LATEST_CLUSTER_RUN}
+                loading={false}
+                failure={null}
+                onRetry={() => {}}
+                clusterHref={(id) => `/ai-observability/clusters/run-2026-11-30/${id}`}
+                viewAllHref="/ai-observability/clusters/run-2026-11-30"
+                setupHref="/ai-observability/clusters"
+            />
+        ),
+        expensivePeople: (
+            <ExpensivePeopleSection
+                people={null}
+                loading
+                failed={false}
+                needsIdentification={false}
+                docsUrl=""
+                onRetry={() => {}}
+                personHref={() => ''}
+                viewAllHref=""
+            />
+        ),
         toReview: (
             <ToReviewSection
                 items={TO_REVIEW_PAGE.items}
