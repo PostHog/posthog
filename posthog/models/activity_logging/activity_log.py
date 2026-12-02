@@ -76,6 +76,7 @@ ActivityScope = Literal[
     "Endpoint",
     "EndpointVersion",
     "Dashboard",
+    "DashboardV2Board",
     "Replay",
     "Experiment",
     "ExperimentHoldout",

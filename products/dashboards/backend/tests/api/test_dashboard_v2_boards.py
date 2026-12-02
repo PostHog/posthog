@@ -11,11 +11,13 @@ from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
@@ -100,6 +102,26 @@ class TestDashboardV2Boards(APIBaseTest):
         assert self.client.delete(self._url(uid)).status_code == status.HTTP_204_NO_CONTENT
         assert self.client.get(self._url(uid)).status_code == status.HTTP_404_NOT_FOUND
         assert self.client.get(self._url()).json()["results"] == []
+
+    def test_create_update_and_delete_are_in_the_activity_log(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+        self.client.put(self._url(uid), {"spec": _board("Second")}, format="json")
+        self.client.delete(self._url(uid))
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="DashboardV2Board").order_by("created_at")
+        assert [row.activity for row in rows] == ["created", "updated", "deleted"]
+        renamed = {change["field"]: change for change in rows[1].detail["changes"]}
+        assert "spec" not in renamed
+        assert (renamed["title"]["before"], renamed["title"]["after"]) == ("First", "Second")
+        assert rows[2].user == self.user
+
+    def test_a_save_outside_a_request_is_logged(self) -> None:
+        uid = self._create(_board("First")).json()["uid"]
+
+        api.update_board(self.team.pk, uid, self.user.pk, _board("Second"), base_version=1)
+
+        rows = ActivityLog.objects.filter(team_id=self.team.pk, scope="DashboardV2Board", activity="updated")
+        assert rows.count() == 1
 
     def test_list_metadata_comes_from_the_document_and_unknown_fields_are_kept(self) -> None:
         spec = {**_board(tags=["web", "web", 3], folder="Team/Growth"), "aFieldFromANewerClient": {"kept": True}}

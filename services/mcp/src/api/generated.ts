@@ -144516,6 +144516,7 @@ export namespace Schemas {
      * * `Endpoint` - Endpoint
      * * `EndpointVersion` - EndpointVersion
      * * `Dashboard` - Dashboard
+     * * `DashboardV2Board` - DashboardV2Board
      * * `Replay` - Replay
      * * `Experiment` - Experiment
      * * `ExperimentHoldout` - ExperimentHoldout
@@ -144645,6 +144646,7 @@ export namespace Schemas {
       Endpoint: 'Endpoint',
       EndpointVersion: 'EndpointVersion',
       Dashboard: 'Dashboard',
+      DashboardV2Board: 'DashboardV2Board',
       Replay: 'Replay',
       Experiment: 'Experiment',
       ExperimentHoldout: 'ExperimentHoldout',
@@ -144760,6 +144762,7 @@ export namespace Schemas {
      * * `Endpoint` - Endpoint
      * * `EndpointVersion` - EndpointVersion
      * * `Dashboard` - Dashboard
+     * * `DashboardV2Board` - DashboardV2Board
      * * `Replay` - Replay
      * * `Experiment` - Experiment
      * * `ExperimentHoldout` - ExperimentHoldout
@@ -144877,6 +144880,7 @@ export namespace Schemas {
       Endpoint: 'Endpoint',
       EndpointVersion: 'EndpointVersion',
       Dashboard: 'Dashboard',
+      DashboardV2Board: 'DashboardV2Board',
       Replay: 'Replay',
       Experiment: 'Experiment',
       ExperimentHoldout: 'ExperimentHoldout',

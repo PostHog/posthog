@@ -6,6 +6,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board
 from products.dashboards.backend.models.dashboard_widget import DashboardWidget
 
 # Lives here, not in presentation/views/dashboard.py, so these can wire at AppConfig.ready() without dragging the
@@ -66,5 +67,35 @@ def handle_dashboard_change(
             changes=changes_between(scope, previous=before_update, current=after_update),
             name=after_update.name,
             type="dashboard",
+        ),
+    )
+
+
+@mutable_receiver(model_activity_signal, sender=DashboardV2Board)
+def handle_dashboard_v2_board_change(
+    sender: Any,
+    scope: str,
+    before_update: DashboardV2Board | None,
+    after_update: DashboardV2Board,
+    activity: str,
+    user: User | None,
+    was_impersonated: bool = False,
+    **kwargs: Any,
+) -> None:
+    # A delete is a soft delete, so it reaches the receiver as an update.
+    if before_update is not None and before_update.deleted != after_update.deleted:
+        activity = "deleted" if after_update.deleted else "restored"
+    organization_id = Team.objects.values_list("organization_id", flat=True).filter(pk=after_update.team_id).first()
+    log_activity(
+        organization_id=organization_id,
+        team_id=after_update.team_id,
+        user=user,
+        was_impersonated=was_impersonated,
+        item_id=after_update.id,
+        scope=scope,
+        activity=activity,
+        detail=Detail(
+            changes=changes_between(cast(ActivityScope, scope), previous=before_update, current=after_update),
+            name=after_update.title,
         ),
     )
