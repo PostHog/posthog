@@ -81,12 +81,15 @@ class AdmissionProbeWorkflow:
 class ReadBoundary:
     def __init__(self) -> None:
         self.reads = 0
+        self.statements = 0
+        self.connections = 0
         self.fail = False
         self.release = threading.Event()
         self.release.set()
         self.held = threading.Event()
 
     def __call__(self, execute, sql, params, many, context):
+        self.statements += 1
         if 'FROM "posthog_organization"' in sql:
             self.reads += 1
             if not self.release.is_set():
@@ -110,6 +113,7 @@ def reads(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> 
     boundary = ReadBoundary()
 
     def on_any_connection(sender, connection, **kwargs) -> None:
+        boundary.connections += 1
         connection.execute_wrappers.append(boundary)
 
     connection_created.connect(on_any_connection, weak=False)
@@ -291,7 +295,7 @@ async def test_off_reads_nothing_and_counts_nothing(pydantic_client: Client, set
 
     assert result == RAN
     assert checks == [{}, {}, {}]
-    assert reads.reads == 0
+    assert (reads.connections, reads.statements) == (0, 0)
 
 
 @pytest.mark.asyncio
