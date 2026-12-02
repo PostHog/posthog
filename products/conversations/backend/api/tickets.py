@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet, Sum
+from django.db.models import CharField, Exists, OuterRef, Q, QuerySet, Subquery, Sum
+from django.db.models.functions import Cast
 from django.http import Http404
 from django.utils import timezone
 
@@ -141,7 +142,11 @@ from products.conversations.backend.services.attachments import (
     save_uploaded_media,
 )
 from products.conversations.backend.services.delivery import cancel_open_deliveries_for_ticket
-from products.conversations.backend.services.messages import ticket_message_type
+from products.conversations.backend.services.messages import (
+    TICKET_MESSAGE_SCOPE,
+    public_ticket_message_context,
+    ticket_message_type,
+)
 from products.conversations.backend.services.setup_test_ticket import (
     DEFAULT_SETUP_TEST_MESSAGE,
     create_setup_test_ticket,
@@ -1184,19 +1189,31 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         """Batch-fetch who wrote each ticket's latest customer-visible message, so the list can show who replied."""
         if not tickets:
             return
-        latest_messages = (
+        # One indexed LIMIT 1 per ticket, so the cost stays flat as threads grow.
+        latest_public_message = (
             Comment.objects.filter(
                 team_id=self.team_id,
-                scope="conversations_ticket",
-                item_id__in=[str(ticket.id) for ticket in tickets],
+                scope=TICKET_MESSAGE_SCOPE,
+                item_id=Cast(OuterRef("id"), output_field=CharField()),
                 deleted=False,
             )
-            .exclude(item_context__is_private=True)
-            .order_by("item_id", "-created_at")
-            .distinct("item_id")
-            .values("item_id", "created_by_id", "item_context")
+            .filter(public_ticket_message_context())
+            .order_by("-created_at")[:1]
         )
-        by_ticket_id = {row["item_id"]: row for row in latest_messages}
+        latest_messages = (
+            Ticket.objects.filter(team_id=self.team_id, id__in=[ticket.id for ticket in tickets])
+            .annotate(
+                latest_message_id=Subquery(latest_public_message.values("id")),
+                latest_created_by_id=Subquery(latest_public_message.values("created_by_id")),
+                latest_item_context=Subquery(latest_public_message.values("item_context")),
+            )
+            .filter(latest_message_id__isnull=False)
+            .values("id", "latest_created_by_id", "latest_item_context")
+        )
+        by_ticket_id = {
+            str(row["id"]): {"created_by_id": row["latest_created_by_id"], "item_context": row["latest_item_context"]}
+            for row in latest_messages
+        }
         for ticket in tickets:
             row = by_ticket_id.get(str(ticket.id))
             if row is None:
@@ -1454,6 +1471,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
         # Attach person data
         self._attach_persons_to_tickets([instance])
+        self._attach_last_message_authors([instance])
 
         # Track internal analytics
         try:
@@ -1515,6 +1533,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         self._emit_update_side_effects(request, instance, diff)
 
         # Re-serialize to include updated assignee
+        self._attach_last_message_authors([instance])
         response_serializer = self.get_serializer(instance)
         return Response(response_serializer.data)
 

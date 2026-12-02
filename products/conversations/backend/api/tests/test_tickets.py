@@ -266,6 +266,10 @@ class TestTicketAPI(APIBaseTest):
         self.assertEqual(result["last_message_from"], expected_from)
         self.assertEqual(result["last_message_author_id"], self.user.id if expect_author_id else None)
 
+        detail = self.client.get(f"/api/projects/{self.team.id}/conversations/tickets/{self.ticket.id}/").json()
+        self.assertEqual(detail["last_message_from"], expected_from)
+        self.assertEqual(detail["last_message_author_id"], self.user.id if expect_author_id else None)
+
     @parameterized.expand(["session", "personal_api_key"])
     def test_create_ticket_not_allowed(self, mock_on_commit, auth):
         # The bare collection POST was never a real intake path — DRF's default create

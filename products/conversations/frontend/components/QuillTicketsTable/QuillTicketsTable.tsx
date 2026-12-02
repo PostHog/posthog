@@ -1,6 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 
 import {
     Button,
@@ -16,6 +16,7 @@ import {
 
 import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillTablePagination'
 import { QuillTableSkeleton } from 'lib/components/QuillTableSkeleton/QuillTableSkeleton'
+import { newInternalTab } from 'lib/utils/newInternalTab'
 import { urls } from 'scenes/urls'
 
 import { quillTicketColumns } from '../../scenes/tickets/quillTicketColumns'
@@ -62,6 +63,22 @@ export function QuillTicketsTable(): JSX.Element {
         }
     }, [visibleColumns, aiEnabled, searchParams])
 
+    const openTicket = useCallback(
+        (ticket: Ticket, event: React.MouseEvent | React.KeyboardEvent): void => {
+            const url = columns.ticketUrl(ticket)
+            if (event.metaKey || event.ctrlKey) {
+                newInternalTab(url)
+            } else {
+                push(url)
+            }
+        },
+        [columns, push]
+    )
+    const openTicketInNewTab = useCallback(
+        (ticket: Ticket): void => newInternalTab(columns.ticketUrl(ticket)),
+        [columns]
+    )
+
     const rowSelection = useMemo<RowSelectionState>(
         () => Object.fromEntries(selectedTicketIds.map((id) => [id, true])),
         [selectedTicketIds]
@@ -99,7 +116,8 @@ export function QuillTicketsTable(): JSX.Element {
                             setSelectedTicketIds(Object.keys(next).filter((id) => next[id]))
                         }
                         rowSelectionLabel={(ticket) => `Select ticket ${ticket.ticket_number}`}
-                        onRowClick={(ticket) => push(columns.ticketUrl(ticket))}
+                        onRowClick={openTicket}
+                        onRowAuxClick={openTicketInNewTab}
                         sorting={tableSorting}
                         onSortingChange={onSortingChange}
                         empty={

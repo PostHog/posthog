@@ -55,7 +55,7 @@ export interface QuillEmojiPickerPanelProps {
 export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelProps): JSX.Element {
     const pickerKey = useId()
     const logic = quillEmojiPickerLogic({ pickerKey })
-    const { visibleGroups, emojiGroupsLoading, search, highlighted } = useValues(logic)
+    const { visibleGroups, emojiGroupsLoading, search } = useValues(logic)
     const { setSearch, setHighlighted } = useActions(logic)
     // Mounted for the whole picker session, so related-emoji results stay cached while the user types.
     useMountedLogic(emojiSuggestionsLogic({ pickerKey }))
@@ -186,21 +186,30 @@ export function QuillEmojiPickerPanel({ onEmojiSelect }: QuillEmojiPickerPanelPr
                         />
                     ) : null}
                 </AutocompleteEmpty>
-                <div className="flex h-12 shrink-0 items-center gap-2 border-t border-border px-3" aria-hidden>
-                    {highlighted ? (
-                        <>
-                            <span className="text-3xl leading-none">{highlighted.emoji}</span>
-                            <Text size="xs" weight="medium" render={<span />} className="truncate">
-                                {highlighted.label}
-                            </Text>
-                        </>
-                    ) : (
-                        <Text size="xs" variant="muted" render={<span />}>
-                            Use the arrow keys to browse, Enter to pick
-                        </Text>
-                    )}
-                </div>
+                <QuillEmojiPreview pickerKey={pickerKey} />
             </Autocomplete>
+        </div>
+    )
+}
+
+/** Its own component, so moving the highlight renders only this strip and not the whole grid. */
+function QuillEmojiPreview({ pickerKey }: { pickerKey: string }): JSX.Element {
+    const { highlighted } = useValues(quillEmojiPickerLogic({ pickerKey }))
+
+    return (
+        <div className="flex h-12 shrink-0 items-center gap-2 border-t border-border px-3" aria-hidden>
+            {highlighted ? (
+                <>
+                    <span className="text-3xl leading-none">{highlighted.emoji}</span>
+                    <Text size="xs" weight="medium" render={<span />} className="truncate">
+                        {highlighted.label}
+                    </Text>
+                </>
+            ) : (
+                <Text size="xs" variant="muted" render={<span />}>
+                    Use the arrow keys to browse, Enter to pick
+                </Text>
+            )}
         </div>
     )
 }

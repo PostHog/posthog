@@ -21,9 +21,23 @@ export function QuillTicketMessageList({
     onLoadOlderMessages,
     emptyMessage = 'No messages yet',
     extras,
-    ...itemOptions
+    deliveryStatusByMessageId,
+    latestAiMessageId,
+    latestAiDraftId,
+    feedbackByMessageId,
+    showAiReplyFeedback,
+    aiReplyFeedbackDisabledReason,
+    onSubmitAiReplyFeedback,
+    currentUserId,
+    canEditTicket,
+    onEditMessage,
+    onDeleteMessage,
+    fullEmailLoadingMessageId,
+    onViewFullEmail,
+    aiSources,
+    aiDraftApplying,
+    onApplyAiDraft,
 }: QuillTicketMessageListProps): JSX.Element {
-    const timeline = useMemo(() => orderTimeline(messages, extras ?? []), [messages, extras])
     const { containerRef, handleScroll, newContentBelow, jumpToLatest } = useMessageListScroll({
         lastMessageId: messages.length > 0 ? messages[messages.length - 1].id : null,
         messageCount: messages.length,
@@ -32,7 +46,61 @@ export function QuillTicketMessageList({
         olderMessagesLoading,
         onLoadOlderMessages,
     })
-    const context = messageItemContext(itemOptions)
+    // Built once per change to the thread, so typing in the composer doesn't render every message again.
+    const rows = useMemo(() => {
+        const context = messageItemContext({
+            deliveryStatusByMessageId,
+            latestAiMessageId,
+            latestAiDraftId,
+            feedbackByMessageId,
+            showAiReplyFeedback,
+            aiReplyFeedbackDisabledReason,
+            onSubmitAiReplyFeedback,
+            currentUserId,
+            canEditTicket,
+            onEditMessage,
+            onDeleteMessage,
+            fullEmailLoadingMessageId,
+            onViewFullEmail,
+            aiSources,
+            aiDraftApplying,
+            onApplyAiDraft,
+        })
+        const timeline = orderTimeline(messages, extras ?? [])
+        return timeline.map((entry, index) =>
+            entry.kind === 'extra' ? (
+                // Agent reports and discussions keep their own look; the padding lines them up with messages.
+                <div key={entry.extra.element.key ?? `extra-${index}`} className="px-2 py-1.5">
+                    {entry.extra.element}
+                </div>
+            ) : (
+                <QuillTicketMessage
+                    key={`${entry.message.id}-${entry.message.version ?? 0}`}
+                    isContinuation={isContinuation(timeline[index - 1], entry.message)}
+                    {...messageItemProps(entry.message, context)}
+                />
+            )
+        )
+    }, [
+        aiDraftApplying,
+        aiReplyFeedbackDisabledReason,
+        aiSources,
+        canEditTicket,
+        currentUserId,
+        deliveryStatusByMessageId,
+        extras,
+        feedbackByMessageId,
+        fullEmailLoadingMessageId,
+        latestAiDraftId,
+        latestAiMessageId,
+        messages,
+        onApplyAiDraft,
+        onDeleteMessage,
+        onEditMessage,
+        onSubmitAiReplyFeedback,
+        onViewFullEmail,
+        showAiReplyFeedback,
+    ])
 
     const renderBody = (): JSX.Element => {
         if (messagesLoading && messages.length === 0) {
@@ -56,24 +124,7 @@ export function QuillTicketMessageList({
                 </Empty>
             )
         }
-        return (
-            <ThreadItemGroup>
-                {timeline.map((entry, index) =>
-                    entry.kind === 'extra' ? (
-                        // Agent reports and discussions keep their own look; the padding lines them up with messages.
-                        <div key={entry.extra.element.key ?? `extra-${index}`} className="px-2 py-1.5">
-                            {entry.extra.element}
-                        </div>
-                    ) : (
-                        <QuillTicketMessage
-                            key={`${entry.message.id}-${entry.message.version ?? 0}`}
-                            isContinuation={isContinuation(timeline[index - 1], entry.message)}
-                            {...messageItemProps(entry.message, context)}
-                        />
-                    )
-                )}
-            </ThreadItemGroup>
-        )
+        return <ThreadItemGroup>{rows}</ThreadItemGroup>
     }
 
     return (

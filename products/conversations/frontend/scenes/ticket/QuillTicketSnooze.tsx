@@ -1,7 +1,16 @@
 import { useState } from 'react'
 
 import { IconChevronDown, IconX } from '@posthog/icons'
-import { Button, ButtonGroup, Checkbox, DatePicker, Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
+import {
+    Button,
+    ButtonGroup,
+    Checkbox,
+    DatePicker,
+    Popover,
+    PopoverContent,
+    PopoverTrigger,
+    Text,
+} from '@posthog/quill'
 
 import { dayjs } from 'lib/dayjs'
 
@@ -19,11 +28,18 @@ export function QuillTicketSnooze({
 }): JSX.Element {
     const [open, setOpen] = useState(false)
     const [putOnHold, setPutOnHold] = useState(true)
+    const [pastTimeError, setPastTimeError] = useState(false)
     const value = snoozedUntil ? dayjs(snoozedUntil) : null
 
     return (
         <ButtonGroup>
-            <Popover open={open} onOpenChange={setOpen}>
+            <Popover
+                open={open}
+                onOpenChange={(next) => {
+                    setOpen(next)
+                    setPastTimeError(false)
+                }}
+            >
                 <PopoverTrigger
                     render={
                         <Button variant="outline" size="sm" disabledReason={disabledReason} data-attr="ticket-snooze" />
@@ -41,7 +57,14 @@ export function QuillTicketSnooze({
                         showTime
                         showTimeToggle={false}
                         onApply={(date) => {
-                            onSnooze(dayjs(date).startOf('minute').toISOString())
+                            const until = dayjs(date).startOf('minute')
+                            // minDate only bounds the day, so a time earlier today would wake the ticket at once.
+                            if (!until.isAfter(dayjs())) {
+                                setPastTimeError(true)
+                                return
+                            }
+                            setPastTimeError(false)
+                            onSnooze(until.toISOString())
                             if (putOnHold) {
                                 onHold()
                             }
@@ -49,6 +72,11 @@ export function QuillTicketSnooze({
                         }}
                         onCancel={() => setOpen(false)}
                     />
+                    {pastTimeError ? (
+                        <Text size="xs" role="alert" className="px-1 text-destructive-foreground">
+                            Pick a time in the future
+                        </Text>
+                    ) : null}
                     <Checkbox checked={putOnHold} onCheckedChange={setPutOnHold} className="px-1">
                         Set status to on hold
                     </Checkbox>

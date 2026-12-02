@@ -1,5 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
+import { useMemo, useState } from 'react'
 
 import { IconChevronDown } from '@posthog/icons'
 import {
@@ -23,13 +24,25 @@ import { macroPreview } from './renderMacro'
 import { supportMacrosLogic } from './supportMacrosLogic'
 
 const MANAGE_MACROS_URL = urls.settings('environment-conversations', 'conversations-macros')
+// The menu mounts every item it lists, so a large macro library is cut to the best matches.
+const MAX_LISTED_MACROS = 50
 
 export function QuillMacroPicker({ disabledReason, onInsert }: MacroPickerProps): JSX.Element {
     const { macrosSorted, macrosLoading, macrosLoadFailed } = useValues(supportMacrosLogic)
     const { ensureMacrosLoaded } = useActions(supportMacrosLogic)
+    const [query, setQuery] = useState('')
+    const listedMacros = useMemo(() => {
+        const needle = query.trim().toLowerCase()
+        const matches = needle
+            ? macrosSorted.filter((macro) =>
+                  [macro.name, macro.shortcut, macro.body].some((text) => text?.toLowerCase().includes(needle))
+              )
+            : macrosSorted
+        return matches.slice(0, MAX_LISTED_MACROS)
+    }, [macrosSorted, query])
 
     return (
-        <DropdownMenuFilterProvider autoHighlight>
+        <DropdownMenuFilterProvider autoHighlight filter={null} value={query} onValueChange={setQuery}>
             <DropdownMenu
                 onOpenChange={(open) => {
                     if (open) {
@@ -63,10 +76,9 @@ export function QuillMacroPicker({ disabledReason, onInsert }: MacroPickerProps)
                             <DropdownMenuInput autoFocus placeholder="Search macros" aria-label="Search macros" />
                             <DropdownMenuEmpty>No macros match</DropdownMenuEmpty>
                             <DropdownMenuList className="max-h-80 overflow-y-auto scroll-mask-y-4 scroll-py-4">
-                                {macrosSorted.map((macro) => (
+                                {listedMacros.map((macro) => (
                                     <DropdownMenuItem
                                         key={macro.id}
-                                        label={[macro.name, macro.shortcut, macro.body].filter(Boolean).join(' ')}
                                         description={macroPreview(macro.body)}
                                         onClick={() => onInsert(macro)}
                                         data-attr="support-macro-insert"
