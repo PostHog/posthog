@@ -139,6 +139,7 @@ from posthog.workos_radar_signal_handlers import extend_login_attempt, remember_
 from products.security.backend.facade.api import (
     REFUSAL_CODE as SECURITY_REFUSAL_CODE,
     access_refused as security_access_refused,
+    is_idp_email_verification_exempt,
 )
 from products.security.backend.facade.contracts import SubjectInput as SecuritySubject
 from products.security.backend.facade.enums import Surface as SecuritySurface
@@ -1919,6 +1920,11 @@ def social_require_idp_email_verification(
         email=email,
         target_email=target_email,
     ).exists():
+        _clear_unverified_local_credentials(user)
+        return None
+
+    if is_idp_email_verification_exempt(email):
+        logger.info("idp_email_verification_bypassed_via_access_rule", user_id=user.pk, backend=backend.name)
         _clear_unverified_local_credentials(user)
         return None
 

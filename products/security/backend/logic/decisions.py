@@ -13,6 +13,7 @@ SCOPE_SURFACES: dict[str, frozenset[Surface]] = {
     "ai_gateway": frozenset({Surface.AI_GATEWAY}),
     "email_code": frozenset({Surface.EMAIL_CODE}),
     "signup_risk": frozenset({Surface.SIGNUP_RISK}),
+    "idp_email_verification": frozenset({Surface.IDP_EMAIL_VERIFICATION}),
 }
 
 # The effect a rule needs to decide each surface.
@@ -22,6 +23,7 @@ SURFACE_EFFECT: dict[Surface, str] = {
     Surface.AI_GATEWAY: "block",
     Surface.EMAIL_CODE: "exempt",
     Surface.SIGNUP_RISK: "exempt",
+    Surface.IDP_EMAIL_VERIFICATION: "exempt",
 }
 
 # Target types a surface accepts, where accepting every type would be too broad. The hub

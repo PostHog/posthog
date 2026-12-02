@@ -27,6 +27,8 @@ This product pulls them, decides them in-process, and answers the hub's question
 - Exemptions do not depend on the flag.
   `is_email_code_exempt` lets an account skip the emailed login code.
   `is_signup_risk_exempt` lets a signup skip the WorkOS Radar verdict.
+  `is_idp_email_verification_exempt` lets a first-time OIDC or SAML sign-in skip the emailed mailbox proof.
+  That scope is `idp_email_verification`, and it is the only scope that accepts an exemption naming an `email_pattern`.
 - Every check fails open.
   A decision that raises refuses nobody, keeps the email code and the Radar verdict, and counts `posthog_security_access_decision_errors_total`.
 - The AI gateway credential sweep (`posthog/tasks/wizard_blocklist.py`) runs every 10 minutes and revokes the gateway credentials that a blocked identity already holds.

@@ -448,6 +448,26 @@ class TestOIDCAuthentication(APILicensedTest):
         self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
 
     @pytest.mark.disable_mock_code_based_verifier
+    def test_an_exempting_access_rule_skips_the_first_time_code(self) -> None:
+        self.user.email = "member@example.com"
+        self.user.is_email_verified = False
+        self.user.save()
+        self.client.logout()
+
+        with (
+            patch("posthog.api.authentication.is_idp_email_verification_exempt", return_value=True),
+            enable_code_sending() as mock_send,
+        ):
+            response = self._complete_oidc_login("member@example.com")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(mock_send.called)
+        self.assertEqual(self.client.session["_auth_user_id"], str(self.user.pk))
+        self.assertTrue(UserSocialAuth.objects.filter(user=self.user, provider="oidc").exists())
+        self.user.refresh_from_db()
+        self.assertTrue(self.user.is_email_verified)
+
+    @pytest.mark.disable_mock_code_based_verifier
     def test_a_second_identity_at_the_same_issuer_needs_its_own_code(self) -> None:
         # Proving the mailbox for one identity must not enroll every identity at that provider, or a
         # second account asserting the same address would skip the check.

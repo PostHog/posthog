@@ -23,7 +23,11 @@ from .enums import Outcome, Surface
 
 logger = structlog.get_logger(__name__)
 
-_OUTCOME_FOR_MATCH = {Surface.EMAIL_CODE: Outcome.EXEMPT, Surface.SIGNUP_RISK: Outcome.EXEMPT}
+_OUTCOME_FOR_MATCH = {
+    Surface.EMAIL_CODE: Outcome.EXEMPT,
+    Surface.SIGNUP_RISK: Outcome.EXEMPT,
+    Surface.IDP_EMAIL_VERIFICATION: Outcome.EXEMPT,
+}
 
 # The error code every refusal carries, so support can tell an access rule from any other 403
 # without the response naming the rule that matched.
@@ -79,6 +83,21 @@ def is_signup_risk_exempt(email: str) -> bool:
     except Exception:
         logger.exception("security_signup_risk_exemption_check_failed")
         DECISION_ERRORS_COUNTER.labels(call_site="signup_risk").inc()
+        return False
+
+
+def is_idp_email_verification_exempt(email: str) -> bool:
+    """Whether a rule lets this address skip the first-time IdP sign-in mailbox proof. Any failure keeps the proof."""
+    try:
+        return (
+            _counted(
+                decide(contracts.SubjectInput(email=email), Surface.IDP_EMAIL_VERIFICATION), "idp_email_verification"
+            ).outcome
+            == Outcome.EXEMPT
+        )
+    except Exception:
+        logger.exception("security_idp_email_verification_exemption_check_failed")
+        DECISION_ERRORS_COUNTER.labels(call_site="idp_email_verification").inc()
         return False
 
 

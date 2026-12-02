@@ -140,6 +140,16 @@ class TestEmailPatterns(TestCase):
         decided = deciding_rule(build_index([rule]), normalize_subject(email=email), Surface.APP, NOW)
         assert (decided is not None) is blocked
 
+    def test_a_pattern_exemption_is_read_only_for_the_scope_that_asks_for_one(self) -> None:
+        rule = SnapshotRule.from_wire(
+            _pattern_rule("abuser*@example.com", effect="exempt", scope="idp_email_verification")
+        )
+        assert rule is not None
+        index = build_index([rule])
+        subject = normalize_subject(email="abuser1@example.com")
+        assert deciding_rule(index, subject, Surface.IDP_EMAIL_VERIFICATION, NOW) is not None
+        assert deciding_rule(index, subject, Surface.EMAIL_CODE, NOW) is None
+
     def test_oldest_rule_decides_across_patterns_and_exact_addresses(self) -> None:
         exact = SnapshotRule.from_wire(
             {

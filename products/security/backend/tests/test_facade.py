@@ -12,6 +12,7 @@ from products.security.backend.facade.api import (
     gateway_credentials_revoked,
     is_email_code_exempt,
     is_enforced,
+    is_idp_email_verification_exempt,
     is_signup_risk_exempt,
 )
 from products.security.backend.facade.contracts import SubjectInput
@@ -73,6 +74,31 @@ class TestFacade(BaseTest):
         assert is_email_code_exempt("trusted@example.org") is False
         assert is_signup_risk_exempt("other@example.org") is False
 
+    @parameterized.expand(
+        [
+            ("email", "email", "Trusted@example.org"),
+            ("email root", "email_root", "trusted+1@example.org"),
+            ("email domain", "email_domain", "Someone@sub.partner.example"),
+            ("email pattern", "email_pattern", "a-list@invited.example"),
+        ]
+    )
+    def test_idp_email_verification_exemption(self, _name: str, target_type: str, email: str) -> None:
+        value = {
+            "email": "trusted@example.org",
+            "email_root": "trusted@example.org",
+            "email_domain": "partner.example",
+            "email_pattern": "a*-list@invited.example",
+        }[target_type]
+        seed_rules(exempt_rule(targetType=target_type, targetValue=value, scope="idp_email_verification"))
+        assert is_idp_email_verification_exempt(email) is True
+        assert is_idp_email_verification_exempt("other@example.org") is False
+        # The scope decides this surface only, so the login email code still applies.
+        assert is_email_code_exempt(email) is False
+
+    def test_idp_email_verification_exemption_fails_closed(self) -> None:
+        with patch("products.security.backend.facade.api.current_snapshot", side_effect=RuntimeError("boom")):
+            assert is_idp_email_verification_exempt("trusted@example.org") is False
+
     def test_signup_risk_exemption_fails_closed(self) -> None:
         with patch("products.security.backend.facade.api.current_snapshot", side_effect=RuntimeError("boom")):
             assert is_signup_risk_exempt("trusted@example.org") is False
@@ -109,6 +135,20 @@ class TestFacade(BaseTest):
             ("email_code allow", "email_code", "email_code", "other@example.com", "allow"),
             ("signup_risk exempt", "signup_risk", "signup_risk", "listed@example.com", "exempt"),
             ("signup_risk allow", "signup_risk", "signup_risk", "other@example.com", "allow"),
+            (
+                "idp_email_verification exempt",
+                "idp_email_verification",
+                "idp_email_verification",
+                "listed@example.com",
+                "exempt",
+            ),
+            (
+                "idp_email_verification allow",
+                "idp_email_verification",
+                "idp_email_verification",
+                "other@example.com",
+                "allow",
+            ),
         ]
     )
     def test_exemption_checks_count_every_decision(
@@ -117,7 +157,11 @@ class TestFacade(BaseTest):
         # The exemption checks do not go through access_refused, so they need their own count
         # to show that they ran.
         seed_rules(exempt_rule(targetValue="listed@example.com", scope=scope))
-        check = is_email_code_exempt if surface == "email_code" else is_signup_risk_exempt
+        check = {
+            "email_code": is_email_code_exempt,
+            "signup_risk": is_signup_risk_exempt,
+            "idp_email_verification": is_idp_email_verification_exempt,
+        }[surface]
         before = _decisions(surface, surface, outcome)
         check(address)
         assert _decisions(surface, surface, outcome) == before + 1
