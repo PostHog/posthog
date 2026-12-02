@@ -54,6 +54,13 @@ class TestWaydevListEndpoints:
         ("endpoint", "script", "expected_pages", "expected_ids", "expected_query"),
         [
             (
+                "TicketProjects",
+                [ScriptedResponse(json={"count": 2, "values": [{"id": 41}, {"id": 42}]})],
+                [None],
+                [41, 42],
+                {"state": "all"},
+            ),
+            (
                 "Repositories",
                 [
                     ScriptedResponse(json={"count": 3, "values": [{"id": 11}, {"id": 12}]}),
@@ -111,7 +118,8 @@ class TestWaydevListEndpoints:
         result = SourceDriver(WaydevSource(), WaydevSourceConfig(api_key="test-key")).run(endpoint, script)
 
         assert result.raised is None
-        assert result.paths == [f"/v2/{endpoint.lower()}"] * len(expected_pages)
+        path = {"TicketProjects": "/v2/ticket-projects"}.get(endpoint, f"/v2/{endpoint.lower()}")
+        assert result.paths == [path] * len(expected_pages)
         assert result.params("page") == expected_pages
         for name, value in expected_query.items():
             assert set(result.params(name)) == {value}
@@ -176,6 +184,22 @@ class TestWaydevFanoutEndpoints:
                 {},
                 "repository_id",
                 [(1, 20), (2, 20)],
+            ),
+            (
+                "Tickets",
+                {
+                    # Ticket projects come back in one unpaged response.
+                    ("/v2/ticket-projects", ""): _values(7, 8),
+                    ("/v2/ticket-projects/7/tickets", "1"): _values(70, 71),
+                    ("/v2/ticket-projects/7/tickets", "2"): _values(),
+                    ("/v2/ticket-projects/8/tickets", "1"): ScriptedResponse(
+                        status=404, json={"error": {"message": "Not Found!"}}
+                    ),
+                },
+                {"state": "selected"},
+                {},
+                "ticket_project_id",
+                [(7, 70), (7, 71)],
             ),
             (
                 "TeamMembers",
