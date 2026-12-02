@@ -24,6 +24,7 @@ This guide explains how to create isolated PostHog development environments usin
 You only need the full setup below when you want to run the app in a worktree. For edit and commit workflows, a plain `git worktree add <path> <branch>` is enough:
 
 - Pre-commit hooks (lint-staged, hogli, ruff, ty) work out of the box: they borrow the main clone's `node_modules` and Python venv automatically, as long as the worktree's `pnpm-lock.yaml` and `uv.lock` match the main clone's.
+- The main clone must also have finished installing those lockfiles. `flox activate` records each install in `.flox/cache`, so a main clone that pulled new lockfiles without installing them, or whose install failed, lends nothing until its next successful activation.
 - The borrow lasts for one hook process. The worktree gets no `node_modules` or venv of its own, so editors, typecheck and tests need `flox activate` first.
 - Borrowed tooling runs the main clone's copy of first-party code. The running `hogli` framework and `@posthog/*` resolve there rather than to your branch, because editable installs and workspace links point at whichever clone ran the install. Run `flox activate` in the worktree before changing either.
 - `hogli` commands import the worktree's copy of each editable Python package, such as `owners_yaml`, so they do not run against an older main clone. Other Python processes on the borrowed venv still import the main clone's copies.
