@@ -859,10 +859,11 @@
          "posthog_featureflag"."bucketing_identifier",
          "posthog_featureflag"."last_called_at"
   FROM "posthog_featureflag"
+  INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE "posthog_featureflag"."id" = 99999
-  LIMIT 21
+  ORDER BY "posthog_featureflag"."id" ASC
   FOR
-  UPDATE
+  UPDATE OF "posthog_featureflag"
   '''
 # ---
 # name: TestProcessScheduledChanges.test_schedule_feature_flag_multiple_changes.3
@@ -1868,9 +1869,10 @@
          "posthog_featureflag"."bucketing_identifier",
          "posthog_featureflag"."last_called_at"
   FROM "posthog_featureflag"
+  INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE "posthog_featureflag"."id" = 99999
-  LIMIT 21
+  ORDER BY "posthog_featureflag"."id" ASC
   FOR
-  UPDATE
+  UPDATE OF "posthog_featureflag"
   '''
 # ---
