@@ -5,6 +5,7 @@ from uuid import uuid4
 from posthog.test.base import APIBaseTest
 from unittest.mock import create_autospec, patch
 
+from django.db import OperationalError
 from django.test import override_settings
 
 import redis
@@ -227,6 +228,17 @@ class TestWorkflowSlackTeamMemberMessagesAPI(APIBaseTest):
         self.assertEqual(_failures("flag_unavailable") - before, 1)
         failure = next(log for log in logs if log["event"] == "slack_dm_team_member_flag_unavailable")
         self.assertEqual(failure["step_dispatch_key"], "run-3:dm:0")
+        self.assertEqual(retried.status_code, status.HTTP_200_OK)
+        self.assertEqual(self._sent_to(), ["U-by-email"])
+
+    def test_template_that_cannot_be_read_asks_for_a_retry_that_sends_once(self) -> None:
+        before = _failures("flag_unavailable")
+        with patch.object(HogFunctionTemplate.objects, "filter", side_effect=[OperationalError("database gone")]):
+            failed = self._post(idempotency_key="run-4:dm:0")
+        retried = self._post(idempotency_key="run-4:dm:0")
+
+        self.assertEqual(failed.status_code, status.HTTP_503_SERVICE_UNAVAILABLE)
+        self.assertEqual(_failures("flag_unavailable") - before, 1)
         self.assertEqual(retried.status_code, status.HTTP_200_OK)
         self.assertEqual(self._sent_to(), ["U-by-email"])
 

@@ -47,13 +47,15 @@ __all__ = [
 
 
 class HogFunctionTemplateAvailabilityUnknown(Exception):
-    """The template's rollout flag could not be evaluated for the team."""
+    """The template, or its rollout flag for the team, could not be read."""
 
 
 def is_hog_function_template_available(template_id: str, team: Team, *, raise_when_unknown: bool = False) -> bool:
-    """Whether the team can use the template. A flag that cannot be evaluated counts as off, unless
+    """Whether the team can use the template. A template or flag that cannot be read counts as off, unless
     `raise_when_unknown` asks for HogFunctionTemplateAvailabilityUnknown instead."""
     if HogFunctionTemplate.get_template(template_id) is None:
+        if raise_when_unknown:
+            raise HogFunctionTemplateAvailabilityUnknown()
         return False
     flag = FLAG_GATED_TEMPLATE_IDS.get(template_id)
     if flag is None:
