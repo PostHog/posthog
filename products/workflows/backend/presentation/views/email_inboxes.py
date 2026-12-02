@@ -1,3 +1,4 @@
+import re
 from typing import Any, cast
 from uuid import UUID
 
@@ -189,9 +190,12 @@ def _uuid(value: str) -> UUID:
         raise NotFound()
 
 
+_SENDER = re.compile(r"(?:[^@\s]+@)?[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+
+
 def _senders(senders: list[str]) -> list[str]:
     normalized = {sender.strip().lower().removeprefix("@") for sender in senders}
-    # Dropping an empty entry could empty the list, and an empty list takes mail from anyone.
-    if "" in normalized:
+    # An entry that can never match drops the mail it was meant to let in.
+    if not all(_SENDER.fullmatch(sender) for sender in normalized):
         raise serializers.ValidationError({"allowed_senders": "Each entry needs an address or a domain."})
     return sorted(normalized)

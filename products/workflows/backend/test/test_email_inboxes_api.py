@@ -110,11 +110,14 @@ class TestEmailInboxesApi(APIBaseTest):
             f"{self.base}/{created['id']}", {"allowed_senders": ["ops@acme.com", "billing.example.com"]}, format="json"
         ).json()
         untouched = self.client.patch(f"{self.base}/{created['id']}", {}, format="json").json()
-        emptied = self.client.patch(f"{self.base}/{created['id']}", {"allowed_senders": ["@"]}, format="json")
+        malformed = [
+            self.client.patch(f"{self.base}/{created['id']}", {"allowed_senders": [entry]}, format="json").status_code
+            for entry in ["@", "ops@ example.com", "acme"]
+        ]
 
         assert created["allowed_senders"] == ["acme.com"]
         assert updated["allowed_senders"] == untouched["allowed_senders"] == ["billing.example.com", "ops@acme.com"]
-        assert emptied.status_code == 400
+        assert malformed == [400, 400, 400]
         assert self.client.get(f"{self.base}/{created['id']}").json()["allowed_senders"] == updated["allowed_senders"]
 
     def test_deletes_an_inbox_with_its_mail(self) -> None:
