@@ -41,18 +41,18 @@ from posthog.security.oob_domains import matched_oob_domain
 from posthog.session_recordings.recordings.errors import BlockFetchError, BlockNotFoundError, RecordingDeletedError
 from posthog.session_recordings.recordings.recording_api_client import RecordingApiClient, recording_api_client
 from posthog.storage import object_storage
-from posthog.sync import database_sync_to_async_pool
-from posthog.temporal.common.clickhouse import get_client
-from posthog.temporal.common.heartbeat import Heartbeater
-
-from products.batch_exports.backend.facade.contracts import AWSCredentials
-from products.batch_exports.backend.facade.destinations.s3 import (
+from posthog.storage.customer_s3 import (
+    AWSCredentials,
     ExternalRoleArnNotConfiguredError,
     InvalidCredentialsError,
     PolicyStatement,
     get_credentials_using_user_aws_role,
     s3_client,
 )
+from posthog.sync import database_sync_to_async_pool
+from posthog.temporal.common.clickhouse import get_client
+from posthog.temporal.common.heartbeat import Heartbeater
+
 from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,

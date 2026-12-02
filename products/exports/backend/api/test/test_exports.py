@@ -1686,7 +1686,7 @@ class TestExports(APIBaseTest):
         self.assertEqual(data["expires_after"], expected_expiry)
 
     @parameterized.expand(["video/mp4", "video/webm", "image/gif"])
-    @patch("products.exports.backend.api.exports.async_connect", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
     def test_video_export_is_fire_and_forget(self, export_format, mock_async_connect) -> None:
         mock_client = AsyncMock()
         mock_async_connect.return_value = mock_client

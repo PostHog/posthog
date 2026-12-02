@@ -17,7 +17,7 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
-from temporalio.common import RetryPolicy, SearchAttributePair, TypedSearchAttributes, WorkflowIDReusePolicy
+from temporalio.common import WorkflowIDReusePolicy
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import ImageSizeSerializer
@@ -30,10 +30,8 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from posthog.models.organization import Organization
 from posthog.permissions import APIScopePermission
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
-from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import async_connect
-from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
 
 from products.access_control.backend.presentation.access_control import (
@@ -54,7 +52,7 @@ from products.exports.backend.source_authentication import (
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT, RasterizeRecordingInputs
+from products.session_replay.backend.facade.temporal_client import start_exported_recording_render
 
 # Full video exports per team per calendar month, tiered by plan.
 FULL_VIDEO_EXPORTS_LIMIT_BY_TIER: dict[Literal["free", "paid", "enterprise"], int] = {
@@ -367,27 +365,13 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
                 session_recording_id = instance.export_context.get("session_recording_id")
 
-                async def _start():
-                    client = await async_connect()
-                    # Fire-and-forget: the render can take minutes, so don't block the request on it; the frontend polls.
-                    await client.start_workflow(
-                        "rasterize-recording",
-                        RasterizeRecordingInputs(exported_asset_id=instance.id),
-                        id=f"export-video-{instance.id}",
-                        task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-                        retry_policy=RetryPolicy(maximum_attempts=int(TEMPORAL_WORKFLOW_MAX_ATTEMPTS)),
-                        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-                        execution_timeout=RASTERIZE_WORKFLOW_TIMEOUT,
-                        search_attributes=TypedSearchAttributes(
-                            search_attributes=[
-                                SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=team.id),
-                                SearchAttributePair(key=POSTHOG_SESSION_RECORDING_ID_KEY, value=session_recording_id),
-                            ]
-                        ),
-                    )
-
                 try:
-                    async_to_sync(_start)()
+                    async_to_sync(start_exported_recording_render)(
+                        exported_asset_id=instance.id,
+                        team_id=team.id,
+                        session_id=session_recording_id,
+                        workflow_id=f"export-video-{instance.id}",
+                    )
                     logger.info("rasterize_recording_workflow_dispatched", asset_id=instance.id)
                 except Exception as e:
                     logger.exception("rasterize_recording_workflow_dispatch_failed", asset_id=instance.id, error=str(e))

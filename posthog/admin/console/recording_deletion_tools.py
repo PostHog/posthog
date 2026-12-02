@@ -30,16 +30,18 @@ from products.session_replay.backend.facade.api import (
     RECENT_RUNS,
     describe_query,
     normalize_date_filter,
+    session_ids_from_csv,
+)
+from products.session_replay.backend.facade.contracts import DeletionRequest, DeletionRun, RecordingFilters
+from products.session_replay.backend.facade.temporal_client import (
     recent_recording_deletions,
     recording_deletion_certificate,
     recording_deletion_workflow_id,
-    session_ids_from_csv,
     start_recording_deletion_for_filters,
     start_recording_deletion_for_person,
     start_recording_deletion_for_session_ids,
     start_recording_deletion_for_team,
 )
-from products.session_replay.backend.facade.contracts import DeletionRequest, DeletionRun, RecordingFilters
 
 logger = structlog.get_logger(__name__)
 

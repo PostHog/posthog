@@ -10,12 +10,10 @@ from products.exports.backend.tasks.failure_handler import (
     FAILURE_TYPE_UNKNOWN,
     FAILURE_TYPE_USER,
 )
-from products.session_replay.backend.temporal.rasterize_recording.activities.record_failure import (
-    record_rasterization_failure,
-)
-from products.session_replay.backend.temporal.rasterize_recording.types import RecordRasterizationFailureInput
+from products.exports.backend.temporal.recording_render.failure import record_rasterization_failure
+from products.session_replay.backend.facade.contracts import RecordRasterizationFailureInput
 
-_MODULE = "products.session_replay.backend.temporal.rasterize_recording.activities.record_failure"
+_MODULE = "products.exports.backend.temporal.recording_render.failure"
 
 
 def _make_asset(exception: str | None = None) -> MagicMock:

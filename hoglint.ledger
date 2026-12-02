@@ -424,7 +424,6 @@ export-shape	products.batch_exports.backend.temporal.destinations.databricks_bat
 export-shape	products.batch_exports.backend.temporal.destinations.postgres_batch_export.PostgreSQLClient	products.batch_exports.backend.facade.destinations.postgres	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.redshift_batch_export.RedshiftClient	products.batch_exports.backend.facade.destinations.redshift	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.s3_batch_export.ConcurrentS3Consumer	products.batch_exports.backend.facade.destinations.s3	export-shape(class)	1
-export-shape	products.batch_exports.backend.temporal.destinations.s3_batch_export.PolicyStatement	products.batch_exports.backend.facade.destinations.s3	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.NamedBytesIO	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.SnowflakeClient	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.SnowflakeDestinationField	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
@@ -2814,9 +2813,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pro
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(aupdate)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.observation_media	write(update)	2
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.upload_video_to_gemini	instance-many(aget)	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.rasterize	instance-single	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.rasterize	lock	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.session_replay.backend.temporal.rasterize_recording.activities.record_failure	instance-single	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	construct	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	other(Attribute:compute_expires_after)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.subscriptions.backend.logic.subscription_utils	write(bulk_create)	1
@@ -3323,7 +3319,6 @@ no-new-package-cycles	experiments	tasks	1
 no-new-package-cycles	experiments	warehouse_sources	1
 no-new-package-cycles	exports	dashboards	1
 no-new-package-cycles	exports	product_analytics	1
-no-new-package-cycles	exports	session_replay	1
 no-new-package-cycles	feature_flags	alerts	1
 no-new-package-cycles	feature_flags	approvals	1
 no-new-package-cycles	feature_flags	cohorts	1
@@ -3390,7 +3385,6 @@ no-new-package-cycles	replay_vision	cohorts	1
 no-new-package-cycles	replay_vision	dashboards	1
 no-new-package-cycles	replay_vision	experiments	1
 no-new-package-cycles	replay_vision	exports	1
-no-new-package-cycles	replay_vision	session_replay	1
 no-new-package-cycles	replay_vision	signals	1
 no-new-package-cycles	replay_vision	tasks	1
 no-new-package-cycles	revenue_analytics	data_modeling	1
@@ -3401,8 +3395,6 @@ no-new-package-cycles	review_hog	signals	1
 no-new-package-cycles	review_hog	skills	1
 no-new-package-cycles	review_hog	stamphog	1
 no-new-package-cycles	review_hog	tasks	1
-no-new-package-cycles	session_replay	batch_exports	1
-no-new-package-cycles	session_replay	exports	1
 no-new-package-cycles	signals	actions	1
 no-new-package-cycles	signals	alerts	1
 no-new-package-cycles	signals	business_knowledge	1

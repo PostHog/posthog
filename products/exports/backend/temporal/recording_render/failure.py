@@ -9,9 +9,8 @@ from products.exports.backend.tasks.failure_handler import (
     classify_rasterization_failure,
     rasterization_failure_message,
 )
-
-from ..types import RecordRasterizationFailureInput
-from .rasterize import report_export_event
+from products.exports.backend.temporal.recording_render.activities import report_export_event
+from products.session_replay.backend.facade.contracts import RecordRasterizationFailureInput
 
 logger = structlog.get_logger(__name__)
 

@@ -242,3 +242,34 @@ class BumpStuckCounterInput:
     # A run whose final failure was a killed worker (heartbeat / start-to-close timeout) quarantines
     # at once: it already took a pod down, and by the next envelope it will take another.
     killed_worker: bool = False
+
+
+class FinalizeRasterizationInput(BaseModel, frozen=True):
+    exported_asset_id: int
+    result: RasterizationActivityOutput
+    render_fingerprint: str
+
+
+class RecordRasterizationFailureInput(BaseModel, frozen=True):
+    """The renderer's own error code and message, resolved in the workflow before the activity runs.
+
+    The code is the rasterizer's `RasterizationErrorCode`, which Temporal carries as the failure
+    type. Without persisting it the reason lives only in workflow history, where neither the user nor
+    a failure-rate breakdown can reach it.
+    """
+
+    exported_asset_id: int
+    error_code: str
+    error_message: str
+
+
+class BuildRasterizationResult(BaseModel, frozen=True):
+    activity_input: RasterizationActivityInput | None = None
+    cached_output: RasterizationActivityOutput | None = None
+    render_fingerprint: str
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "BuildRasterizationResult":
+        if (self.activity_input is None) == (self.cached_output is None):
+            raise ValueError("Exactly one of activity_input/cached_output must be set")
+        return self
