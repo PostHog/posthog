@@ -287,6 +287,9 @@ tasks:
     tasks:setup:
         click: hogli_commands.tasks.setup:tasks_setup
         description: Set up env for local Modal runs
+    tasks:funnel:
+        click: hogli_commands.tasks.funnel:tasks_funnel
+        description: Expose your dev stack to Modal task sandboxes through a token-gated Tailscale Funnel (up, down, status)
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
@@ -1294,9 +1297,6 @@ environment:
     sandbox:
         bin_script: sandbox
         description: Manage isolated dev sandboxes
-    tasks:funnel:
-        click: hogli_commands.tasks.funnel:tasks_funnel
-        description: Expose your dev stack to Modal task sandboxes through a token-gated Tailscale Funnel (up, down, status)
     start:stripe:mock:
         bin_script: start-stripe-mock
         description: 'Start the local Stripe mock API server'
