@@ -26,8 +26,8 @@ export type FilterBarProps = {
     canChangeLocked?: boolean
     /** Opens where locks are changed. Left out, the bar has no lock button. */
     onLockClick?: () => void
-    /** Makes the saved controls explicit when another group offers temporary filters. */
-    addLabel?: string
+    /** Puts dashboard filter management in the saved filters menu. */
+    compact?: boolean
 }
 
 /**
@@ -45,7 +45,7 @@ export function FilterBar({
     onPlace,
     canChangeLocked,
     onLockClick,
-    addLabel,
+    compact,
 }: FilterBarProps): JSX.Element | null {
     const [open, setOpen] = useState(false)
     const [variablesOpen, setVariablesOpen] = useState(false)
@@ -125,7 +125,7 @@ export function FilterBar({
     )
     const addMenu = (
         <AddFilterMenu
-            label={onAdd ? addLabel : addLabel && 'Choose dashboard filter'}
+            label={compact ? 'Add to dashboard' : undefined}
             filters={filters}
             kinds={kinds}
             onAdd={
@@ -136,13 +136,17 @@ export function FilterBar({
                     onAdd(filter)
                 })
             }
-            suggested={{
-                filters: unset,
-                onPick: (id) => {
-                    setOpen(false)
-                    setPendingId(id)
-                },
-            }}
+            suggested={
+                !compact
+                    ? {
+                          filters: unset,
+                          onPick: (id) => {
+                              setOpen(false)
+                              setPendingId(id)
+                          },
+                      }
+                    : undefined
+            }
         />
     )
 
@@ -166,7 +170,7 @@ export function FilterBar({
         </>
     )
 
-    if (listed.length === 0) {
+    if (listed.length === 0 && !(compact && (onAdd || unset.length || lockButton))) {
         return (
             <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
                 {lockButton}
@@ -188,7 +192,7 @@ export function FilterBar({
     const withValue = listed.filter((filter) => !filter.locked || canChangeLocked)
     return (
         <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
-            {lockButton}
+            {!compact && lockButton}
             {pinned.map(pill)}
             {variablePills}
             <Popover open={open} onOpenChange={setOpen}>
@@ -196,13 +200,15 @@ export function FilterBar({
                     render={<Button size="sm" variant="outline" data-attr="dashboard-v2-filters-trigger" />}
                 >
                     <IconFilter />
-                    <span>{countLabel}</span>
+                    <span>
+                        {compact ? (listed.length ? `Saved filters (${listed.length})` : 'Saved filters') : countLabel}
+                    </span>
                     <IconChevronDown />
                 </PopoverTrigger>
                 <PopoverContent align="start" className="FilterBar__popover gap-0">
                     <div className="FilterBar__header">
                         <Text size="sm" render={<span />}>
-                            <span className="FilterBar__title">Filters</span>
+                            <span className="FilterBar__title">{compact ? 'Saved filters' : 'Filters'}</span>
                             <span className="FilterBar__count"> · {listed.length} applied</span>
                         </Text>
                         {withValue.length > 0 && (
@@ -219,16 +225,31 @@ export function FilterBar({
                             </Button>
                         )}
                     </div>
-                    <div className="FilterBar__list">
-                        {groups.map(({ title, items }) => (
-                            <div key={title} className="FilterBar__group">
-                                {groups.length > 1 && <span className="FilterBar__groupTitle">{title}</span>}
-                                {items.map(pill)}
+                    {(groups.length > 0 || (compact && unset.length > 0)) && (
+                        <div className="FilterBar__list">
+                            {groups.map(({ title, items }) => (
+                                <div key={title} className="FilterBar__group">
+                                    {groups.length > 1 && <span className="FilterBar__groupTitle">{title}</span>}
+                                    {items.map(pill)}
+                                </div>
+                            ))}
+                            {compact && unset.length > 0 && (
+                                <div className="FilterBar__group">
+                                    {groups.length > 0 && <span className="FilterBar__groupTitle">Not applied</span>}
+                                    {unset.map(pill)}
+                                </div>
+                            )}
+                        </div>
+                    )}
+                    {(!compact || onAdd || lockButton) && (
+                        <>
+                            <Separator />
+                            <div className="FilterBar__add">
+                                {addMenu}
+                                {compact && lockButton}
                             </div>
-                        ))}
-                    </div>
-                    <Separator />
-                    <div className="FilterBar__add">{addMenu}</div>
+                        </>
+                    )}
                 </PopoverContent>
             </Popover>
             {pending && pill(pending)}

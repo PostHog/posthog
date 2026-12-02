@@ -395,7 +395,7 @@ function DashboardViewContent({
     )
     const dashboardFilterBar = filters && (
         <FilterBar
-            addLabel={mine.kinds.length ? 'Add to dashboard' : undefined}
+            compact={mine.kinds.length > 0}
             filters={savedFilters ?? []}
             kinds={filters.kinds}
             values={filters.values}
@@ -504,7 +504,6 @@ function DashboardViewContent({
                                                             <DashboardFilterStrip
                                                                 saved={savedFilters ?? []}
                                                                 mine={mine}
-                                                                canAddSaved={can('addFilter')}
                                                             >
                                                                 {dashboardFilterBar}
                                                             </DashboardFilterStrip>

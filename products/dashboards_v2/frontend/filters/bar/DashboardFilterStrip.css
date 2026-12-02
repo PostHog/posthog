@@ -1,68 +1,4 @@
 .DashboardFilterStrip {
-    overflow: hidden;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 0.75rem;
-}
-
-.DashboardFilterStrip__row {
-    display: grid;
-    grid-template-columns: 10rem minmax(0, 1fr);
-    gap: 0.625rem 1rem;
-    align-items: center;
-    min-height: 3.75rem;
-    padding: 0.625rem 0.875rem;
-}
-
-.DashboardFilterStrip__row--personal {
-    padding-inline-start: calc(0.875rem - 2px);
-    background: color-mix(in sRGB, var(--primary) 5%, var(--card));
-    border-inline-start: 2px solid var(--primary);
-}
-
-.DashboardFilterStrip__row + .DashboardFilterStrip__row {
-    border-block-start: 1px solid var(--border);
-}
-
-.DashboardFilterStrip__intro {
-    display: grid;
-    gap: 0.125rem;
-}
-
-.DashboardFilterStrip__label {
-    display: flex;
-    gap: 0.375rem;
-    align-items: center;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--foreground);
-}
-
-.DashboardFilterStrip__label > svg {
-    width: 0.875rem;
-    height: 0.875rem;
-    color: var(--primary);
-}
-
-.DashboardFilterStrip__hint {
-    font-size: var(--text-xs);
-    color: var(--muted-foreground);
-}
-
-.DashboardFilterStrip__count > span {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 1.125rem;
-    height: 1.125rem;
-    padding-inline: 0.25rem;
-    font-size: var(--text-xs);
-    font-variant-numeric: tabular-nums;
-    background: var(--muted);
-    border-radius: 1rem;
-}
-
-.DashboardFilterStrip__controls {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem;
@@ -76,12 +12,6 @@
 
 .DashboardFilterStrip__chip .FilterPill {
     min-width: 0;
-}
-
-@media (max-width: 700px) {
-    .DashboardFilterStrip__row {
-        grid-template-columns: minmax(0, 1fr);
-    }
 }
 
 .DashboardFilterStrip__picker.DashboardFilterStrip__picker {
@@ -99,14 +29,6 @@
 .DashboardFilterStrip__picker-heading > span {
     font-size: var(--text-xs);
     color: var(--muted-foreground);
-}
-
-.DashboardFilterStrip__quick {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.375rem;
-    padding: 0.25rem 0.75rem 0.75rem;
-    border-bottom: 1px solid var(--border);
 }
 
 .DashboardFilterStrip__picker .FieldSearch {
