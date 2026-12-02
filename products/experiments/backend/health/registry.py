@@ -146,7 +146,11 @@ from products.experiments.backend.health.skips import (
     CheckRows,
     CheckSkip,
     CheckValues,
+    not_applicable,
+    not_checked,
 )
+
+_NOT_ON_FLAG_RULE = not_checked(NOT_ON_FLAG_RULE)
 
 
 @frozen
@@ -162,9 +166,10 @@ class HealthCheck:
     rule: ExperimentHealthCheckRule | None = None
     # What the check read per variant, metric or flag change, under the same conditions as `read`.
     read_rows: Callable[[HealthContext], CheckRows] | None = None
-    # Whether the check runs on an experiment on a feature flag rule: only when neither it nor a check it calls reads
-    # the flag's release conditions, variants, history or calls, which a rule holds in another format.
-    runs_on_flag_rule: bool = False
+    # What the check reports instead of running on an experiment on a feature flag rule, or None when it runs there.
+    # A check runs there only when neither it nor a check it calls reads the flag's release conditions, variants,
+    # history or calls, which a rule holds in another format.
+    skip_on_flag_rule: CheckSkip | None = _NOT_ON_FLAG_RULE
 
 
 EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
@@ -188,6 +193,9 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "the same users."
         ),
         run=flag_shared,
+        skip_on_flag_rule=not_applicable(
+            "Doesn't run on experiments on a feature flag rule, because each experiment has its own rule"
+        ),
         read=flag_shared_values,
     ),
     HealthCheck(
@@ -253,6 +261,10 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "fair only for randomly assigned users, so a large override can bias the results."
         ),
         run=forced_variant_release_condition,
+        skip_on_flag_rule=not_applicable(
+            "Doesn't run on experiments on a feature flag rule, because a rule has no release conditions that set a "
+            "variant"
+        ),
         read=forced_variant_values,
         read_rows=forced_variant_rows,
     ),
@@ -274,7 +286,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "exposures but has nothing to compare the variants on."
         ),
         run=no_metric,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=no_metric_values,
     ),
     HealthCheck(
@@ -285,7 +297,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "stays at zero, so it can't show a difference between the variants."
         ),
         run=metric_event_not_ingested,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read_rows=metric_event_rows,
     ),
     HealthCheck(
@@ -297,7 +309,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "working."
         ),
         run=metric_uses_feature_flag_called,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=metric_uses_feature_flag_called_values,
     ),
     HealthCheck(
@@ -308,7 +320,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "metric shows no results until you fix it."
         ),
         run=metric_cannot_compile,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=metric_compile_values,
     ),
     HealthCheck(
@@ -319,7 +331,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "results or none, and some failures repeat until you change the metric or a setting."
         ),
         run=metric_calculation_failed,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=metric_calculation_values,
     ),
     HealthCheck(
@@ -330,7 +342,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "the metric events have a different ID than the exposures, so the metric can't show a difference."
         ),
         run=metric_all_zero,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=metric_all_zero_values,
         read_rows=metric_all_zero_rows,
     ),
@@ -364,7 +376,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "can ship the wrong variant."
         ),
         run=early_significance,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=early_significance_values,
         read_rows=early_significance_rows,
     ),
@@ -378,7 +390,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "results and the CUPED adjustment."
         ),
         run=pre_exposure_difference,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=pre_exposure_difference_values,
         read_rows=pre_exposure_difference_rows,
         rule=ExperimentHealthCheckRule(
@@ -397,7 +409,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "while nothing is wrong."
         ),
         run=metrics_not_matured,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=metrics_not_matured_values,
     ),
     HealthCheck(
@@ -435,7 +447,7 @@ EXPERIMENT_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "updating and PostHog sends no significance notifications."
         ),
         run=stale_experiment,
-        runs_on_flag_rule=True,
+        skip_on_flag_rule=None,
         read=stale_experiment_values,
         rule=ExperimentHealthCheckRule(
             value=ExperimentHealthValueKey.SINCE_START_HOURS,
@@ -462,6 +474,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "metric data from them."
         ),
         run=events_billing_limit,
+        skip_on_flag_rule=None,
         read=events_billing_limit_values,
     ),
     HealthCheck(
@@ -473,6 +486,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "new users."
         ),
         run=feature_flags_billing_limit,
+        skip_on_flag_rule=None,
         read=feature_flags_billing_limit_values,
     ),
     HealthCheck(
@@ -501,6 +515,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "often match real users by mistake, so the results measure only a small part of your users."
         ),
         run=exposures_removed_by_test_account_filter,
+        skip_on_flag_rule=None,
         read=test_account_filter_values,
         # The check also waits for `ZERO_EXPOSURES_GRACE_HOURS` after launch and stops at `FEW_EXPOSURES_LIMIT` exposed
         # users, because its count scans the exposure events. Those limits decide whether it runs, not what it finds,
@@ -581,6 +596,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "results."
         ),
         run=multiple_variants_share,
+        skip_on_flag_rule=None,
         read=multiple_variants_values,
         rule=ExperimentHealthCheckRule(
             value=ExperimentHealthValueKey.MULTIPLE_VARIANT_PERCENTAGE,
@@ -601,6 +617,7 @@ EXPOSURE_HEALTH_CHECKS: tuple[HealthCheck, ...] = (
             "uncounted."
         ),
         run=exposure_rows_left_out,
+        skip_on_flag_rule=None,
         read=exposure_rows_left_out_values,
         rule=ExperimentHealthCheckRule(
             value=ExperimentHealthValueKey.LEFT_OUT_ROW_COUNT, threshold=0, warns=ExperimentHealthRuleSide.ABOVE
@@ -628,17 +645,16 @@ def evaluate(
     """`launched` is the draft as it is when its launch succeeds. A check that runs only after launch then runs on it
     too, and its outcome replaces "Runs after launch". A check that couldn't check on it keeps "Runs after launch",
     because what it reads, such as the latest calculation or the flag history, loads only for a running experiment.
-    With `on_flag_rule`, a check without `runs_on_flag_rule` doesn't run and reports that it couldn't check."""
+    With `on_flag_rule`, a check with a `skip_on_flag_rule` doesn't run and reports that skip."""
     findings: list[ExperimentHealthFinding] = []
     results: list[ExperimentHealthCheckResult] = []
     checked_at = datetime.now(UTC)
     recorded = recording(ctx)
     recorded_launched = recording(launched) if launched is not None else None
     for check in checks:
-        if on_flag_rule and not check.runs_on_flag_rule:
-            results.append(
-                _result(check, ExperimentHealthCheckStatus.NOT_CHECKED, NOT_ON_FLAG_RULE, {}, (), checked_at)
-            )
+        skip = check.skip_on_flag_rule if on_flag_rule else None
+        if skip is not None:
+            results.append(_result(check, skip.status, skip.reason, {}, (), checked_at))
             continue
         read_from = recorded
         with recorded_inputs() as read:

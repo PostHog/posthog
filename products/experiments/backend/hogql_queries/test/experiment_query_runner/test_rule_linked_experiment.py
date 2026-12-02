@@ -23,7 +23,7 @@ from posthog.schema import (
 )
 
 from products.experiments.backend.facade.enums import PrecomputeSkipReason
-from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
+from products.experiments.backend.health.registry import EXPOSURE_HEALTH_CHECKS
 from products.experiments.backend.hogql_queries.experiment_exposures_query_runner import ExperimentExposuresQueryRunner
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
 from products.experiments.backend.hogql_queries.test.experiment_query_runner.base import ExperimentQueryRunnerBaseTest
@@ -285,9 +285,13 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
         assert runner._multivariate_data() == {
             "variants": [{"key": "control", "rollout_percentage": 30}, {"key": "test", "rollout_percentage": 70}]
         }
-        assert {(check.status, check.reason) for check in response.health_checks or []} == {
-            (ExperimentExposureHealthCheckStatus.NOT_CHECKED, NOT_ON_FLAG_RULE)
-        }
+        statuses = {check.key.value: (check.status.value, check.reason) for check in response.health_checks or []}
+        for check in EXPOSURE_HEALTH_CHECKS:
+            skip = check.skip_on_flag_rule
+            if skip is None:
+                assert statuses[check.key.value][0] != ExperimentExposureHealthCheckStatus.NOT_CHECKED.value
+            else:
+                assert statuses[check.key.value] == (skip.status.value, skip.reason)
         assert response.health_findings == []
 
     @parameterized.expand(

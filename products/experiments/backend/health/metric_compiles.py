@@ -191,15 +191,20 @@ class _MetricCompiler:
             metric = build_metric(definition)
         except pydantic.ValidationError as error:
             return _failure(ExperimentHealthMetricCompileErrorKind.DEFINITION, _definition_message(error))
-        runner = ExperimentQueryRunner(
-            query=ExperimentQuery(experiment_id=self.experiment.id, metric=metric),
-            team=self.experiment.team,
-            user=self.user,
-            user_facing=False,
-            error_event_context=None,
-            experiment=self.experiment,
-            team_experiments_config=self._team_config,
-        )
+        try:
+            runner = ExperimentQueryRunner(
+                query=ExperimentQuery(experiment_id=self.experiment.id, metric=metric),
+                team=self.experiment.team,
+                user=self.user,
+                user_facing=False,
+                error_event_context=None,
+                experiment=self.experiment,
+                team_experiments_config=self._team_config,
+            )
+        except ValidationError:
+            # The runner raises it when it can't read the feature flag rule of a rule-linked experiment, or when the
+            # exposure criteria name what the rule's exposures can't count. Both are part of every metric's query.
+            return _Outcome.EXPOSURE_QUERY_FAILS
         if self._database is None:
             # A compile only validates the query, as editor assist does, so it can read the team's catalog from HogQL's
             # short-lived cache. HogQL applies the reader's current access on every read.

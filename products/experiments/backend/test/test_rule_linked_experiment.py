@@ -14,7 +14,6 @@ from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.experiments.backend.experiment_service import ExperimentService
 from products.experiments.backend.health.registry import EXPERIMENT_HEALTH_CHECKS
-from products.experiments.backend.health.skips import NOT_ON_FLAG_RULE
 from products.experiments.backend.metric_calculation.config import ExperimentCalculationSettings
 from products.experiments.backend.models.experiment import (
     Experiment,
@@ -34,6 +33,12 @@ RELEASE_RULE = "33333333-3333-4333-8333-333333333333"
 UNKNOWN_RULE = "99999999-9999-4999-8999-999999999999"
 
 CUSTOM_EXPOSURE = {"exposure_config": {"kind": "ExperimentEventExposureConfig", "event": "$pageview", "properties": []}}
+MEAN_METRIC = {
+    "kind": "ExperimentMetric",
+    "metric_type": "mean",
+    "uuid": "mean-metric",
+    "source": {"kind": "EventsNode", "event": "$pageview"},
+}
 ACTIVATION = {"activation_config": {"kind": "ExperimentEventExposureConfig", "event": "$pageview", "properties": []}}
 
 
@@ -377,7 +382,7 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
 
     def test_a_draft_whose_rule_is_gone_still_reads(self) -> None:
         flag = self._flag()
-        experiment = self._draft(flag)
+        experiment = self._draft(flag, metrics=[MEAN_METRIC], allow_unknown_events=True)
         flag.filters = _v2_filters()
         flag.save()
 
@@ -392,6 +397,10 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
             get_experiment_rule(experiment)
         # The settings of every experiment are built in one pass, so one unreadable rule must not raise.
         assert ExperimentCalculationSettings.from_experiment(experiment).variants == ()
+        health = self.client.get(f"{self.url}{experiment.id}/health/")
+        assert health.status_code == status.HTTP_200_OK, health.json()
+        [compile_check] = [check for check in health.json()["checks"] if check["key"] == "metric_cannot_compile"]
+        assert compile_check["reason"] == "Couldn't check because the exposure criteria can't be built into a query"
 
     def test_no_write_starts_an_experiment_without_its_snapshot(self) -> None:
         experiment = self._draft()
@@ -424,10 +433,11 @@ class TestRuleLinkedLaunch(RuleLinkedExperimentTestCase):
         assert [finding["check"] for finding in response.json()["findings"]] == ["no_metric"]
         statuses = {check["key"]: (check["status"], check["reason"]) for check in response.json()["checks"]}
         for check in EXPERIMENT_HEALTH_CHECKS:
-            if check.runs_on_flag_rule:
+            skip = check.skip_on_flag_rule
+            if skip is None:
                 assert statuses[check.key][0] != "not_checked", statuses[check.key]
             else:
-                assert statuses[check.key] == ("not_checked", NOT_ON_FLAG_RULE)
+                assert statuses[check.key] == (skip.status, skip.reason)
 
     @patch("products.experiments.backend.experiment_service.report_user_action")
     def test_launch_reports_the_findings_of_the_checks_that_read_no_flag(
