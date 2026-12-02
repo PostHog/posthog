@@ -492,6 +492,7 @@ const EXPECTATIONS: Expectation[] = [
                 { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
                 { runs: gates, skipped: allJobsExcept(file, gates) }
             ),
+            gated({ name: 'ready PR labeled no-ci', github: pullRequest({ labels: ['no-ci'] }) }, { runs: [...ready, ...gates] }),
             gated(
                 { name: 'PR labeled no-ci marked ready', github: pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }) },
                 { runs: [...ready, ...gates] }
