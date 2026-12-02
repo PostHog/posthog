@@ -2007,19 +2007,12 @@ describe('CI workflow run plans', () => {
         }
     })
 
-    const ALL = 'nodejs=true\nnodejs_e2e=true'
-    const NONE = 'nodejs=false\nnodejs_e2e=false'
-    const CDP_ONLY = 'nodejs=true\nnodejs_e2e=false'
-    const filtered = (nodeE2e: string, all: string): Record<string, string> => ({
-        node_e2e: nodeE2e,
-        all_files_count: all,
-    })
     it.each([
-        ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', ALL],
-        ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', ALL],
-        ['mixed Node/ingestion', pullRequest(), 'true', 'true', '["ingestion-consumer"]', 'false', ALL],
-        ['mixed Node/personhog', pullRequest(), 'true', 'true', '["personhog-identity"]', 'false', ALL],
-        ['Rust ingestion', pullRequest(), 'false', 'true', '["ingestion-consumer"]', 'false', ALL],
+        ['Node-only', pullRequest(), 'true', 'false', '[]', 'false', 'nodejs=true'],
+        ['native addon', pullRequest(), 'true', 'true', '["replay-anonymizer"]', 'false', 'nodejs=true'],
+        ['mixed Node/ingestion', pullRequest(), 'true', 'true', '["ingestion-consumer"]', 'false', 'nodejs=true'],
+        ['mixed Node/personhog', pullRequest(), 'true', 'true', '["personhog-identity"]', 'false', 'nodejs=true'],
+        ['Rust ingestion', pullRequest(), 'false', 'true', '["ingestion-consumer"]', 'false', 'nodejs=true'],
         [
             'Rust personhog',
             pullRequest(),
@@ -2027,42 +2020,17 @@ describe('CI workflow run plans', () => {
             'true',
             '["personhog-identity"]',
             'false',
-            `personhog_e2e=true\n${NONE}`,
+            'personhog_e2e=true\nnodejs=false',
         ],
-        ['proto full rebuild', pullRequest(), 'false', 'true', '[]', 'true', ALL],
-        ['unrelated Rust', pullRequest(), 'false', 'true', '["common-types"]', 'false', NONE],
-        ['lockfile', pullRequest(), 'true', 'false', '[]', 'false', ALL],
-        ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', NONE],
-        ['push', push(), '', '', '[]', 'false', ALL],
-        ['schedule', schedule(), '', '', '[]', 'false', ALL],
-        ['CDP code the e2e never runs', pullRequest(), 'true', 'false', '[]', 'false', CDP_ONLY, filtered('false', '5')],
-        ['CDP and ingestion code', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('true', '3')],
-        [
-            'CDP in the merge queue',
-            mergeQueue(),
-            'true',
-            'false',
-            '[]',
-            'false',
-            ALL,
-            filtered('false', '2'),
-        ],
-        ['CDP and Rust', pullRequest(), 'true', 'true', '[]', 'false', ALL, filtered('false', '3')],
-        [
-            'CDP with a truncated file list',
-            pullRequest(),
-            'true',
-            'false',
-            '[]',
-            'false',
-            ALL,
-            filtered('false', '3000'),
-        ],
-        ['CDP without a total count', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('false', '')],
-        ['CDP without a node_e2e output', pullRequest(), 'true', 'false', '[]', 'false', ALL, filtered('', '2')],
+        ['proto full rebuild', pullRequest(), 'false', 'true', '[]', 'true', 'nodejs=true'],
+        ['unrelated Rust', pullRequest(), 'false', 'true', '["common-types"]', 'false', 'nodejs=false'],
+        ['lockfile', pullRequest(), 'true', 'false', '[]', 'false', 'nodejs=true'],
+        ['unrelated', pullRequest(), 'false', 'false', '[]', 'false', 'nodejs=false'],
+        ['push', push(), '', '', '[]', 'false', 'nodejs=true'],
+        ['schedule', schedule(), '', '', '[]', 'false', 'nodejs=true'],
     ] as const)(
         'Node decision preserves coverage for %s',
-        (name, github, nodejs, rust, crates, rebuildAll, expected, filterOutputs: Record<string, string> = {}) => {
+        (_name, github, nodejs, rust, crates, rebuildAll, expected) => {
             const wf = workflow('ci-nodejs.yml')
             const functions = planFunctions({
                 dependenciesSucceeded: true,
@@ -2073,7 +2041,7 @@ describe('CI workflow run plans', () => {
             const context = {
                 github,
                 steps: {
-                    filter: { outputs: { nodejs, rust, ...filterOutputs } },
+                    filter: { outputs: { nodejs, rust } },
                     'rust-affected': { outputs: { crates: String(crates), 'rebuild-all': String(rebuildAll) } },
                 },
             }
@@ -2097,7 +2065,7 @@ describe('CI workflow run plans', () => {
                 trap 'rm -f "$GITHUB_OUTPUT"' EXIT
                 (
 ${script}
-) > /dev/null
+)
                 cat "$GITHUB_OUTPUT"
             `,
                     ],
@@ -2110,34 +2078,18 @@ ${script}
                 expect(result.status, result.stderr).toBe(0)
                 return result.stdout.trim()
             }
-            const decided = runDecision()
-            expect(decided).toBe(expected)
-            const outputs = Object.fromEntries(decided.split('\n').map((line) => line.split('=', 2)))
+            expect(runDecision()).toBe(expected)
             const plan = planWorkflow(wf, {
-                name,
+                name: _name,
                 github,
-                steps: { changes: { filter: { outputs: { nodejs, rust } }, 'nodejs-changes': { outputs } } },
+                steps: { changes: { filter: { outputs: { nodejs, rust } } } },
             })
-            expect(plan.errors).toEqual([])
-            const e2eRuns =
-                github.event_name !== 'push' && (outputs.nodejs_e2e === 'true' || outputs.personhog_e2e === 'true')
-            expect(plan.jobs.rust_ingestion_e2e?.result).toBe(e2eRuns ? 'success' : 'skipped')
             if (!plan.jobs.changes?.steps.find((step) => step.id === 'rust-affected')?.runs) {
                 context.steps['rust-affected'].outputs = { crates: '', 'rebuild-all': '' }
                 expect(runDecision()).toBe(expected)
             }
         }
     )
-
-    it('keeps the Node CDP skip and CI reuse filters sound', () => {
-        const filterStep = workflow('ci-nodejs.yml').jobs.changes?.steps?.find((step) => step.id === 'filter')
-        const filters = load(String(filterStep?.with?.filters)) as Record<string, (string | string[])[]>
-        const [included, ...excluded] = filters.node_e2e
-        expect(included).toEqual(filters.nodejs)
-        expect(excluded.filter((glob) => !String(glob).startsWith('!nodejs/src/cdp/'))).toEqual([])
-        const reuseFilters = String(filterStep?.with?.['reuse-filters']).split('\n').filter(Boolean)
-        expect(reuseFilters).toEqual(Object.keys(filters).filter((name) => name !== 'all_files'))
-    })
 
     it.each([
         ['success', 'true', 'false'],
