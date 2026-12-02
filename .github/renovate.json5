@@ -6,10 +6,10 @@
     // Renovate titles an update of a production dependency `fix(deps)`. This repo titles every dependency PR `chore(deps)`
     ':semanticCommitTypeAll(chore)',
   ],
-  // Tuesdays and Thursdays, in UTC. Each weekly group below takes a 12-hour window on one of those days.
-  // The hosted Renovate app stops a run at a time limit, and a run reworks every open PR whose window is open
-  // before it opens the next one. Groups that share a window can use up the limit before the last of them opens.
-  // A 12-hour window spans several runs, so that a failed run gets another attempt.
+  // The hosted Renovate app stops a run at a time limit. A run reworks every open PR whose window is open
+  // before it opens the next group, so groups that share a window can reach the limit before the last one opens.
+  // The weekly groups below have 12-hour UTC windows on Tuesdays and Thursdays. Twelve hours span several runs,
+  // so a failed run gets another attempt.
   // Mend publishes the limit and the interval between runs for each plan: https://docs.renovatebot.com/mend-hosted/overview/
   schedule: ['* * * * 2,4'],
   reviewers: ['team:team-devex'],
@@ -17,7 +17,7 @@
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
-  // The schedule bounds the volume, so the default limit of 2 PRs an hour is off
+  // The schedule already limits how many PRs open, so this turns off the default limit of 2 an hour
   prHourlyLimit: 0,
   // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
   // A PR approved on the dashboard also counts toward the limit
@@ -180,9 +180,9 @@
       ],
       minimumReleaseAge: null,
     },
-    // Renovate updates a range that a newer release still satisfies with `npm install <name>@<version>`.
-    // That command adds the package as a direct dependency, and npm rejects a direct dependency that has an override.
-    // `bump` makes Renovate edit the range of the override in `package.json` and run a plain `npm install`
+    // When the current range already allows the new release, Renovate runs `npm install <name>@<version>`.
+    // That command makes the package a direct dependency, and npm rejects a direct dependency that has an override.
+    // With `bump`, Renovate edits the range in `package.json` and runs a plain `npm install`
     {
       matchManagers: ['npm'],
       matchDepTypes: ['overrides'],
@@ -268,7 +268,7 @@
       matchManagers: ['gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
-      // The same window as the CI group. One run has time for both
+      // Shares the window of the CI group, because one run has time for both
       schedule: ['* 12-23 * * 2'],
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
@@ -414,7 +414,7 @@
         // 12.43 changes `AnimatePresence` ordering
         'framer-motion',
         'motion',
-        // `canvas_builder` pins both to the release that its `framer-motion` was built against
+        // `canvas_builder` pins both to match its `framer-motion`, so they move when it moves
         'motion-dom',
         'motion-utils',
         // 0.4 does not fetch emoji data under jsdom, which fails the `EmojiPickerPanel` tests
