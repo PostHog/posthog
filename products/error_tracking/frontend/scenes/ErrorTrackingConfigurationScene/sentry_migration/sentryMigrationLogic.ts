@@ -28,6 +28,7 @@ import {
     buildImportPlan,
     defaultSelectedItemIds,
     isSelectable,
+    markImported,
     toggleItemSelection,
 } from './sentryMigrationSelection'
 import { ImportWizardStep, wizardSteps } from './sentryMigrationSteps'
@@ -106,6 +107,7 @@ export interface sentryMigrationLogicValues {
     itemsLoading: boolean
     omittedFilterNames: string[]
     previewFailed: boolean
+    previewThrottled: boolean
     projects: SentryProjectApi[] | null
     projectsByOrganization: SentryOrganizationProjects[]
     projectsLoading: boolean
@@ -146,6 +148,9 @@ export interface sentryMigrationLogicActions {
     goToPreviousStep: () => {
         value: true
     }
+    importAnotherProject: () => {
+        value: true
+    }
     loadPreview: (_?: { keepSelection?: boolean }) => {
         keepSelection?: boolean
     }
@@ -181,6 +186,9 @@ export interface sentryMigrationLogicActions {
     ) => {
         projects: SentryProjectApi[] | null
         payload?: void
+    }
+    markItemsImported: (itemIds: string[]) => {
+        itemIds: string[]
     }
     resetWizard: () => {
         value: true
@@ -263,6 +271,8 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
         goToNextStep: true,
         goToPreviousStep: true,
         resetWizard: true,
+        importAnotherProject: true,
+        markItemsImported: (itemIds: string[]) => ({ itemIds }),
     }),
 
     loaders(({ actions, values }) => ({
@@ -403,6 +413,7 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
             resetWizard: () => null,
         },
         items: {
+            markItemsImported: (state, { itemIds }) => state && markImported(state, itemIds),
             selectProject: () => null,
             loadProjects: () => null,
             disconnect: () => null,
@@ -429,6 +440,17 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
                 resetWizard: () => false,
             },
         ],
+        previewThrottled: [
+            false,
+            {
+                loadProjects: () => false,
+                loadPreview: () => false,
+                loadPreviewFailure: (_, { errorObject }) => errorObject?.status === 429,
+                selectProject: () => false,
+                disconnect: () => false,
+                resetWizard: () => false,
+            },
+        ],
         selectedItemIds: [
             [] as string[],
             {
@@ -437,6 +459,7 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
                     payload?.keepSelection
                         ? state.filter((id) => (items ?? []).some((item) => item.id === id && isSelectable(item)))
                         : defaultSelectedItemIds(items ?? []),
+                markItemsImported: (state, { itemIds }) => state.filter((id) => !itemIds.includes(id)),
                 loadProjects: () => [],
                 selectProject: () => [],
                 disconnect: () => [],
@@ -496,6 +519,9 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
                 actions.loadPreview()
             }
         },
+        importAnotherProject: () => {
+            actions.selectProject(null)
+        },
         applyImportSuccess: ({ importResult }) => {
             if (!importResult) {
                 return
@@ -504,10 +530,14 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
             rulesLogic.findMounted({ ruleType: ErrorTrackingRuleType.Suppression })?.actions.loadRules()
             rateLimitConfigLogic.findMounted()?.actions.loadConfig()
             builtInFiltersLogic.findMounted()?.actions.loadBuiltInFilters()
-            actions.loadPreview({ keepSelection: true })
+            actions.markItemsImported(values.selectedItemIds)
         },
         // Only a new preview has item IDs that match Sentry again, and no other control in the wizard reloads it.
-        applyImportFailure: () => {
+        applyImportFailure: ({ errorObject }) => {
+            // A throttled import changed nothing, and a preview requested now is throttled too.
+            if (errorObject?.status === 429) {
+                return
+            }
             actions.loadPreview({ keepSelection: true })
         },
     })),

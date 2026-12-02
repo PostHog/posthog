@@ -23,7 +23,7 @@ function item(id: string, overrides: Partial<SentryMigrationItemApi> = {}): Sent
         sentry_value: '1.0.*',
         fit: 'good',
         note: null,
-        suppression_rule_filters: { type: 'AND', values: [] },
+        suppression_rule_filters: { type: 'AND', values: [{ key: '$exception_releases', value: id, type: 'event' }] },
         rate_limit: null,
         built_in_filter: null,
         already_in_posthog: false,
@@ -90,20 +90,71 @@ describe('sentryMigrationLogic', () => {
         expect(logic.values).toMatchObject({ items: [item('release:1')], omittedFilterNames: ['IP address filter'] })
     })
 
-    it('loads the preview again when the import fails because Sentry changed', async () => {
+    it('keeps the connection when the user imports another project', () => {
+        logic.actions.importAnotherProject()
+
+        expect(logic.values).toMatchObject({
+            step: 'project',
+            authToken: 'not-a-real-token',
+            projects: [PROJECT],
+            selectedProjectKey: null,
+            items: null,
+        })
+    })
+
+    it.each([
+        [
+            'updates the preview without reading Sentry when the import succeeds',
+            [200, { suppression_rules_created: 1, built_in_filters_enabled: 0, rate_limit_updated: false }],
+            0,
+            [item('release:1', { already_in_posthog: true }), item('release:2')],
+            [],
+        ],
+        [
+            'loads the preview again when the import fails because Sentry changed',
+            [400, { detail: 'Some selected settings changed in Sentry since the preview. Load the preview again.' }],
+            1,
+            [item('release:2')],
+            [],
+        ],
+        [
+            'keeps the preview when the import is throttled',
+            [429, { detail: 'Request was throttled. Expected available in 7 seconds.' }],
+            0,
+            ITEMS,
+            ['release:1'],
+        ],
+    ])('%s', async (_name, applyResponse, expectedPreviewCalls, expectedItems, expectedSelection) => {
+        let previewCalls = 0
         useMocks({
             post: {
-                '/api/environments/:team_id/error_tracking/sentry_migration/apply/': () => [
-                    400,
-                    { detail: 'Some selected settings changed in Sentry since the preview. Load the preview again.' },
-                ],
-                '/api/environments/:team_id/error_tracking/sentry_migration/preview/': { items: [item('release:1')] },
+                '/api/environments/:team_id/error_tracking/sentry_migration/apply/': () => applyResponse,
+                '/api/environments/:team_id/error_tracking/sentry_migration/preview/': () => {
+                    previewCalls++
+                    return [200, { items: [item('release:2')] }]
+                },
             },
         })
-        logic.actions.setSelectedItemIds(['release:1', 'release:2'])
+        logic.actions.setSelectedItemIds(['release:1'])
 
         await expectLogic(logic, () => logic.actions.applyImport()).toFinishAllListeners()
 
-        expect(logic.values).toMatchObject({ items: [item('release:1')], selectedItemIds: ['release:1'] })
+        expect(previewCalls).toEqual(expectedPreviewCalls)
+        expect(logic.values).toMatchObject({ items: expectedItems, selectedItemIds: expectedSelection })
+    })
+
+    it.each([
+        ['a throttled request', 429, { detail: 'Request was throttled. Expected available in 7 seconds.' }, true],
+        ['a Sentry error', 400, { detail: 'Sentry rejected the auth token.' }, false],
+    ])('tells the user to wait only after %s', async (_name, status, body, expectedThrottled) => {
+        useMocks({
+            post: {
+                '/api/environments/:team_id/error_tracking/sentry_migration/preview/': () => [status, body],
+            },
+        })
+
+        await expectLogic(logic, () => logic.actions.loadPreview()).toFinishAllListeners()
+
+        expect(logic.values).toMatchObject({ previewFailed: true, previewThrottled: expectedThrottled })
     })
 })

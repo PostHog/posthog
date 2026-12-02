@@ -8,8 +8,16 @@ import { QuillSentryMigrationProjectPicker } from './QuillSentryMigrationProject
 import { sentryMigrationLogic } from './sentryMigrationLogic'
 
 export function QuillSentryProjectStep(): JSX.Element {
-    const { projects, selectedProjectKey, selectedProject, items, itemsLoading, previewFailed, omittedFilterNames } =
-        useValues(sentryMigrationLogic)
+    const {
+        projects,
+        selectedProjectKey,
+        selectedProject,
+        items,
+        itemsLoading,
+        previewFailed,
+        previewThrottled,
+        omittedFilterNames,
+    } = useValues(sentryMigrationLogic)
     const { disconnect, loadPreview, goToNextStep, goToPreviousStep } = useActions(sentryMigrationLogic)
     const hasItems = !!selectedProject && !itemsLoading && !!items && items.length > 0
     const hasPreview = !!selectedProjectKey && !itemsLoading && !previewFailed && items !== null
@@ -47,8 +55,9 @@ export function QuillSentryProjectStep(): JSX.Element {
                         <Item tone="destructive" size="sm">
                             <ItemContent>
                                 <ItemDescription>
-                                    Couldn't load this project from Sentry. Try again. If it keeps failing, the token
-                                    may have expired, so go back and use another token.
+                                    {previewThrottled
+                                        ? 'Too many requests to Sentry in a short time. Wait a minute, then try again.'
+                                        : "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."}
                                 </ItemDescription>
                             </ItemContent>
                             <ItemActions>
