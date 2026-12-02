@@ -272,11 +272,16 @@ def _item(draft: contracts.PlaceItemDraft) -> contracts.PlaceItem:
     )
 
 
+CHATS_BUILTIN = "chats"
+
+
 def _link_place_check(place: contracts.Place) -> contracts.Place:
     if place.link is not None:
         raise contracts.PlacesInvalid(
             f"{place.name} is a link on the rail and holds no items. Pick a place with a sidebar."
         )
+    if place.builtin == CHATS_BUILTIN:
+        raise contracts.PlacesInvalid(f"{place.name} lists chats and holds no items. Pick another place.")
     return place
 
 

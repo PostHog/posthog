@@ -356,7 +356,7 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                 cache.disposables.dispose('placesLoadRetry')
                 cache.loadFailures = 0
                 if (values.placesVersion !== null) {
-                    if (editedSince()) {
+                    if (editedSince() || response.version < values.placesVersion) {
                         return
                     }
                     if (response.places) {
@@ -369,10 +369,15 @@ export const todayPlacesLogic = kea<todayPlacesLogicType>([
                             rail_display: response.rail_display,
                             base_version: response.version,
                         })
-                        if (!editedSince()) {
-                            actions.receivePlaces(reseeded)
-                            actions.setActivePlaceId('home')
+                        if (editedSince()) {
+                            cache.serverDisplay = reseeded.rail_display
+                            actions.setPlacesVersion(reseeded.version)
+                            cache.unsaved = true
+                            actions.savePlaces()
+                            return
                         }
+                        actions.receivePlaces(reseeded)
+                        actions.setActivePlaceId('home')
                     }
                     return
                 }

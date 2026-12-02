@@ -713,6 +713,22 @@ class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert self._call("get").json()["places"][1]["items"] == []
 
+    def test_items_cannot_be_added_or_moved_into_the_chats_place(self) -> None:
+        chats = {**SEED_PLACES[1], "id": "chats", "name": "Chats", "icon": "chats", "builtin": "chats"}
+        source = {
+            **SEED_PLACES[1],
+            "items": [{"id": "flags", "kind": "link", "label": "Flags", "href": "/feature_flags"}],
+        }
+        seeded = self._call("put", body={"places": [source, chats], "rail_display": "icons-labels", "base_version": 0})
+        assert seeded.status_code == status.HTTP_200_OK, seeded.json()
+
+        added = self._call("post", "chats/items/", {"items": [{"kind": "link", "label": "Docs", "href": "/insights"}]})
+        moved = self._call("post", "people/items/flags/move/", {"to_place_id": "chats"})
+
+        assert (added.status_code, moved.status_code) == (status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST)
+        rail = self._call("get").json()["places"]
+        assert [len(place["items"]) for place in rail] == [1, 0]
+
     def test_deleting_a_user_removes_only_their_rail(self) -> None:
         self._seed()
         leaving = User.objects.create_and_join(self.organization, "today-places-leaving@example.com", "password")
