@@ -121,7 +121,7 @@ class ReplayObservation(UUIDModel):
         models.JSONField(
             null=True,
             blank=True,
-            help_text="Highlight feed ranking derived from the observation's embedding; see `watch_rank.WatchRank`.",
+            help_text="Highlight feed ranking derived from the observation's embedding; see `highlight_rank.HighlightRank`.",
         ),
         raise_on_access=True,
     )
