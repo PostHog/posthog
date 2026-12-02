@@ -34,7 +34,11 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
 )
 from products.alerts_platform.backend.facade.payload import payload_bytes
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesUnavailable
-from products.product_analytics.backend.facade.queries import TrendsQueryRunner, precomputed_series_values
+from products.product_analytics.backend.facade.queries import (
+    TrendsQueryRunner,
+    precomputed_series_values,
+    series_values_blocker,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -147,31 +151,32 @@ class ShadowComparisonRequest:
     alert_kind: AlertKind
 
     def deferred(self, *, live_duration_ms: int | None) -> SeriesValuesShadowRequest | None:
-        """The comparison to run after the check, or None when the live result alone settles it.
+        """The comparison to run after the check, or None when the query or the live result alone settles it.
 
-        A comparison the live result settles is recorded here, because it runs no query.
+        A comparison settled here is recorded here, because it runs no query.
         """
         live = self.calculation_result.result
-        if not live:
-            self.skip("no_live_result", live_duration_ms=live_duration_ms)
-        elif len(live) > 1:
-            # The comparison takes the first series of both results. An alert on a result with several
-            # may watch another one, and a match on the first would say nothing about it.
-            self.skip("multiple_series", live_duration_ms=live_duration_ms)
-        else:
-            try:
-                request = self._request(live[0], live_duration_ms)
-                if payload_bytes(request) <= SHADOW_REQUEST_MAX_BYTES:
-                    return request
-            except _CANCELLATION:
-                raise
-            except Exception as err:
-                _capture(err, self.alert.team_id, str(self.alert.id))
-                self._record_without_query(
-                    ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms
-                )
+        try:
+            effective = effective_trends_runner(
+                self.alert.team, self.query.model_copy(deep=True), self.filters_override, None
+            ).query
+            blocker = series_values_blocker(effective)
+            if blocker is not None:
+                self.skip(blocker.value, live_duration_ms=live_duration_ms)
                 return None
-            self.skip("request_too_large", live_duration_ms=live_duration_ms)
+            if not live:
+                self.skip("no_live_result", live_duration_ms=live_duration_ms)
+                return None
+            request = self._request(live[0], live_duration_ms)
+            if payload_bytes(request) <= SHADOW_REQUEST_MAX_BYTES:
+                return request
+        except _CANCELLATION:
+            raise
+        except Exception as err:
+            _capture(err, self.alert.team_id, str(self.alert.id))
+            self._record_without_query(ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms)
+            return None
+        self.skip("request_too_large", live_duration_ms=live_duration_ms)
         return None
 
     def skip(self, reason: str, *, live_duration_ms: int | None) -> None:

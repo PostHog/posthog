@@ -302,7 +302,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
                 "UTC",
             ),
             (Blocker.SAMPLING, {"samplingFactor": 0.1}, "UTC"),
-            (Blocker.NO_COUNT_QUERY, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.COMPARE, {"compareFilter": CompareFilter(compare=True)}, "UTC"),
+            (Blocker.TOTAL_VALUE, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.NO_COUNT_QUERY, {"series": [EventsNode(event="signed_up", math="weekly_active")]}, "UTC"),
             (Blocker.TIMEZONE, {}, "Asia/Kolkata"),
             (
                 Blocker.PARTIAL_HOUR,
