@@ -170,7 +170,7 @@ jobs:
     ci_mcp_ui_apps:
         needs: [changes, build-and-report]
         name: MCP UI Apps CI
-        runs-on: ubuntu-24.04
+        runs-on: ${{ github.repository == 'PostHog/posthog-private' && 'depot-ubuntu-24.04-small' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
