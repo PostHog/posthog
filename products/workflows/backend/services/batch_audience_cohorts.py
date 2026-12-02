@@ -4,7 +4,7 @@ from posthog.models.property import PropertyGroup
 from posthog.models.property.parse import parse_property_group_data
 from posthog.schema_enums import PropertyOperator
 
-from products.cohorts.backend.facade.readiness import cohorts_reading_an_uncalculated_dynamic_cohort
+from products.cohorts.backend.facade.readiness import uncalculated_dynamic_cohort_ids
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
 from products.cohorts.backend.realtime_state import CohortRealtimeState, resolve_realtime_readiness
@@ -105,12 +105,11 @@ def reject_excluded_cohort_without_members(project_id: int, prop_group: Property
 
 
 def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
-    """Refuse an audience that reads a dynamic cohort, at any depth, that has never calculated.
+    """Refuse an audience that lists a dynamic cohort that has never calculated.
 
     Until then the query rebuilds the cohort from its conditions, and property filters read some of them differently
     from the calculation: a negated condition, an empty group or value list, the cohort's test account filters.
-    Waiting for the calculation keeps the send from reaching people the cohort leaves out. The message names the
-    cohort the audience lists, not a nested one the caller may not be allowed to read.
+    Waiting for the calculation keeps the send from reaching people the cohort leaves out.
     """
     references = [
         prop
@@ -119,8 +118,9 @@ def reject_uncalculated_cohorts(project_id: int, filters: dict) -> None:
     ]
     if not references:
         return
-    refused = cohorts_reading_an_uncalculated_dynamic_cohort(
-        project_id=project_id, cohort_ids=[prop.value for prop in references]
+    refused = uncalculated_dynamic_cohort_ids(
+        project_id=project_id,
+        cohort_ids=[cohort_id for prop in references if (cohort_id := _as_cohort_id(prop.value)) is not None],
     )
     for prop in references:
         if _as_cohort_id(prop.value) in refused:
