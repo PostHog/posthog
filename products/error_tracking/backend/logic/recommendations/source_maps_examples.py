@@ -9,7 +9,7 @@ from uuid import UUID
 from django.contrib.postgres.aggregates import ArrayAgg
 from django.contrib.postgres.fields import ArrayField
 from django.db.models import Count, Func, Max, TextField, Value
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KT, KeyTextTransform
 from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 
@@ -51,6 +51,15 @@ FINGERPRINTS_PER_EXAMPLE = 100
 FRAMES_PER_EXCEPTION = 30
 EXCEPTIONS_QUERY_TIMEOUT_SECONDS = 15
 
+# Cymbal fetches the script URL only when no symbol set exists for the frame's chunk ID, and then stores the
+# failure of that fetch. For a frame with a chunk ID, these reasons mean that the CLI injected the build but
+# nobody uploaded its source map. An uploaded map that does not parse reports an invalid source map too, so
+# that reason is not in this set.
+_URL_FETCH_REASONS = {
+    MissingSymbolsReason.NO_SOURCE_MAP_LINKED,
+    MissingSymbolsReason.FILE_NOT_REACHABLE,
+    MissingSymbolsReason.TOO_LARGE_TO_FETCH,
+}
 _URL_PATTERN = re.compile(r"https?://[^\s)]+")
 _HTTP_STATUS_PATTERN = re.compile(r"^HTTP error (\d{3}) ")
 # The failure text of these reasons ends with the ID that the missing symbols must be uploaded under.
@@ -426,8 +435,12 @@ def frames_missing_symbols(team_id: int, raw_ids: Iterable[str | None]) -> list[
             team_id=team_id,
             raw_id__in={split_stack_frame_raw_id(raw_id)[0] for raw_id in wanted},
         )
-        .annotate(platform=PLATFORM, failure=KeyTextTransform("resolve_failure", "contents"))
-        .values("raw_id", "part", "platform", "failure")
+        .annotate(
+            platform=PLATFORM,
+            failure=KeyTextTransform("resolve_failure", "contents"),
+            chunk_id=KT("contents__junk_drawer__raw_frame__chunk_id"),
+        )
+        .values("raw_id", "part", "platform", "failure", "chunk_id")
     )
     frames = []
     for row in rows:
@@ -436,9 +449,10 @@ def frames_missing_symbols(team_id: int, raw_ids: Iterable[str | None]) -> list[
             continue
         # MISSING_SYMBOLS matched the row, so one of its rules matches the failure text.
         rule = next(rule for rule in MISSING_SYMBOLS_RULES if row["failure"].startswith(rule.prefixes))
-        frames.append(
-            FrameMissingSymbols(raw_id=frame_id, platform=SymbolsPlatform(row["platform"]), reason=rule.reason)
-        )
+        reason = rule.reason
+        if row["chunk_id"] and reason in _URL_FETCH_REASONS:
+            reason = MissingSymbolsReason.CHUNK_NOT_UPLOADED
+        frames.append(FrameMissingSymbols(raw_id=frame_id, platform=SymbolsPlatform(row["platform"]), reason=reason))
     return frames
 
 

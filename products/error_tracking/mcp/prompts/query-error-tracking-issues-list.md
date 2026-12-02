@@ -30,4 +30,5 @@ Use `dateRange` for occurrence times and `firstSeenAfter` for when an issue firs
 
 - Use `query-error-tracking-issue` with `issueId` to inspect one issue.
 - Use `query-error-tracking-issue-events` with `issueId` to fetch sampled exception events, stack traces, URLs, and `$session_id` values.
+- Rows do not say whether the stack trace of an issue is readable. When the user asks which issues they can debug, read `missing_symbols` from `query-error-tracking-issue` for the issues that matter. For the share of recent frames that miss source maps, mapping files or debug symbols across the project, read the `source_maps` row of `error-tracking-recommendations-list`.
 - If the user asks what people were doing before the error, use `$session_id` values from issue events with `query-session-recordings-list` and its `session_ids` parameter.

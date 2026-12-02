@@ -861,6 +861,14 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
             frame(
                 {"resolve_failure": "Could not find sourcemap for source url: https://example.com/b.js", "in_app": True}
             ),
+            frame({"resolve_failure": "HTTP error 404 while fetching: https://example.com/c.js", "in_app": True}),
+            frame(
+                {
+                    "resolve_failure": "HTTP error 404 while fetching: https://example.com/d.js",
+                    "in_app": True,
+                    "junk_drawer": {"raw_frame": {"chunk_id": "7c3d"}},
+                }
+            ),
             frame({"resolved_name": "main", "line": 3, "in_app": True}, resolved=True),
             chunk_not_uploaded,
             chunk_not_uploaded,
@@ -881,11 +889,12 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == 200
         assert response.json()["missing_symbols"] == {
-            "frames": 3,
-            "in_app_frames": 5,
+            "frames": 5,
+            "in_app_frames": 7,
             "reasons": [
-                {"reason": "chunk_not_uploaded", "platform": "javascript", "frames": 2},
+                {"reason": "chunk_not_uploaded", "platform": "javascript", "frames": 3},
                 {"reason": "no_source_map_linked", "platform": "javascript", "frames": 1},
+                {"reason": "file_not_reachable", "platform": "javascript", "frames": 1},
             ],
         }
 
