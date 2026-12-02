@@ -17,6 +17,7 @@ export const BREAKDOWN_FILTER_TYPE = 'breakdown'
 export function breakdownFilterSpec(options: BreakdownOption[]): FilterSpec<BreakdownFilterConfig> {
     return {
         type: BREAKDOWN_FILTER_TYPE,
+        splits: true,
         addFilterOptions: [
             {
                 label: 'Breakdown',
