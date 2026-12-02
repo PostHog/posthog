@@ -8,9 +8,12 @@ from types import ModuleType
 import pytest
 from unittest.mock import patch
 
+from prometheus_client import Counter, Gauge
+
 import posthog.egress
 from posthog.egress.google_workspace.transport import GoogleWorkspaceClient, google_workspace_request
 from posthog.egress.limiter.policies import _REGISTRY, Priority, resolve_policy
+from posthog.egress.observability.observability import EgressMetrics
 from posthog.egress.transport.transport import (
     AsyncEgressClient,
     EgressBudgetExhausted,
@@ -133,3 +136,26 @@ def test_gated_helper_sheds_a_call_when_its_budget_is_spent(
         call_helper()
 
     upstream.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "counter_labels, gauge_labels",
+    [
+        pytest.param(["scope", "endpoint", "method", "status_code", "source"], None, id="counter_out_of_order"),
+        pytest.param(["scope", "method", "endpoint", "status_code"], None, id="counter_without_source"),
+        pytest.param(
+            ["scope", "method", "endpoint", "status_code", "source"], ["resource", "scope"], id="gauge_swapped"
+        ),
+        pytest.param(
+            ["account", "method", "endpoint", "status_code", "source"], ["scope", "resource"], id="gauge_scope_differs"
+        ),
+    ],
+)
+def test_metrics_refuse_labels_the_recorder_would_fill_out_of_order(
+    counter_labels: list[str], gauge_labels: list[str] | None
+) -> None:
+    counter = Counter("egress_test_requests", "", labelnames=counter_labels, registry=None)
+    gauge = Gauge("egress_test_remaining", "", labelnames=gauge_labels, registry=None) if gauge_labels else None
+
+    with pytest.raises(ValueError):
+        EgressMetrics(request_counter=counter, remaining_gauge=gauge)

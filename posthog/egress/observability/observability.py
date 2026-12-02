@@ -61,7 +61,8 @@ def scope_fingerprint(*parts: str) -> str:
 class EgressMetrics:
     """The Prometheus instruments one domain records on. The recorder fills labels positionally,
     so a domain's metrics must declare them in this order: the counter as
-    ``(<scope>, method, endpoint, status_code, source)`` and each gauge as ``(<scope>, resource)``.
+    ``(<scope>, method, endpoint, status_code, source)`` and each gauge as ``(<scope>, resource)``,
+    with the same ``<scope>`` name. Construction raises ``ValueError`` on any other order.
 
     The gauges are optional. A domain whose API reports no rate-limit headers declares none, because
     a gauge that nothing can set only adds an empty series to every dashboard query.
@@ -81,6 +82,20 @@ class EgressMetrics:
     remaining_gauge: Gauge | None = None
     limit_gauge: Gauge | None = None
     reset_gauge: Gauge | None = None
+
+    def __post_init__(self) -> None:
+        # A wrong order mislabels every series without an error, so it is refused at import.
+        counter_labels = tuple(self.request_counter._labelnames)
+        if len(counter_labels) != 5 or counter_labels[1:] != ("method", "endpoint", "status_code", "source"):
+            raise ValueError(
+                f"request_counter labels must be (<scope>, method, endpoint, status_code, source), got {counter_labels}"
+            )
+        scope_label = counter_labels[0]
+        for gauge in (self.remaining_gauge, self.limit_gauge, self.reset_gauge):
+            if gauge is not None and tuple(gauge._labelnames) != (scope_label, "resource"):
+                raise ValueError(
+                    f"gauge labels must be ({scope_label}, resource) to match the counter, got {tuple(gauge._labelnames)}"
+                )
 
 
 def default_normalize_endpoint(url: str | None) -> str:
