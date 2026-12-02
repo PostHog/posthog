@@ -3251,12 +3251,12 @@ Note: Parsed the Admin API V2 swagger.yaml (linked from the Swagger UI index) an
 
 ## Circleback — gaps
 
-Today (6): `action_items`, `companies`, `meetings`, `people`, `tags`, `transcripts`
+Today (8): `action_items`, `calendar_events`, `companies`, `folders`, `meetings`, `people`, `tags`, `transcripts`
 
 Diffed against: <https://circleback.ai/docs/api/folders/list-folders.md>
 
-- [ ] `Folders (GET /folder)` — Folder lookup for grouping and filtering meetings by folder; list-meetings accepts a folder filter (medium)
-- [ ] `Calendar events (GET /calendar/events)` — Upcoming events from connected calendars, to compare scheduled meetings with captured ones (low)
+- [x] `Folders (GET /folder)` — Folder lookup for grouping and filtering meetings by folder; list-meetings accepts a folder filter (medium) → `folders` (full refresh)
+- [x] `Calendar events (GET /calendar/events)` — Upcoming events from connected calendars, to compare scheduled meetings with captured ones (low) → `calendar_events` (full refresh, snapshot of the API's upcoming window)
 
 Note: Parsed the per-page OpenAPI served as .md under circleback.ai/docs/api and the page index. Meetings, action items, transcripts, people, companies and tags are already synced. Excluded write endpoints (create, update, delete, share, import) and search (a query, not a collection). Calendar events are forward-looking only, so they suit snapshots, not history. Pagination is cursor based via the Link header.
 
