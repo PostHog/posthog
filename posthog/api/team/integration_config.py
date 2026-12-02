@@ -27,6 +27,7 @@ from products.experiments.backend.facade.enums import (
     MIN_RECALCULATION_GAP_HOURS,
 )
 from products.feature_flags.backend.models.evaluation_context import EvaluationContext, normalize_context_name
+from products.logs.backend.facade import api as logs_api
 from products.logs.backend.models import DEFAULT_LOGS_PATTERN_MESSAGE_KEYS, TeamLogsConfig
 from products.tracing.backend.facade.team_extension import TeamTracingConfig
 
@@ -408,10 +409,7 @@ def handle_logs_config(request: request.Request, team: Team) -> response.Respons
         serializer.save()
         return response.Response(serializer.data)
 
-    # A read must not create the row. Ingestion falls back to its own key list when a team has no
-    # row, so a stored row with the Django default would change that team's stored patterns.
-    config = TeamLogsConfig.objects.filter(team=team).first() or TeamLogsConfig(team=team)
-    return response.Response(TeamLogsConfigSerializer(config).data)
+    return response.Response(TeamLogsConfigSerializer(logs_api.get_logs_config_values(team_id=team.id)).data)
 
 
 def handle_evaluation_context_suggestions(request: request.Request, team: Team) -> response.Response:
