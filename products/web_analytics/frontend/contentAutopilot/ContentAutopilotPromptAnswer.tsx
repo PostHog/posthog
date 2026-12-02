@@ -27,6 +27,8 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
         activeEngine,
         shownCheck,
         shownAnswerMentions,
+        shownAnswerBody,
+        shownAnswerState,
         competitorBrands,
         competitorBrandsLoading,
         competitorBrandsFailed,
@@ -35,7 +37,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
         latestChecksFailed,
         promptId,
     } = useValues(contentAutopilotPromptDetailLogic)
-    const { selectEngine, loadAeoPromptLatestChecks, loadCompetitorBrands } = useActions(
+    const { selectEngine, loadAeoPromptLatestChecks, loadCompetitorBrands, loadShownAnswer } = useActions(
         contentAutopilotPromptDetailLogic
     )
 
@@ -110,9 +112,9 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                             <div className="grid grid-cols-1 @3xl/prompt-report:grid-cols-3 gap-4">
                                 <div className="min-w-0 @3xl/prompt-report:col-span-2">
                                     <ContentAutopilotAnswerText
-                                        text={shownCheck.answer_text ?? ''}
+                                        text={shownAnswerBody.text}
                                         mentions={shownAnswerMentions}
-                                        sentences={shownCheck.brand_sentiment_sentences}
+                                        sentences={shownAnswerBody.sentences}
                                     />
                                 </div>
                                 <ContentAutopilotAnswerMentionList
@@ -125,6 +127,8 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                                               : 'loading'
                                     }
                                     onRetryCompetitors={() => loadCompetitorBrands()}
+                                    answer={shownAnswerState}
+                                    onRetryAnswer={() => loadShownAnswer(shownCheck)}
                                 />
                             </div>
 

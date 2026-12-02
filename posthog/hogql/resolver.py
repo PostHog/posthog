@@ -18,6 +18,7 @@ from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
 from posthog.hogql.database.models import (
     DateDatabaseField,
     DateTimeDatabaseField,
+    FieldTraverser,
     FunctionCallTable,
     LazyTable,
     SavedQuery,
@@ -55,11 +56,10 @@ from posthog.hogql.errors import (
 from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
-from posthog.hogql.functions.clickhouse.conversions import NUMERIC_CONVERSION_ALIASES
 from posthog.hogql.functions.cohort import cohort_query_node
 from posthog.hogql.functions.core import validate_function_args
 from posthog.hogql.functions.explain_csp_report import explain_csp_report
-from posthog.hogql.functions.mapping import HOGQL_CLICKHOUSE_FUNCTIONS
+from posthog.hogql.functions.mapping import FUNCTION_ALIASES, HOGQL_CLICKHOUSE_FUNCTIONS
 from posthog.hogql.functions.posthog import BOT_DETECTION_FUNCTIONS
 from posthog.hogql.functions.prompt_jev import PromptJevCall, is_decision_call
 from posthog.hogql.functions.recording_button import recording_button
@@ -1531,7 +1531,11 @@ class Resolver(CloningVisitor):
         """`body`, unresolved, with each `events` scan of flag calls that the swap accepts reading
         `posthog.flag_evaluations`. The swap checks the body as a query of its own."""
         # The enclosing query's CTEs are in scope in the body. The swap reads `FROM events` as the table.
-        if not self.swap_flag_calls_in_views or "events" in self.ctes or not swaps_flag_calls(body, self.context):
+        if (
+            not self.swap_flag_calls_in_views
+            or "events" in self.ctes
+            or not swaps_flag_calls(body, self.context, self.ctes)
+        ):
             return body
         # Each resolve below visits the views that this body reads. Without the cache, each of those views would rerun
         # its own swap. A chain of views would then cost twice as much at each level.
@@ -1728,7 +1732,10 @@ class Resolver(CloningVisitor):
             # `select table.* from something() as table`, and not with `select something().* from something()`.
             if node.column_aliases:
                 # Build alias→original mapping from the table's visible columns
-                asterisk_fields = list(database_table.get_asterisk().keys())
+                # A column-aliased table cannot resolve a join, so traversers stay out of the mapping.
+                asterisk_fields = [
+                    key for key, field in database_table.get_asterisk().items() if not isinstance(field, FieldTraverser)
+                ]
                 if len(node.column_aliases) > len(asterisk_fields):
                     raise QueryError(
                         f"Table has {len(asterisk_fields)} column(s) available for aliasing "
@@ -2275,7 +2282,7 @@ class Resolver(CloningVisitor):
         finally:
             self._inside_posthog_macro_expansion = False
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> ast.Expr:
         """Visit function calls."""
 
         if is_decision_call(node.name):
@@ -2293,9 +2300,9 @@ class Resolver(CloningVisitor):
             node = self._copy(node)
             node.name = "toDate"
 
-        if node.name in NUMERIC_CONVERSION_ALIASES:
+        if node.name in FUNCTION_ALIASES:
             node = self._copy(node)
-            node.name = NUMERIC_CONVERSION_ALIASES[node.name]
+            node.name = FUNCTION_ALIASES[node.name]
 
         # Expand *COLUMNS(...) in function arguments
         expanded_args: list[ast.Expr] = []
@@ -3336,9 +3343,12 @@ class Resolver(CloningVisitor):
 
     def _record_read(self, database_table: Table, table_name: str) -> None:
         if isinstance(database_table, SavedQuery):
-            self._record_saved_query_read(database_table.id, is_user_view=type(database_table) is SavedQuery)
+            if type(database_table) is SavedQuery:
+                self._record_saved_query_read(database_table.id)
+            else:
+                self.context.referenced_managed_view_ids.add(database_table.id)
         elif isinstance(database_table, S3Table) and database_table.saved_query_id is not None:
-            self._record_saved_query_read(database_table.saved_query_id, is_user_view=True)
+            self._record_saved_query_read(database_table.saved_query_id)
             self.context.materialized_saved_query_ids.add(database_table.saved_query_id)
         elif isinstance(database_table, S3Table) and database_table.table_id is not None:
             self.context.referenced_warehouse_table_ids.add(database_table.table_id)
@@ -3346,10 +3356,9 @@ class Resolver(CloningVisitor):
         else:
             self._record_direct_read(table_name)
 
-    def _record_saved_query_read(self, saved_query_id: str, *, is_user_view: bool) -> None:
+    def _record_saved_query_read(self, saved_query_id: str) -> None:
         self.context.referenced_saved_query_ids.add(saved_query_id)
-        if is_user_view:
-            self._record_direct_read(saved_query_id)
+        self._record_direct_read(saved_query_id)
 
     def _record_direct_read(self, read_id: str) -> None:
         if self.context.view_body_depth == 0:

@@ -22,10 +22,11 @@ from posthog.hogql.printer import prepare_and_print_ast
 
 from posthog.errors import CHQueryErrorTooManyBytes
 from posthog.exceptions import ClickHouseQueryMemoryLimitExceeded, ClickHouseQueryTimeOut
-from posthog.models import Organization, Team, User
+from posthog.models import User
 from posthog.session_recordings.queries.session_recording_list_from_query import SessionRecordingListFromQuery
 
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.queries import (
     DISABLED_ESTIMATE_STALE_AFTER,
     ESTIMATE_STALE_AFTER,
@@ -57,6 +58,7 @@ from products.replay_vision.backend.temporal.estimates_types import (
     RefreshScannerEstimatesInputs,
     RefreshScannerEstimatesResult,
 )
+from products.replay_vision.backend.tests.helpers import make_scanner
 
 _STALE_HOURS = int(ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
 _DISABLED_STALE_HOURS = int(DISABLED_ESTIMATE_STALE_AFTER.total_seconds() // 3600) + 1
@@ -69,29 +71,14 @@ _ESTIMATE_QUERY = "products.replay_vision.backend.queries.scanner_volume_estimat
 _RESOLVE_LINKAGE = "products.experiments.backend.facade.replay.resolve_exposure_linkage"
 
 
-def _make_scanner(**overrides: Any) -> ReplayScanner:
-    org = Organization.objects.create(name="vision-estimate-test-org")
-    team = Team.objects.create(organization=org, name="vision-estimate-test-team")
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "estimate-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
-
-
 def _set_estimate(scanner: ReplayScanner, value: int, hours_ago: float) -> None:
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
-        estimated_monthly_observations=value,
-        estimated_at=timezone.now() - dt.timedelta(hours=hours_ago),
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
+        estimated_monthly_observations=value, estimated_at=timezone.now() - dt.timedelta(hours=hours_ago)
     )
 
 
 def _set_attempt(scanner: ReplayScanner, hours_ago: float) -> None:
-    ReplayScanner.objects.filter(pk=scanner.pk).update(
+    ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
         estimate_attempted_at=timezone.now() - dt.timedelta(hours=hours_ago)
     )
 
@@ -114,7 +101,7 @@ def _set_attempt(scanner: ReplayScanner, hours_ago: float) -> None:
 def test_estimate_samples_only_positive_events_subqueries(
     recordings_query: RecordingsQuery, expect_sampled: bool
 ) -> None:
-    scanner = _make_scanner()
+    scanner = make_scanner()
     list_query = SessionRecordingListFromQuery(
         team=scanner.team, query=recordings_query, events_sample_factor=_ESTIMATE_EVENTS_SAMPLE_FACTOR
     )
@@ -189,7 +176,7 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
     expected_budgets: list[int],
     expected_query_types: list[str],
 ) -> None:
-    scanner = _make_scanner()
+    scanner = make_scanner()
     with patch(
         "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
         side_effect=execute_outcomes,
@@ -220,7 +207,7 @@ def test_estimate_falls_back_to_sampling_only_when_the_exact_count_times_out(
 def test_a_failed_exact_count_is_skipped_next_time_and_previews_reuse_their_result(
     exact_error: Exception, batch_query_type: str, batch_matched: int
 ) -> None:
-    scanner = _make_scanner()
+    scanner = make_scanner()
     with patch(
         "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
         side_effect=[
@@ -270,7 +257,7 @@ def test_a_failed_exact_count_is_skipped_next_time_and_previews_reuse_their_resu
 def test_estimate_propagates_errors_when_a_retry_would_not_help(
     recordings_query: RecordingsQuery, error: Exception
 ) -> None:
-    scanner = _make_scanner()
+    scanner = make_scanner()
     with patch(
         "products.replay_vision.backend.queries.scanner_volume_estimate.execute_hogql_query",
         side_effect=error,
@@ -299,7 +286,7 @@ def test_project_monthly_observations(matched: int, window_days: int, sampling_r
 @pytest.mark.django_db(transaction=True)
 class TestRefreshScannerEstimate:
     def test_persists_projection_and_timestamp(self) -> None:
-        scanner = _make_scanner(sampling_rate=0.5)
+        scanner = make_scanner(sampling_rate=0.5)
         with patch(
             _ESTIMATE_QUERY,
             return_value=ScannerVolumeEstimate(matched_sessions=60, effective_window_days=30),
@@ -307,25 +294,25 @@ class TestRefreshScannerEstimate:
             refresh_scanner_estimate(scanner)
 
         scanner.refresh_from_db()
-        assert scanner.estimated_monthly_observations == 30
-        assert scanner.estimated_at is not None
+        assert scanner.sweep_state.estimated_monthly_observations == 30
+        assert scanner.sweep_state.estimated_at is not None
         # The attempt is stamped when the query starts, so it never trails the success stamp.
-        assert scanner.estimate_attempted_at is not None
-        assert scanner.estimate_attempted_at <= scanner.estimated_at
+        assert scanner.sweep_state.estimate_attempted_at is not None
+        assert scanner.sweep_state.estimate_attempted_at <= scanner.sweep_state.estimated_at
 
     def test_raises_and_stamps_only_the_attempt_when_the_estimate_query_errors(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         with patch(_ESTIMATE_QUERY, side_effect=RuntimeError("clickhouse down")):
             with pytest.raises(RuntimeError, match="clickhouse down"):
                 refresh_scanner_estimate(scanner)
 
         scanner.refresh_from_db()
-        assert scanner.estimated_monthly_observations is None
-        assert scanner.estimated_at is None
-        assert scanner.estimate_attempted_at is not None
+        assert scanner.sweep_state.estimated_monthly_observations is None
+        assert scanner.sweep_state.estimated_at is None
+        assert scanner.sweep_state.estimate_attempted_at is not None
 
     def test_does_not_bump_scanner_version(self) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         original_version = scanner.scanner_version
         with patch(
             _ESTIMATE_QUERY,
@@ -337,7 +324,7 @@ class TestRefreshScannerEstimate:
         assert scanner.scanner_version == original_version
 
     def test_discards_result_when_config_changed_mid_flight(self) -> None:
-        scanner = _make_scanner(sampling_rate=1.0)
+        scanner = make_scanner(sampling_rate=1.0)
 
         def edit_then_estimate(**_: Any) -> ScannerVolumeEstimate:
             ReplayScanner.objects.filter(pk=scanner.pk).update(sampling_rate=0.5)
@@ -348,8 +335,8 @@ class TestRefreshScannerEstimate:
 
         scanner.refresh_from_db()
         # The estimate was computed against the pre-edit config, so the filtered write must not land.
-        assert scanner.estimated_monthly_observations is None
-        assert scanner.estimated_at is None
+        assert scanner.sweep_state.estimated_monthly_observations is None
+        assert scanner.sweep_state.estimated_at is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -364,7 +351,7 @@ class TestEstimateInvalidationOnSave:
         ],
     )
     def test_volume_input_changes_clear_estimated_at(self, field: str, value: Any, expect_stale: bool) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         _set_estimate(scanner, 10, hours_ago=1)
         scanner.refresh_from_db()
 
@@ -372,9 +359,9 @@ class TestEstimateInvalidationOnSave:
         scanner.save()
 
         scanner.refresh_from_db()
-        assert (scanner.estimated_at is None) == expect_stale
+        assert (scanner.sweep_state.estimated_at is None) == expect_stale
         # The last computed value sticks around until the refresher recomputes it.
-        assert scanner.estimated_monthly_observations == 10
+        assert scanner.sweep_state.estimated_monthly_observations == 10
 
     @pytest.mark.parametrize(
         "initial_enabled, new_enabled",
@@ -385,7 +372,7 @@ class TestEstimateInvalidationOnSave:
         ],
     )
     def test_enabled_transitions_keep_the_estimate(self, initial_enabled: bool, new_enabled: bool) -> None:
-        scanner = _make_scanner(enabled=initial_enabled)
+        scanner = make_scanner(enabled=initial_enabled)
         _set_estimate(scanner, 10, hours_ago=1)
         scanner.refresh_from_db()
 
@@ -393,7 +380,7 @@ class TestEstimateInvalidationOnSave:
         scanner.save(update_fields=["enabled"])
 
         scanner.refresh_from_db()
-        assert scanner.estimated_at is not None
+        assert scanner.sweep_state.estimated_at is not None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -409,7 +396,7 @@ class TestRefreshScannerEstimateActivity:
         ],
     )
     def test_gates_on_staleness(self, enabled: bool, estimated_hours_ago: int | None, expect_refresh: bool) -> None:
-        scanner = _make_scanner(enabled=enabled)
+        scanner = make_scanner(enabled=enabled)
         if estimated_hours_ago is not None:
             _set_estimate(scanner, 10, hours_ago=estimated_hours_ago)
 
@@ -438,7 +425,7 @@ class TestRefreshScannerEstimateActivity:
         ]
     )
     def test_propagates_helper_errors(self, _name: str, error: Exception) -> None:
-        scanner = _make_scanner()
+        scanner = make_scanner()
         with patch(_ACTIVITY_HELPER, side_effect=error):
             with pytest.raises(type(error)):
                 refresh_scanner_estimate_activity(
@@ -448,7 +435,7 @@ class TestRefreshScannerEstimateActivity:
     def test_propagates_query_errors_when_the_linkage_resolves(self) -> None:
         # A targeted scanner can carry a broken query filter too. When the linkage itself
         # resolves, the failure is the query, which no launch heals, so it stays loud.
-        scanner = _make_scanner(experiment_targeting={"experiment_id": 424242, "variant": None})
+        scanner = make_scanner(experiment_targeting={"experiment_id": 424242, "variant": None})
         with (
             patch(_ACTIVITY_HELPER, side_effect=DRFValidationError("Action ID 424242 does not exist!")),
             patch(_RESOLVE_LINKAGE, return_value=MagicMock()),
@@ -467,7 +454,7 @@ class TestRefreshScannerEstimateActivity:
     def test_reports_an_unresolvable_experiment_as_not_refreshed(self, _name: str, error: Exception) -> None:
         # The nonexistent experiment id makes the classifier's re-resolution raise, which is the
         # linkage-unresolved state.
-        scanner = _make_scanner(experiment_targeting={"experiment_id": 424242, "variant": None})
+        scanner = make_scanner(experiment_targeting={"experiment_id": 424242, "variant": None})
         labels = {"outcome": "experiment_linkage_unresolved"}
         before = REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels) or 0.0
 
@@ -485,23 +472,23 @@ class TestRefreshScannerEstimateActivity:
 @pytest.mark.django_db(transaction=True)
 class TestListStaleScannerEstimatesActivity:
     def test_returns_stale_scanners_enabled_first_then_oldest(self) -> None:
-        never = _make_scanner(name="never-estimated")
-        stale = _make_scanner(name="stale")
+        never = make_scanner(name="never-estimated")
+        stale = make_scanner(name="stale")
         _set_estimate(stale, 10, hours_ago=_STALE_HOURS)
-        very_stale = _make_scanner(name="very-stale")
+        very_stale = make_scanner(name="very-stale")
         _set_estimate(very_stale, 10, hours_ago=_STALE_HOURS + 24)
-        fresh = _make_scanner(name="fresh")
+        fresh = make_scanner(name="fresh")
         _set_estimate(fresh, 10, hours_ago=1)
-        disabled = _make_scanner(name="disabled", enabled=False)
+        disabled = make_scanner(name="disabled", enabled=False)
         _set_estimate(disabled, 10, hours_ago=_DISABLED_STALE_HOURS)
         # Disabled scanners run on the slower clock: stale for an enabled scanner, not for a disabled one.
-        disabled_recent = _make_scanner(name="disabled-recent", enabled=False)
+        disabled_recent = make_scanner(name="disabled-recent", enabled=False)
         _set_estimate(disabled_recent, 10, hours_ago=_STALE_HOURS + 24)
         # A failed attempt sorts a never-computed estimate by that attempt instead of at the head.
-        failed_earlier = _make_scanner(name="failed-earlier")
+        failed_earlier = make_scanner(name="failed-earlier")
         _set_attempt(failed_earlier, hours_ago=_STALE_HOURS + 12)
         # A recent failed attempt is skipped until the backoff has passed.
-        failed_recently = _make_scanner(name="failed-recently")
+        failed_recently = make_scanner(name="failed-recently")
         _set_attempt(failed_recently, hours_ago=0.1)
 
         entries = list_stale_scanner_estimates_activity()
@@ -512,7 +499,7 @@ class TestListStaleScannerEstimatesActivity:
 
     def test_caps_the_batch(self) -> None:
         for i in range(3):
-            _make_scanner(name=f"stale-{i}")
+            make_scanner(name=f"stale-{i}")
         with patch(
             "products.replay_vision.backend.temporal.activities.list_stale_scanner_estimates.ESTIMATES_MAX_PER_RUN",
             2,

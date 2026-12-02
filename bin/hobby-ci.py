@@ -72,6 +72,10 @@ HOBBY_MMDB_CHECK_SCRIPT = (
     "}).catch((error) => { console.error(error.message); process.exit(1) })"
 )
 
+# kafka-init in docker-compose.hobby.yml sets these on every start. Update both together.
+HOBBY_KAFKA_CLUSTER_CONFIG = {"log_retention_ms": "86400000", "retention_bytes": "1073741824"}
+HOBBY_KAFKA_TOPIC_CONFIG = {"personhog_updates": {"cleanup.policy": "compact,delete"}}
+
 DOCKER_MEMORY_UNITS_IN_MIB = {"B": 1 / 1024**2, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
 
 
@@ -560,6 +564,10 @@ runcmd:
         if mmdb_error:
             return False, mmdb_error
 
+        kafka_config_error = self.check_kafka_config()
+        if kafka_config_error:
+            return False, kafka_config_error
+
         print("📝 Creating test user and fetching API keys via Django shell...", flush=True)
         script_path = os.path.join(os.path.dirname(__file__), "hobby-ci-setup-user.py")
         remote_script = "/tmp/hobby-ci-setup-user.py"
@@ -899,7 +907,7 @@ runcmd:
                     print(f"✅ Trace found after {attempt} poll(s)", flush=True)
                     return (
                         True,
-                        "Preflight healthy; required services running; MMDB loaded; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
+                        "Preflight healthy; required services running; MMDB loaded; Kafka retention set; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
                     )
                 if query_resp.status_code != 200:
                     print(f"   Poll {attempt}: trace HTTP {query_resp.status_code}", flush=True)
@@ -1014,6 +1022,31 @@ runcmd:
         if not evaluated_true:
             return f"Feature flag test evaluation failed: HTTP {test_resp.status_code} - {test_resp.text[:200]}"
         print("✅ Test evaluation returned true", flush=True)
+        return None
+
+    def check_kafka_config(self) -> str | None:
+        """Return an error naming each Redpanda setting that differs from what kafka-init sets, or None."""
+        print("🗄️ Checking Redpanda retention and topic config...", flush=True)
+        problems = []
+        for key, expected in HOBBY_KAFKA_CLUSTER_CONFIG.items():
+            result = self.run_ssh_command(f"docker exec hobby-kafka-1 rpk cluster config get {key}", timeout=30)
+            actual = result["stdout"].strip() if result["exit_code"] == 0 else f"error: {result['stderr'][:200]}"
+            if actual != expected:
+                problems.append(f"cluster {key} is {actual!r}, expected {expected!r}")
+        for topic, expected_config in HOBBY_KAFKA_TOPIC_CONFIG.items():
+            result = self.run_ssh_command(
+                f"docker exec hobby-kafka-1 rpk topic describe {topic} --print-configs", timeout=30
+            )
+            if result["exit_code"] != 0:
+                problems.append(f"could not describe topic {topic}: {result['stderr'][:200]}")
+                continue
+            actual_config = dict(line.split()[:2] for line in result["stdout"].splitlines() if len(line.split()) >= 2)
+            for key, expected in expected_config.items():
+                if actual_config.get(key) != expected:
+                    problems.append(f"topic {topic} {key} is {actual_config.get(key)!r}, expected {expected!r}")
+        if problems:
+            return "Redpanda config differs from kafka-init: " + "; ".join(problems)
+        print("✅ Redpanda retention and topic config match kafka-init", flush=True)
         return None
 
     def check_memory_budget(self, budget_mib=HOBBY_MEMORY_BUDGET_MIB):

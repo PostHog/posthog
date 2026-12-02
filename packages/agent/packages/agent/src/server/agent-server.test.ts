@@ -52,7 +52,8 @@ import {
   type TestRepo,
 } from "../test/fixtures/api";
 import { createPostHogHandlers } from "../test/mocks/msw-handlers";
-import type { StoredEntry, TaskRun } from "../types";
+import type { StoredEntry, StoredNotification, TaskRun } from "../types";
+import { Logger } from "../utils/logger";
 import {
   AgentServer,
   codexProcessCwd,
@@ -66,6 +67,10 @@ import {
 } from "./agent-server";
 import { ContextSelection, type HumanMessage } from "./context-selection";
 import { CredentialRelayError } from "./credential-relay";
+import {
+  type EventStreamLoss,
+  TaskRunEventStreamSender,
+} from "./event-stream-sender";
 import { AiGatewayNotConfiguredError } from "./gateway-env";
 import { type JwtPayload, SANDBOX_CONNECTION_AUDIENCE } from "./jwt";
 import type { ExistingPrCheckoutResult } from "./pr-checkout";
@@ -1379,7 +1384,8 @@ describe("AgentServer HTTP Mode", () => {
 
   describe("turn completion", () => {
     function stubSessionCleanup(testServer: unknown): {
-      session: unknown;
+      session: Record<string, unknown>;
+      recordEventStreamLoss(loss: EventStreamLoss): void;
       cleanupSession: (options?: {
         completeEventStream?: boolean;
       }) => Promise<void>;
@@ -1389,7 +1395,8 @@ describe("AgentServer HTTP Mode", () => {
       };
     } {
       const cleanupServer = testServer as {
-        session: unknown;
+        session: Record<string, unknown>;
+        recordEventStreamLoss(loss: EventStreamLoss): void;
         eventStreamSender: {
           enqueue: ReturnType<typeof vi.fn>;
           stop: ReturnType<typeof vi.fn>;
@@ -1429,6 +1436,33 @@ describe("AgentServer HTTP Mode", () => {
 
       expect(testServer.eventStreamSender.enqueue).not.toHaveBeenCalled();
       expect(testServer.eventStreamSender.stop).toHaveBeenCalledOnce();
+    });
+
+    it("records event ingest losses raised while terminal cleanup stops ingest", async () => {
+      const testServer = stubSessionCleanup(createServer());
+      const recorded: StoredNotification[] = [];
+      let telemetryShutDown = false;
+      testServer.session.telemetry = {
+        append: (_runId: string, entry: StoredNotification) => {
+          if (!telemetryShutDown) recorded.push(entry);
+        },
+        shutdown: async () => {
+          telemetryShutDown = true;
+        },
+      };
+      testServer.eventStreamSender.stop = vi.fn(async () => {
+        testServer.recordEventStreamLoss({ reason: "stop_timeout", count: 2 });
+      });
+
+      await testServer.cleanupSession({ completeEventStream: true });
+
+      expect(recorded.map((entry) => entry.notification)).toEqual([
+        {
+          jsonrpc: "2.0",
+          method: "_posthog/event_stream_loss",
+          params: { reason: "stop_timeout", count: 2 },
+        },
+      ]);
     });
 
     it("emits rtk savings once before terminal event ingest stops", async () => {
@@ -3723,26 +3757,29 @@ describe("AgentServer HTTP Mode", () => {
       ];
     }
 
-    function claudePosthogExecPermissionRequest(command: string) {
+    function claudePosthogExecPermissionRequest(
+      command: string,
+      tool = "exec",
+    ) {
       return {
         options: posthogExecPermissionOptions(),
         toolCall: {
           kind: "other",
-          _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
+          _meta: { claudeCode: { toolName: `mcp__posthog__${tool}` } },
           rawInput: { command },
         },
       };
     }
 
-    function codexPosthogExecPermissionRequest(command: string) {
+    function codexPosthogExecPermissionRequest(command: string, tool = "exec") {
       return {
         options: posthogExecPermissionOptions(),
         toolCall: {
           kind: "other",
           _meta: {
             posthog: {
-              toolName: "mcp__posthog_cloud__exec",
-              mcp: { server: "posthog_cloud", tool: "exec" },
+              toolName: `mcp__posthog_cloud__${tool}`,
+              mcp: { server: "posthog_cloud", tool },
             },
           },
           rawInput: { command },
@@ -3941,21 +3978,29 @@ describe("AgentServer HTTP Mode", () => {
       },
     );
 
-    it.each([
-      {
-        adapter: "Claude",
-        request: claudePosthogExecPermissionRequest(
-          "call notebooks-destroy {}",
-        ),
-        expectedKinds: ["allow_once", "allow_always", "reject_once"],
-      },
-      {
-        adapter: "Codex",
-        request: codexPosthogExecPermissionRequest("call notebooks-destroy {}"),
-        expectedKinds: ["allow_once", "reject_once"],
-      },
-    ])(
-      "relays a configured PostHog exec match from $adapter with adapter-specific choices",
+    it.each(
+      ["exec", "exec-write"].flatMap((tool) => [
+        {
+          adapter: "Claude",
+          tool,
+          request: claudePosthogExecPermissionRequest(
+            "call notebooks-destroy {}",
+            tool,
+          ),
+          expectedKinds: ["allow_once", "allow_always", "reject_once"],
+        },
+        {
+          adapter: "Codex",
+          tool,
+          request: codexPosthogExecPermissionRequest(
+            "call notebooks-destroy {}",
+            tool,
+          ),
+          expectedKinds: ["allow_once", "reject_once"],
+        },
+      ]),
+    )(
+      "relays a configured PostHog $tool match from $adapter with adapter-specific choices",
       async ({ request, expectedKinds }) => {
         const testServer = exposeCloudClient(createServer());
         testServer.session = null;
@@ -4061,6 +4106,40 @@ describe("AgentServer HTTP Mode", () => {
       ).toBe("resolved");
       await expect(pending).resolves.toEqual({
         outcome: { outcome: "selected", optionId: "allow_once" },
+      });
+    });
+
+    it("refuses the hidden allow option of an oversized permission request", async () => {
+      const testServer = exposeCloudClient(createServer());
+      testServer.eventStreamSender = new TaskRunEventStreamSender({
+        apiUrl: "http://localhost:8000",
+        projectId: 1,
+        taskId: "task-1",
+        runId: "run-1",
+        token: "ingest-token",
+        logger: new Logger({ debug: false }),
+        maxEventBytes: 1000,
+      });
+      const pending = testServer.relayPermissionToClient({
+        options: [
+          { optionId: "allow_once", kind: "allow_once" },
+          { optionId: "reject_once", kind: "reject_once" },
+        ],
+        toolCall: {
+          toolCallId: "tool-1",
+          rawInput: { diff: "x".repeat(2000) },
+        },
+      });
+      const requestId = [...testServer.pendingPermissions.keys()][0] as string;
+
+      expect(testServer.resolvePermission(requestId, "allow_once")).toBe(
+        "invalid_option",
+      );
+      expect(testServer.resolvePermission(requestId, "reject_once")).toBe(
+        "resolved",
+      );
+      await expect(pending).resolves.toEqual({
+        outcome: { outcome: "selected", optionId: "reject_once" },
       });
     });
 
@@ -7656,9 +7735,6 @@ describe("AgentServer HTTP Mode", () => {
         };
 
         const posthogAPI = createMockApiClient();
-        (posthogAPI.getTaskRun as ReturnType<typeof vi.fn>).mockResolvedValue(
-          createTaskRun({ id: "previous-run", log_url: "s3://logs" }),
-        );
         (
           posthogAPI.fetchTaskRunLogs as ReturnType<typeof vi.fn>
         ).mockResolvedValue([
@@ -7696,7 +7772,10 @@ describe("AgentServer HTTP Mode", () => {
         );
 
         expect(result).toEqual({ sessionId: "prior-session", warm: false });
-        expect(posthogAPI.fetchTaskRunLogs).toHaveBeenCalledTimes(1);
+        expect(posthogAPI.fetchTaskRunLogs).toHaveBeenCalledExactlyOnceWith(
+          "test-task-id",
+          "previous-run",
+        );
 
         const jsonl = await readFile(
           getSessionJsonlPath("prior-session", repo.path),

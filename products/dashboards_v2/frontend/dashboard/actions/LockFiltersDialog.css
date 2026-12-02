@@ -1,0 +1,29 @@
+.LockFiltersDialog__list {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+
+.LockFiltersDialog__group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.LockFiltersDialog__groupTitle {
+    font-size: var(--text-xs);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+}
+
+.LockFiltersDialog__row {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.LockFiltersDialog__hint {
+    font-size: 0.75rem;
+    color: var(--color-text-secondary);
+}

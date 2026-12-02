@@ -9,7 +9,9 @@ from typing import TypeVar
 
 from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Exists, F, OuterRef, Q
+from django.utils import timezone
 
 import dagster
 import pydantic
@@ -53,6 +55,7 @@ from posthog.models.data_deletion_request import (
     compile_hogql_predicate,
     event_match_sql_fragment,
     event_removal_where,
+    has_auto_approve_candidates_due,
     jsonhas_expr,
     portable_event_removal_where,
     queued_requests_to_verify,
@@ -411,6 +414,10 @@ def load_deletion_request(
         }
     )
 
+    return _event_removal_context(request)
+
+
+def _event_removal_context(request: DataDeletionRequest) -> DeletionRequestContext:
     assert request.start_time is not None and request.end_time is not None
     return DeletionRequestContext(
         request_id=str(request.pk),
@@ -723,11 +730,17 @@ def _verify_immediate_event_deletion(
     )
 
 
+@frozen
+class _DeferredQueueing:
+    queued_rows: int
+    queued_from: list[str]
+
+
 def _queue_events_for_deferred_deletion(
     context: dagster.OpExecutionContext,
     cluster: ClickhouseCluster,
     deletion_request: DeletionRequestContext,
-) -> None:
+) -> _DeferredQueueing:
     # The queue holds (team_id, uuid) pairs, and the deletes_job drain applies them to every
     # personal-data table. Flag-evaluation rows still have to be read on their own: they mirror a
     # subset of events, so a uuid there may not be in sharded_events once routing moves those
@@ -780,13 +793,7 @@ def _queue_events_for_deferred_deletion(
         elapsed = time.monotonic() - shard_start
         context.log.info(f"Shard {shard_num}: queued ~{queued} rows in {elapsed:.1f}s")
 
-    context.add_output_metadata(
-        {
-            "mode": dagster.MetadataValue.text("deferred"),
-            "queued_rows": dagster.MetadataValue.int(total_queued),
-            "queued_from": dagster.MetadataValue.text(", ".join(p.target.data_table for p in placements)),
-        }
-    )
+    return _DeferredQueueing(queued_rows=total_queued, queued_from=[p.target.data_table for p in placements])
 
 
 @dagster.op(out=dagster.DynamicOut(EventRemovalShard), tags=OWNER_TAG)
@@ -857,10 +864,105 @@ def complete_event_deletion(
 ) -> DeletionRequestContext:
     """Verify an immediate request after every shard op (a Dagster fan-in), or queue a deferred one."""
     if deletion_request.execution_mode == ExecutionMode.DEFERRED.value:
-        _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+        queueing = _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+        context.add_output_metadata(
+            {
+                "mode": dagster.MetadataValue.text("deferred"),
+                "queued_rows": dagster.MetadataValue.int(queueing.queued_rows),
+                "queued_from": dagster.MetadataValue.text(", ".join(queueing.queued_from)),
+            }
+        )
     else:
         _verify_immediate_event_deletion(context, cluster, deletion_request, deleted_shards)
     return deletion_request
+
+
+# A deferred event removal only queues UUIDs, so one run can take many of them. Automatic requests,
+# such as conversations ticket purges, arrive by the hundred, and Dagster+ bills a credit per op.
+DEFERRED_EVENT_REMOVAL_BATCH_SIZE = 25
+
+
+class DeferredEventRemovalBatchConfig(dagster.Config):
+    request_ids: list[str] = pydantic.Field(
+        description="UUIDs of approved deferred event_removal requests, in pickup order."
+    )
+
+
+def _claim_deferred_event_removal(
+    request_id: str, run_id: str, retry_of_run_id: str | None
+) -> DeletionRequestContext | None:
+    """Lock an approved deferred event removal and mark it IN_PROGRESS for this run.
+
+    A re-execution of a batch (`retry_of_run_id`) also claims the requests its parent run left FAILED,
+    or IN_PROGRESS after a cancel or a crash, so re-executing the run recovers them.
+    """
+    claimable = Q(status=RequestStatus.APPROVED)
+    if retry_of_run_id is not None:
+        claimable |= Q(
+            status__in=[RequestStatus.FAILED, RequestStatus.IN_PROGRESS], last_dagster_run_id=retry_of_run_id
+        )
+    with transaction.atomic():
+        request = (
+            DataDeletionRequest.objects.select_for_update()
+            .filter(
+                claimable, pk=request_id, request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED
+            )
+            .first()
+        )
+        if request is None:
+            return None
+        _record_execution_attempt(request, run_id)
+    return _event_removal_context(request)
+
+
+@dagster.op(tags=OWNER_TAG)
+def queue_deferred_event_removals(
+    context: dagster.OpExecutionContext,
+    cluster: dagster.ResourceParam[ClickhouseCluster],
+    config: DeferredEventRemovalBatchConfig,
+) -> None:
+    """Queue the event UUIDs of each request in the batch, one request after another.
+
+    Each request moves from APPROVED to IN_PROGRESS to QUEUED on its own. A request that fails is
+    marked FAILED and the batch continues, so one bad request does not hold the others back.
+    """
+    queued: list[str] = []
+    skipped: list[str] = []
+    failed: list[str] = []
+    for request_id in config.request_ids:
+        deletion_request = _claim_deferred_event_removal(request_id, context.run_id, context.run.parent_run_id)
+        if deletion_request is None:
+            context.log.info(f"Request {request_id} is not a claimable deferred event_removal request. Skipped.")
+            skipped.append(request_id)
+            continue
+
+        try:
+            queueing = _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+        except Exception:
+            context.log.exception(f"Could not queue deletion request {request_id}. Marked as failed.")
+            DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
+                status=RequestStatus.FAILED, updated_at=timezone.now()
+            )
+            failed.append(request_id)
+            continue
+
+        DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
+            status=RequestStatus.QUEUED, updated_at=timezone.now()
+        )
+        context.log.info(f"Deletion request {request_id} queued ~{queueing.queued_rows} rows and is marked as queued.")
+        queued.append(request_id)
+
+    context.add_output_metadata(
+        {
+            "queued": dagster.MetadataValue.int(len(queued)),
+            "skipped": dagster.MetadataValue.int(len(skipped)),
+            "failed": dagster.MetadataValue.int(len(failed)),
+        }
+    )
+    if failed:
+        raise dagster.Failure(
+            f"{len(failed)} of {len(config.request_ids)} deferred event removals failed: {', '.join(failed)}"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2355,6 +2457,16 @@ def mark_deletion_failed(context: dagster.HookContext) -> None:
         return
 
     ops_config = run_config.get("ops", {})
+
+    batch_request_ids = ops_config.get("queue_deferred_event_removals", {}).get("config", {}).get("request_ids")
+    if batch_request_ids:
+        # The op resolves each request it reaches, so only a crash mid-request leaves one IN_PROGRESS.
+        DataDeletionRequest.objects.filter(
+            pk__in=batch_request_ids, status=RequestStatus.IN_PROGRESS, last_dagster_run_id=context.run_id
+        ).update(status=RequestStatus.FAILED, updated_at=timezone.now())
+        context.log.error(f"Deferred event removal batch {context.run_id} failed.")
+        return
+
     # Check all job types
     request_id = (
         ops_config.get("load_deletion_request", {}).get("config", {}).get("request_id")
@@ -2398,6 +2510,17 @@ def data_deletion_request_event_removal():
     deleted = shards.map(lambda shard: delete_event_removal_shard(shard, request))
     result = complete_event_deletion(request, deleted.collect())
     finalize_deletion_request(result)
+
+
+@dagster.job(tags=OWNER_TAG, hooks={mark_deletion_failed})
+def data_deletion_request_deferred_event_removal():
+    """Queue event UUIDs for a batch of approved deferred event removal requests in one op.
+
+    The pickup sensor sends deferred event removals here rather than to
+    data_deletion_request_event_removal, so a backlog of them costs one run instead of one per request.
+    The scheduled deletes_job drains the queue later.
+    """
+    queue_deferred_event_removals()
 
 
 @dagster.job(tags=OWNER_TAG, hooks={mark_deletion_failed})
@@ -2458,15 +2581,47 @@ def data_deletion_request_person_removal():
 
 DELETION_JOB_NAMES = [
     data_deletion_request_event_removal.name,
+    data_deletion_request_deferred_event_removal.name,
     data_deletion_request_hogql_event_removal.name,
     data_deletion_request_property_removal.name,
     data_deletion_request_person_removal.name,
 ]
 
 
+_PICKUP_ORDER = (F("created_by_staff").desc(nulls_last=True), "approved_at")
+
+
+def _deferred_event_removal_run_request(
+    context: dagster.SensorEvaluationContext, head: DataDeletionRequest
+) -> dagster.RunRequest:
+    # The batch takes deferred requests from further back in the queue. A request of another kind
+    # between them waits for this one run.
+    others = (
+        DataDeletionRequest.objects.filter(
+            status=RequestStatus.APPROVED,
+            request_type=RequestType.EVENT_REMOVAL,
+            execution_mode=ExecutionMode.DEFERRED,
+        )
+        .exclude(pk=head.pk)
+        .order_by(*_PICKUP_ORDER)
+        .values_list("pk", flat=True)[: DEFERRED_EVENT_REMOVAL_BATCH_SIZE - 1]
+    )
+    request_ids = [str(head.pk), *(str(pk) for pk in others)]
+    context.log.info(f"Launching {data_deletion_request_deferred_event_removal.name} for {len(request_ids)} requests")
+
+    prior_runs = context.instance.get_runs_count(dagster.RunsFilter(tags={"deletion_request_id": str(head.pk)}))
+    return dagster.RunRequest(
+        run_key=f"{head.pk}:{head.attempt_count}:{prior_runs}",
+        job_name=data_deletion_request_deferred_event_removal.name,
+        run_config={"ops": {"queue_deferred_event_removals": {"config": {"request_ids": request_ids}}}},
+        tags={"deletion_request_id": str(head.pk), "deletion_request_count": str(len(request_ids))},
+    )
+
+
 @dagster.sensor(
     jobs=[
         data_deletion_request_event_removal,
+        data_deletion_request_deferred_event_removal,
         data_deletion_request_hogql_event_removal,
         data_deletion_request_property_removal,
         data_deletion_request_person_removal,
@@ -2509,11 +2664,14 @@ def data_deletion_request_pickup_sensor(context: dagster.SensorEvaluationContext
     next_request = (
         DataDeletionRequest.objects.filter(status=RequestStatus.APPROVED)
         .exclude(Q(request_type=RequestType.PROPERTY_REMOVAL) & waiting)
-        .order_by(F("created_by_staff").desc(nulls_last=True), "approved_at")
+        .order_by(*_PICKUP_ORDER)
         .first()
     )
     if next_request is None:
         return dagster.SkipReason("No approved deletion requests to process.")
+
+    if next_request.request_type == RequestType.EVENT_REMOVAL and next_request.execution_mode == ExecutionMode.DEFERRED:
+        return _deferred_event_removal_run_request(context, next_request)
 
     if next_request.request_type == RequestType.EVENT_REMOVAL:
         job, load_op = data_deletion_request_event_removal, "load_deletion_request"
@@ -2655,8 +2813,11 @@ def auto_approve_deletion_requests_schedule():
     """Sweep for auto-approvable pending requests.
 
     Stopped by default like the rest of this feature's schedules and sensors — an operator turns it on
-    in the Dagster UI, and nothing is auto-approved until they do.
+    in the Dagster UI, and nothing is auto-approved until they do. A tick with nothing to measure
+    launches no run, because Dagster+ bills every op execution and most ticks find no candidates.
     """
+    if not has_auto_approve_candidates_due():
+        return dagster.SkipReason("No pending deletion request is due for an auto-approve check.")
     return dagster.RunRequest()
 
 

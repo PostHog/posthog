@@ -301,14 +301,7 @@ def score_ready_rows(
         .distinct()
         if fit_by_current_version(version, _scoring_from_row(stored))
     }
-    readable = reduce(
-        operator.or_,
-        (
-            Q(profile=model_profile, interval=interval, detector_version=version)
-            for (model_profile, interval), version in _current_detector_versions().items()
-        ),
-        Q(detector_version__in=fit_versions),
-    )
+    readable = current_version() | Q(detector_version__in=fit_versions)
     young = reduce(
         operator.or_,
         (
@@ -318,6 +311,43 @@ def score_ready_rows(
         Q(pk__in=[]),
     )
     return rows.exclude(series_keys=[]).filter(readable, young)
+
+
+def current_version() -> Q:
+    """The state rows fit with the detector version that a train step stores now."""
+    return reduce(
+        operator.or_,
+        (
+            Q(profile=model_profile, interval=interval, detector_version=version)
+            for (model_profile, interval), version in _current_detector_versions().items()
+        ),
+        Q(pk__in=[]),
+    )
+
+
+def no_retrain_trigger(config: AnomalyScoringConfig, now: datetime.datetime) -> Q:
+    """The state rows on the current detector version that `_schedule_train_due` finds no soft trigger for.
+
+    A bucket here is the fixed period of the interval, so a month or a daylight saving change can move a row by
+    one bucket. Use it on `score_ready_rows`, which checks the hard triggers.
+
+    More buckets are due than one visit scores when `max_backfill_buckets + 1` complete buckets follow the bucket
+    that starts at `scored_through`.
+    """
+    behind = config.limits.max_backfill_buckets + 2
+    young = reduce(
+        operator.or_,
+        (
+            Q(
+                interval=interval.value,
+                trained_at__gt=now - interval_spec(interval).period * train_every,
+                scored_through__gt=now - interval_spec(interval).period * behind,
+            )
+            for interval, train_every in config.train_every_buckets.items()
+        ),
+        Q(pk__in=[]),
+    )
+    return current_version() & young
 
 
 # nosemgrep: tuple-return-prefer-dataclass -- the (model profile, interval) tuples are dict keys here

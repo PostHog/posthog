@@ -477,7 +477,13 @@ const SOURCES_WITH_GAPS = [
         ['campaign', 'campaign_stats', 'customer', 'search_term_stats'],
         ['search_term_keyword_stats', 'ad', 'campaign_impression_share_stats']
     ),
-    SOURCES[1],
+    source(
+        'example-organic',
+        'GoogleSearchConsole',
+        'example_organic',
+        ['search_analytics_by_query'],
+        ['search_analytics_by_query_page', 'sites']
+    ),
 ]
 
 const MOCKS_WITH_GAPS: Mocks = {
@@ -514,6 +520,33 @@ export const MissingTables: Story = {
         const canvas = within(canvasElement)
         await userEvent.click(await canvas.findByText('Improve recommendations', { selector: 'button *' }))
     },
+}
+
+const ADS_ONLY_MOCKS: Mocks = {
+    ...MOCKS,
+    get: {
+        ...MOCKS.get,
+        '/api/environments/:team_id/external_data_sources/': {
+            results: [SOURCES[0]],
+            count: 1,
+            next: null,
+            previous: null,
+        },
+    },
+}
+
+export const SearchConsoleNotConnected: Story = {
+    parameters: { msw: { mocks: ADS_ONLY_MOCKS } },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByText('Improve recommendations', { selector: 'button *' }))
+    },
+}
+
+export const SearchConsoleNotConnectedQuill: Story = {
+    ...SearchConsoleNotConnected,
+    decorators: [withQuillSurface],
+    parameters: { featureFlags: QUILL_FEATURE_FLAGS, msw: { mocks: ADS_ONLY_MOCKS } },
 }
 
 export const MissingTablesInModal: Story = {

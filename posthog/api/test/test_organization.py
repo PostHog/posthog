@@ -214,14 +214,23 @@ class TestOrganizationAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unscoped_oauth_token", "oauth", False, status.HTTP_201_CREATED),
-            ("org_scoped_oauth_token", "oauth", True, status.HTTP_403_FORBIDDEN),
-            ("org_scoped_personal_api_key", "personal_api_key", True, status.HTTP_403_FORBIDDEN),
+            ("unscoped_oauth_token", "oauth", False, UserType.HUMAN, status.HTTP_201_CREATED),
+            ("org_scoped_oauth_token", "oauth", True, UserType.HUMAN, status.HTTP_403_FORBIDDEN),
+            ("org_scoped_personal_api_key", "personal_api_key", True, UserType.HUMAN, status.HTTP_403_FORBIDDEN),
+            (
+                "service_account_personal_api_key",
+                "personal_api_key",
+                False,
+                UserType.SERVICE_ACCOUNT,
+                status.HTTP_403_FORBIDDEN,
+            ),
         ]
     )
     def test_create_organization_with_token(
-        self, _name: str, credential: str, org_scoped: bool, expected_status: int
+        self, _name: str, credential: str, org_scoped: bool, user_type: UserType, expected_status: int
     ) -> None:
+        self.user.type = user_type
+        self.user.save()
         scoped_organizations = [str(self.organization.id)] if org_scoped else []
         if credential == "oauth":
             oauth_app = OAuthApplication.objects.create(

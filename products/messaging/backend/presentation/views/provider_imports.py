@@ -36,7 +36,9 @@ from products.messaging.backend.facade.provider_imports import (
     list_import_providers,
     list_provider_import_runs,
     start_provider_import,
+    template_image_access,
 )
+from products.workflows.backend.facade.email_images import can_upload_media
 
 CUSTOMERIO_PROVIDER = "customerio"
 
@@ -258,8 +260,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         self._require_project_access("editor")
 
         data = request.validated_data
-        if "automations" in data["steps"]:
-            # Automations become workflow drafts, so they need the property access that editing a workflow needs.
+        if {"automations", "transactional"} & set(data["steps"]):
+            # Both create workflows, so they need the property access that editing a workflow needs.
             permission = CDPPropertyAccessPermission()
             if not permission.has_permission(request, self):
                 raise PermissionDenied(permission.message)
@@ -306,12 +308,17 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 data.get("api_key"),
                 request.user.id,
                 data.get("settings"),
+                template_image_access(
+                    str(self.team.uuid),
+                    str(self.team.organization_id),
+                    can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
+                ),
             )
         except ProviderImportRejected as e:
             report_user_action(
                 request.user,
                 "workflows import run",
-                {"source": data["provider"], "stage": "rejected", "dry_run": False},
+                {"source": data["provider"], "stage": "rejected", "reason": e.reason, "dry_run": False},
                 team=self.team,
                 request=request,
             )

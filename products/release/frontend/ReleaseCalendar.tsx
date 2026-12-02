@@ -16,6 +16,7 @@ import { releaseLogic } from './releaseLogic'
 import { ReleasePartialLoadWarning } from './ReleasePartialLoadWarning'
 import { ReleasesGate } from './ReleasesGate'
 import { ReleaseTimeline } from './ReleaseTimeline'
+import { ReleaseViewToggle } from './ReleaseViewToggle'
 
 export const scene: SceneExport = {
     component: ReleaseCalendar,
@@ -38,7 +39,10 @@ function ReleaseCalendarContent(): JSX.Element {
                 }
             />
             <div data-quill className="flex flex-col gap-3">
-                {!showAutoImport && <ReleaseFilters />}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    {!showAutoImport && <ReleaseFilters />}
+                    <ReleaseViewToggle view="calendar" />
+                </div>
                 <ReleasePartialLoadWarning />
                 <ReleaseImportFailedNotice />
                 {loadFailed ? (

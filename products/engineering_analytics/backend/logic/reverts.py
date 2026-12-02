@@ -1,10 +1,12 @@
 """GitHub records no link between a revert and the change it undoes, so the title is the only
-signal. A revert is GitHub's ``Revert "<original title>"`` or a conventional-commit
-``revert: <subject>`` / ``revert(<scope>): <subject>`` title.
+signal. A revert is GitHub's ``Revert "<original title>"``, a conventional-commit
+``revert: <subject>`` / ``revert(<scope>): <subject>`` title, or GitHub's wording after another
+conventional-commit type, ``<type>(<scope>): revert "<original title>"``.
 """
 
-# The pattern has no backslash, so it can sit in a HogQL string literal unescaped.
-_REVERT_TITLE_PATTERN = '(?i)^revert( "|([(][^()]*[)])?!?: )'
+# The pattern has no backslash, so it can sit in a HogQL string literal unescaped. After another
+# type, the opening quote is required, because "fix(x): revert poll skip" does not undo a change.
+_REVERT_TITLE_PATTERN = '(?i)^(([a-z]+([(][^()]*[)])?!?: )?revert "|revert([(][^()]*[)])?!?: )'
 
 
 def revert_title_expr(title_column: str) -> str:

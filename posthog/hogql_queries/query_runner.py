@@ -137,7 +137,15 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    PRODUCT_RESOURCE_TABLES,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    Database,
+    readable_product_resources,
+)
+from posthog.hogql.database.request_scope import building_alone
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -2081,6 +2089,13 @@ def _pin_events_route(run: _RunMethod) -> _RunMethod:
     return cast(_RunMethod, pinned)
 
 
+def _share_run_label(user: Any) -> str | None:
+    """The label a share link's async runs carry, or None for every other principal."""
+    if isinstance(user, SharedLinkUser):
+        return f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{user.sharing_configuration.pk}"
+    return None
+
+
 class QueryRunner(ABC, Generic[Q, R, CR]):
     query: Q
     response: R
@@ -2202,8 +2217,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         if not get_instance_setting("HOGQL_SHARED_INSIGHT_DATABASE_ENABLED"):
             # Kill switch: build per access so query threads never share schema state. No timings
             # measure here because concurrent threads reach this path and HogQLTimings is not
-            # thread-safe.
-            return self._create_database(trigger="shared_kill_switch")
+            # thread-safe. Built outside any batch scope too, so the switch also stops a running batch from sharing.
+            with building_alone():
+                return self._create_database(trigger="shared_kill_switch")
         if self._shared_database is None:
             # Concurrent query threads (funnels compare mode) can first-touch this property at the
             # same time. The lock makes the build run once, and keeps the measure on the single
@@ -2313,6 +2329,26 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def query_status_labels(self) -> list[str] | None:
         return None
 
+    def async_query_status_labels(self, user: Any) -> list[str] | None:
+        """The runner's own labels, plus one for each product (logs, tracing, metrics) whose tables the
+        submitter could read. The stored result can hold rows from any of them, so reading it back by id
+        needs the same product access. A shared link's results name the share instead, which authorized them."""
+        labels = list(self.query_status_labels() or [])
+        if isinstance(user, SharedLinkUser):
+            labels.append(f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{user.sharing_configuration.pk}")
+        else:
+            if isinstance(user, User):
+                readable = readable_product_resources(
+                    user_id=user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+                )
+            else:
+                readable = frozenset(PRODUCT_RESOURCE_TABLES)
+            labels.extend(
+                f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
+                for resource in (sorted(readable) or [NO_PRODUCT_ACCESS_LABEL_VALUE])
+            )
+        return labels or None
+
     def _reads_events_route(self) -> bool:
         """True when this query reads the PostHog events table.
 
@@ -2356,6 +2392,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         # `user` is typed Optional[User] but shared renders pass a SharedLinkUser at runtime.
         principal = cast("Optional[User | SyntheticUser | SharedLinkUser]", user)
         sharing_configuration_id = principal.sharing_configuration.pk if isinstance(principal, SharedLinkUser) else None
+        # A share link may read back only runs it computed, so it neither joins nor shares another principal's run.
+        share_label = _share_run_label(user)
 
         return enqueue_process_query_task(
             team=self.team,
@@ -2366,18 +2404,27 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             insight_id=cache_manager.insight_id,
             dashboard_id=cache_manager.dashboard_id,
             query_json=self._query_json_with_events_schema(),
-            query_id=self.query_id or cache_manager.cache_key,  # Use cache key as query ID to avoid duplicates
+            query_id=self._async_query_id(cache_manager.cache_key, user),
+            join_requires_label=share_label,
             cache_key=cache_manager.cache_key,
-            labels=self.query_status_labels(),
+            labels=self.async_query_status_labels(user),
             refresh_requested=refresh_requested,
             is_query_service=self.is_query_service,
             is_posthog_ai=self.limit_context == LimitContext.POSTHOG_AI,
             analytics_props=analytics_props,
         )
 
-    def get_async_query_status(self, *, cache_key: str) -> Optional[QueryStatus]:
+    def _async_query_id(self, cache_key: str, user: Any) -> str:
+        """The id an async run is stored under. The cache key, so callers of the same query share one run,
+        except that a share link gets its own run, since it may read back only runs it computed."""
+        if self.query_id:
+            return self.query_id
+        share_label = _share_run_label(user)
+        return f"{cache_key}-{share_label}" if share_label else cache_key
+
+    def get_async_query_status(self, *, cache_key: str, user: Any = None) -> Optional[QueryStatus]:
         try:
-            query_status = get_query_status(team_id=self.team.pk, query_id=self.query_id or cache_key)
+            query_status = get_query_status(team_id=self.team.pk, query_id=self._async_query_id(cache_key, user))
             if query_status.complete:
                 return None
             return query_status
@@ -2472,14 +2519,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if not self._is_cached_result_stale(cached_response):
                 count_query_cache_hit(hit="hit", trigger=cached_response.calculation_trigger or "")
                 # We have a valid result that's fresh enough, let's return it
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             count_query_cache_hit(hit="stale", trigger=cached_response.calculation_trigger or "")
             # We have a stale result. If we aren't allowed to calculate, let's still return it
             # – otherwise let's proceed to calculation
             if execution_mode == ExecutionMode.CACHE_ONLY_NEVER_CALCULATE:
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             # An open breaker forbids pointless recalculation: async dispatch is gated here,
@@ -2504,14 +2551,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     cached_response.query_status = self.enqueue_async_calculation(
                         cache_manager=cache_manager, user=user, analytics_props=analytics_props
                     )
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
         else:
             count_query_cache_hit(hit="miss", trigger="")
             # We have no cached result. If we aren't allowed to calculate, let's return the cache miss
             # – otherwise let's proceed to calculation
             if execution_mode == ExecutionMode.CACHE_ONLY_NEVER_CALCULATE:
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             failure = lookup.failure
@@ -3973,6 +4020,16 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
             queried_resources = {
                 resource for resource in resources if default_access_level(cast(APIScopeObject, resource)) == "none"
             }
+
+        # Product tables leave the catalog for a member without that product, and a query can reach them in
+        # ways the table scan above can't see, so a member's missing product access is always in the key.
+        # Only access control can deny a product. The check reuses the rules this runner loads for its key.
+        if isinstance(self.user, User) and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+            readable_products = readable_product_resources(
+                user_id=self.user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+            )
+            if denied_products := sorted(set(PRODUCT_RESOURCE_TABLES) - readable_products):
+                payload["restricted_product_resources"] = denied_products
 
         # Reads no access-controlled table -> skip the access-control preload
         if queried_resources == set():

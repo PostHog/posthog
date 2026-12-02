@@ -1,3 +1,4 @@
+import pytest
 import time_machine
 from posthog.test.base import _create_event, _create_person, flush_persons_and_events
 
@@ -20,6 +21,8 @@ from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTab
 from products.web_analytics.backend.hogql_queries.test.web_preaggregated_test_base import (
     WebAnalyticsPreAggregatedTestBase,
 )
+
+pytestmark = pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
 
 
 class TestWebStatsPreAggregatedChannelTypes(WebAnalyticsPreAggregatedTestBase):

@@ -30,6 +30,7 @@ from products.signals.backend.models import (
     SignalTeamConfig,
 )
 from products.signals.backend.scout_harness.model_selection import ScoutModel
+from products.signals.backend.scout_harness.prompt import MEMORY_UPKEEP_SCOUT
 from products.signals.backend.scout_harness.run_gates import check_fleet_gates
 from products.signals.backend.scout_harness.tools.scratchpad import ScratchpadEntry
 from products.signals.backend.scout_harness.trial_comparison import dispatch_trial_comparison, save_comparison_progress
@@ -104,6 +105,16 @@ class TestScoutTrialAPI(APIBaseTest):
         assert self.client.get(self.memory_url).json() == []
         assert SignalScratchpad.objects.filter(pk=original.pk).exists()
         assert not SignalScratchpadRevision.objects.for_team(self.team.id).exists()
+
+    def test_private_memory_forget_refuses_a_memory_upkeep_trial(self) -> None:
+        self.trial_run.skill_name = MEMORY_UPKEEP_SCOUT
+        self.trial_run.save(update_fields=["skill_name"])
+        self._as_trial()
+
+        response = self.client.post(f"{self.memory_url}forget/", {"key": "finding:shared"})
+
+        assert response.status_code == 403, response.data
+        assert ScoutTrialStore(self.trial_run).search_memory(key="finding:shared")[0].content == "Starting value"
 
     def test_private_memory_write_with_a_stale_if_updated_at_conflicts(self) -> None:
         self._as_trial()
