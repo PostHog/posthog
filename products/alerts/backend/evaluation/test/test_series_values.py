@@ -384,12 +384,13 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("multiple_series", {"series": [_COUNT, {**_COUNT, "event": "other"}]}, 1),
-            ("compare", {"compareFilter": {"compare": True}}, 0),
+            ("several_series", {"series": [_COUNT, {**_COUNT, "event": "other"}]}, 1, "unavailable", "multiple_series"),
+            ("compare", {"compareFilter": {"compare": True}}, 0, "unavailable", "compare"),
+            ("all_time_insight_narrowed_by_the_alert", {"dateRange": {"date_from": "all"}}, 0, "match", None),
         ]
     )
-    def test_a_result_with_several_series_is_not_compared(
-        self, reason: str, overrides: dict[str, Any], series_index: int
+    def test_the_query_the_check_runs_decides_whether_it_is_compared(
+        self, _name: str, overrides: dict[str, Any], series_index: int, outcome: str, reason: str | None
     ) -> None:
         alert = self._alert_on(
             {**_trends_query("day"), **overrides},
@@ -400,8 +401,8 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         _, properties = self._shadowed_check(alert)
 
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", reason)
-        assert self._jobs() == 0
+        assert (properties["outcome"], properties["reason"]) == (outcome, reason)
+        assert (self._jobs() > 0) is (outcome == "match")
 
     @parameterized.expand(
         [
