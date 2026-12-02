@@ -1,5 +1,7 @@
 """Validation rules for custom account-property definitions, shared by the facade write paths."""
 
+import re
+import unicodedata
 from typing import Any
 from uuid import uuid4
 
@@ -9,10 +11,40 @@ from products.customer_analytics.backend.constants import CUSTOM_PROPERTY_OPTION
 from products.customer_analytics.backend.facade.contracts import InvalidCustomPropertyOptions
 from products.customer_analytics.backend.models import (
     DATA_TYPE_BY_DISPLAY_TYPE,
+    CustomPropertyDefinition,
     CustomPropertyValue,
     DataType,
     DisplayType,
 )
+
+CUSTOM_PROPERTY_KEY_MAX_LENGTH = 400
+
+
+def create_custom_property_key(name: str) -> str:
+    """Snake-case ``name`` into the key SQL queries use to reference the property.
+
+    Keys must be valid HogQL identifiers, so a key never starts with a digit.
+    """
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    key = re.sub(r"[^a-z0-9]+", "_", ascii_name.lower()).strip("_") or "property"
+    if key[0].isdigit():
+        key = f"_{key}"
+    return key[:CUSTOM_PROPERTY_KEY_MAX_LENGTH]
+
+
+def get_available_custom_property_key(team_id: int, name: str) -> str:
+    """Return the key for ``name``, with a numeric suffix when another property in the team already has it.
+
+    For properties PostHog creates itself, where a user's look-alike name must not block the write.
+    """
+    base = create_custom_property_key(name)[: CUSTOM_PROPERTY_KEY_MAX_LENGTH - 10]
+    taken = set(
+        CustomPropertyDefinition.objects.for_team(team_id).filter(key__startswith=base).values_list("key", flat=True)
+    )
+    key, suffix = base, 2
+    while key in taken:
+        key, suffix = f"{base}_{suffix}", suffix + 1
+    return key
 
 
 def coerce_is_big_number(display_type: str, is_big_number: bool) -> bool:
