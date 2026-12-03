@@ -168,7 +168,7 @@ ConfigInValue = str | int | float | bool
 
 @frozen
 class CrossTeamFilter:
-    """The rows that `list_across_teams` returns. Every field is optional. The fields that are set combine with AND.
+    """The rows that `list_across_teams` returns. Its optional selection criteria combine with AND.
 
     The config filters take named config keys, with the same rules as `find(where=...)`. A key of
     `where_iexact` can also name one nested key, such as `"account.name"`.
@@ -192,6 +192,9 @@ class CrossTeamFilter:
     newest_first: bool = False
     limit: int | None = None
     after_id: int | None = None
+
+    # An authorization or write-time decision requires current integration metadata.
+    use_primary: bool = False
 
     def __post_init__(self) -> None:
         # Callers often pass a list or a queryset of ids. A tuple keeps the filter the same after the call.

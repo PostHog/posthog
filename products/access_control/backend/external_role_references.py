@@ -5,8 +5,8 @@ from collections.abc import Collection, Mapping
 from datetime import datetime
 from uuid import UUID
 
-from django.db import IntegrityError, transaction
-from django.db.models import Q
+from django.db import DEFAULT_DB_ALIAS, IntegrityError, transaction
+from django.db.models import Q, QuerySet
 from django.db.models.signals import post_save
 from django.utils import timezone
 
@@ -114,14 +114,27 @@ def list_external_role_references(
     ]
 
 
-def has_active_external_role_source(*, organization_id: UUID, provider: str, provider_organization_id: str) -> bool:
-    return RoleExternalReference.objects.filter(
-        organization_id=organization_id,
+def _active_role_sources(provider: str) -> QuerySet[RoleExternalReference]:
+    return RoleExternalReference.objects.using(DEFAULT_DB_ALIAS).filter(
         provider=provider,
-        provider_organization_id__iexact=provider_organization_id,
         sync_mode=contracts.RoleSyncMode.AUTO,
         orphaned_at__isnull=True,
-    ).exists()
+    )
+
+
+def has_active_external_role_source(*, organization_id: UUID, provider: str, provider_organization_id: str) -> bool:
+    return (
+        _active_role_sources(provider)
+        .filter(organization_id=organization_id, provider_organization_id__iexact=provider_organization_id)
+        .exists()
+    )
+
+
+def list_active_external_role_sources(*, provider: str, after_organization_id: UUID | None, limit: int) -> list[UUID]:
+    sources = _active_role_sources(provider)
+    if after_organization_id is not None:
+        sources = sources.filter(organization_id__gt=after_organization_id)
+    return list(sources.order_by("organization_id").values_list("organization_id", flat=True).distinct()[:limit])
 
 
 def get_external_role_reference(
@@ -313,6 +326,31 @@ def set_external_role_sync(
 
 
 @transaction.atomic
+def revoke_auto_role_memberships(*, organization_id: UUID, organization_member_id: UUID, provider: str) -> None:
+    user_id = (
+        OrganizationMembership.objects.using(DEFAULT_DB_ALIAS)
+        .filter(organization_id=organization_id, pk=organization_member_id, user__in=User.objects.humans())
+        .values_list("user_id", flat=True)
+        .first()
+    )
+    if user_id is None:
+        return
+
+    # An admin may pause or repoint a team while an approval is being revoked.
+    role_ids = list(
+        _active_role_sources(provider)
+        .select_for_update(of=("self",))
+        .filter(
+            organization_id=organization_id,
+            role__organization_id=organization_id,
+            role__members=user_id,
+        )
+        .order_by("role_id", "pk")
+        .values_list("role_id", flat=True)
+    )
+    RoleMembership.objects.filter(role_id__in=role_ids, user_id=user_id).delete()
+
+
 def mark_external_role_references_orphaned(
     *,
     organization_id: UUID | str,
@@ -320,30 +358,44 @@ def mark_external_role_references_orphaned(
     orphaned_at: datetime | None = None,
 ) -> int:
     stamp = orphaned_at or timezone.now()
-    candidates = RoleExternalReference.objects.filter(
-        updated_at__lte=stamp,
-        organization_id=organization_id,
-        role__organization_id=organization_id,
-        id__in=reference_ids,
-        orphaned_at__isnull=True,
+    snapshot = Q(id__in=reference_ids, updated_at__lte=stamp) & (
+        Q(last_synced_at__isnull=True) | Q(last_synced_at__lte=stamp)
     )
-    candidates = candidates.filter(Q(last_synced_at__isnull=True) | Q(last_synced_at__lte=stamp))
+    return _orphan_role_references(organization_id, snapshot, stamp)
+
+
+def orphan_disconnected_role_source(*, organization_id: UUID, provider: str, provider_organization_id: str) -> int:
+    return _orphan_role_references(
+        organization_id, Q(provider=provider, provider_organization_id__iexact=provider_organization_id)
+    )
+
+
+@transaction.atomic
+def _orphan_role_references(organization_id: UUID | str, selector: Q, orphaned_at: datetime | None = None) -> int:
+    candidates = RoleExternalReference.objects.filter(
+        selector, organization_id=organization_id, role__organization_id=organization_id, orphaned_at__isnull=True
+    )
     rows = list(candidates.select_related("role").select_for_update().order_by("role_id", "pk"))
     for row in rows:
         if row.sync_mode == contracts.RoleSyncMode.AUTO:
             _reconcile_role_memberships(row.role, ())
-    return candidates.filter(pk__in=[row.pk for row in rows]).update(orphaned_at=stamp, updated_at=timezone.now())
+    now = timezone.now()
+    return candidates.filter(pk__in=[row.pk for row in rows]).update(orphaned_at=orphaned_at or now, updated_at=now)
 
 
 def _reconcile_role_memberships(role: Role, desired_user_ids: Collection[int]) -> None:
     humans = User.objects.humans()
     desired = dict(
-        OrganizationMembership.objects.filter(
+        OrganizationMembership.objects.using(DEFAULT_DB_ALIAS)
+        .filter(
             organization_id=role.organization_id,
             user__in=humans.filter(id__in=desired_user_ids, is_active=True),
-        ).values_list("user_id", "id")
+        )
+        .values_list("user_id", "id")
     )
-    memberships = RoleMembership.objects.filter(role=role, role__organization_id=role.organization_id, user__in=humans)
+    memberships = RoleMembership.objects.using(DEFAULT_DB_ALIAS).filter(
+        role=role, role__organization_id=role.organization_id, user__in=humans
+    )
     current = dict(memberships.values_list("user_id", "organization_member_id"))
     removed = current.keys() - desired.keys()
     if removed:

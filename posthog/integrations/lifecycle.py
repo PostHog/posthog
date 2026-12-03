@@ -5,9 +5,10 @@ service. So the SDK calls these hooks itself, and each hook does the work of one
 signal receiver. A product defines its hooks in `products/<product>/backend/integration_hooks.py`:
 
     def before_integration_delete(row: IntegrationRecord) -> None: ...
+    def before_integrations_delete(rows: Sequence[IntegrationRecord]) -> None: ...
     def after_integration_saved(row: IntegrationRecord, *, created: bool, config_changed: bool) -> None: ...
 
-A module can define one of the two functions or both. The SDK finds these modules on the first call, so
+A module can define any of these functions. The SDK finds these modules on the first call, so
 no core module has to import a product. Code outside a product calls `register_delete_hook` or
 `register_saved_hook` when its module loads.
 
@@ -22,7 +23,7 @@ database work rolls back, and the write stays, because the row is already stored
 
 import threading
 import contextvars
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Protocol
 
@@ -54,6 +55,7 @@ _lock = threading.RLock()
 _registered_delete: list[DeleteHook] = []
 _registered_saved: list[SavedHook] = []
 _product_delete: list[DeleteHook] | None = None
+_product_batch_delete: list[Callable[[Sequence[IntegrationRecord]], None]] = []
 _product_saved: list[SavedHook] | None = None
 
 _sdk_runs_hooks: contextvars.ContextVar[bool] = contextvars.ContextVar("integrations_sdk_runs_hooks", default=False)
@@ -72,11 +74,14 @@ def register_saved_hook(hook: SavedHook) -> None:
 
 
 def _load_product_hooks() -> None:
-    global _product_delete, _product_saved
+    global _product_delete, _product_saved, _product_batch_delete
     with _lock:
         if _product_delete is not None:
             return
         modules = list(load_product_modules(PRODUCT_MODULE))
+        _product_batch_delete = [
+            m.before_integrations_delete for m in modules if hasattr(m, "before_integrations_delete")
+        ]
         _product_saved = [getattr(m, SAVED_FUNCTION) for m in modules if hasattr(m, SAVED_FUNCTION)]
         _product_delete = [getattr(m, DELETE_FUNCTION) for m in modules if hasattr(m, DELETE_FUNCTION)]
 
@@ -124,10 +129,19 @@ def sdk_delete() -> Iterator[None]:
         yield
 
 
+def run_batch_delete_hooks(rows: Sequence[IntegrationRecord]) -> None:
+    """Let hooks compare the entire deletion batch with the rows that will survive it."""
+    _load_product_hooks()
+    for hook in _product_batch_delete:
+        hook(rows)
+
+
 def run_delete_hooks(rows: Iterable[IntegrationRecord]) -> None:
     """Run every delete hook for each row. Call it inside `sdk_delete`, before the rows are deleted."""
+    batch = tuple(rows)
+    run_batch_delete_hooks(batch)
     hooks = delete_hooks()
-    for row in rows:
+    for row in batch:
         for hook in hooks:
             hook(row)
 

@@ -36,6 +36,7 @@ from products.signals.backend.github_identity.oauth_sync import (
     find_live_oauth_identities_for_logins,
     load_live_oauth_identities,
     org_github_integrations,
+    revoke_approved_role_memberships,
 )
 from products.signals.backend.models import GitHubMemberMapping
 
@@ -438,7 +439,9 @@ def _require_current_role_sync_admin(row: GitHubMemberMapping, actor: User) -> N
         raise PermissionDenied("Only organization admins or owners can manage role sync approval.")
 
 
-def _approve_role_sync(row: GitHubMemberMapping, actor: User, account_id: int | None) -> None:
+def _approve_role_sync(
+    row: GitHubMemberMapping, actor: User, account_id: int | None, *, member: OrganizationMembership | None = None
+) -> None:
     if account_id is None or (
         row.role_sync_approved_by_id is not None and row.github_user_id is not None and row.github_user_id != account_id
     ):
@@ -446,6 +449,9 @@ def _approve_role_sync(row: GitHubMemberMapping, actor: User, account_id: int | 
             "The GitHub account for this mapping changed. Review it before approving role sync."
         )
     _require_current_role_sync_admin(row, actor)
+    if member is not None and row.organization_member_id != member.id:
+        revoke_approved_role_memberships(row)
+        row.organization_member = member
     row.github_user_id = account_id
     row.role_sync_approved_by = actor
 
@@ -487,13 +493,12 @@ def upsert_manual_member_mapping(
                 )
             return to_member_mapping_record(row)
 
-        row.organization_member = membership
+        _approve_role_sync(row, actor_user, account_id, member=membership)
         row.status = GitHubMemberMapping.Status.CONFIRMED
         row.confidence = 1.0
         row.reason = "Mapped manually in organization settings."
         row.rejected_organization_member_ids = [i for i in row.rejected_organization_member_ids if i != membership.id]
         row.last_evaluated_at = timezone.now()
-        _approve_role_sync(row, actor_user, account_id)
         row.save()
     return to_member_mapping_record(row)
 
@@ -548,6 +553,7 @@ def review_member_mapping(
         else:
             if row.role_sync_approved_by_id is not None:
                 _require_current_role_sync_admin(row, actor_user)
+                revoke_approved_role_memberships(row)
             if organization_member_id not in row.rejected_organization_member_ids:
                 row.rejected_organization_member_ids.append(organization_member_id)
             row.organization_member = None
@@ -584,4 +590,5 @@ def delete_member_mapping(
                 "A verified GitHub OAuth mapping cannot be deleted while the user's GitHub OAuth connection is active."
             )
         _require_current_role_sync_admin(row, actor_user)
+        revoke_approved_role_memberships(row)
         row.delete()

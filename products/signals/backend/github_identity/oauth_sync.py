@@ -2,9 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
+from contextvars import ContextVar
 from uuid import UUID
 
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, connection, transaction
 from django.db.models import Exists, F, OuterRef, Q, TextField
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Lower
@@ -19,10 +20,17 @@ from posthog.models import OrganizationMembership, Team
 from posthog.models.user_integration import NEEDS_REAUTHORIZATION_Q, UserIntegration
 from posthog.redis import get_client
 
-from products.access_control.backend.facade.api import ExternalRoleSyncConflictError, has_active_external_role_source
+from products.access_control.backend.facade.api import (
+    ExternalRoleSyncConflictError,
+    has_active_external_role_source,
+    revoke_auto_role_memberships,
+)
 from products.signals.backend.models import GitHubMemberMapping
 
 IDENTITY_PAGE_SIZE = 500
+_redundant_disconnect: ContextVar[tuple[UUID, str, int] | None] = ContextVar(
+    "github_redundant_disconnect", default=None
+)
 
 
 @frozen
@@ -48,13 +56,32 @@ def integration_is_github_organization(record: IntegrationRecord) -> bool:
     return account_type != "User"
 
 
-def org_github_integrations(organization_id: UUID, *, exclude_id: int | None = None) -> dict[str, IntegrationRecord]:
-    team_ids = tuple(Team.objects.filter(organization_id=organization_id).values_list("id", flat=True))
+def github_role_source_login(record: IntegrationRecord) -> str | None:
+    if (
+        record.kind == "github"
+        and record.auth_type == AuthType.OAUTH
+        and SOURCE_MARKER_CONFIG_KEY not in record.config
+        and integration_is_github_organization(record)
+        and not integration_lacks_members_permission(record)
+    ):
+        return str(record.config["account"]["name"]).strip().lower()
+    return None
+
+
+def org_github_integrations(
+    organization_id: UUID, *, exclude_ids: Collection[int] = (), use_primary: bool = False
+) -> dict[str, IntegrationRecord]:
+    teams = Team.objects.filter(organization_id=organization_id)
+    if use_primary:
+        teams = teams.using(DEFAULT_DB_ALIAS)
+    team_ids = tuple(teams.values_list("id", flat=True))
     if not team_ids:
         return {}
     by_github_org: dict[str, IntegrationRecord] = {}
-    for record in IntegrationManager.github.oauth.list_across_teams(CrossTeamFilter(team_ids=team_ids)):
-        if record.id == exclude_id or not integration_is_github_organization(record):
+    for record in IntegrationManager.github.oauth.list_across_teams(
+        CrossTeamFilter(team_ids=team_ids, use_primary=use_primary)
+    ):
+        if record.id in exclude_ids or not integration_is_github_organization(record):
             continue
         org_login = str(record.config["account"]["name"]).strip().lower()
         existing = by_github_org.get(org_login)
@@ -84,26 +111,52 @@ def github_role_source_lock(organization_id: UUID, github_org: str) -> Iterator[
 
 
 @contextmanager
+def github_role_source_transaction(organization_id: UUID, github_org: str) -> Iterator[None]:
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"github-role-source:{organization_id}:{github_org.strip().lower()}"],
+            )
+        yield
+
+
+@contextmanager
 def guard_github_role_source_disconnect(organization_id: UUID, record: IntegrationRecord) -> Iterator[bool]:
-    if (
-        record.kind != "github"
-        or record.auth_type != AuthType.OAUTH
-        or SOURCE_MARKER_CONFIG_KEY in record.config
-        or not integration_is_github_organization(record)
-        or integration_lacks_members_permission(record)
-    ):
+    github_org = github_role_source_login(record)
+    if github_org is None:
         yield False
         return
-    github_org = str(record.config["account"]["name"]).strip().lower()
     # The first AUTO approval and every disconnect check the same source while holding this lock.
     with github_role_source_lock(organization_id, github_org):
-        if not has_active_external_role_source(
+        alternative = org_github_integrations(organization_id, exclude_ids=(record.id,), use_primary=True).get(
+            github_org
+        )
+        final_source = (
+            alternative is None or integration_lacks_members_permission(alternative)
+        ) and has_active_external_role_source(
             organization_id=organization_id, provider="github", provider_organization_id=github_org
-        ):
-            yield False
-            return
-        alternative = org_github_integrations(organization_id, exclude_id=record.id).get(github_org)
-        yield alternative is None or integration_lacks_members_permission(alternative)
+        )
+        token = _redundant_disconnect.set(None if final_source else (organization_id, github_org, record.id))
+        try:
+            yield final_source
+        finally:
+            _redundant_disconnect.reset(token)
+
+
+def check_source_revocation_allowed(organization_id: UUID, github_org: str, deleted_ids: Collection[int]) -> None:
+    guard = _redundant_disconnect.get()
+    if guard is None:
+        return
+    org_id, login, integration_id = guard
+    if (
+        (org_id, login) == (organization_id, github_org)
+        and integration_id in deleted_ids
+        and has_active_external_role_source(
+            organization_id=organization_id, provider="github", provider_organization_id=github_org
+        )
+    ):
+        raise GitHubRoleSourceBusy()
 
 
 def load_live_oauth_identities(
@@ -113,11 +166,14 @@ def load_live_oauth_identities(
     logins: frozenset[str] | None = None,
     account_ids: set[int] | None = None,
 ) -> list[LiveOAuthMemberIdentity]:
-    members = OrganizationMembership.objects.filter(organization_id=organization_id, user__is_active=True)
+    members = OrganizationMembership.objects.using(DEFAULT_DB_ALIAS).filter(
+        organization_id=organization_id, user__is_active=True
+    )
     if user_ids is not None:
         members = members.filter(user_id__in=user_ids)
     personal = (
-        UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB)
+        UserIntegration.objects.using(DEFAULT_DB_ALIAS)
+        .filter(kind=UserIntegration.IntegrationKind.GITHUB)
         .exclude(NEEDS_REAUTHORIZATION_Q)
         .exclude(sensitive_config={})
         .annotate(
@@ -127,7 +183,8 @@ def load_live_oauth_identities(
         .order_by(F("config__identity_verified_at").desc(nulls_last=True), "-created_at", "-pk")
     )
     social = (
-        UserSocialAuth.objects.filter(provider="github")
+        UserSocialAuth.objects.using(DEFAULT_DB_ALIAS)
+        .filter(provider="github")
         .annotate(
             login=Lower(KeyTextTransform("login", "extra_data")),
             account_id=Coalesce(KeyTextTransform("id", "extra_data"), "uid", output_field=TextField()),
@@ -179,6 +236,18 @@ def find_live_oauth_identities_for_logins(
     return _unique_logins(identity for identity in identities if identity.github_login in logins_lower)
 
 
+def revoke_approved_role_memberships(row: GitHubMemberMapping) -> None:
+    if (
+        row.status == GitHubMemberMapping.Status.CONFIRMED
+        and row.role_sync_approved_by_id is not None
+        and row.github_user_id is not None
+        and row.organization_member_id is not None
+    ):
+        revoke_auto_role_memberships(
+            organization_id=row.organization_id, organization_member_id=row.organization_member_id, provider="github"
+        )
+
+
 def seed_verified_oauth_member_mappings(organization_id: UUID) -> int:
     verified = _unique_logins(load_live_oauth_identities(organization_id))
     evaluated_at = timezone.now()
@@ -213,6 +282,7 @@ def seed_verified_oauth_member_mappings(organization_id: UUID) -> int:
                 if row.organization_member_id == identity.membership.id:
                     kept.append(row.pk)
                     continue
+                revoke_approved_role_memberships(row)
             if (
                 row.github_login != login
                 or row.status != GitHubMemberMapping.Status.VERIFIED

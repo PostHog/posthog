@@ -88,7 +88,9 @@ rows = IntegrationManager.email.any.list_across_teams(
 )
 ```
 
-Every field of `CrossTeamFilter` is optional. The fields that are set combine with AND:
+Use `CrossTeamFilter(use_primary=True, ...)` when authorization depends on current metadata. The Django backend reads from the writer for this request.
+
+Every selection field of `CrossTeamFilter` is optional. The fields that are set combine with AND:
 
 | Field                           | Selects the rows                                                                                            |
 | ------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -395,6 +397,7 @@ The mirror receivers in `mirror/signal_handlers.py` are the only exception, and 
 Put the work in a hook. A product defines its hooks in `products/<product>/backend/integration_hooks.py`:
 
 ```python
+def before_integrations_delete(rows: Sequence[IntegrationRecord]) -> None: ...
 def before_integration_delete(row: IntegrationRecord) -> None: ...
 def after_integration_saved(row: IntegrationRecord, *, created: bool, config_changed: bool) -> None: ...
 ```
@@ -402,6 +405,7 @@ def after_integration_saved(row: IntegrationRecord, *, created: bool, config_cha
 The SDK finds the module on the first delete or write. Code outside a product calls `register_delete_hook` or `register_saved_hook` from `lifecycle.py` when its module loads.
 
 - `delete` and `delete_by_external_id` run the delete hooks before the backend deletes the rows, in one transaction of the Django database. A hook that raises rolls back the delete and the work of the other hooks.
+- Use `before_integrations_delete` when a decision depends on which connections survive a bulk deletion. It receives the whole batch before the per-row hooks run. A direct Django deletion, including a project cascade, invokes the same batch hook for each integration after the SQL delete and before the collector transaction commits.
 - A delete hook does the work of a foreign key: a CASCADE deletes the rows that point at the row, and a SET_NULL clears the column. The foreign keys still exist and do the same work after the hooks, so a delete hook must be idempotent.
 - Put work outside the database, such as a Celery task or an API call, in `transaction.on_commit`.
 - `create`, `upsert` and `update` run the saved hooks after the write. `config_changed` is True when the write can change the config. An `update` runs the hooks also when the patch changes nothing. A saved hook that raises is logged, and the write stays.

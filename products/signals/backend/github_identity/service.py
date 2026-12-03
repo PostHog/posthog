@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from contextlib import ExitStack
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -17,7 +17,7 @@ from billiard.exceptions import SoftTimeLimitExceeded
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
-from posthog.integrations import IntegrationRecord
+from posthog.integrations import CrossTeamFilter, IntegrationManager, IntegrationRecord
 from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.integration import GitHubIntegration
 from posthog.models.team import Team
@@ -27,6 +27,8 @@ from products.access_control.backend.facade.contracts import ExternalRoleReferen
 from products.signals.backend.github_identity.contracts import GitHubIdentitySyncOutcome, RoleSyncActionMode
 from products.signals.backend.github_identity.oauth_sync import (
     github_role_source_lock,
+    github_role_source_login,
+    github_role_source_transaction,
     integration_lacks_members_permission,
     load_live_oauth_identities,
     org_github_integrations,
@@ -317,14 +319,25 @@ def _collect_candidate_logins(
     ]
 
 
+def _roster_source_is_current(source: IntegrationRecord, github_org: str) -> bool:
+    # Listing reads current installation metadata even when the credentials service caches individual records.
+    rows = IntegrationManager.github.oauth.list_across_teams(
+        CrossTeamFilter(team_ids=(source.team_id,), external_id=source.integration_id, use_primary=True)
+    )
+    return any(row.id == source.id and github_role_source_login(row) == github_org for row in rows)
+
+
 def sync_matched_team_reference(
     *,
     organization_id: UUID,
     team: GitHubTeamSnapshot,
     reference: ExternalRoleReference,
+    source: IntegrationRecord,
     synced_at: datetime,
 ) -> bool:
-    with transaction.atomic():
+    with github_role_source_transaction(organization_id, team.provider_organization_id):
+        if not _roster_source_is_current(source, team.provider_organization_id):
+            return False
         return access_control_api.refresh_external_role_reference(
             organization_id=organization_id,
             reference=reference,
@@ -470,7 +483,7 @@ def evaluate_and_reconcile_org(
     github_org: str,
     verified_members: int,
     github: GitHubIntegration,
-    team_id: int,
+    source: IntegrationRecord,
     snapshots: Sequence[GitHubTeamSnapshot],
     listed_teams: Sequence[GitHubTeamSnapshot],
     complete_org_team_list: bool,
@@ -494,7 +507,7 @@ def evaluate_and_reconcile_org(
     sandbox_eval = (
         _run_sandbox_matching_for_org(
             organization_id=organization_id,
-            team_id=team_id,
+            team_id=source.team_id,
             github=github,
             github_org=github_org,
             snapshots=snapshots,
@@ -523,7 +536,9 @@ def evaluate_and_reconcile_org(
             synced_at=now,
         )
     updated_roles = sum(
-        sync_matched_team_reference(organization_id=organization_id, team=team, reference=ref, synced_at=now)
+        sync_matched_team_reference(
+            organization_id=organization_id, team=team, reference=ref, source=source, synced_at=now
+        )
         for team in snapshots
         if (ref := partitioned.matched_ref_by_team_id.get(team.provider_role_id)) is not None
     )
@@ -564,7 +579,7 @@ def sync_organization_github_identity(
         organization_id=org_id,
         github_org=github_org_login,
         github=github,
-        team_id=record.team_id,
+        source=record,
         verified_members=verified_members,
         snapshots=fetched.snapshots,
         listed_teams=fetched.listed_teams,
@@ -592,7 +607,7 @@ def _require_github_role_source(org_id: UUID, github_org: str) -> IntegrationRec
 def _fetch_reference_roster(
     org_id: UUID,
     ref: ExternalRoleReference,
-) -> Mapping[str, int]:
+) -> tuple[IntegrationRecord, Mapping[str, int]]:
     if ref.provider != GITHUB_PROVIDER:
         raise ExternalRoleSyncUnavailableError("Only GitHub external role references support automatic roster sync.")
     if ref.orphaned_at is not None:
@@ -610,7 +625,7 @@ def _fetch_reference_roster(
         raise ExternalRoleSyncUnavailableError(
             "Could not read the GitHub team roster. Check that the GitHub App has organization Members: Read permission."
         )
-    return members_resp["member_ids_by_login"]
+    return record, members_resp["member_ids_by_login"]
 
 
 def apply_role_external_reference_sync(
@@ -633,17 +648,18 @@ def apply_role_external_reference_sync(
             organization_id=org_id, reference=ref, sync_mode=RoleSyncMode.MANUAL, desired_user_ids=None, synced_at=None
         )
 
-    roster = _fetch_reference_roster(org_id, ref)
+    source, roster = _fetch_reference_roster(org_id, ref)
     github_org = ref.provider_organization_id.strip().lower()
-    with ExitStack() as guard:
-        if mode == RoleSyncActionMode.AUTO:
-            guard.enter_context(github_role_source_lock(org_id, github_org))
-            _require_github_role_source(org_id, github_org)
-        with transaction.atomic():
-            return access_control_api.set_external_role_sync(
-                organization_id=org_id,
-                reference=ref,
-                sync_mode=RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL,
-                desired_user_ids=_trusted_user_ids(org_id, roster),
-                synced_at=timezone.now(),
-            )
+    with (
+        github_role_source_lock(org_id, github_org) if mode == RoleSyncActionMode.AUTO else nullcontext(),
+        github_role_source_transaction(org_id, github_org),
+    ):
+        if not _roster_source_is_current(source, github_org):
+            raise ExternalRoleSyncUnavailableError("The GitHub installation changed while its team roster was syncing.")
+        return access_control_api.set_external_role_sync(
+            organization_id=org_id,
+            reference=ref,
+            sync_mode=RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL,
+            desired_user_ids=_trusted_user_ids(org_id, roster),
+            synced_at=timezone.now(),
+        )

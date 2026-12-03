@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from time import time
@@ -24,6 +24,8 @@ from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import RoleSyncMode
 from products.signals.backend.github_identity.contracts import GitHubIdentitySyncDispatch, GitHubIdentitySyncStatus
 from products.signals.backend.github_identity.oauth_sync import (
+    check_source_revocation_allowed,
+    github_role_source_transaction,
     integration_is_github_organization,
     integration_lacks_members_permission,
     org_github_integrations,
@@ -183,19 +185,34 @@ def request_on_demand_organization_github_identity_sync(*, organization_id: UUID
     )
 
 
-def revoke_disconnected_github_roles(org_id: UUID, github_org: str) -> None:
-    checked_at = timezone.now()
-    record = org_github_integrations(org_id).get(github_org)
-    if record is not None and not integration_lacks_members_permission(record):
-        return
-    refs = access_control_api.list_external_role_references(
-        organization_id=org_id, provider=GITHUB_PROVIDER, provider_organization_id=github_org
+def revoke_disconnected_github_roles(org_id: UUID, github_org: str, *, exclude_ids: Collection[int] = ()) -> None:
+    with github_role_source_transaction(org_id, github_org):
+        record = org_github_integrations(org_id, exclude_ids=exclude_ids, use_primary=True).get(github_org)
+        if record is not None and not integration_lacks_members_permission(record):
+            return
+        check_source_revocation_allowed(org_id, github_org, exclude_ids)
+        access_control_api.orphan_disconnected_role_source(
+            organization_id=org_id, provider=GITHUB_PROVIDER, provider_organization_id=github_org
+        )
+
+
+def repair_disconnected_role_source_page(*, after_org_id: UUID | None, limit: int) -> UUID | None:
+    org_ids = access_control_api.list_active_external_role_sources(
+        provider=GITHUB_PROVIDER, after_organization_id=after_org_id, limit=limit
     )
-    access_control_api.mark_external_role_references_orphaned(
-        organization_id=org_id,
-        reference_ids=[ref.id for ref in refs],
-        orphaned_at=checked_at,
-    )
+    for org_id in org_ids:
+        refs = access_control_api.list_external_role_references(organization_id=org_id, provider=GITHUB_PROVIDER)
+        active = {
+            ref.provider_organization_id.lower()
+            for ref in refs
+            if ref.sync_mode == RoleSyncMode.AUTO and ref.orphaned_at is None
+        }
+        connected = org_github_integrations(org_id)
+        for github_org in sorted(active):
+            record = connected.get(github_org)
+            if record is None or integration_lacks_members_permission(record):
+                revoke_disconnected_github_roles(org_id, github_org)
+    return org_ids[-1] if len(org_ids) == limit else None
 
 
 def _team_event_key(org_id: UUID | str, github_org: str, team_id: str) -> str:
@@ -244,6 +261,7 @@ def reconcile_webhook_team(org_id: UUID, *, normalized_org: str, provider_role_i
             )
         roster = members["member_ids_by_login"]
         if not sync_matched_team_reference(
+            source=record,
             organization_id=org_id,
             team=replace(probe, member_ids_by_login=roster),
             reference=matched_ref,

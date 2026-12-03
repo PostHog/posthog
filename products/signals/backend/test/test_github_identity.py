@@ -9,6 +9,7 @@ from posthog.test.base import APIBaseTest, BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.core.cache import cache
+from django.db import transaction
 from django.db.models import F
 from django.test import SimpleTestCase
 
@@ -17,9 +18,11 @@ from rest_framework import status
 from social_django.models import UserSocialAuth
 
 from posthog.constants import AvailableFeature
+from posthog.dbrouter import ReplicaRouter
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.ingress.contracts import WebhookDelivery
 from posthog.integrations import IntegrationManager
+from posthog.integrations.testing import fake_integrations_backend
 from posthog.models import OAuthApplication, Organization, OrganizationMembership, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.integration import GitHubIntegration
@@ -39,6 +42,7 @@ from products.access_control.backend.facade.testing import (
     role_membership_id,
 )
 from products.signals.backend.facade.github_identity import (
+    GitHubRoleSourceBusy,
     IdentityMatchStatus,
     guard_github_role_source_disconnect,
     likely_github_login,
@@ -48,8 +52,10 @@ from products.signals.backend.facade.github_identity import (
     likely_role,
     likely_roles,
     list_github_member_mappings,
+    review_member_mapping,
 )
 from products.signals.backend.github_identity.contracts import GitHubMemberMappingRecord
+from products.signals.backend.github_identity.oauth_sync import seed_verified_oauth_member_mappings
 from products.signals.backend.github_identity.sandbox_matcher import (
     AgentMemberDecision,
     AgentTeamDecision,
@@ -63,15 +69,13 @@ from products.signals.backend.github_identity.sandbox_matcher import (
 from products.signals.backend.github_identity.service import (
     is_org_sandbox_on_cooldown,
     mark_org_sandbox_evaluated,
+    sync_matched_team_reference,
     sync_organization_github_identity,
 )
 from products.signals.backend.github_identity.triggers import handle_github_identity_webhook
 from products.signals.backend.models import GitHubMemberMapping
 from products.signals.backend.quota import SelfDrivingQuotaGate
-from products.signals.backend.tasks import (
-    revoke_disconnected_github_role_memberships,
-    sync_all_github_identity_mappings,
-)
+from products.signals.backend.tasks import repair_disconnected_github_role_sources, sync_all_github_identity_mappings
 from products.signals.backend.test.test_github_identity_scheduler import queued_github_syncs
 from products.signals.backend.webhook_consumers import _handle_github_identity_delivery
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
@@ -675,6 +679,52 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert mapping.github_user_id is None
         assert mapping.role_sync_approved_by_id is None
 
+    @parameterized.expand([("reject", "once"), ("oauth", "auto")])
+    def test_manual_sync_rereads_identity_after_an_approval_is_removed(self, change: str, mode: str) -> None:
+        reference = self._auto_linked_team_with_member(901, "support")
+        add_role_member(
+            role_id=reference.role_id, user_id=self.unlinked_user.pk, organization_member_id=self.unlinked_membership.pk
+        )
+        mapping = GitHubMemberMapping.objects.create(
+            organization=self.organization,
+            organization_member=self.unlinked_membership,
+            github_login="reviewer",
+            github_user_id=900,
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            role_sync_approved_by=self.user,
+        )
+
+        def change_during_roster_read(_team_id: int) -> dict:
+            if change == "reject":
+                review_member_mapping(
+                    organization_id=self.organization.id,
+                    mapping_id=mapping.pk,
+                    organization_member_id=self.unlinked_membership.pk,
+                    actor_user=self.user,
+                    confirm=False,
+                )
+            else:
+                UserSocialAuth.objects.create(
+                    user=self.user, provider="github", uid="900", extra_data={"login": "reviewer"}
+                )
+                seed_verified_oauth_member_mappings(self.organization.id)
+            assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == [self.user.pk]
+            return {"success": True, "logins": ["reviewer"], "member_ids_by_login": {"reviewer": 900}}
+
+        with patch.object(GitHubIntegration, "list_team_members_by_id", side_effect=change_during_roster_read):
+            response = self.client.post(
+                self._api_url("apply_role_sync/"),
+                {
+                    "reference_id": str(reference.id),
+                    "updated_at": reference.updated_at.isoformat(),
+                    "mode": mode,
+                },
+            )
+        assert response.status_code == status.HTTP_204_NO_CONTENT, response.content
+        assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == (
+            [self.user.pk] if change == "oauth" else []
+        )
+
     def test_only_admins_can_revoke_approved_mappings_and_member_activity_retains_the_history(self) -> None:
         mapping = GitHubMemberMapping.objects.create(
             organization=self.organization,
@@ -692,6 +742,11 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         with patch.object(GitHubIntegration, "get_user_id_by_login", return_value=947):
             assert self.client.post(self._api_url(f"{mapping.id}/confirm/"), review).status_code == status.HTTP_200_OK
 
+        role_id = self._auto_linked_team_with_member(901, "support").role_id
+        add_role_member(
+            role_id=role_id, user_id=self.unlinked_user.pk, organization_member_id=self.unlinked_membership.pk
+        )
+
         self.client.force_login(self.unlinked_user)
         for action in ("confirm", "reject"):
             assert (
@@ -701,6 +756,8 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         mapping.refresh_from_db()
         assert mapping.role_sync_approved_by_id == self.user.id
 
+        assert set(access_control.valid_role_member_user_ids(role_id=role_id)) == {self.user.pk, self.unlinked_user.pk}
+
         self.client.force_login(other_admin)
         with patch.object(GitHubIntegration, "get_user_id_by_login", return_value=947):
             moved = self.client.post(
@@ -708,7 +765,10 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 {"github_login": mapping.github_login, "organization_member_id": str(self.organization_membership.id)},
             )
             assert moved.status_code == status.HTTP_200_OK
+        assert access_control.valid_role_member_user_ids(role_id=role_id) == [self.user.pk]
         assert self.client.delete(self._api_url(f"{mapping.id}/")).status_code == status.HTTP_204_NO_CONTENT
+
+        assert not access_control.valid_role_member_user_ids(role_id=role_id)
 
         def history(member_id: UUID) -> list[Mapping[str, object]]:
             logs = ActivityLog.objects.filter(
@@ -1321,6 +1381,28 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         ref = self._reload_reference(ref)
         assert (ref.provider_role_id, ref.provider_role_slug) == ("456", "123")
 
+    def test_daily_repair_revisits_role_when_remote_delete_outlives_local_rollback(self) -> None:
+        reference = self._auto_linked_team_with_member(901, "support")
+        with fake_integrations_backend() as remote:
+            source = remote.seed(
+                team_id=self.team.pk, kind="github", external_id="778899", config=self.integration.config
+            )
+            with transaction.atomic():
+                IntegrationManager.github.oauth.delete(self.team.pk, source.id, ignore_usages=True)
+                transaction.set_rollback(True)
+            assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == [self.user.pk]
+
+            with (
+                self.settings(INTEGRATIONS_STORAGE_BACKEND="service"),
+                patch.object(
+                    repair_disconnected_github_role_sources, "delay", new=repair_disconnected_github_role_sources.run
+                ),
+            ):
+                sync_all_github_identity_mappings.run()
+
+        assert self._reload_reference(reference).orphaned_at is not None
+        assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == []
+
     def test_daily_fanout_resumes_by_installation_id_and_schedules_each_provider_once(self) -> None:
         for index, name in enumerate(["second", "acme-org", "third"]):
             IntegrationManager.github.oauth.create(
@@ -1433,16 +1515,9 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         self.client.force_login(self.unlinked_user)
         replica_url = f"/api/projects/{other_team.pk}/integrations/{replica.id}/"
         source_url = f"/api/projects/{self.team.pk}/integrations/{self.integration.id}/"
-        with (
-            patch.object(
-                GitHubIntegration, "uninstall_app_installation_status", return_value="uninstalled"
-            ) as uninstall,
-            patch.object(
-                revoke_disconnected_github_role_memberships,
-                "delay",
-                side_effect=revoke_disconnected_github_role_memberships.run,
-            ),
-        ):
+        with patch.object(
+            GitHubIntegration, "uninstall_app_installation_status", return_value="uninstalled"
+        ) as uninstall:
             with guard_github_role_source_disconnect(self.organization.pk, self.integration) as removes_source:
                 assert not removes_source
                 overlapping = self.client.delete(replica_url)
@@ -1459,6 +1534,31 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
                 authorized = self.client.delete(replica_url)
             assert authorized.status_code == status.HTTP_204_NO_CONTENT, authorized.content
         assert not access_control.valid_role_member_user_ids(role_id=ref.role_id)
+
+    def test_roster_from_disconnected_installation_cannot_reactivate_an_orphaned_role(self) -> None:
+        reference = self._auto_linked_team_with_member(901, "support")
+        IntegrationManager.github.oauth.delete(self.team.pk, self.integration.id)
+        reference = self._reload_reference(reference)
+        assert reference.orphaned_at is not None
+
+        updated = sync_matched_team_reference(
+            organization_id=self.organization.id,
+            source=self.integration,
+            reference=reference,
+            team=GitHubTeamSnapshot(
+                provider_organization_id="acme-org",
+                provider_role_id="901",
+                slug="support",
+                name="Support",
+                member_logins=("oauth-eng",),
+                member_ids_by_login={"oauth-eng": 5001},
+            ),
+            synced_at=reference.orphaned_at + timedelta(seconds=1),
+        )
+
+        assert not updated
+        assert self._reload_reference(reference).orphaned_at == reference.orphaned_at
+        assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == []
 
     def test_first_auto_approval_rechecks_the_installation_after_fetching_the_roster(self) -> None:
         role_id = create_role(name="Support", organization_id=self.organization.id)
@@ -1490,32 +1590,68 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert ref.sync_mode == RoleSyncMode.MANUAL and not access_control.valid_role_member_user_ids(role_id=role_id)
 
     def test_last_installation_removal_revokes_auto_grants(self) -> None:
-        role_id = create_role(organization_id=self.organization.id, name="Support")
-        add_role_member(role_id=role_id, user_id=self.user.pk, organization_member_id=self.organization_membership.pk)
-        ref = create_external_role_reference(
+        ref = self._auto_linked_team_with_member(901, "support")
+        service_member = create_service_account(self.organization, name="Builds")
+        add_role_member(role_id=ref.role_id, user_id=service_member.user_id, organization_member_id=service_member.pk)
+        manual_role = create_role(organization_id=self.organization.id, name="Manual")
+        add_role_member(
+            role_id=manual_role, user_id=self.user.pk, organization_member_id=self.organization_membership.pk
+        )
+        create_external_role_reference(
             organization_id=self.organization.id,
-            role_id=role_id,
+            role_id=manual_role,
             provider="github",
             provider_organization_id="acme-org",
-            provider_role_id="901",
-            provider_role_name="Support",
-            sync_mode=RoleSyncMode.AUTO,
+            provider_role_id="902",
+            provider_role_name="Manual",
+            sync_mode=RoleSyncMode.MANUAL,
         )
         other = Team.objects.create(organization=self.organization, name="Other project")
         IntegrationManager.github.oauth.create(other.pk, external_id="778899", config=self.integration.config)
-        with patch.object(
-            revoke_disconnected_github_role_memberships,
-            "delay",
-            side_effect=revoke_disconnected_github_role_memberships.run,
+        with self.settings(DATABASE_ROUTERS=[ReplicaRouter(["Integration", "Team"])]):
+            assert IntegrationManager.github.oauth.delete_by_external_id("778899") == 2
+
+        assert self._reload_reference(ref).orphaned_at is not None
+        assert access_control.valid_role_member_user_ids(role_id=ref.role_id) == [service_member.user_id]
+        assert access_control.valid_role_member_user_ids(role_id=manual_role) == [self.user.pk]
+
+    def test_redundant_disconnect_rechecks_the_alternative_at_deletion(self) -> None:
+        reference = self._auto_linked_team_with_member(901, "support")
+        other = Team.objects.create(organization=self.organization, name="Second project")
+        alternative = IntegrationManager.github.oauth.create(
+            other.pk, external_id="900001", config=self.integration.config
+        )
+        with (
+            self.settings(DATABASE_ROUTERS=[ReplicaRouter(["Integration", "Team"])]),
+            guard_github_role_source_disconnect(self.organization.pk, self.integration) as removes_source,
         ):
-            with self.captureOnCommitCallbacks(execute=True):
-                IntegrationManager.github.oauth.delete(self.team.id, self.integration.id)
-            assert self.user.pk in access_control.valid_role_member_user_ids(role_id=role_id)
-            with self.captureOnCommitCallbacks(execute=True):
-                IntegrationManager.github.oauth.delete_by_external_id("778899")
-        ref = self._reload_reference(ref)
-        assert ref.orphaned_at is not None
-        assert not access_control.valid_role_member_user_ids(role_id=role_id)
+            assert not removes_source
+            IntegrationManager.github.oauth.delete(other.pk, alternative.id)
+            with self.assertRaises(GitHubRoleSourceBusy):
+                IntegrationManager.github.oauth.delete(self.team.pk, self.integration.id)
+        assert IntegrationManager.github.oauth.get(self.team.pk, self.integration.id)
+        assert self._reload_reference(reference).orphaned_at is None
+        assert access_control.valid_role_member_user_ids(role_id=reference.role_id) == [self.user.pk]
+
+    def test_project_cascade_revokes_only_its_last_github_role_source(self) -> None:
+        ref = self._auto_linked_team_with_member(901, "support")
+        other = Team.objects.create(organization=self.organization, name="Second project")
+        IntegrationManager.github.oauth.create(other.pk, external_id="900001", config=self.integration.config)
+        other.delete()
+        assert self._reload_reference(ref).orphaned_at is None
+        self.team.delete()
+        assert self._reload_reference(ref).orphaned_at is not None
+        assert not access_control.valid_role_member_user_ids(role_id=ref.role_id)
+
+    def test_rolling_back_an_installation_delete_also_rolls_back_role_revocation(self) -> None:
+        ref = self._auto_linked_team_with_member(901, "support")
+        with transaction.atomic():
+            IntegrationManager.github.oauth.delete(self.team.pk, self.integration.id)
+            assert not access_control.valid_role_member_user_ids(role_id=ref.role_id)
+            transaction.set_rollback(True)
+        assert IntegrationManager.github.oauth.get(self.team.pk, self.integration.id)
+        assert self._reload_reference(ref).orphaned_at is None
+        assert access_control.valid_role_member_user_ids(role_id=ref.role_id) == [self.user.pk]
 
     def test_removal_webhook_applies_newer_roster_after_a_concurrent_reference_refresh(self) -> None:
         reference = self._auto_linked_team_with_member(901, "support")

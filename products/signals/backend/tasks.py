@@ -1887,31 +1887,6 @@ def refresh_signal_repository_activity(after_team_id: int | None = None, after_r
         )
 
 
-@shared_task(
-    bind=True,
-    ignore_result=True,
-    queue=CeleryQueue.DEFAULT.value,
-    max_retries=None,
-    soft_time_limit=5 * 60,
-    time_limit=6 * 60,
-    autoretry_for=(OperationalError,),
-    retry_backoff=True,
-)
-@skip_team_scope_audit
-def revoke_disconnected_github_role_memberships(self: Task, *, organization_id: str, github_org: str) -> None:
-    from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
-        GitHubIdentitySyncBusy,
-        org_sync_lock,
-        revoke_disconnected_github_roles,
-    )
-
-    try:
-        with org_sync_lock(organization_id):
-            revoke_disconnected_github_roles(UUID(organization_id), github_org)
-    except GitHubIdentitySyncBusy as error:
-        raise self.retry(exc=error, countdown=30)
-
-
 _GITHUB_IDENTITY_FANOUT_STEP_SECONDS = 5
 _GITHUB_IDENTITY_FANOUT_BATCH_SIZE = 30
 
@@ -1931,6 +1906,9 @@ _GITHUB_IDENTITY_FANOUT_BATCH_SIZE = 30
 def sync_all_github_identity_mappings(after_id: int | None = None, run: str | None = None) -> None:
     from products.signals.backend.github_identity.triggers import enqueue_daily_github_identity_batch  # noqa: PLC0415
 
+    if after_id is None and settings.INTEGRATIONS_STORAGE_BACKEND == "service":
+        # A remote credential deletion can succeed even if the local transaction that removes its grants rolls back.
+        repair_disconnected_github_role_sources.delay()
     run = run or timezone.now().date().isoformat()
     cursor = enqueue_daily_github_identity_batch(
         after_id=after_id,
@@ -1942,6 +1920,20 @@ def sync_all_github_identity_mappings(after_id: int | None = None, run: str | No
         sync_all_github_identity_mappings.apply_async(
             kwargs={"after_id": cursor, "run": run},
             countdown=_GITHUB_IDENTITY_FANOUT_BATCH_SIZE * _GITHUB_IDENTITY_FANOUT_STEP_SECONDS,
+        )
+
+
+@shared_task(ignore_result=True, autoretry_for=(Exception,), retry_backoff=True, max_retries=5, acks_late=True)
+@skip_team_scope_audit
+def repair_disconnected_github_role_sources(after_org_id: str | None = None) -> None:
+    from products.signals.backend.github_identity.triggers import repair_disconnected_role_source_page  # noqa: PLC0415
+
+    cursor = repair_disconnected_role_source_page(
+        after_org_id=UUID(after_org_id) if after_org_id else None, limit=_GITHUB_IDENTITY_FANOUT_BATCH_SIZE
+    )
+    if cursor is not None:
+        repair_disconnected_github_role_sources.apply_async(
+            kwargs={"after_org_id": str(cursor)}, countdown=_GITHUB_IDENTITY_FANOUT_STEP_SECONDS
         )
 
 
