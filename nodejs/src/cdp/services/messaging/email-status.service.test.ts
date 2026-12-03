@@ -288,9 +288,14 @@ describe('EmailStatusService', () => {
             await service.flush()
 
             expect(recipientsProduced).toEqual(['first@example.com'])
+
+            refuse('while-held@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com'])
             expect([await failedWrites('failed'), await failedWrites('queued')]).toEqual([
-                failedBefore + 1,
-                queuedBefore + 1,
+                failedBefore + 2,
+                queuedBefore + 2,
             ])
 
             settleWrites[0]()
