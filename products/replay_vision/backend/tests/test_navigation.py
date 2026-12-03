@@ -1,8 +1,8 @@
 from parameterized import parameterized
 
-from posthog.temporal.session_replay.rasterize_recording.types import NavigationChange, navigation_from_export_context
-
 from products.replay_vision.backend.temporal.navigation import navigation_timeline
+from products.session_replay.backend.facade.api import navigation_from_export_context
+from products.session_replay.backend.facade.contracts import NavigationChange
 
 
 def _change(video_s: float, url: str, window_number: int = 1) -> NavigationChange:

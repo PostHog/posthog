@@ -317,6 +317,30 @@ const EXPECTATIONS: Expectation[] = [
         { name: 'fork PR', github: pullRequest({ fork: true }) },
         { runs: ['django_tests'], skipped: allJobsExcept(DEPOT_BACKEND, ['django_tests']) }
     ),
+    // A reuse clears every filter it scopes, so only posthog_cli, which it leaves alone, starts the freeze check.
+    depotBackend(
+        {
+            name: 'CLI-only PR reusing an earlier result',
+            steps: {
+                changes: {
+                    filter: pathsFilter({
+                        backend: false,
+                        migrations: false,
+                        migrations_any: false,
+                        migration_replay: false,
+                        tasks_temporal: false,
+                        openapi_types: false,
+                        product_yamls: false,
+                        repo_invariants: false,
+                        hoglint: false,
+                        sdk_manifests: false,
+                        posthog_cli: true,
+                    }),
+                },
+            },
+        },
+        { runs: ['changes', 'repo-checks', 'django_tests'] }
+    ),
     depotBackend(
         { name: 'frontend-only PR', steps: frontendOnlyFilters },
         {
@@ -823,6 +847,27 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         file: DEPOT_BACKEND,
         job: 'repo-checks',
         step: 'hoglint-facts',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        {
+            name: 'PR with the maintenance label',
+            github: pullRequest({ labels: ['posthog-cli-maintenance'] }),
+            runs: false,
+        },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        // Anyone can name a branch trunk-merge/, so only the Trunk app's pull request skips the check.
+        {
+            name: 'PR from a person on a trunk-merge/ branch',
+            github: pullRequest({ headRef: 'trunk-merge/x' }),
+            runs: true,
+        },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'posthog-cli-frozen',
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
     })),
