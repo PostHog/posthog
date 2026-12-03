@@ -428,7 +428,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ("[1.5, 2.5][3]", "cardinality(__hogql_array_read[1])), REAL '0', element_at("),
         ("[assumeNotNull(toDecimal(id, 2))][3]", "cardinality(__hogql_array_read[1])), DECIMAL '0', element_at("),
         ("[empty(user_id)][3]", "cardinality(__hogql_array_read[1])), FALSE, element_at("),
-        ("[created_at][3]", "cardinality(__hogql_array_read[1])), TIMESTAMP '1970-01-01 00:00:00', element_at("),
+        ("[created_at][3]", 'SELECT element_at(ARRAY["users"."created_at"], 3)'),
         ("[[1]][3]", "cardinality(__hogql_array_read[1])), ARRAY[], element_at("),
         ("[1, NULL][3]", "element_at(ARRAY[1, NULL], 3)"),
         ("[properties][3]", 'element_at(ARRAY["users"."properties"], 3)'),
@@ -440,7 +440,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         (
             "map('a', 1)['b']",
             "SELECT element_at(transform(ARRAY[ROW(map(ARRAY['a'], ARRAY[1]), 'b')], __hogql_map_read -> "
-            "coalesce(element_at(__hogql_map_read[1], __hogql_map_read[2]), "
+            "IF(contains(map_keys(__hogql_map_read[1]), __hogql_map_read[2]), "
+            "element_at(__hogql_map_read[1], __hogql_map_read[2]), "
             "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, TINYINT '0'))), 1)",
         ),
         ("map('a', user_id)['b']", "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, ''))"),
@@ -450,6 +451,7 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "IF(__hogql_map_read[1] IS NULL OR __hogql_map_read[2] IS NULL, NULL, FALSE))",
         ),
         ("map('a', toNullable(1))['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[1]), 'b')"),
+        ("map('a', created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[\"users\".\"created_at\"]), 'b')"),
         ("map('a', now() - created_at)['b']", "SELECT element_at(map(ARRAY['a'], ARRAY[(now() - "),
         ("[today() - toDate(created_at)][1]", "SELECT element_at(ARRAY[(CURRENT_DATE - "),
         ("[if(id > 0, now() - created_at, now() - created_at)][1]", "SELECT element_at(ARRAY[CASE WHEN"),
@@ -1247,7 +1249,8 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
         (
             "SELECT m[user_id] FROM (SELECT if(id > 0, map('a', 'x'), NULL) AS m, user_id FROM users)",
-            'coalesce(element_at("m", "user_id"), IF("m" IS NULL OR "user_id" IS NULL, NULL, \'\'))',
+            'IF(contains(map_keys("m"), "user_id"), element_at("m", "user_id"), '
+            'IF("m" IS NULL OR "user_id" IS NULL, NULL, \'\'))',
             "__hogql_map_read",
         ),
         (

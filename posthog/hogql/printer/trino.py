@@ -419,7 +419,6 @@ _ARRAY_READ_DEFAULTS: tuple[tuple[type[ast.ConstantType], str], ...] = (
     (ast.StringType, "''"),
     (ast.BooleanType, "FALSE"),
     (ast.DateType, "DATE '1970-01-01'"),
-    (ast.DateTimeType, "TIMESTAMP '1970-01-01 00:00:00'"),
     (ast.ArrayType, "ARRAY[]"),
     (ast.MapType, "MAP()"),
 )
@@ -465,7 +464,8 @@ def _type_shape(constant_type: ast.ConstantType) -> tuple[type, ...]:
 
 def _defaulted_map_read(printed_map: str, printed_key: str, default: str) -> str:
     missing = f"IF({printed_map} IS NULL OR {printed_key} IS NULL, NULL, {default})"
-    return f"coalesce(element_at({printed_map}, {printed_key}), {missing})"
+    present = f"contains(map_keys({printed_map}), {printed_key})"
+    return f"IF({present}, element_at({printed_map}, {printed_key}), {missing})"
 
 
 def _bounds_checked_read(array: str, index: str, default: str, *, literal_index: bool) -> str:
