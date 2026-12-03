@@ -126,6 +126,27 @@ class TestNotionTransport(SimpleTestCase):
 
             assert len(notion.calls) == 2
 
+    @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=1)
+    def test_an_unscoped_token_probe_skips_the_budget_and_mints_no_scope(self) -> None:
+        token = f"ntn_{uuid.uuid4().hex}"
+        with responses.RequestsMock() as notion:
+            notion.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", status=401, json={"object": "error"})
+
+            for _ in range(2):
+                notion_request(
+                    "GET",
+                    "/v1/users/me",
+                    token=token,
+                    notion_version="2026-03-11",
+                    source="test",
+                    priority=Priority.NORMAL,
+                    timeout=5,
+                    scoped=False,
+                )
+
+            assert len(notion.calls) == 2
+        assert scope_fingerprint(token) not in _notion_label_values()
+
     @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=7)
     def test_budget_comes_from_the_setting_it_is_named_after(self) -> None:
         assert resolve_policy(notion_connection_key("scope")).limits == ((7, 60.0),)

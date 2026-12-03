@@ -51,6 +51,7 @@ def notion_request(
     json_body: dict[str, NotionJSON] | None = None,
     session: requests.Session | None = None,
     stream: bool = False,
+    scoped: bool = True,
 ) -> requests.Response:
     """Send one gated request to ``NOTION_API_URL + path``, for example ``/v1/search``.
 
@@ -59,6 +60,11 @@ def notion_request(
     ``NotionEgressBudgetExhausted`` when the connection's budget sheds the call.
 
     The request never follows a redirect, because the token header would go to the redirect target.
+
+    Pass ``scoped=False`` when the token is a candidate PostHog has not stored yet. Each scope keeps
+    its metric series for the life of the process, so scoping a probe with a rejected token would let
+    repeated attempts grow the registry without a bound. Such a call is recorded under an empty scope
+    and draws on no connection budget.
     """
     if not path.startswith("/v1/"):
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
@@ -67,7 +73,7 @@ def notion_request(
         f"{NOTION_API_URL}{path}",
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
-        scope=scope_fingerprint(token),
+        scope=scope_fingerprint(token) if scoped else None,
         priority=priority,
         params=params,
         json=json_body,

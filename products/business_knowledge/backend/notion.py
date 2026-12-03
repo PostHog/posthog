@@ -237,6 +237,7 @@ class NotionClient:
             "GET",
             "/v1/users/me",
             priority=Priority.NORMAL,
+            scoped=False,
             max_attempts=1,
             timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS,
         )
@@ -328,6 +329,7 @@ class NotionClient:
         path: str,
         *,
         priority: Priority,
+        scoped: bool = True,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         max_attempts: int = NOTION_MAX_ATTEMPTS,
@@ -344,6 +346,7 @@ class NotionClient:
                     notion_version=NOTION_API_VERSION,
                     source="business_knowledge",
                     priority=priority,
+                    scoped=scoped,
                     params=params,
                     json_body=json_body,
                     timeout=timeout,
