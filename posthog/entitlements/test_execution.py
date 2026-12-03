@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
@@ -25,7 +26,6 @@ from posthog.entitlements.registry import EntitlementReactorRegistry
 from posthog.models.events_retention_config import OrganizationEventsRetentionConfig
 from posthog.models.organization import Organization, ProductFeature
 from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
-from posthog.models.organization_entitlement_change import OrganizationEntitlementChange
 
 from ee.billing.billing_manager import BillingManager
 from ee.billing.billing_types import BillingStatus
@@ -88,26 +88,26 @@ class TestEntitlementExecution(TestCase):
             self.addCleanup(registry_patch.stop)
 
     def checkpoint(
-        self, features: list[FeatureEntry], *, reactor_key: str = "fixture", applied_version: int | None = None
+        self, features: list[FeatureEntry], *, reactor_key: str = "fixture", pending_changes: int = 0
     ) -> OrganizationEntitlementAppliedState:
         return OrganizationEntitlementAppliedState.objects.create(
             organization=self.organization,
             reactor_key=reactor_key,
             snapshot=Entitlements.from_features(features).to_snapshot(),
             applied_at=timezone.now(),
-            applied_version=applied_version,
+            pending_changes=pending_changes,
         )
 
     def set_source(self, features: list[FeatureEntry]) -> Entitlements:
         Organization.objects.filter(id=self.organization.id).update(available_product_features=features)
         return load_entitlements(str(self.organization.id))
 
-    def record_plan(self, limit: int, *, applied_inline: frozenset[str] = frozenset()) -> int:
+    def record_plan(self, limit: int, *, applied_inline: frozenset[str] = frozenset()) -> None:
         organization_id = str(self.organization.id)
         previous = load_entitlements(organization_id)
         features = fixture_plan(limit)
         Organization.objects.filter(id=self.organization.id).update(available_product_features=features)
-        recorded = record_entitlement_change(
+        record_entitlement_change(
             organization_id,
             previous,
             Entitlements.from_features(features),
@@ -115,11 +115,9 @@ class TestEntitlementExecution(TestCase):
             applied_inline=applied_inline,
             registry=self.registry,
         )
-        assert recorded is not None
-        return recorded.version
 
-    def applied_version(self) -> int | None:
-        return OrganizationEntitlementAppliedState.objects.get(organization=self.organization).applied_version
+    def pending_changes(self) -> int:
+        return OrganizationEntitlementAppliedState.objects.get(organization=self.organization).pending_changes
 
     def test_existing_checkpoint_execution_duplicate_and_changed_source(self) -> None:
         organization_id = str(self.organization.id)
@@ -143,15 +141,30 @@ class TestEntitlementExecution(TestCase):
         assert self.changes[-1].previous == self.changes[0].current
         assert len(self.changes) == 2
 
-    def test_runs_after_a_change_that_came_back(self) -> None:
+    @parameterized.expand([("first_run_applies", False), ("first_run_fails", True)])
+    def test_runs_after_a_change_that_came_back(self, _name: str, first_run_fails: bool) -> None:
         organization_id = str(self.organization.id)
         self.record_plan(1)
-        self.checkpoint([{"key": "fixture", "limit": 1}], applied_version=1)
+        self.checkpoint([{"key": "fixture", "limit": 1}])
         self.record_plan(2)
         self.record_plan(1)
 
+        if first_run_fails:
+
+            def fail(change: EntitlementChange) -> None:
+                raise RuntimeError("Fixture reactor failure")
+
+            failing = EntitlementReactorRegistry(reactors=(replace(self.registry.reactors[0], react=fail),))
+            with (
+                patch("posthog.entitlements.execution.get_entitlement_reactor_registry", return_value=failing),
+                self.assertRaisesMessage(RuntimeError, "Fixture reactor failure"),
+            ):
+                execute_entitlement_reactor(organization_id, "fixture")
+            state = OrganizationEntitlementAppliedState.objects.get(organization=self.organization)
+            assert (state.snapshot, state.pending_changes) == ([{"key": "fixture", "limit": 1, "unit": None}], 2)
+
         assert execute_entitlement_reactor(organization_id, "fixture").applied
-        assert self.applied_version() == 3
+        assert self.pending_changes() == 0
         assert not execute_entitlement_reactor(organization_id, "fixture").applied
         free = Entitlements.from_features(fixture_plan(1))
         assert self.changes == [EntitlementChange(organization_id=organization_id, previous=free, current=free)]
@@ -159,7 +172,7 @@ class TestEntitlementExecution(TestCase):
     def test_runs_again_for_a_change_made_during_the_run(self) -> None:
         organization_id = str(self.organization.id)
         self.record_plan(1)
-        self.checkpoint([{"key": "fixture", "limit": 1}], applied_version=1)
+        self.checkpoint([{"key": "fixture", "limit": 1}])
         self.record_plan(2)
 
         def change_before_reading(organization_id: str) -> Entitlements:
@@ -168,27 +181,27 @@ class TestEntitlementExecution(TestCase):
 
         with patch("posthog.entitlements.execution.load_entitlements", side_effect=change_before_reading):
             assert execute_entitlement_reactor(organization_id, "fixture").applied
-        assert self.applied_version() == 2
+        assert self.pending_changes() == 1
         assert execute_entitlement_reactor(organization_id, "fixture").applied
-        assert self.applied_version() == 3
+        assert self.pending_changes() == 0
         assert [change.current.limit("fixture") for change in self.changes] == [3, 3]
 
     def test_a_reactor_run_lets_the_next_inline_change_move_the_checkpoint(self) -> None:
         self.record_plan(1)
-        self.checkpoint([{"key": "fixture", "limit": 1}], applied_version=1)
+        self.checkpoint([{"key": "fixture", "limit": 1}])
         self.record_plan(2)
         assert execute_entitlement_reactor(str(self.organization.id), "fixture").applied
 
-        version = self.record_plan(3, applied_inline=frozenset({"fixture"}))
+        self.record_plan(3, applied_inline=frozenset({"fixture"}))
 
         state = OrganizationEntitlementAppliedState.objects.get(organization=self.organization)
-        assert (state.snapshot, state.applied_version) == ([{"key": "fixture", "limit": 3, "unit": None}], version)
+        assert (state.snapshot, state.pending_changes) == ([{"key": "fixture", "limit": 3, "unit": None}], 0)
 
     def test_checkpoint_noop_ignores_unwatched_changes_but_not_removal(self) -> None:
         current = self.set_source([{"key": "fixture", "limit": 1}, {"key": "unwatched", "limit": 2}])
         self.checkpoint([{"key": "fixture", "limit": 1}])
         organization_id = str(self.organization.id)
-        with self.assertNumQueries(2):
+        with self.assertNumQueries(1):
             assert get_behind_reactor_keys(organization_id, current) == []
         assert not execute_entitlement_reactor(organization_id, "fixture").applied
         current = self.set_source([{"key": "unwatched", "limit": 9}])
@@ -198,18 +211,11 @@ class TestEntitlementExecution(TestCase):
         assert self.effect.default_events_retention_months is None
         assert OrganizationEntitlementAppliedState.objects.get(organization_id=organization_id).snapshot == []
 
-    @parameterized.expand([("reactor_keys", ["fixture"], ["fixture"]), ("other_keys", ["unwatched"], [])])
-    def test_lists_a_reactor_with_a_newer_change_to_its_keys(
-        self, _name: str, changed_keys: list[str], behind: list[str]
-    ) -> None:
+    def test_lists_a_reactor_with_pending_changes(self) -> None:
         current = self.set_source([{"key": "fixture", "limit": 1}])
-        self.checkpoint([{"key": "fixture", "limit": 1}], applied_version=1)
-        for version, keys in ((1, ["fixture"]), (2, changed_keys)):
-            OrganizationEntitlementChange.objects.create(
-                organization=self.organization, version=version, changed_keys=keys
-            )
+        self.checkpoint([{"key": "fixture", "limit": 1}], pending_changes=1)
 
-        assert get_behind_reactor_keys(str(self.organization.id), current) == behind
+        assert get_behind_reactor_keys(str(self.organization.id), current) == ["fixture"]
 
     def test_empty_source_is_ignored_even_with_a_nonempty_checkpoint(self) -> None:
         self.set_source([{"key": "fixture", "limit": 1}])

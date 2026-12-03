@@ -37,12 +37,7 @@ WITH reactors AS (
                 'key', f->'key', 'limit', f->'limit', 'unit', f->'unit'
             ) ORDER BY (f->>'key') COLLATE "C"), '[]'::jsonb)
             FROM jsonb_array_elements(a.snapshot) f
-        )) OR EXISTS (
-            SELECT 1 FROM posthog_organizationentitlementchange change
-            WHERE change.organization_id = o.id
-            AND change.version > COALESCE(a.applied_version, 0)
-            AND change.changed_keys ?| ARRAY(SELECT jsonb_array_elements_text(r.feature_keys))
-        )
+        )) OR a.pending_changes > 0
     )
 )
 SELECT COALESCE((SELECT jsonb_agg(id ORDER BY id) FROM behind), '[]'::jsonb),

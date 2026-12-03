@@ -3,10 +3,10 @@ from contextlib import contextmanager
 from uuid import UUID
 
 from django.db import connections, transaction
+from django.db.models import F
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
-from posthog.entitlements.changes import has_unapplied_change, latest_entitlement_change_version
 from posthog.entitlements.contracts import EntitlementChange, Entitlements
 from posthog.entitlements.flags import enabled_reactor_keys
 from posthog.entitlements.registry import EntitlementReactorRegistry, get_entitlement_reactor_registry
@@ -50,7 +50,7 @@ def get_behind_reactor_keys(
         if (state := states.get(reactor.key)) is not None
         and (
             Entitlements.from_features(state.snapshot) != current.restricted_to(reactor.feature_keys)
-            or has_unapplied_change(organization_id, reactor.feature_keys, after_version=state.applied_version)
+            or state.pending_changes > 0
         )
     ]
 
@@ -90,13 +90,8 @@ def execute_entitlement_reactor(organization_id: str, reactor_key: str) -> React
     """
     reactor = get_entitlement_reactor_registry().selected([reactor_key])[0]
     with _reactor_execution(organization_id, reactor_key):
-        # Read the version before the plan, so the plan is at least as new as the version.
-        # A change that commits after this read has a higher version, so the reactor stays behind.
-        latest_version = latest_entitlement_change_version(organization_id)
-        current = load_entitlements(organization_id)
-        if not current.features:
-            return ReactorExecutionResult(reactor_key=reactor_key, applied=False)
-        target = current.restricted_to(reactor.feature_keys)
+        # Read the checkpoint before the features. A change that commits between the two reads raises
+        # pending_changes above the count read here, so the reactor stays behind.
         state = (
             OrganizationEntitlementAppliedState.objects.using("default")
             .filter(organization_id=organization_id, reactor_key=reactor_key)
@@ -104,22 +99,17 @@ def execute_entitlement_reactor(organization_id: str, reactor_key: str) -> React
         )
         if state is None:
             return ReactorExecutionResult(reactor_key=reactor_key, applied=False)
+        current = load_entitlements(organization_id)
+        if not current.features:
+            return ReactorExecutionResult(reactor_key=reactor_key, applied=False)
+        target = current.restricted_to(reactor.feature_keys)
         previous = Entitlements.from_features(state.snapshot)
-        if previous == target and not (
-            latest_version is not None
-            and has_unapplied_change(
-                organization_id,
-                reactor.feature_keys,
-                after_version=state.applied_version,
-                up_to_version=latest_version,
-            )
-        ):
+        if previous == target and state.pending_changes == 0:
             return ReactorExecutionResult(reactor_key=reactor_key, applied=False)
         reactor.react(EntitlementChange(organization_id=organization_id, previous=previous, current=target))
-        applied: dict[str, object] = {"snapshot": target.to_snapshot(), "applied_at": timezone.now()}
-        if latest_version is not None:
-            applied["applied_version"] = latest_version
-        OrganizationEntitlementAppliedState.objects.using("default").update_or_create(
-            organization_id=organization_id, reactor_key=reactor_key, defaults=applied
+        OrganizationEntitlementAppliedState.objects.using("default").filter(pk=state.pk).update(
+            snapshot=target.to_snapshot(),
+            applied_at=timezone.now(),
+            pending_changes=F("pending_changes") - state.pending_changes,
         )
         return ReactorExecutionResult(reactor_key=reactor_key, applied=True)

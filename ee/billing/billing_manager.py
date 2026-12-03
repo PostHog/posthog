@@ -26,7 +26,7 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDeni
 
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
-from posthog.entitlements.changes import RecordedEntitlementChange, record_entitlement_change
+from posthog.entitlements.changes import record_entitlement_change
 from posthog.entitlements.contracts import Entitlements
 from posthog.entitlements.dispatch import dispatch_entitlement_reactions
 from posthog.entitlements.flags import enabled_reactor_keys
@@ -960,12 +960,12 @@ class BillingManager:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
 
-        recorded: RecordedEntitlementChange | None = None
+        watched_value_changed = False
         if org_modified:
             with transaction.atomic(using="default"):
                 organization.save(using="default")
                 if previous_entitlements is not None and available_product_features:
-                    recorded = record_entitlement_change(
+                    watched_value_changed = record_entitlement_change(
                         str(organization.id),
                         previous_entitlements,
                         Entitlements.from_features(available_product_features),
@@ -987,7 +987,7 @@ class BillingManager:
             dispatch_entitlement_reactions(
                 str(organization.id),
                 Entitlements.from_features(available_product_features),
-                watched_value_changed=recorded is not None and recorded.watched_value_changed,
+                watched_value_changed=watched_value_changed,
                 enabled_reactors=enabled_reactors,
             )
 

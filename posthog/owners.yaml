@@ -36,7 +36,6 @@ rules:
           - '/entitlements/'
           - '/temporal/entitlement_reactions/'
           - '/models/organization_entitlement_applied_state.py'
-          - '/models/organization_entitlement_change.py'
       owners: team-billing
     - match: '/heatmaps/'
       owners: team-analytics
