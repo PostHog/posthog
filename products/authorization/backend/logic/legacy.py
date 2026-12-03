@@ -99,22 +99,6 @@ def reuse(access: UserAccessControl, permissions: UserPermissions | None = None)
         session.permissions.setdefault(access.user.pk, permissions)
 
 
-def object_access_levels(
-    resource_type: ResourceType,
-    project_id: int,
-    objects: Sequence[tuple[str, int | None]],
-    subject: Subject,
-) -> dict[str, str | None]:
-    if not objects:
-        return {}
-    session = current() or Session()
-    principal = _principal(session, subject)
-    access = _access(session, principal, project_id) if principal is not None else None
-    if access is None:
-        return {}
-    return dict(access.bulk_object_access_levels(_scope(resource_type), objects))
-
-
 def permissions(resource: Resource, subject: Subject | None, context: Context | None) -> frozenset[Action]:
     actions = (
         PROPERTY_VALUE_ACTIONS

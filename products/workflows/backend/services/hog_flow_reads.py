@@ -24,6 +24,7 @@ from posthog.queryset_paging import select_page
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
+from products.authorization.backend.presentation.access_levels import object_access_levels
 from products.authorization.backend.presentation.querysets import filter_queryset
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.workflows.backend.facade.contracts import (
@@ -397,15 +398,10 @@ def _list_queryset(
 
 def workflow_access_levels(
     team_id: int, objects: list[tuple[str, int | None]], user_access_control: UserAccessControl
-) -> dict[str, str | None]:
-    with authorization.authorization_session():
-        authorization.reuse_current_rules(user_access_control)
-        return authorization.object_access_levels(
-            resource_type=ResourceType.HOG_FLOW,
-            project_id=team_id,
-            objects=objects,
-            subject=Subject(user_id=user_access_control.user.pk),
-        )
+) -> Mapping[str, str | None]:
+    return object_access_levels(
+        resource="hog_flow", team_id=team_id, objects=objects, access_control=user_access_control
+    )
 
 
 def _to_workflow(
