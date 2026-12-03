@@ -11620,7 +11620,7 @@ Note (2026-11-19): Parsed the 2026-07 control plane and assistant control plane 
 
 ## Pingdom — gaps
 
-Today (8): `alerts`, `checks`, `maintenance`, `outages`, `performance`, `probes`, `results`, `transaction_checks`
+Today (11): `alerts`, `analysis`, `checks`, `maintenance`, `outages`, `performance`, `probes`, `results`, `transaction_check_performance`, `transaction_check_states`, `transaction_checks`
 
 Diffed against: <https://docs.pingdom.com/api/API_3.1.yaml>
 
@@ -11628,10 +11628,10 @@ Diffed against: <https://docs.pingdom.com/api/API_3.1.yaml>
 - [x] `GET /summary.outage/{checkid}` — up/down state-transition history per check; the only way to compute uptime or incident duration (high)
 - [x] `GET /summary.performance/{checkid}` — bucketed response-time series - Pingdom's headline metric (high)
 - [x] `GET /tms/check` — transaction (synthetic scripted) checks are a separate check type entirely and are invisible in the synced checks table (high)
-- [ ] `GET /summary.average/{checkid}` — average response time over a period, optionally broken down by country/probe (medium)
-- [ ] `GET /tms/check/{check_id}/report/status` — status/uptime history for transaction checks (medium)
-- [ ] `GET /tms/check/{check_id}/report/performance` — response-time history for transaction checks (medium)
-- [ ] `GET /analysis/{checkid}` — root-cause analysis records attached to failures, for post-incident breakdowns (medium)
+- [ ] `GET /summary.average/{checkid}` — average response time over a period, optionally broken down by country/probe (medium). Skipped: each call returns one aggregate for the requested period, not rows; `performance` already holds the hourly averages and uptime it sums.
+- [x] `GET /tms/check/{check_id}/report/status` — status/uptime history for transaction checks (medium). Added as `transaction_check_states`, read for every transaction check (full refresh, one 365-day window).
+- [x] `GET /tms/check/{check_id}/report/performance` — response-time history for transaction checks (medium). Added as `transaction_check_performance`, hourly intervals read for every transaction check in 7-day windows (incremental on `from`).
+- [x] `GET /analysis/{checkid}` — root-cause analysis records attached to failures, for post-incident breakdowns (medium). Added as `analysis`, read for every check (incremental on `timefirsttest`).
 - [ ] `GET /alerting/contacts` — lookup resolving the user/contact IDs that appear on the alerts (/actions) rows we already sync (medium)
 - [ ] `GET /maintenance.occurrences` — individual maintenance windows expanded from recurring maintenance, needed to exclude planned downtime (medium)
 - [ ] `GET /alerting/teams` — team lookup for alert routing analysis (low)
