@@ -155,9 +155,11 @@ export async function resealAvailableJobs(
             if (result.state) {
                 report.changed++
                 if (apply) {
-                    // A worker that claimed or re-parked the job changed the state, so the write misses.
+                    // A worker that holds, claimed or re-parked the job makes the write miss instead of waiting.
                     const { rowCount } = await pool.query(
-                        `UPDATE cyclotron_jobs SET state = $2 WHERE id = $1 AND status = 'available' AND state = $3`,
+                        `UPDATE cyclotron_jobs SET state = $2 WHERE id = (
+                             SELECT id FROM cyclotron_jobs WHERE id = $1 AND status = 'available' AND state = $3
+                             FOR UPDATE SKIP LOCKED)`,
                         [row.id, result.state, row.state]
                     )
                     if (rowCount) {

@@ -140,6 +140,23 @@ describe('resealAvailableJobs', () => {
         expect(await storedState(sealed.id)).toEqual(reparked)
     })
 
+    it('skips a row that a worker holds locked', async () => {
+        const sealed = sealInvocation(parkedInvocation('$transactional_email'), new EncryptedFields(OLD_SEAL))
+        await insert(sealed, 'available')
+        const worker = await pool.connect()
+        try {
+            await worker.query('BEGIN')
+            await worker.query('SELECT 1 FROM cyclotron_jobs WHERE id = $1 FOR UPDATE', [sealed.id])
+
+            const result = await resealAvailableJobs(pool, ROTATED, { apply: true })
+
+            expect(result).toMatchObject({ written: 0, conflicts: 1, after: { 'sealed:key1': 1, 'ref:key1': 1 } })
+        } finally {
+            await worker.query('ROLLBACK')
+            worker.release()
+        }
+    })
+
     it('stops at the jobs that existed when it started', async () => {
         await insert(
             sealInvocation(parkedInvocation('$transactional_email'), new EncryptedFields(OLD_SEAL)),
