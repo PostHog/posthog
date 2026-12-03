@@ -25,7 +25,7 @@ export function CodeEmailApiExample({ templateKey }: { templateKey: string }): J
                     icon={codeShown ? <IconChevronDown /> : <IconChevronRight />}
                     onClick={() => setCodeShown(!codeShown)}
                     aria-expanded={codeShown}
-                    aria-controls={codeId}
+                    aria-controls={codeShown ? codeId : undefined}
                     data-attr="code-email-show-code"
                 >
                     {codeShown ? 'Hide the code' : 'Write the code yourself'}
