@@ -130,7 +130,7 @@ WORKFLOWS = [
     CheckCountTriggeredReportsWorkflow,
     GenerateAndDeliverEvalReportWorkflow,
     EmitEvalReportSignalWorkflow,
-    # Evaluation clustering (Stage A sampler + Stage B clustering)
+    # Keep evaluation clustering registered so in-flight executions can finish after schedule removal.
     AIObservabilityEvaluationSamplerCoordinatorWorkflow,
     AIObservabilityEvaluationSamplerWorkflow,
     AIObservabilityEvaluationClusteringCoordinatorWorkflow,
