@@ -21,6 +21,7 @@ import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { SkillInvocation } from '@/tools/exec-learn'
 import { EXECUTE_SQL_TOOL_NAME } from '@/tools/posthogAiTools/executeSql'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } from '@/tools/toolDefinitions'
+import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { MCP_FEATURE_FLAGS_LAUNCH_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
@@ -374,6 +375,7 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'identity-provider-configs-create-execute',
     'identity-provider-configs-partial-update-execute',
     'skill-store-install-command',
+    GET_STARTED_TOOL_NAME,
     'external-data-destinations-connect-link',
 ]
 

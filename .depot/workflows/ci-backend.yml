@@ -213,11 +213,11 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/scripts/cancel_superseded_depot_runs.py
                   sparse-checkout-cone-mode: false
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
             - name: Cancel this PR's older runs
               continue-on-error: true
               env:
@@ -278,7 +278,7 @@ jobs:
             # For pull requests it's not necessary to checkout the code, but we
             # also want this to run on master so we need to checkout
             # `depot ci run` (event `api`) applies its patch after this step, which fails in a sparse tree.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
                   sparse-checkout: ${{ github.event_name != 'api' && '.depot/actions/paths-filter' || '' }}
@@ -288,7 +288,7 @@ jobs:
                   # Use docker to clean up files created by containers
                   [ -d "data" ] && docker run --rm -v "$(pwd)/data:/data" alpine sh -c "rm -rf /data/seaweedfs /data/minio" || true
               continue-on-error: true
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
@@ -824,7 +824,7 @@ jobs:
             # A deep checkout is slow with or without blob:none: the blobless one fetches every file of
             # the tree in a second request. Check out at depth 1, then add the history the merge-base
             # steps read, without file contents.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Fetch history without file contents
               # --depth, not --deepen: --deepen adds no history once GitHub has replaced the PR's
               # merge ref, because no ref then points at GITHUB_SHA.
@@ -925,7 +925,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
@@ -940,7 +940,7 @@ jobs:
               id: full-run-token
               if: env.SELECTION_APPLIES == 'true' && github.event.pull_request.draft != true && vars.DISABLE_BACKEND_TEST_SELECTION != 'true' && github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
@@ -991,7 +991,7 @@ jobs:
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .test_durations
                   key: posthog-test-durations-${{ github.run_id }}
@@ -1020,7 +1020,7 @@ jobs:
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       .test_durations.core
@@ -1034,7 +1034,7 @@ jobs:
               if: github.event_name == 'pull_request'
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: events-schema-prune.json
                   key: posthog-events-schema-prune-${{ github.run_id }}
@@ -1170,7 +1170,7 @@ jobs:
               id: schema-cache
               timeout-minutes: 4
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   key: ${{ needs.turbo-discover.outputs.schema_migrations_key || needs.turbo-discover.outputs.schema_cache_key || format('posthog-schema-run-{0}', github.run_id) }}
@@ -1180,7 +1180,7 @@ jobs:
                       ${{ needs.turbo-discover.outputs.schema_cache_key }}
                       ${{ needs.turbo-discover.outputs.schema_ancestor_keys }}
                   lookup-only: true
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               if: steps.schema-cache.outputs.cache-matched-key == ''
               with:
                   # Shared dumps represent the PR base. Run-scoped dumps include
@@ -1193,7 +1193,7 @@ jobs:
               run: nohup bin/ci-wait-for-docker launch --background --down db redis7 clickhouse </dev/null >"${RUNNER_TEMP:-/tmp}/compose-launch.log" 2>&1
             - name: Set up Python
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   # The base commit can pin a different Python than this workflow.
                   python-version-file: pyproject.toml
@@ -1201,7 +1201,7 @@ jobs:
             - name: Install uv
               id: setup-uv
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+              uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               with:
                   version: '0.13.10'
                   enable-cache: true
@@ -1243,7 +1243,7 @@ jobs:
                   gunzip -t schema.sql.gz
             - name: Save schema cache
               if: steps.schema-cache.outputs.cache-matched-key == ''
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   key: ${{ needs.turbo-discover.outputs.schema_migrations_key || needs.turbo-discover.outputs.schema_cache_key || format('posthog-schema-run-{0}', github.run_id) }}
@@ -1320,7 +1320,7 @@ jobs:
             RUNTIME_TEST_MAP_DIR: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && format('{0}/runtime-test-map', github.workspace) || '' }}
             PYTHONPATH: ${{ (github.event_name == 'schedule' && github.event.schedule == '23 */3 * * *') && github.workspace || '' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             # Start Docker early (before dependency installs) so containers can pull
             # images and initialize while we install deps. This matches the pattern
             # used by core-tests/django and makes the later wait step negligible.
@@ -1331,7 +1331,7 @@ jobs:
             - name: Log in to Docker Hub
               if: ${{ vars.DOCKERHUB_USER != '' && secrets.DOCKERHUB_TOKEN != '' }}
               continue-on-error: true
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1351,7 +1351,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_PRODUCT_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_PRODUCT_TESTS_PRIVATE_KEY }}
@@ -1411,7 +1411,7 @@ jobs:
               if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
               timeout-minutes: 4
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact base SHA key,
@@ -1469,7 +1469,7 @@ jobs:
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .test_durations
                   key: posthog-test-durations-${{ github.run_id }}
@@ -1978,7 +1978,7 @@ jobs:
         name: SDK major-version guard (depot-ubuntu-24.04)
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Check every SDK stays on its pinned major
               run: python3 .github/scripts/check_sdk_majors.py
 
@@ -1999,12 +1999,12 @@ jobs:
         name: Repo checks (depot-ubuntu-24.04)
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
@@ -2234,7 +2234,7 @@ jobs:
             # reporter comes from the PR base, so the branch under test cannot swap the script that
             # receives the project tokens.
             # The three report steps get a minute each, which leaves the cancel two of the job's five.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               if: startsWith(github.head_ref, 'trunk-merge/')
               continue-on-error: true
               timeout-minutes: 1
@@ -2246,7 +2246,7 @@ jobs:
                       .github/scripts/report_workflow_run_traces.py
                       .github/scripts/depot_backend_runs.py
                   sparse-checkout-cone-mode: false
-            - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+            - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               if: startsWith(github.head_ref, 'trunk-merge/')
               continue-on-error: true
               timeout-minutes: 1
@@ -2270,7 +2270,7 @@ jobs:
                   FAILED_JOB_BRANCH: ${{ github.head_ref }}
                   FAILED_JOB_EVENT: ${{ github.event_name }}
               run: uv run --script .github/scripts/report_workflow_run_traces.py --failed-job
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
             - name: Cancel run
               env:
                   DEPOT_TOKEN: ${{ secrets.DEPOT_CI_CANCEL_TOKEN }}
@@ -2293,10 +2293,10 @@ jobs:
         name: Validate product.yaml owners (depot-ubuntu-24.04)
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Get app token
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_PRIVATE_KEY }}
@@ -2356,7 +2356,7 @@ jobs:
         name: Validate migrations
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   clean: false
             - name: Clean up data directories with container permissions
@@ -2367,7 +2367,7 @@ jobs:
             - name: Log in to Docker Hub
               if: ${{ vars.DOCKERHUB_USER != '' && secrets.DOCKERHUB_TOKEN != '' }}
               continue-on-error: true
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -2379,7 +2379,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
@@ -2392,7 +2392,7 @@ jobs:
             # Direct install: The job later checks out the PR head, which may predate the local action, so its post step would fail.
             - name: Install uv
               id: setup-uv
-              uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+              uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               with:
                   version: '0.13.10'
                   enable-cache: true
@@ -2410,7 +2410,7 @@ jobs:
               uses: ./.depot/actions/setup-sqlx-cli
             # First running migrations from master, to simulate the real-world scenario
             - name: Checkout upstream master
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   repository: PostHog/posthog
                   # The schema dump takes its cache key from the pushed commit, so a push
@@ -2438,7 +2438,7 @@ jobs:
               if: github.event_name != 'push' && steps.master-schema-key.outputs.key != ''
               timeout-minutes: 4
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   key: ${{ steps.master-schema-key.outputs.key }}
@@ -2507,7 +2507,7 @@ jobs:
               run: git fetch --no-tags --prune --depth=1 "$GITHUB_WORKSPACE/upstream-master" HEAD:refs/remotes/upstream/master
             # Now we can consider this PR's migrations
             - name: Checkout this PR
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   # For same-repo PRs, checkout the PR head commit (not the merge commit)
                   # so upstream/master..HEAD reflects PR files. Fork PRs fall back
@@ -2517,7 +2517,7 @@ jobs:
                   clean: false
             # The PR head can pin a different Python than this workflow.
             - name: Set up Python for this PR
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version-file: pyproject.toml
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -2534,7 +2534,7 @@ jobs:
               if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false
               id: ci-report-app-token
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -2542,7 +2542,7 @@ jobs:
             - name: Set up Node.js
               if: steps.ci-report-app-token.outputs.token != ''
               continue-on-error: true
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.ci-report-app-token.outputs.token }}
@@ -2744,7 +2744,7 @@ jobs:
               if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork == false }}
               id: migration-risk-app-token
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -2938,13 +2938,13 @@ jobs:
               # Consumers restore this key by their PR base or merge base. check-migrations
               # also restores the newest one by prefix and validates it first.
               if: github.event_name == 'push'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   key: posthog-schema-master-${{ github.sha }}
             - name: Save schema to Actions cache (migration-set key)
               if: github.event_name == 'push' && steps.mig-schema-key.outputs.key != ''
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   key: ${{ steps.mig-schema-key.outputs.key }}
@@ -3084,7 +3084,7 @@ jobs:
         name: Validate OpenAPI types
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == 'PostHog/posthog') && github.event.pull_request.head.sha || github.event_name == 'push' && github.sha || github.ref }}
                   clean: false
@@ -3095,7 +3095,7 @@ jobs:
             - name: Log in to Docker Hub
               if: ${{ vars.DOCKERHUB_USER != '' && secrets.DOCKERHUB_TOKEN != '' }}
               continue-on-error: true
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -3107,13 +3107,13 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   # The PR head can pin a different Python than this workflow.
                   python-version-file: pyproject.toml
@@ -3121,7 +3121,7 @@ jobs:
             # Direct install: Generated changes target the PR head, which may predate the local action.
             - name: Install uv
               id: setup-uv
-              uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+              uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               with:
                   version: '0.13.10'
                   enable-cache: true
@@ -3265,7 +3265,7 @@ jobs:
             - name: Get app token for OpenAPI type commits
               if: steps.openapi-check.outputs.needs-commit == 'true'
               id: openapi-app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -3281,7 +3281,7 @@ jobs:
               id: openapi-commit
               if: steps.openapi-check.outputs.needs-commit == 'true'
               continue-on-error: true
-              uses: planetscale/ghcommit-action@25309d8005ac7c3bcd61d3fe19b69e0fe47dbdde # v0.2.20
+              uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
               with:
                   commit_message: 'chore: update OpenAPI generated types'
                   repo: ${{ github.repository }}
@@ -3293,7 +3293,7 @@ jobs:
             # Depot rejects retry: on a uses: step, so a failed commit gets one more attempt here.
             - name: Retry OpenAPI types commit
               if: steps.openapi-commit.outcome == 'failure'
-              uses: planetscale/ghcommit-action@25309d8005ac7c3bcd61d3fe19b69e0fe47dbdde # v0.2.20
+              uses: planetscale/ghcommit-action@a6b150b81dca5dd027baa898604418eec9e11465 # v0.2.22
               with:
                   commit_message: 'chore: update OpenAPI generated types'
                   repo: ${{ github.repository }}
@@ -3315,7 +3315,7 @@ jobs:
         name: Cancel Backend CI after OpenAPI check failure
         runs-on: depot-ubuntu-24.04
         steps:
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
             - name: Cancel run
               env:
                   DEPOT_TOKEN: ${{ secrets.DEPOT_CI_CANCEL_TOKEN }}
@@ -3346,7 +3346,7 @@ jobs:
         outputs:
             needed: ${{ steps.detect.outputs.needed }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Decide whether hogql-parser-rs needs the in-repo crate
               id: detect
               shell: bash
@@ -3831,7 +3831,7 @@ jobs:
         steps:
             # The default ref, which is the PR merge commit. turbo-discover selects the test files
             # from this tree, so a checkout of any other ref can lack a file that the selection lists.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Install signal-fanout
               shell: bash
               run: sudo install -m 0755 .github/scripts/signal-fanout /usr/local/bin/signal-fanout
@@ -3856,7 +3856,7 @@ jobs:
             - name: Log in to Docker Hub
               if: ${{ vars.DOCKERHUB_USER != '' && secrets.DOCKERHUB_TOKEN != '' }}
               continue-on-error: true
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -3877,7 +3877,7 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
@@ -3887,25 +3887,25 @@ jobs:
               id: python-toolcache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ runner.tool_cache }}/Python/${{ matrix.python-version }}
                   key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python-version }}
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version: ${{ matrix.python-version }}
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
             - name: Save Python tool cache
               if: env.IS_MASTER == 'true' && steps.python-toolcache.outputs.cache-hit != 'true'
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ${{ runner.tool_cache }}/Python/${{ matrix.python-version }}
                   key: python-toolcache-${{ runner.os }}-${{ runner.arch }}-${{ matrix.python-version }}
             # Direct install: Tests run the explicit PR head, which may predate the local action.
             - name: Install uv
               id: setup-uv-tests
-              uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+              uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               with:
                   version: '0.13.10'
                   enable-cache: true
@@ -3937,7 +3937,7 @@ jobs:
             # Cache Qt library packages to reduce network dependency and flakiness
             # Using cache-apt-pkgs-action instead of setup-qt-libs to avoid network issues
             - name: Cache and install Qt libraries
-              uses: awalsh128/cache-apt-pkgs-action@acb598e5ddbc6f68a970c5da0688d2f3a9f04d05 # v1.6.0
+              uses: awalsh128/cache-apt-pkgs-action@553a35bb8ebd9fcabcb1c9451aa4c98e1b4ca8a9 # v1.6.3
               with:
                   packages: libegl1 libdbus-1-3 libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0 libxcb-xinput0 libxcb-xfixes0 x11-utils libxcb-cursor0 libopengl0
                   version: 1.0
@@ -3951,7 +3951,7 @@ jobs:
             # and ee/ alone, and no test there reaches the canvas builder.
             - name: Set up Node.js for canvas builder
               if: ${{ needs.changes.outputs.backend == 'true' && matrix.segment == 'Core' && matrix.json-targets && hashFiles('products/canvas/packages/canvas_builder/package.json') != '' }}
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -4041,7 +4041,7 @@ jobs:
               if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
               timeout-minutes: 4
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact base SHA key,
@@ -4094,7 +4094,7 @@ jobs:
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: .test_durations
                   key: posthog-test-durations-${{ github.run_id }}
@@ -4123,7 +4123,7 @@ jobs:
             - name: Restore per-segment test durations from cache
               timeout-minutes: 2
               continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       .test_durations.core
@@ -4517,7 +4517,7 @@ jobs:
             - name: Save Temporal test servers to cache
               if: ${{ !cancelled() && steps.collect-temporal-test-servers.outputs.complete == 'true' }}
               continue-on-error: true
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: ~/.cache/temporal-test-servers
                   key: ${{ steps.temporal-test-servers.outputs.key }}
@@ -4770,7 +4770,7 @@ jobs:
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
             - name: Install uv
               uses: ./.depot/actions/setup-uv
               with:
@@ -4804,7 +4804,7 @@ jobs:
         steps:
             # Merge ref: turbo-tests and django check out the merge ref and mount its config.xml.
             # Reading the version from another ref would split an atomic version+config bump.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/clickhouse-versions.json
                   sparse-checkout-cone-mode: false
@@ -4908,14 +4908,14 @@ jobs:
             - name: Get app token
               if: steps.check-patches.outputs.has-patches == 'true'
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
 
             - name: Checkout
               if: steps.check-patches.outputs.has-patches == 'true'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name }}
@@ -4935,7 +4935,7 @@ jobs:
               if: steps.check-patches.outputs.has-patches == 'true'
               id: ci-report-app-token
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -4943,7 +4943,7 @@ jobs:
 
             - name: Set up Node.js
               if: steps.ci-report-app-token.outputs.token != ''
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.ci-report-app-token.outputs.token }}
@@ -5163,7 +5163,7 @@ jobs:
             - name: Mint gate check token
               id: gate-token
               if: ${{ always() && github.event_name == 'pull_request' }}
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -5226,7 +5226,7 @@ jobs:
                   && needs.repo-checks.outputs.deterministic_failure != 'true'
                   && needs.check-openapi-types.outputs.deterministic_failure != 'true' }}
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -5321,7 +5321,7 @@ jobs:
         permissions:
             contents: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Fetch history without file contents
               run: |
@@ -5501,7 +5501,7 @@ jobs:
             - name: Capture test selection verdict to DevEx PostHog
               if: ${{ !cancelled() && steps.verdict-event.outputs.properties != '' }}
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection-verdict'
@@ -5545,7 +5545,7 @@ jobs:
               # so this guard stays on the step for the Depot copy of this job to run.
               if: github.run_attempt == '1'
               continue-on-error: true
-              uses: PostHog/posthog-github-action@58dea254b598fb5d469c0699c98af8288a7f7650 # v1.2.0
+              uses: PostHog/posthog-github-action@9a6a19d360820ab4d95ecc4a5a7564062c895f84 # v1.3.0
               with:
                   posthog-token: ${{ secrets.POSTHOG_DEVEX_PROJECT_API_TOKEN }}
                   event: 'posthog-ci-test-selection'
@@ -5579,7 +5579,7 @@ jobs:
             )
         steps:
             # Labelled PRs run the trusted base parser, so the same PR can't swap the script that receives secrets.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.sha }}
                   fetch-depth: 1
@@ -5604,7 +5604,7 @@ jobs:
                   fi
                   echo "available=$available" >> "$GITHUB_OUTPUT"
             # Direct install: The trusted PR base used for reporting may predate the local action.
-            - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+            - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
               if: steps.timing-reporter.outputs.available == 'true'
               with:
                   version: '0.13.10'
@@ -5700,7 +5700,7 @@ jobs:
             vars.TRUNK_QUARANTINE_ENABLED == 'true' &&
             (needs.turbo-tests.result != 'skipped' || needs.django.result != 'skipped')
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: |
                       .github/scripts/post-quarantined-failures-section.mjs
@@ -5740,7 +5740,7 @@ jobs:
               if: steps.reporter.outputs.available == 'true'
               id: ci-report-app-token
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -5748,7 +5748,7 @@ jobs:
             - name: Set up Node.js
               if: steps.ci-report-app-token.outputs.token != ''
               continue-on-error: true
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.ci-report-app-token.outputs.token }}
@@ -5777,7 +5777,7 @@ jobs:
             github.event.pull_request.head.repo.full_name == 'PostHog/posthog' &&
             (needs.turbo-tests.result != 'skipped' || needs.django.result != 'skipped')
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   fetch-depth: 0
                   filter: blob:none
@@ -5824,14 +5824,14 @@ jobs:
             - name: Get app token for CI report
               if: steps.reporter.outputs.available == 'true'
               id: ci-report-app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
                   permission-pull-requests: write
             - name: Set up Node.js
               if: steps.reporter.outputs.available == 'true'
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.ci-report-app-token.outputs.token }}
@@ -5882,7 +5882,7 @@ jobs:
                   needs.django_tests.result == 'success'
               run: echo "needed=true" >> "$GITHUB_OUTPUT"
             # Depot evaluates github.run_attempt as empty in a job-level `if`, so the attempt guard sits on the steps.
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               id: checkout
               if: github.run_attempt == '1' || steps.coverage-cleanup.outputs.needed == 'true'
               continue-on-error: true
@@ -5892,7 +5892,7 @@ jobs:
                       frontend/bin/ci-report/update-ci-report.mjs
                       .nvmrc
                   sparse-checkout-cone-mode: false
-            - uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1.7.1
+            - uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
               id: setup-depot
               if: github.run_attempt == '1' && steps.checkout.outcome == 'success'
               continue-on-error: true
@@ -5909,7 +5909,7 @@ jobs:
               id: coverage-cleanup-token
               if: steps.coverage-cleanup.outputs.needed == 'true' && steps.checkout.outcome == 'success' && hashFiles('frontend/bin/ci-report/update-ci-report.mjs') != ''
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
@@ -5918,7 +5918,7 @@ jobs:
               if: steps.coverage-cleanup-token.outcome == 'success'
               id: coverage-cleanup-node
               continue-on-error: true
-              uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+              uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
               with:
                   node-version-file: .nvmrc
                   token: ${{ steps.coverage-cleanup-token.outputs.token }}

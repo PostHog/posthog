@@ -38,8 +38,6 @@ from posthog.models import Team
 from posthog.models.integration.aws import AWS_ROLE_ARN_RE, validate_aws_role_arn
 from posthog.models.integration.common import IntegrationError
 from posthog.security.oob_domains import matched_oob_domain
-from posthog.session_recordings.recordings.errors import BlockFetchError, BlockNotFoundError, RecordingDeletedError
-from posthog.session_recordings.recordings.recording_api_client import RecordingApiClient, recording_api_client
 from posthog.storage import object_storage
 from posthog.storage.customer_s3 import (
     AWSCredentials,
@@ -53,6 +51,8 @@ from posthog.sync import database_sync_to_async_pool
 from posthog.temporal.common.clickhouse import get_client
 from posthog.temporal.common.heartbeat import Heartbeater
 
+from products.session_replay.backend.recordings.errors import BlockFetchError, BlockNotFoundError, RecordingDeletedError
+from products.session_replay.backend.recordings.recording_api_client import RecordingApiClient, recording_api_client
 from products.session_replay.backend.temporal.export_recordings.types import (
     CheckDestinationInput,
     DayViewportsInput,

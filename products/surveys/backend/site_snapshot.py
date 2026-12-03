@@ -17,19 +17,20 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries, tags
 from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.models import Team, User
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.access_control.backend.facade.api import (
     get_restricted_properties_with_group_type_index_for_team,
     split_restricted_property_names,
 )
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade.contracts import Subject
 from products.exports.backend.facade.api import (
     EXPORT_WORKFLOW_TIMEOUT,
     ExportedAsset,
     create_export_asset_async,
     is_export_failure_final,
 )
+from products.session_replay.backend.facade import api as session_replay_api
 from products.surveys.backend.models import Survey, SurveyMatchType
 
 SNAPSHOT_WINDOW = timedelta(days=7)
@@ -299,9 +300,15 @@ def _snapshot_key(team: Team, target: UrlTarget, device: SnapshotDevice) -> str:
 
 
 def _may_view_recording(user_access_control: UserAccessControl, team: Team, session_id: str) -> bool:
-    recording = SessionRecording.objects.filter(team_id=team.id, session_id=session_id).first()
-    if recording is not None:
-        return user_access_control.check_access_level_for_object(recording, required_level="viewer")
+    allowed = session_replay_api.recording_viewer_access(
+        team.id,
+        [session_id],
+        Subject(user_id=user_access_control.user.pk)
+        if isinstance(user_access_control.user, User) and user_access_control.user.pk is not None
+        else None,
+    ).get(session_id)
+    if allowed is not None:
+        return allowed
     return user_access_control.check_access_level_for_resource("session_recording", required_level="viewer")
 
 
