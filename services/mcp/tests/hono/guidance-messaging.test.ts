@@ -2,6 +2,8 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { sendFromCodeNotice } from 'products/workflows/mcp/sendFromCodeNotice'
+
 vi.mock('@/resources/internals', () => ({
     fetchContextMillResources: vi.fn().mockRejectedValue(new Error('mocked')),
     filterValidEntries: vi.fn().mockReturnValue([]),
@@ -203,10 +205,25 @@ describe('the send-from-code notice after an MCP test send', () => {
     }
 
     it.each([
-        ['direct', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive, tracking']],
-        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive, tracking']],
-        ['direct', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`, 'message_data']],
-        ['exec', 'workflows-send-email-template', templateSend, [`"${templateSend.template_id}"`, 'message_data']],
+        [
+            'direct',
+            'workflows-send-email',
+            codeSendFrom,
+            ['"welcome"', '"hello@example.com"', 'sensitive and tracking'],
+        ],
+        ['exec', 'workflows-send-email', codeSendFrom, ['"welcome"', '"hello@example.com"', 'sensitive and tracking']],
+        [
+            'direct',
+            'workflows-send-email-template',
+            templateSend,
+            [`"${templateSend.template_id}"`, 'message_data as templateData'],
+        ],
+        [
+            'exec',
+            'workflows-send-email-template',
+            templateSend,
+            [`"${templateSend.template_id}"`, 'message_data as templateData'],
+        ],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
         const { send } = session(mode)
 
@@ -313,6 +330,16 @@ describe('the send-from-code notice after an MCP test send', () => {
 
         expect(notice?.length).toBeLessThanOrEqual(2000)
         expect(notice).toContain(kept)
+    })
+
+    it('stays under the guidance text cap on a self-hosted app with a long origin', () => {
+        const origin = `https://${'a'.repeat(120)}.example.com`
+        const send = { templateKey: 'welcome', templateId: undefined, from: 'hello@example.com', fromTestSender: true }
+
+        const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken: PROJECT_TOKEN })
+
+        expect(notice.length).toBeLessThanOrEqual(2000)
+        expect(notice).toContain(`${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
     })
 
     it.each([

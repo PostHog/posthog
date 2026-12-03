@@ -91,7 +91,7 @@ function sentFacts(send: QueuedSend, omitted: ReadonlySet<SentValue>): string[] 
     return facts
 }
 
-function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<SentValue>): string {
+function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<SentValue>, withFetch: boolean): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
     const handOff = "Offer to move this send into the user's server code with a project secret API key."
@@ -107,12 +107,16 @@ function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<Sen
         `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or send it to a browser.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        `   Deno or Supabase Edge: fetch POST JSON to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
+        ...(withFetch
+            ? [
+                  `   Deno or Supabase Edge: fetch POST JSON to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
+              ]
+            : []),
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         send.templateId
-            ? '   - the facts above, to, and the template variables you sent as message_data (templateData, template_data, TemplateData). The template sets the rest.'
-            : '   - the facts above and the other fields you sent: to, subject, html or text, sensitive, tracking',
+            ? '   - the facts above and every other field you sent, with message_data as templateData, template_data or TemplateData'
+            : '   - the facts above and every other field you sent, such as html or text, sensitive and tracking',
         `   - ${IDEMPOTENCY_KEY_FIELD}`,
         `3. ${RETRY_STEP}`,
         `4. ${HANDLE_ERROR_STEP}`,
@@ -123,12 +127,17 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
     const templateLength = JSON.stringify(send.templateId ?? send.templateKey ?? '').length
     const longerFirst: [SentValue, SentValue] =
         templateLength >= JSON.stringify(send.from ?? '').length ? ['template', 'from'] : ['from', 'template']
-    const attempts: SentValue[][] = [[], [longerFirst[0]], [longerFirst[1]]]
-    for (const omitted of attempts) {
-        const text = notice(send, project, new Set(omitted))
+    const attempts: [SentValue[], boolean][] = [
+        [[], true],
+        [[longerFirst[0]], true],
+        [[longerFirst[1]], true],
+        [longerFirst, true],
+    ]
+    for (const [omitted, withFetch] of attempts) {
+        const text = notice(send, project, new Set(omitted), withFetch)
         if (text.length <= MAX_NOTICE_LENGTH) {
             return text
         }
     }
-    return notice(send, project, new Set(longerFirst))
+    return notice(send, project, new Set(longerFirst), false)
 }
