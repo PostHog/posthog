@@ -144,10 +144,16 @@ describe('previous provider pick on the ready step', () => {
         await openReadyStep()
 
         await pick('Resend')
+        await pick('Amazon SES')
+        await pick('Resend')
         releaseProviders()
         await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
         await app.rtl.waitFor(() =>
-            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
+            expect(picksSent()).toEqual([
+                { provider: 'Resend', surface: 'email_domain_ready', import_offered: false },
+                { provider: 'Amazon SES', surface: 'email_domain_ready', import_offered: false },
+                { provider: 'Resend', surface: 'email_domain_ready', import_offered: true },
+            ])
         )
     })
 

@@ -158,8 +158,13 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
         const recordPicksMadeWhileLoading = (): void => {
             const picks: PreviousProvider[] = cache.picksMadeWhileLoading ?? []
             cache.picksMadeWhileLoading = []
-            picks.forEach((provider) =>
-                capturePick(provider, importerFor(provider, values.importProviders, props.offersImport) !== null)
+            // Only the last pick is still on screen when the list arrives, so only it can show the offer.
+            picks.forEach((provider, index) =>
+                capturePick(
+                    provider,
+                    index === picks.length - 1 &&
+                        importerFor(provider, values.importProviders, props.offersImport) !== null
+                )
             )
         }
         return {
