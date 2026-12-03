@@ -103,7 +103,7 @@ const STATUS_AT_BITS = 48n
 const EMAIL_STATUS_FLUSH_MAX_WAIT_MS = 1000
 
 // The send API answers a refusal without waiting for its rows, so slow broker acknowledgements could otherwise
-// pile refusal rows into the producer queue that every status row on the pod shares. 25 full batches of 200.
+// pile refusal rows into the producer queue that every status row on the pod shares. 50 full batches of 100.
 const MAX_REFUSED_SENDS_IN_FLIGHT = 5000
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
