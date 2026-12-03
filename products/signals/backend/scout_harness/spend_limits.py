@@ -16,6 +16,7 @@ enforcement on every run path at once, and the config API reports no limit state
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -50,6 +51,8 @@ class ScoutSpendLimitState:
     limit_usd: Decimal
     window: str
     spend_in_window_usd: Decimal
+    # Set only when `spend_limit_states` was asked for it and the scout is at its limit.
+    resumes_at: datetime | None = None
 
     @property
     def reached(self) -> bool:
@@ -70,7 +73,7 @@ def _team_ids_with_spend_limits_enabled(team_ids: set[int]) -> set[int]:
 
 
 def spend_limit_states(
-    configs: Iterable[SignalScoutConfig], *, now: datetime | None = None
+    configs: Iterable[SignalScoutConfig], *, now: datetime | None = None, include_resumes_at: bool = False
 ) -> dict[UUID, ScoutSpendLimitState]:
     """The window spend of every config in `configs` that has a limit, keyed by config pk.
 
@@ -80,6 +83,9 @@ def spend_limit_states(
 
     A run with a null `total_spend` counts as zero. Private trial runs are left out, as they are
     from the spend overview.
+
+    With `include_resumes_at`, each state at its limit also carries `resumes_at` (see
+    `_resume_times`), at the cost of one more query only when some config is at its limit.
     """
     limited = [config for config in configs if has_spend_limit(config)]
     if not limited:
@@ -118,7 +124,45 @@ def spend_limit_states(
             window=window,
             spend_in_window_usd=cents / _CENTS_PER_USD,
         )
+    if include_resumes_at:
+        resume_times = _resume_times({pk: state for pk, state in states.items() if state.reached}, starts)
+        states = {pk: replace(state, resumes_at=resume_times.get(pk)) for pk, state in states.items()}
     return states
+
+
+def _resume_times(reached: dict[UUID, ScoutSpendLimitState], starts: dict[str, datetime]) -> dict[UUID, datetime]:
+    """The earliest time each reached scout's window spend drops below its limit, if it spends nothing more.
+
+    Removes the scout's runs in the window oldest first until the rest sums below the limit. The run
+    whose removal does it leaves the window one window length after it was created. An estimate,
+    because a run in progress can still add cost.
+    """
+    if not reached:
+        return {}
+    rows = (
+        SignalScoutRun.all_teams.filter(
+            scout_config_id__in=reached.keys(),
+            created_at__gte=min(starts[state.window] for state in reached.values()),
+            total_spend__gt=0,
+        )
+        .exclude(metadata__has_key=SCOUT_TRIAL_METADATA_KEY)
+        .order_by("created_at")
+        .values_list("scout_config_id", "created_at", "total_spend")
+    )
+    runs: dict[UUID, list[tuple[datetime, Decimal]]] = {}
+    for pk, created_at, cents in rows:
+        if created_at >= starts[reached[pk].window]:
+            runs.setdefault(pk, []).append((created_at, cents))
+    resume_times: dict[UUID, datetime] = {}
+    for pk, state in reached.items():
+        limit_cents = state.limit_usd * _CENTS_PER_USD
+        remaining = sum((cents for _, cents in runs.get(pk, [])), Decimal(0))
+        for created_at, cents in runs.get(pk, []):
+            remaining -= cents
+            if remaining < limit_cents:
+                resume_times[pk] = created_at + SPEND_LIMIT_WINDOWS[state.window]
+                break
+    return resume_times
 
 
 def over_spend_limit_config_ids(configs: Iterable[SignalScoutConfig], *, now: datetime | None = None) -> set[UUID]:
