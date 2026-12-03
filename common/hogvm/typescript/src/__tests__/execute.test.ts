@@ -2325,7 +2325,22 @@ describe('hogvm execute', () => {
                 ],
             },
             helper: {
-                bytecode: ['_H', 1, op.TRY, 5, op.STRING, 'ok', op.JUMP, 4, op.POP, op.STRING, 'caught', op.RETURN],
+                bytecode: [
+                    '_H',
+                    1,
+                    op.STRING,
+                    'local',
+                    op.TRY,
+                    5,
+                    op.STRING,
+                    'ok',
+                    op.JUMP,
+                    4,
+                    op.POP,
+                    op.STRING,
+                    'caught',
+                    op.RETURN,
+                ],
             },
         }
         expect(() => execSync({ bytecodes })).toThrow(new UncaughtHogVMException('Error', 'real error', null))
