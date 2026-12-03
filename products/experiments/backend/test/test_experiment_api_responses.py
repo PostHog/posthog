@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import time_machine
+from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
@@ -13,7 +14,7 @@ from posthog.models import OrganizationMembership, User
 from posthog.test.api_keys import create_project_secret_api_key
 
 from products.access_control.backend.facade.testing import create_access_control
-from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.contracts import ObjectIds, Resource, Subject
 from products.authorization.backend.facade.enums import ResourceType
 from products.authorization.backend.presentation.querysets import filter_queryset
 from products.experiments.backend.models.experiment import Experiment, ExperimentHoldout, ExperimentSavedMetric
@@ -231,6 +232,13 @@ class TestExperimentListAccess(ExperimentFixtures, APILicensedTest):
         assert self._listed_names(query, credential) == sdk_names
         # Every case hides "Blocked" or lists it only because of admin_include_all, so the comparison is not vacuous.
         assert ("Blocked" in sdk_names) == (level == OrganizationMembership.Level.ADMIN)
+
+    def test_list_shows_no_experiment_when_the_sdk_answer_is_incomplete(self) -> None:
+        self._experiment("Own", self.user)
+        incomplete = ObjectIds(ids=frozenset(), complete=False, creator_exempt=True, creator_user_id=self.user.id)
+
+        with patch("products.authorization.backend.facade.api.list_objects", return_value=incomplete):
+            assert self._listed_names("", "session") == set()
 
     def test_list_with_a_project_secret_api_key_shows_every_experiment(self) -> None:
         other_user = self._create_user("experiment-owner@posthog.com")
