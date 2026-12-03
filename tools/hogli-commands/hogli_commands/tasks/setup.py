@@ -262,7 +262,7 @@ def tasks_setup(
         if check.step is not None:
             remaining.setdefault(check.topic, check.step)
     _render(plan, Outcome(remaining, checks, writes, dry_run=False), as_json=as_json)
-    if plan.funnel_dns and not unattended and _terminal() and not os.environ.get("CODER_WORKSPACE_NAME"):
+    if plan.funnel_dns and not unattended and not yes and _terminal() and not os.environ.get("CODER_WORKSPACE_NAME"):
         _offer_funnel()
     if non_interactive and remaining:
         raise SystemExit(1)
