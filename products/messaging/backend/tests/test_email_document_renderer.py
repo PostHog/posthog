@@ -2,7 +2,7 @@ import sys
 
 from unittest.mock import patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 
@@ -18,12 +18,23 @@ def _renderer_printing(code: str) -> list[str]:
 
 
 class TestEmailDocumentRenderer(SimpleTestCase):
-    def test_renders_what_the_renderer_prints(self) -> None:
-        printed = 'print(json.dumps({"html": "<p>a</p>", "text": "a", "design": {"emailDocument": {}}}))'
-        with patch("products.messaging.backend.email_document.RENDERER_COMMAND", _renderer_printing(printed)):
+    @override_settings(SITE_URL="https://posthog.example.com")
+    def test_renders_what_the_renderer_prints_for_this_instance(self) -> None:
+        code = (
+            "request = json.loads(sys.stdin.read()); "
+            'print(json.dumps({"html": request["siteUrl"], "text": "a", "design": {"emailDocument": {}}}))'
+        )
+        with patch(
+            "products.messaging.backend.email_document.RENDERER_COMMAND",
+            [sys.executable, "-I", "-c", f"import sys, json; {code}"],
+        ):
             rendered = render_email_document(DOC)
 
-        assert (rendered.html, rendered.text, rendered.design) == ("<p>a</p>", "a", {"emailDocument": {}})
+        assert (rendered.html, rendered.text, rendered.design) == (
+            "https://posthog.example.com",
+            "a",
+            {"emailDocument": {}},
+        )
 
     @parameterized.expand(
         [

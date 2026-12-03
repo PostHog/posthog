@@ -33,7 +33,8 @@ def render_email_document(doc: dict[str, Any]) -> RenderedEmailDocument:
     try:
         result = subprocess.run(
             RENDERER_COMMAND,
-            input=json.dumps({"doc": doc}).encode(),
+            # Social icons link to images on this instance, and a server render has no page to take its address from.
+            input=json.dumps({"doc": doc, "siteUrl": settings.SITE_URL}).encode(),
             capture_output=True,
             timeout=RENDER_TIMEOUT_SECONDS,
             check=False,
