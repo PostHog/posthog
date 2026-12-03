@@ -6,7 +6,7 @@ from products.workflows.backend.services.finished_broadcasts import archive_fini
 class Command(BaseCommand):
     help = (
         "Archive active broadcasts that finished sending, with the rule the automatic check uses. "
-        "Prints what it would archive unless --apply is passed."
+        "Ignores the feature flag. Prints what it would archive unless --apply is passed."
     )
 
     def add_arguments(self, parser):
@@ -17,7 +17,7 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         team_ids = options["team_ids"]
         if bool(team_ids) == options["all_teams"]:
-            raise CommandError("Pass --team-id or --all-teams, not both.")
+            raise CommandError("Pass exactly one of --team-id or --all-teams.")
         results = archive_finished_broadcasts(
             team_ids=None if options["all_teams"] else team_ids, apply=options["apply"]
         )

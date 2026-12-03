@@ -32,17 +32,21 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow, defer_h
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
 from products.workflows.backend.services.hog_flow_activity import log_workflow_activity
+from products.workflows.backend.services.hog_flow_schedules import BATCH_DISPATCH_RETRY_WINDOW
 from products.workflows.backend.services.hog_flow_writes import field_values, save_validated_workflow
 
 logger = structlog.get_logger(__name__)
 
 ARCHIVE_FINISHED_BROADCASTS_FLAG = "workflows-archive-finished-broadcasts"
-# The scheduler claims a schedule's last occurrence and creates its batch run in two transactions, and an
-# edit can start a run the job queue does not hold yet. A change inside this window keeps the broadcast
-# active until the next check. The first check runs after it, so a normal send needs no retry.
+# An edit or a batch run can start runs the job queue does not hold yet. A change inside this window keeps
+# the broadcast active until the next check. The first check runs after it, so a normal send needs no retry.
 QUIET_PERIOD = timedelta(minutes=10)
+# The scheduler marks a schedule's last occurrence claimed before it creates the batch run, and it returns a
+# claim whose dispatch failed to due for this long. A broadcast archived in that window loses its last send.
+SCHEDULE_QUIET_PERIOD = max(QUIET_PERIOD, BATCH_DISPATCH_RETRY_WINDOW)
 
 SEND_STEP_TYPES = frozenset({"function_email", "function_push"})
+SENT_BATCH_JOB_STATES = (HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.PARTIALLY_FAILED)
 UNFINISHED_BATCH_JOB_STATES = (
     HogFlowBatchJobState.WAITING,
     HogFlowBatchJobState.QUEUED,
@@ -62,7 +66,12 @@ class BroadcastCheck(StrEnum):
     NOT_A_BROADCAST = "not_a_broadcast"
     NOT_ACTIVE = "not_active"
     NEVER_SENT = "never_sent"
+    # The sender sees a failed or stopped send and may send it again.
+    LAST_SEND_FAILED = "last_send_failed"
     MORE_TO_SEND = "more_to_send"
+    NOT_ROLLED_OUT = "not_rolled_out"
+    # The backfill hit an error on this broadcast.
+    FAILED = "failed"
 
     @property
     def check_again(self) -> bool:
@@ -112,13 +121,16 @@ def _database_check(team_id: int, hog_flow_id: UUID, now: datetime) -> Broadcast
     batch_jobs = HogFlowBatchJob.objects.filter(team_id=team_id, hog_flow_id=hog_flow_id)
     if batch_jobs.filter(status__in=UNFINISHED_BATCH_JOB_STATES).exists():
         return BroadcastCheck.MORE_TO_SEND
-    if not batch_jobs.exists():
+    latest_status = batch_jobs.order_by("-created_at").values_list("status", flat=True).first()
+    if latest_status is None:
         return BroadcastCheck.NEVER_SENT
+    if latest_status not in SENT_BATCH_JOB_STATES:
+        return BroadcastCheck.LAST_SEND_FAILED
     quiet_since = now - QUIET_PERIOD
     if (
         flow["updated_at"] >= quiet_since
         or batch_jobs.filter(updated_at__gte=quiet_since).exists()
-        or schedules.filter(updated_at__gte=quiet_since).exists()
+        or schedules.filter(updated_at__gte=now - SCHEDULE_QUIET_PERIOD).exists()
     ):
         return BroadcastCheck.RECENTLY_CHANGED
     return None
@@ -182,8 +194,12 @@ def _rolled_out(team: Team) -> bool:
         posthoganalytics.feature_enabled(
             ARCHIVE_FINISHED_BROADCASTS_FLAG,
             str(team.uuid),
-            groups={"organization": organization_id, "project": str(team.id)},
-            group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+            # The app registers a project group under its uuid, as posthog.utils.flag_identity does.
+            groups={"organization": organization_id, "project": str(team.uuid)},
+            group_properties={
+                "organization": {"id": organization_id},
+                "project": {"id": team.id, "uuid": str(team.uuid)},
+            },
             send_feature_flag_events=False,
         )
     )
@@ -193,7 +209,7 @@ def archive_broadcast_if_finished(*, team_id: int, hog_flow_id: UUID) -> Broadca
     """Archive one broadcast when it finished sending, for a team the flag is on for."""
     team = Team.objects.only("id", "uuid", "organization_id").filter(id=team_id).first()
     if team is None or not _rolled_out(team):
-        return BroadcastCheck.NOT_ACTIVE
+        return BroadcastCheck.NOT_ROLLED_OUT
     with team_scope(team_id):
         return _check_and_archive(team, hog_flow_id, apply=True)
 
@@ -219,5 +235,5 @@ def archive_finished_broadcasts(*, team_ids: Collection[int] | None, apply: bool
                     results[_check_and_archive(team, hog_flow_id, apply=apply)] += 1
                 except Exception:
                     logger.exception("finished_broadcast_archive_failed", team_id=team.id, hog_flow_id=str(hog_flow_id))
-                    results[BroadcastCheck.COUNT_UNAVAILABLE] += 1
+                    results[BroadcastCheck.FAILED] += 1
     return results

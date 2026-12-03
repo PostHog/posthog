@@ -13,11 +13,10 @@ from parameterized import parameterized
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 
-from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.models.hog_flow_schedule import HogFlowSchedule
-from products.workflows.backend.services.batch_jobs import set_batch_job_status
+from products.workflows.backend.services.batch_run_outcome import BatchRunSendCounts, settle_batch_job_outcome
 from products.workflows.backend.services.finished_broadcasts import BroadcastCheck, archive_broadcast_if_finished
 from products.workflows.backend.tasks.batch_jobs import (
     BROADCAST_ARCHIVE_FIRST_CHECK_SECONDS,
@@ -26,6 +25,7 @@ from products.workflows.backend.tasks.batch_jobs import (
 )
 
 SERVICE = "products.workflows.backend.services.finished_broadcasts"
+OUTCOME = "products.workflows.backend.services.batch_run_outcome"
 TRIGGER = {"id": "trigger", "name": "Audience", "type": "trigger", "config": {"type": "batch", "filters": {}}}
 EMAIL = {"id": "email", "name": "Email", "type": "function_email", "config": {"inputs": {}}}
 PUSH = {"id": "push", "name": "Push", "type": "function_push", "config": {"inputs": {}}}
@@ -43,7 +43,7 @@ def in_flight(count: Any) -> MagicMock:
 class TestArchiveFinishedBroadcast(BaseTest):
     def setUp(self) -> None:
         super().setUp()
-        self.an_hour_ago = timezone.now() - timedelta(hours=1)
+        self.two_hours_ago = timezone.now() - timedelta(hours=2)
         self.flag = patch(f"{SERVICE}.posthoganalytics.feature_enabled", return_value=True)
         self.flag_mock = self.flag.start()
         self.addCleanup(self.flag.stop)
@@ -75,13 +75,13 @@ class TestArchiveFinishedBroadcast(BaseTest):
         return flow
 
     def _age(self, flow: HogFlow) -> None:
-        HogFlow.objects.filter(pk=flow.pk).update(updated_at=self.an_hour_ago)
-        HogFlowBatchJob.objects.filter(hog_flow=flow).update(updated_at=self.an_hour_ago)
-        HogFlowSchedule.objects.filter(hog_flow=flow).update(updated_at=self.an_hour_ago)
+        HogFlow.objects.filter(pk=flow.pk).update(updated_at=self.two_hours_ago)
+        HogFlowBatchJob.objects.filter(hog_flow=flow).update(updated_at=self.two_hours_ago)
+        HogFlowSchedule.objects.filter(hog_flow=flow).update(updated_at=self.two_hours_ago)
 
     def _schedule(self, flow: HogFlow, status: str) -> None:
         HogFlowSchedule.objects.create(
-            team=self.team, hog_flow=flow, rrule="FREQ=WEEKLY;COUNT=3", starts_at=self.an_hour_ago, status=status
+            team=self.team, hog_flow=flow, rrule="FREQ=WEEKLY;COUNT=3", starts_at=self.two_hours_ago, status=status
         )
         self._age(flow)
 
@@ -120,13 +120,17 @@ class TestArchiveFinishedBroadcast(BaseTest):
             ("batch run queued", {"job": "queued"}, BroadcastCheck.MORE_TO_SEND),
             ("batch run sending", {"job": "active"}, BroadcastCheck.MORE_TO_SEND),
             ("never sent", {"job": None}, BroadcastCheck.NEVER_SENT),
+            ("last send failed", {"job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
+            ("last send stopped", {"job": "cancelled"}, BroadcastCheck.LAST_SEND_FAILED),
+            ("resend failed after a send", {"later_job": "failed"}, BroadcastCheck.LAST_SEND_FAILED),
+            ("last occurrence claimed half an hour ago", {"recent_schedule": True}, BroadcastCheck.RECENTLY_CHANGED),
             ("recurring", {"schedule": HogFlowSchedule.Status.ACTIVE}, BroadcastCheck.MORE_TO_SEND),
             ("paused schedule", {"schedule": HogFlowSchedule.Status.PAUSED}, BroadcastCheck.MORE_TO_SEND),
             ("batch run finished a moment ago", {"recent_job": True}, BroadcastCheck.RECENTLY_CHANGED),
-            ("workflow tagged as a broadcast", {"origin_product": None}, BroadcastCheck.NOT_A_BROADCAST),
+            ("batch workflow not tagged as a broadcast", {"origin_product": None}, BroadcastCheck.NOT_A_BROADCAST),
             ("broadcast with a delay", {"actions": [TRIGGER, DELAY, EMAIL, EXIT]}, BroadcastCheck.NOT_A_BROADCAST),
             ("broadcast with an A/B split", {"actions": [TRIGGER, SPLIT, EMAIL]}, BroadcastCheck.NOT_A_BROADCAST),
-            ("flag off for the team", {"flag": False}, BroadcastCheck.NOT_ACTIVE),
+            ("flag off for the team", {"flag": False}, BroadcastCheck.NOT_ROLLED_OUT),
         ]
     )
     def test_leaves_the_broadcast_active(self, _name: str, case: dict, expected: BroadcastCheck) -> None:
@@ -137,6 +141,14 @@ class TestArchiveFinishedBroadcast(BaseTest):
         )
         if "schedule" in case:
             self._schedule(flow, case["schedule"])
+        if "later_job" in case:
+            HogFlowBatchJob.objects.bulk_create(
+                [HogFlowBatchJob(team=self.team, hog_flow=flow, status=case["later_job"])]
+            )
+            self._age(flow)
+        if case.get("recent_schedule"):
+            self._schedule(flow, HogFlowSchedule.Status.COMPLETED)
+            HogFlowSchedule.objects.filter(hog_flow=flow).update(updated_at=timezone.now() - timedelta(minutes=30))
         if case.get("recent_job"):
             HogFlowBatchJob.objects.filter(hog_flow=flow).update(updated_at=timezone.now())
         if isinstance(case.get("in_flight"), Exception):
@@ -167,21 +179,31 @@ class TestArchiveFinishedBroadcast(BaseTest):
 
     @parameterized.expand(
         [
-            ("broadcast completes", "broadcasts", HogFlowBatchJobState.COMPLETED, True),
-            ("broadcast settles partially failed", "broadcasts", HogFlowBatchJobState.PARTIALLY_FAILED, True),
-            ("broadcast fails", "broadcasts", HogFlowBatchJobState.FAILED, False),
-            ("batch workflow completes", None, HogFlowBatchJobState.COMPLETED, False),
+            ("broadcast settles completed", "broadcasts", BatchRunSendCounts(started=2, finished=2, errored=0), True),
+            (
+                "broadcast settles partially failed",
+                "broadcasts",
+                BatchRunSendCounts(started=2, finished=2, errored=1),
+                True,
+            ),
+            ("broadcast settles failed", "broadcasts", BatchRunSendCounts(started=2, finished=2, errored=2), False),
+            ("broadcast still sending", "broadcasts", BatchRunSendCounts(started=2, finished=1, errored=0), False),
+            ("batch workflow settles completed", None, BatchRunSendCounts(started=2, finished=2, errored=0), False),
         ]
     )
-    def test_a_finished_send_queues_the_first_check(
-        self, _name: str, origin_product: str | None, status: HogFlowBatchJobState, queued: bool
+    def test_a_settled_send_queues_the_first_check(
+        self, _name: str, origin_product: str | None, counts: BatchRunSendCounts, queued: bool
     ) -> None:
-        flow = self._broadcast(origin_product=origin_product, job="active")
+        flow = self._broadcast(origin_product=origin_product, job="completed")
         job = HogFlowBatchJob.objects.get(hog_flow=flow)
 
-        with patch.object(archive_broadcast_when_finished, "apply_async") as enqueue:
-            with self.captureOnCommitCallbacks(execute=True):
-                set_batch_job_status(team_id=self.team.id, batch_job_id=job.id, status=status)
+        # The run's send counts come from ClickHouse app metrics.
+        with (
+            patch(f"{OUTCOME}.fetch_batch_run_send_counts", return_value=counts),
+            patch.object(archive_broadcast_when_finished, "apply_async") as enqueue,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            settle_batch_job_outcome(team_id=self.team.id, batch_job_id=str(job.id), final_check=False)
 
         if queued:
             enqueue.assert_called_once_with(

@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
+
 import structlog
 from prometheus_client import Counter
 
@@ -22,6 +24,7 @@ from posthog.dataclasses import frozen
 from products.workflows.backend.facade.contracts import WorkflowBatchJobNotFound
 from products.workflows.backend.facade.enums import HogFlowBatchJobState
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
 from products.workflows.backend.services.batch_jobs import get_batch_job, set_batch_job_status
 
 logger = structlog.get_logger(__name__)
@@ -146,12 +149,32 @@ def settle_batch_job_outcome(*, team_id: int, batch_job_id: str, final_check: bo
             finished=counts.finished,
             errored=counts.errored,
         )
-    if outcome != HogFlowBatchJobState.COMPLETED:
+    written = outcome == HogFlowBatchJobState.COMPLETED or set_batch_job_status(
         # Conditional, so a status that something else wrote since the read above wins.
-        set_batch_job_status(
-            team_id=team_id,
-            batch_job_id=job.id,
-            status=outcome,
-            from_statuses=[HogFlowBatchJobState.COMPLETED],
-        )
+        team_id=team_id,
+        batch_job_id=job.id,
+        status=outcome,
+        from_statuses=[HogFlowBatchJobState.COMPLETED],
+    )
+    if written and outcome != HogFlowBatchJobState.FAILED:
+        _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=job.id)
     return True
+
+
+def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> None:
+    hog_flow_id = (
+        HogFlowBatchJob.objects.filter(
+            id=batch_job_id, team_id=team_id, hog_flow__origin_product=HogFlow.OriginProduct.BROADCASTS
+        )
+        .values_list("hog_flow_id", flat=True)
+        .first()
+    )
+    if hog_flow_id is None:
+        return
+    from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
+        schedule_broadcast_archive_check,
+    )
+
+    transaction.on_commit(
+        lambda: schedule_broadcast_archive_check(team_id=team_id, hog_flow_id=str(hog_flow_id)), robust=True
+    )

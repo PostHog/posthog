@@ -125,8 +125,6 @@ def set_batch_job_status(
     updated = jobs.update(status=status, updated_at=timezone.now())
     if updated and status in TERMINAL_BATCH_JOB_STATES:
         _schedule_audience_snapshot_cleanup(team_id=team_id, batch_job_id=batch_job_id)
-    if updated and status in SENT_BATCH_JOB_STATES:
-        _schedule_broadcast_archive_check(team_id=team_id, batch_job_id=batch_job_id)
     return bool(updated)
 
 
@@ -136,28 +134,6 @@ TERMINAL_BATCH_JOB_STATES = {
     HogFlowBatchJobState.FAILED,
     HogFlowBatchJobState.CANCELLED,
 }
-
-
-SENT_BATCH_JOB_STATES = {HogFlowBatchJobState.COMPLETED, HogFlowBatchJobState.PARTIALLY_FAILED}
-
-
-def _schedule_broadcast_archive_check(*, team_id: int, batch_job_id: UUID) -> None:
-    hog_flow_id = (
-        HogFlowBatchJob.objects.filter(
-            id=batch_job_id, team_id=team_id, hog_flow__origin_product=HogFlow.OriginProduct.BROADCASTS
-        )
-        .values_list("hog_flow_id", flat=True)
-        .first()
-    )
-    if hog_flow_id is None:
-        return
-    from products.workflows.backend.tasks.batch_jobs import (  # noqa: PLC0415 — the task module imports this service
-        schedule_broadcast_archive_check,
-    )
-
-    transaction.on_commit(
-        lambda: schedule_broadcast_archive_check(team_id=team_id, hog_flow_id=str(hog_flow_id)), robust=True
-    )
 
 
 def _schedule_audience_snapshot_cleanup(*, team_id: int, batch_job_id: UUID) -> None:
