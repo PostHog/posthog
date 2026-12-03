@@ -193,6 +193,15 @@ export function observationListUrlParams({
     return params
 }
 
+/** Reads old `watch_*` params as their highlight names, since links shared before the rename carry them and URL params are frozen. */
+export function withHighlightAliases<T extends Record<string, unknown>>(searchParams: T): T {
+    return {
+        ...searchParams,
+        highlight_group: searchParams.highlight_group ?? searchParams.watch_group,
+        highlight_category: searchParams.highlight_category ?? searchParams.watch_category,
+    }
+}
+
 /** A backend from before the rename ignores the highlight names and returns unfiltered rows, so requests also send the old names. */
 export function withRetiredFilterParams<T extends { highlight_group?: string; highlight_category?: string }>(
     params: T
@@ -251,9 +260,8 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
     // filter only runs on a saved scanner's page. String() so a numeric key survives the router.
     const variantRaw = searchParams.variant
     const variant = typeof variantRaw === 'string' || typeof variantRaw === 'number' ? String(variantRaw) || null : null
-    // Links shared before the rename carry `watch_group` and `watch_category`, and URL params are frozen.
-    const highlightGroupRaw = searchParams.highlight_group ?? searchParams.watch_group
-    const highlightCategoryRaw = searchParams.highlight_category ?? searchParams.watch_category
+    const { highlight_group: highlightGroupRaw, highlight_category: highlightCategoryRaw } =
+        withHighlightAliases(searchParams)
     const highlightGroup = typeof highlightGroupRaw === 'string' ? highlightGroupRaw : null
     const highlightCategory = highlightGroup && typeof highlightCategoryRaw === 'string' ? highlightCategoryRaw : null
     return {
