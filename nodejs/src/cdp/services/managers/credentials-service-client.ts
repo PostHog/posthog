@@ -13,19 +13,15 @@ export const CREDENTIALS_SERVICE_INTEGRATIONS_AUDIENCE = 'posthog:credentials_se
 export const CREDENTIALS_SERVICE_TOKEN_ALGORITHM = 'EdDSA'
 // The service rejects a token that lives longer than 60 seconds.
 export const CREDENTIALS_SERVICE_TOKEN_LIFETIME_SECONDS = 60
-// The service refuses a `refs` claim or a `refs` body with more items than this.
 export const CREDENTIALS_SERVICE_MAX_REFS = 200
 export const CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS = 2000
-// The cap on a response body. 200 resolved rows with large configs stay well below it, and a body
-// past it fails as `response_too_large` before it is parsed.
+// 200 resolved rows with large configs stay well below this cap.
 export const CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-// After a failed key read, the next call reads the file again once this time has passed.
 export const CREDENTIALS_SERVICE_KEY_RETRY_MS = 60_000
 // The same name as `CredentialsCaller.CDP` in Django. The service writes it to the audit log only.
 export const CREDENTIALS_SERVICE_DEFAULT_CALLER = 'cdp'
 
 const RESOLVE_PATH = '/v1/integrations/resolve'
-// A code that the service sent, as the `code` label of a log line. Anything else is dropped.
 const SERVICE_ERROR_CODE_PATTERN = /^[a-z_]{1,64}$/
 
 export type CredentialsServiceClientConfig = Pick<
@@ -55,66 +51,44 @@ export type CredentialsServiceRecord = {
 
 export type CredentialsServiceResolvedRecord = {
     record: CredentialsServiceRecord
-    /** The secrets that `resolve` exposes. The service never returns `refresh_token`, nor `client_secret` of an OAuth row. */
+    /** The service never returns `refresh_token`, nor the `client_secret` of an OAuth row. */
     credentials: Record<string, unknown>
     expires_at: string | null
 }
 
 /**
- * Why a request failed. The service sends a replayed `jti` as a 401 with no detail, so a replay is
- * `unauthorized` and no status maps to a `replayed` kind.
+ * Why a request failed. By status: 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 409 and 412
+ * `conflict`, 400, 413 and 422 `invalid_request`, 429 `rate_limited`, 5xx `unavailable`, any other
+ * `unexpected_status`. The service answers a replayed `jti` with a bare 401, so a replay is `unauthorized`.
+ * `bad_response` is a 2xx answer the client does not accept, and its `code` says why.
  */
 export type CredentialsServiceErrorKind =
-    /** The client has no URL or no usable signing key. */
     | 'not_configured'
-    /** 401: the service rejected the token (bad signature, expired, replayed, unknown deployment). */
     | 'unauthorized'
-    /** 403: the token is valid, but the policy of this deployment does not allow the op, kind or ref. */
     | 'forbidden'
-    /** 404 */
     | 'not_found'
-    /** 409 or 412 */
     | 'conflict'
-    /** 400, 413 or 422: the service refused the request body. */
     | 'invalid_request'
-    /** 429 */
     | 'rate_limited'
-    /** 5xx: the service failed, or could not reach its key service. */
     | 'unavailable'
-    /** No answer within the request timeout. */
     | 'timeout'
-    /** The connection failed before an answer. */
     | 'network_error'
-    /**
-     * A 2xx answer that the client does not accept. `code` says why: `not_json`, `bad_shape`,
-     * `incomplete` (a requested ref has no outcome, or has two), `unexpected_ref` (a ref that was not
-     * requested), `wrong_team` (a record of another team) or `wrong_ref` (a record of another row).
-     */
     | 'bad_response'
-    /** The body is larger than `CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES`. */
     | 'response_too_large'
-    /** Any other status. */
     | 'unexpected_status'
 
 export type CredentialsServiceError = {
     kind: CredentialsServiceErrorKind
-    /** The HTTP status, or null when no answer came. */
     status: number | null
-    /**
-     * The `error.code` of the service body, for example `forbidden_kind`, when the body has one.
-     * For `not_configured`, the reason the signing key did not load: `unreadable` or `not_ed25519`.
-     */
+    /** The service `error.code`, or for `not_configured` the reason the key did not load. */
     code: string | null
 }
 
 export type CredentialsServiceResolveResult =
     | {
           ok: true
-          /** Keyed by the requested reference. */
           records: Record<IntegrationReference, CredentialsServiceResolvedRecord>
-          /** References that have no row the token can see. */
           missing: IntegrationReference[]
-          /** References whose row exists but whose secret the service cannot return, with the service code. */
           errors: Record<IntegrationReference, { code: string }>
       }
     | { ok: false; error: CredentialsServiceError }
@@ -123,7 +97,6 @@ type SigningKeyState = { key: KeyObject } | { error: 'unreadable' | 'not_ed25519
 
 type BadResponseCode = 'not_json' | 'bad_shape' | 'incomplete' | 'unexpected_ref' | 'wrong_team' | 'wrong_ref'
 
-/** The status and the parsed body of one answer, read within the request timeout. */
 type Exchange = { status: number; body: unknown } | { status: number; bodyError: 'not_json' | 'too_large' }
 
 function base64UrlJson(value: unknown): string {
@@ -236,12 +209,9 @@ function isTimeoutError(error: unknown): boolean {
 }
 
 /**
- * Calls `POST /v1/integrations/resolve` on the credentials service with an EdDSA token signed by
- * the private key of this deployment. The service decides the deployment from the key that
- * verifies the token, and its policy allows only `resolve` for the CDP and ingestion deployments.
- *
- * `resolve` never throws for a failed request. It returns a typed error, so a caller can count the
- * outcome and fall back. It throws only for a call that breaks its contract (see `resolve`).
+ * The service decides the deployment from the public key that verifies the token, and its policy
+ * allows only `resolve` for the CDP and ingestion deployments. A failed request returns a typed
+ * error, so a caller can count the outcome and fall back to Postgres.
  */
 export class CredentialsServiceClient {
     private signingKey: Promise<SigningKeyState> | null = null
@@ -252,19 +222,14 @@ export class CredentialsServiceClient {
         private readonly caller: string = CREDENTIALS_SERVICE_DEFAULT_CALLER
     ) {}
 
-    /** False when the URL or the key path is not set. The caller then keeps the Postgres source. */
     public isConfigured(): boolean {
         return !!this.config.CREDENTIALS_SERVICE_URL && !!this.config.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH
     }
 
     /**
-     * Resolves the references of one team in one request, with no retry. The service checks that
-     * each row belongs to `teamId`, so a reference of another team comes back in `missing`.
-     *
-     * Throws a RangeError for more than `CREDENTIALS_SERVICE_MAX_REFS` distinct references, for a
-     * reference that is not canonical or is a legacy id past the safe-integer range, and for a
-     * `teamId` that is not a positive integer. The client
-     * does not split a large batch, so that one call is always one request and one token.
+     * One request, no retry. A ref of another team comes back in `missing`. Throws a RangeError for
+     * more than `CREDENTIALS_SERVICE_MAX_REFS` distinct refs, a ref the service would refuse, or a bad
+     * `teamId`. It does not split a batch, so one call is always one request and one token.
      */
     public async resolve(
         teamId: number,
@@ -374,8 +339,7 @@ export class CredentialsServiceClient {
             method: 'POST',
             headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify({ refs }),
-            // This aborts the socket, also during the body read. The timer in exchangeWithTimeout
-            // gives the caller its answer at the same time.
+            // This aborts the socket, also during the body read.
             timeoutMs: CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
             maxResponseBytes: CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES,
         })
@@ -392,9 +356,8 @@ export class CredentialsServiceClient {
     }
 
     /**
-     * Reads the key once per process and keeps it. A rotated key file takes effect after a restart,
-     * so the old public key must stay on the service until every caller has restarted. A failed read
-     * is tried again after `CREDENTIALS_SERVICE_KEY_RETRY_MS`, so a late mount recovers.
+     * Keeps a loaded key for the process, so a rotation must keep the old public key on the service
+     * until every caller has restarted. A failed read is tried again, so a late mount recovers.
      */
     private async loadSigningKey(): Promise<SigningKeyState> {
         if (
