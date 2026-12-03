@@ -3,7 +3,6 @@ import './MCPWrapped.scss'
 import { useActions, useValues } from 'kea'
 import { CSSProperties } from 'react'
 
-import { colors } from '@posthog/brand/colors'
 import { LemonButton } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
@@ -12,8 +11,8 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { mcpWrappedLogic } from './mcpWrappedLogic'
 import { CARD_THEMES } from './wrappedTheme'
 
-// The intro card's colors, so the button reads as the way into the story.
-const GRADIENT = { '--wrapped-from': colors.violet.core, '--wrapped-to': colors.tangerine.core } as CSSProperties
+// The intro card's color, so the button reads as the way into the story.
+const BUTTON_COLOR = { '--wrapped-color': CARD_THEMES.intro.background } as CSSProperties
 
 function WrappedButtonContent({ quill }: { quill: boolean }): JSX.Element | null {
     const { wrapped } = useValues(mcpWrappedLogic)
@@ -32,7 +31,7 @@ function WrappedButtonContent({ quill }: { quill: boolean }): JSX.Element | null
         <Button
             variant="outline"
             className="MCPWrapped__header-button"
-            style={GRADIENT}
+            style={BUTTON_COLOR}
             onClick={() => openStory('header_button')}
             data-attr="mcp-wrapped-header-button"
         >
@@ -43,7 +42,7 @@ function WrappedButtonContent({ quill }: { quill: boolean }): JSX.Element | null
             type="secondary"
             size="small"
             className="MCPWrapped__header-button"
-            style={GRADIENT}
+            style={BUTTON_COLOR}
             onClick={() => openStory('header_button')}
             data-attr="mcp-wrapped-header-button"
         >

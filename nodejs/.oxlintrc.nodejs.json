@@ -20,15 +20,10 @@
         "dist",
         "node_modules",
         "src/common/config/idl",
+        "src/common/generated",
         // Standalone package with its own Oxlint config; excluded from the parent lint pass.
         "src/ingestion/pipelines/sessionreplay/ml-mirror-image-scrub-sidecar",
-        "**/dev/**",
-        // Match ESLint's default file extensions and hidden-file exclusions.
-        "**/.*",
-        "!.eslintrc.js",
-        "**/*.mjs",
-        "**/*.cjs",
-        "**/*.jsx"
+        "**/dev/**"
     ],
     "rules": {
         "eslint-js/no-restricted-syntax": [

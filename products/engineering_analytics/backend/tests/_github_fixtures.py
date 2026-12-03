@@ -233,9 +233,9 @@ def _user(login: str) -> str:
     return f'{{"login": "{login}", "avatar_url": "https://avatars/{login}"}}'
 
 
-def _base(full_name: str, ref: str = "", default_branch: str = "") -> str:
+def _branch(ref: str, full_name: str, default_branch: str, sha: str = "") -> str:
     repo = f'{{"full_name": "{full_name}", "default_branch": "{default_branch}"}}'
-    return f'{{"ref": "{ref}", "repo": {repo}}}'
+    return f'{{"sha": "{sha}", "ref": "{ref}", "repo": {repo}}}'
 
 
 def _labels(*names: str) -> str:
@@ -274,8 +274,8 @@ def _pr_row(
         "closed_at": closed_at or merged_at,
         "merge_commit_sha": merge_commit_sha,
         "user": _user(login),
-        "head": f'{{"sha": "{head_sha}", "ref": "{head_ref}"}}',
-        "base": _base(full_name, base_ref, default_branch),
+        "head": _branch(head_ref, full_name, default_branch, head_sha),
+        "base": _branch(base_ref, full_name, default_branch),
         "labels": _labels(*labels),
     }
 
@@ -298,13 +298,13 @@ def _issue_event_row(
 
 
 def _run_row(
-    run_id: int,
+    run_id: int | None,
     name: str,
     head_sha: str,
     status: str,
     conclusion: str | None,
     run_started_at: str,
-    updated_at: str,
+    updated_at: str | None,
     *,
     full_name: str = "PostHog/posthog",
     run_attempt: int = 1,

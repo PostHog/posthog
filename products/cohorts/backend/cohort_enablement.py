@@ -263,11 +263,21 @@ def _refuse_unless_it_can_be_ready(cohort: Cohort) -> None:
         raise RealtimeTurnOnRefused(f"{refusal}, because it is deleted.")
     if cohort.cohort_type != CohortType.REALTIME:
         raise RealtimeTurnOnRefused(f"{refusal}, because its criteria aren't supported in realtime.")
+    reason = backfill_refusal(cohort)
+    if reason is None and CohortBackfillKind.BEHAVIORAL.value in cohort._required_backfill_stamps():
+        reason = flag_calls_table_refusal(cohort)
+    if reason is not None:
+        logger.info("cohort_realtime_turn_on_refused", cohort_id=cohort.id, team_id=cohort.team_id, reason=reason)
+        raise RealtimeTurnOnRefused(f"{refusal}, because PostHog can't prepare one of its criteria in realtime.")
+
+
+def backfill_refusal(cohort: Cohort) -> str | None:
+    """Why a backfill this cohort's criteria need would be refused, or None.
+
+    It asks each backfill creator's own predicate, so it accepts every cohort that a turn-on accepts.
+    """
     for kind in cohort._required_backfill_stamps():
-        backfill_kind = CohortBackfillKind(kind)
-        reason = backfill_ineligibility_reason(cohort, backfill_kind)
-        if reason is None and backfill_kind == CohortBackfillKind.BEHAVIORAL:
-            reason = flag_calls_table_refusal(cohort)
+        reason = backfill_ineligibility_reason(cohort, CohortBackfillKind(kind))
         if reason is not None:
-            logger.info("cohort_realtime_turn_on_refused", cohort_id=cohort.id, team_id=cohort.team_id, reason=reason)
-            raise RealtimeTurnOnRefused(f"{refusal}, because PostHog can't prepare one of its criteria in realtime.")
+            return reason
+    return None

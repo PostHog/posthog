@@ -3,7 +3,10 @@ import { Client, Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
 import { Counter } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
+import { buildStrictIntegerMatcher } from '~/common/config/matchers'
 import { logger } from '~/common/utils/logger'
+import { delay } from '~/common/utils/utils'
+import { ValueMatcher } from '~/types'
 
 import {
     COUNT_WORK_SQL,
@@ -83,13 +86,17 @@ const staleCommitsCounter = new Counter({
 
 const releaseWriteRetriesCounter = new Counter({
     name: 'cdp_cyclotron_v2_release_write_retries_total',
-    help: 'Release writes retried once on a fresh connection after the first attempt lost its connection, per queue, operation and outcome. no_row means the first attempt most likely committed before the connection dropped.',
+    help: 'Release writes retried on a fresh connection after the first attempt lost its connection, per queue, operation and outcome. no_row means an earlier attempt most likely committed before its connection dropped.',
     labelNames: ['queue', 'operation', 'outcome'] as const,
 })
 
 const CONNECTION_LOST_SQLSTATES = new Set(['57P01', '57P02', '57P03'])
 const CONNECTION_LOST_ERRNOS = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE'])
 const NODE_PG_CONNECTION_LOST_MESSAGE = /^Connection terminated|is not queryable$/
+
+const RELEASE_RETRY_FIRST_BACKOFF_MS = 250
+const RELEASE_RETRY_MAX_BACKOFF_MS = 2_000
+const READ_ONLY_SQL_TRANSACTION = '25006'
 
 type ReleaseDb = SqlRunner
 type ReleaseAttempt = (db: ReleaseDb) => Promise<{ rowCount: number | null }>
@@ -148,6 +155,10 @@ function isConnectionLost(error: unknown): boolean {
         }
     }
     return NODE_PG_CONNECTION_LOST_MESSAGE.test(error.message)
+}
+
+function isWriterFailover(error: unknown): boolean {
+    return isConnectionLost(error) || (error as { code?: unknown } | null)?.code === READ_ONLY_SQL_TRANSACTION
 }
 
 export function countStaleCommit(queue: string, operation: string): void {
@@ -343,8 +354,10 @@ export class CyclotronV2Worker {
     private readonly heartbeatTimeoutMs: number
     private readonly releaseWriteHeartbeatLimitMs: number
     private readonly releaseWriteRetry: boolean
+    private readonly retriesReleaseWriteUntilLimit: ValueMatcher<number>
     protected readonly includeEmptyBatches: boolean
     protected readonly fairDequeue: boolean
+    private readonly fairDequeueQueues: readonly string[]
     private readonly boundedPolls: boolean
     private readonly ownershipReadTimeoutMs: number
     private readonly boundedFairDequeue: boolean
@@ -373,15 +386,13 @@ export class CyclotronV2Worker {
         this.nextPollDelayMs = this.pollDelayMs
         this.releaseWriteHeartbeatLimitMs = config.releaseWriteHeartbeatLimitMs ?? 20000
         this.releaseWriteRetry = config.releaseWriteRetry ?? false
+        this.retriesReleaseWriteUntilLimit = buildStrictIntegerMatcher(config.releaseWriteRetryUntilLimitTeams, true)
         this.includeEmptyBatches = config.includeEmptyBatches ?? false
         this.boundedPolls = config.boundedPolls ?? false
         this.ownershipReadTimeoutMs = config.ownershipReadTimeoutMs ?? 5_000
         this.boundedFairDequeue = config.boundedFairDequeue ?? false
-        // Fair (per-team round-robin) dequeue is the email queue's ordering.
-        // `dequeue_seq` is only ever assigned for email jobs (see
-        // CyclotronV2Manager), so deriving this from the queue name keeps the
-        // worker's ORDER BY in lockstep with where the sort key actually exists.
-        this.fairDequeue = config.queueName === 'email'
+        this.fairDequeueQueues = config.fairDequeueQueues
+        this.fairDequeue = this.fairDequeueQueues.includes(config.queueName)
     }
 
     private assertBackOffFitsHeartbeat(): void {
@@ -526,14 +537,19 @@ export class CyclotronV2Worker {
         const pool = this.pool
         const dbUrl = this.config.pool.dbUrl
         const releaseRetrySlots = this.releaseRetrySlots
+        const fairDequeueQueues = this.fairDequeueQueues
         const assignEmailDequeueSeq = this.assignEmailDequeueSeq
         let reservedEmailDequeueSeq: Promise<string> | null = null
-        const reserveEmailDequeueSeqOnce = (db: ReleaseDb): Promise<string> => {
-            reservedEmailDequeueSeq ??= (
-                db === pool
-                    ? assignEmailDequeueSeq(row.team_id)
-                    : allocateEmailDequeueSeqs(db, [row.team_id]).then(([dequeueSeq]) => dequeueSeq)
-            ).catch((error: unknown) => {
+        const reserveWithinRetryTransaction = (db: ReleaseDb): Promise<string> =>
+            allocateEmailDequeueSeqs(db, [row.team_id]).then(([dequeueSeq]) => dequeueSeq)
+        const reserveEmailDequeueSeq = (db: ReleaseDb): Promise<string> => {
+            if (reservedEmailDequeueSeq) {
+                return reservedEmailDequeueSeq
+            }
+            if (db !== pool) {
+                return reserveWithinRetryTransaction(db)
+            }
+            reservedEmailDequeueSeq = assignEmailDequeueSeq(row.team_id).catch((error: unknown) => {
                 reservedEmailDequeueSeq = null
                 throw error
             })
@@ -542,6 +558,8 @@ export class CyclotronV2Worker {
         const lockId = row.lock_id
         const releaseWriteHeartbeatLimitMs = this.releaseWriteHeartbeatLimitMs
         const releaseWriteRetry = this.releaseWriteRetry
+        const retriesUntilLimit = this.retriesReleaseWriteUntilLimit(row.team_id)
+        const isRetriable = retriesUntilLimit ? isWriterFailover : isConnectionLost
         const ownershipReadTimeoutMs = this.ownershipReadTimeoutMs
         let releaseStartedAt: number | null = null
         let releaseWritten = false
@@ -581,13 +599,19 @@ export class CyclotronV2Worker {
         // stalls, and a stalled retry never holds a client that dequeues,
         // heartbeats and shutdown need. At most the pool's size of retries
         // run at once; the rest wait for a slot until the deadline.
-        const retryOnOwnConnection = async (attempt: ReleaseAttempt): Promise<{ rowCount: number | null }> => {
-            const deadline = (releaseStartedAt ?? Date.now()) + releaseWriteHeartbeatLimitMs
+        const retryOnOwnConnection = async (
+            attempt: ReleaseAttempt,
+            deadline: number
+        ): Promise<{ rowCount: number | null }> => {
             const freeSlot = await releaseRetrySlots.acquire(deadline - Date.now())
             if (!freeSlot) {
                 throw new Error(
                     `Release write retry for job ${row.id} found no free connection before the heartbeat limit`
                 )
+            }
+            if (Date.now() >= deadline) {
+                freeSlot()
+                throw new Error(`Release write retry for job ${row.id} reached the heartbeat limit before it started`)
             }
             const msLeft = (): number => Math.max(1, Math.ceil(deadline - Date.now()))
             const client = new Client({ connectionString: dbUrl, connectionTimeoutMillis: msLeft() })
@@ -625,7 +649,7 @@ export class CyclotronV2Worker {
             try {
                 return await attempt(pool)
             } catch (error) {
-                if (!releaseWriteRetry || !isConnectionLost(error) || releaseWriteOutlivedHeartbeats()) {
+                if (!releaseWriteRetry || !isRetriable(error) || releaseWriteOutlivedHeartbeats()) {
                     throw error
                 }
                 logger.warn('CyclotronV2Worker retrying a release write after its connection dropped', {
@@ -634,15 +658,27 @@ export class CyclotronV2Worker {
                     error: String(error),
                 })
                 const retried = { queue: row.queue_name, operation: method }
-                try {
-                    const result = await retryOnOwnConnection(attempt)
-                    releaseWriteRetriesCounter
-                        .labels({ ...retried, outcome: result.rowCount === 0 ? 'no_row' : 'written' })
-                        .inc()
-                    return result
-                } catch (retryError) {
+                const deadline = (releaseStartedAt ?? Date.now()) + releaseWriteHeartbeatLimitMs
+                const giveUp = (retryError: unknown): never => {
                     releaseWriteRetriesCounter.labels({ ...retried, outcome: 'failed' }).inc()
                     throw retryError
+                }
+                let backoffMs = RELEASE_RETRY_FIRST_BACKOFF_MS
+                for (;;) {
+                    try {
+                        const result = await retryOnOwnConnection(attempt, deadline)
+                        releaseWriteRetriesCounter
+                            .labels({ ...retried, outcome: result.rowCount === 0 ? 'no_row' : 'written' })
+                            .inc()
+                        return result
+                    } catch (retryError) {
+                        const msLeft = deadline - Date.now()
+                        if (!retriesUntilLimit || !isRetriable(retryError) || msLeft <= 0) {
+                            giveUp(retryError)
+                        }
+                        await delay(Math.min(backoffMs, msLeft / 2) * (0.5 + Math.random() / 2))
+                        backoffMs = Math.min(backoffMs * 2, RELEASE_RETRY_MAX_BACKOFF_MS)
+                    }
                 }
             }
         }
@@ -760,17 +796,20 @@ export class CyclotronV2Worker {
                     setClauses.push(`priority = $${params.length}`)
                 }
 
-                // Cross-queue routing into the email queue: assign a fresh
+                // Cross-queue routing into a fair-dequeue queue: assign a fresh
                 // dequeue_seq so the row participates in fair ordering. Without
-                // this, hogflow → email re-routing (via job.reschedule({
-                // queueName: 'email' })) lands the row with NULL dequeue_seq,
+                // this, hogflow → email re-routing lands the row with NULL dequeue_seq,
                 // which `NULLS FIRST` drains ahead of every fair-ordered row —
                 // defeating the per-team interleave for the most common email
-                // path. Skipped when the row was already on the email queue,
+                // path. Skipped when the row was already on that queue,
                 // so existing fair-ordered rows keep their place after retry/
                 // reschedule without bumping the counter.
-                if (options?.queueName === 'email' && row.queue_name !== 'email') {
-                    const dequeueSeq = await reserveEmailDequeueSeqOnce(db)
+                if (
+                    options?.queueName !== undefined &&
+                    options.queueName !== row.queue_name &&
+                    fairDequeueQueues.includes(options.queueName)
+                ) {
+                    const dequeueSeq = await reserveEmailDequeueSeq(db)
                     params.push(dequeueSeq)
                     setClauses.push(`dequeue_seq = $${params.length}`)
                 }
@@ -783,7 +822,7 @@ export class CyclotronV2Worker {
             }),
 
             defer: releaseWrite('defer', async (db, { scheduledAt, state }: { scheduledAt: Date; state?: Buffer }) => {
-                const dequeueSeq = row.queue_name === 'email' ? await reserveEmailDequeueSeqOnce(db) : null
+                const dequeueSeq = fairDequeueQueues.includes(row.queue_name) ? await reserveEmailDequeueSeq(db) : null
                 return db.query(
                     `UPDATE cyclotron_jobs
                      SET status = 'available', lock_id = NULL, last_heartbeat = NULL,
@@ -828,17 +867,6 @@ export class CyclotronV2Worker {
                 if (result.rowCount === 0 && !(await ownsJobNow()) && releaseStartedAt === null) {
                     noteOwnershipLost('heartbeat')
                 }
-            },
-
-            async stillOwned(): Promise<boolean> {
-                if (ownershipLost) {
-                    return false
-                }
-                if (await ownsJobNow()) {
-                    return true
-                }
-                ownershipLost = true
-                return false
             },
 
             async bulkCreateAndCheckIn(

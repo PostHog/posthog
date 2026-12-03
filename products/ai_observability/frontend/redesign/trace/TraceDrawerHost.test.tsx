@@ -86,6 +86,7 @@ function useTraceMocks(firstTraceReply: TraceReply, nextTraceReply: TraceReply =
             [`${TRACE_BASE_URL}/feedback/`]: () => [200, makeFeedback({ scores: [], responses: [] })],
             [`${TRACE_BASE_URL}/summary/`]: () => [404, { detail: 'No summary yet.' }],
             [`${TRACE_BASE_URL}/search/`]: () => [200, { total: 0, matches: [] }],
+            [`${TRACE_BASE_URL}/distributed_traces/`]: () => [200, { trace: null, steps: [] }],
         },
     })
 }

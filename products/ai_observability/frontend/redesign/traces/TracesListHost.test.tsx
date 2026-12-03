@@ -12,6 +12,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import type { TraceListApi } from '../../generated/api.schemas'
+import { PERSON_URL, makePersonListItem } from '../people/testFixtures'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import type { TraceListRow } from '../trace/traceListRows'
 import {
@@ -28,7 +29,7 @@ import { tracesListLogic } from './tracesListLogic'
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const LIST_PATH = urls.aiObservabilityTraces()
 const SEARCH_FLAG = FEATURE_FLAGS.LLM_OBSERVABILITY_TRACE_SEARCH
-const FIRST_PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50' }
+const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }
 const PAGE: TraceListApi = {
     items: [
         makeTraceListItem({ id: 'trace-a', name: 'answer-billing-question' }),
@@ -61,6 +62,7 @@ describe('TracesListHost', () => {
                     requests.push(Object.fromEntries(new URL(request.url).searchParams))
                     return answer
                 },
+                [PERSON_URL]: () => [404, { detail: 'Person not found in this range.' }],
             },
             post: traceCellsMocks(),
         })
@@ -202,6 +204,41 @@ describe('TracesListHost', () => {
 
         expect(router.values.searchParams.view).toBe('errors')
         expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'errors' })
+    })
+
+    it.each([
+        ['person', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'Person:2e3f4a5b'],
+        ['error', 'Invalid API key for jane@example.com', 'Error:Invalid API key for jane@example.com'],
+    ])('shows the %s scope from the url as a masked chip that clears it', async (kind, value, text) => {
+        const view = renderHost({ url: `${LIST_PATH}?${kind}=${encodeURIComponent(value)}&view=errors` })
+        await view.findByText('summarize-ticket')
+
+        expect(attr(view, 'list-scope-chip').textContent).toBe(text)
+        expect(view.getByTitle(value).className).toContain('ph-no-capture')
+        fireEvent.click(attr(view, 'list-scope-chip-clear'))
+        await waitFor(() => expect(requests).toHaveLength(2))
+
+        expect(view.container.querySelector('[data-attr="list-scope-chip"]')).toBeNull()
+        expect(router.values.searchParams).toEqual({ view: 'errors' })
+        expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'errors' })
+    })
+
+    it("names the person scope by the person's label once the person is read", async () => {
+        const personId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
+        useMocks({
+            get: {
+                [PERSON_URL]: () => [
+                    200,
+                    makePersonListItem({
+                        id: personId,
+                        person: { distinctId: 'ana@example.com', label: 'Ana Example' },
+                    }),
+                ],
+            },
+        })
+        const view = renderHost({ url: `${LIST_PATH}?person=${personId}` })
+
+        await waitFor(() => expect(attr(view, 'list-scope-chip').textContent).toBe('Person:Ana Example'))
     })
 
     it('shows what is being typed in the search box while the list still reads the applied search', async () => {

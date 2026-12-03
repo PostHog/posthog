@@ -1140,7 +1140,6 @@ class SweptRunRow:
 @dataclass(frozen=True)
 class FencedRunTokensRow:
     profile: str
-    outcome: str
     count: int
 
 
@@ -1168,6 +1167,13 @@ class TaskRunStateMetricsDTO:
     oldest_open_age_seconds: list[TaskRunGaugeRow] = Field(default_factory=list)
     created_recently: list[TaskRunGaugeRow] = Field(default_factory=list)
     terminal_recently: list[TaskRunGaugeRow] = Field(default_factory=list)
+
+
+class ComputeBillingMeter(LabeledStrEnum):
+    """The credits meter that bills a task's sandbox compute. The task's origin decides it."""
+
+    POSTHOG_CODE = "posthog_code", "PostHog Desktop credits"
+    AI_CREDITS = "ai_credits", "PostHog AI credits"
 
 
 class ComputeQuotaDenialReason(StrEnum):

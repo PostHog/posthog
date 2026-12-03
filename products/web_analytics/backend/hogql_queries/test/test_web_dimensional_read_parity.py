@@ -76,6 +76,7 @@ WINDOW_END = datetime(2024, 1, 3, tzinfo=UTC)
 
 LEGACY = HogQLQueryModifiers(useWebAnalyticsPreAggregatedTables=True)
 OPT_IN = WebAnalyticsQueryModifiers(useDimensionalTables=True)
+TOP_K_PATHS = WebAnalyticsQueryModifiers(useDimensionalTables=True, useDimensionalTopKPaths=True)
 # The modifiers flag is on in these tests, which makes an unset request try the dimensional tables.
 OPT_OUT = WebAnalyticsQueryModifiers(useDimensionalTables=False)
 UNTAGGED_CHANNEL = HogQLQueryModifiers(
@@ -274,6 +275,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_dimensional_matches_v2(
         self,
         _name,
@@ -346,7 +348,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
 
     @parameterized.expand(
         [
-            ("legacy_on_falls_back_to_v2", LEGACY, "2024-01-01", "2024-01-03", True),
+            ("legacy_on_falls_back_to_live", LEGACY, "2024-01-01", "2024-01-03", False),
             ("legacy_off_falls_back_to_live", None, "2024-01-01", "2024-01-03", False),
             ("range_starts_before_the_oldest_job", None, "2023-12-31", "2024-01-02", False),
         ]
@@ -586,6 +588,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ("overview", "DimensionalWebOverviewQueryBuilder"),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_timeout_falls_back_to_v2(self, _name, builder_name):
         self._assert_dimensional_failure(builder_name, ClickHouseQueryTimeOut(), falls_back=True, modifiers=LEGACY)
 
@@ -639,6 +642,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ("no_filter", [], [3, 4, 3]),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_overview_dimensional_matches_v2(self, _name, properties, expected_counts):
         def run(modifiers, web_query_modifiers):
             runner = WebOverviewQueryRunner(
@@ -1075,6 +1079,21 @@ class TestStatsTableDimensionalHostParity(_HostParityBase):
     def test_stats_breakdown_dimensional_matches_live(self, _name, breakdown, properties):
         live_strategy, live = self._run(LIVE, breakdown, properties)
         dimensional_strategy, dimensional = self._run(OPT_IN, breakdown, properties)
+
+        assert not live_strategy.startswith("stats_table_dimensional")
+        assert dimensional_strategy.startswith("stats_table_dimensional")
+        assert dimensional == live, f"{_name}\nlive={live}\ndimensional={dimensional}"
+
+    @parameterized.expand(
+        [
+            (f"{breakdown.value}_{name}", breakdown, properties)
+            for breakdown in (WebStatsBreakdown.PAGE, WebStatsBreakdown.INITIAL_PAGE, WebStatsBreakdown.EXIT_PAGE)
+            for name, properties in HOST_OPERATOR_CASES[:2]
+        ]
+    )
+    def test_top_k_path_breakdowns_match_live(self, _name, breakdown, properties):
+        live_strategy, live = self._run(LIVE, breakdown, properties)
+        dimensional_strategy, dimensional = self._run(TOP_K_PATHS, breakdown, properties)
 
         assert not live_strategy.startswith("stats_table_dimensional")
         assert dimensional_strategy.startswith("stats_table_dimensional")

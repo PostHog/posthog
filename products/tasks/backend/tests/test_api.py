@@ -24,6 +24,7 @@ from django.utils import timezone as django_timezone
 from django.utils.html import escape
 
 import jwt
+import responses
 import posthoganalytics
 from parameterized import parameterized
 from prometheus_client import REGISTRY
@@ -100,6 +101,7 @@ from products.tasks.backend.logic.services.connection_token import (
     get_sandbox_jwt_public_key,
     reset_sandbox_jwt_key_cache,
 )
+from products.tasks.backend.logic.services.sandbox_pricing import ComputeRateCard
 from products.tasks.backend.logic.services.staged_artifacts import (
     RUN_ARTIFACT_TTL_DAYS,
     build_task_artifact_entry,
@@ -10384,11 +10386,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             task=task, team=self.team, status=run_status, environment=TaskRun.Environment.LOCAL
         )
 
-        with patch(
-            "products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload",
-            return_value={"user": "enforce"},
-        ):
-            response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
+        response = self.client.post(f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/heartbeat/")
 
         self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
         run.refresh_from_db()
@@ -13189,6 +13187,50 @@ class TestTaskRunCancelAPI(BaseTaskAPITest):
         self.assertEqual(run.error_message, "Stopped by user")
         self.assertFalse(run.state["cancel_fallback_cleanup_complete"])
 
+    @parameterized.expand(
+        [
+            ("user_created_task", Task.OriginProduct.USER_CREATED, TaskRun.Status.CANCELLED),
+            (
+                "task_analysis_whose_status_a_person_cannot_set",
+                Task.OriginProduct.TASK_ANALYSIS,
+                TaskRun.Status.IN_PROGRESS,
+            ),
+        ]
+    )
+    @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
+    @patch("products.tasks.backend.facade.api.send_cancel")
+    @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="workflow_gone")
+    def test_cancel_revokes_gateway_tokens_when_workflow_gone(
+        self, _name, origin_product, status_after_cancel, _mock_signal, _mock_send_cancel, _mock_token
+    ):
+        token_hash = "a" * 64
+        task = self.create_task()
+        Task.objects.filter(id=task.id).update(origin_product=origin_product)
+        run = self._create_run(task, state={"sandbox_id": "sandbox-123", "gateway_token_hashes": [token_hash]})
+        sandbox = MagicMock()
+        sandbox.stop_agent_server.return_value.exit_code = 0
+        assert reset_task_run_stream(str(run.id))
+
+        with (
+            override_settings(
+                SANDBOX_AI_GATEWAY_URL="https://ai-gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test_mint"
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.activities.cleanup_sandbox.get_sandbox_class_for_sandbox_id",
+                **{"return_value.get_by_id.return_value": sandbox},
+            ),
+            responses.RequestsMock(assert_all_requests_are_fired=False) as gateway,
+        ):
+            gateway.post("https://ai-gateway.example.com/v1/tokens/revoke", json={"revoked": True})
+            response = self.client.post(self._cancel_url(task, run), {}, format="json")
+            revoke_requests = [json.loads(call.request.body) for call in gateway.calls]
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        run.refresh_from_db()
+        assert run.status == status_after_cancel
+        assert revoke_requests == [{"token_hashes": [token_hash]}]
+        assert "gateway_token_hashes" not in run.state
+
     @patch("products.tasks.backend.facade.api.create_sandbox_connection_token", return_value="token")
     @patch("products.tasks.backend.facade.api.send_cancel")
     @patch("products.tasks.backend.facade.cancellation._signal_complete_task", return_value="workflow_gone")
@@ -15114,6 +15156,7 @@ class TestTaskHandoffAPI(BaseTaskAPITest):
         recipient_client.force_authenticate(recipient)
         run_url = f"/api/projects/@current/tasks/{task.id}/runs/{run.id}/"
         self.assertEqual(recipient_client.get(run_url).status_code, status.HTTP_200_OK)
+        self.assertEqual(recipient_client.get(f"{run_url}compute_usage/").status_code, status.HTTP_200_OK)
         self.assertEqual(
             recipient_client.patch(run_url, {"stage": "build"}, format="json").status_code,
             status.HTTP_404_NOT_FOUND,
@@ -16171,7 +16214,6 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
     @patch("products.tasks.backend.presentation.views.api.http_requests.post")
     def test_command_that_starts_a_turn_is_refused_on_a_done_task(
         self,
@@ -16180,9 +16222,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         method: str,
         params: dict,
         mock_post: MagicMock,
-        mock_payload: MagicMock,
     ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
         task = self.create_task(runtime=runtime)
         run = self._create_run_with_sandbox(task)
         Task.objects.filter(pk=task.pk).update(
@@ -16199,11 +16239,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         mock_post.assert_not_called()
 
     @parameterized.expand([("run", "run/", {}), ("bootstrap", "runs/", {"environment": "cloud"})])
-    @patch("products.tasks.backend.task_run_sync.posthoganalytics.get_feature_flag_payload")
-    def test_run_and_bootstrap_return_conflict_on_a_done_task(
-        self, _name: str, path: str, body: dict, mock_payload: MagicMock
-    ) -> None:
-        mock_payload.return_value = {"user": "enforce"}
+    def test_run_and_bootstrap_return_conflict_on_a_done_task(self, _name: str, path: str, body: dict) -> None:
         task = self.create_task()
         Task.objects.filter(pk=task.pk).update(
             profile="user", status=Task.Status.DONE, status_reason=Task.StatusReason.CLOSED
@@ -16557,6 +16593,44 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
         self.assertEqual(response.json()["code"], "usage_limit_exceeded")
         mock_post.assert_not_called()
+
+    @override_settings(AI_CREDITS_COMPUTE_BILLED_ORIGINS=["slack"])
+    def test_compute_usage_returns_only_the_requested_runs_compute_and_its_meter(self):
+        rate_start = datetime(2026, 8, 1, tzinfo=UTC)
+        rate_card = ComputeRateCard(
+            version="test",
+            effective_at=rate_start,
+            expires_at=None,
+            cpu_core_second_usd=Decimal("0.01"),
+            memory_gib_second_usd=Decimal("0.01"),
+        )
+        task = Task.objects.create(
+            team=self.team, created_by=self.user, title="Slack task", origin_product=Task.OriginProduct.SLACK
+        )
+        runs = [TaskRun.objects.create(task=task, team=self.team) for _ in range(2)]
+        for run, seconds in zip(runs, (10, 50)):
+            SandboxSession.objects.unscoped().create(
+                team=self.team,
+                task_run=run,
+                sandbox_id=f"sandbox-{seconds}",
+                origin_product=Task.OriginProduct.SLACK,
+                cpu_cores=1,
+                memory_gb=1,
+                ttl_seconds=3600,
+                created_at=rate_start,
+                ttl_expires_at=rate_start + timedelta(hours=1),
+                user_attributed_at=rate_start,
+                ended_at=rate_start + timedelta(seconds=seconds),
+            )
+
+        with (
+            patch("products.tasks.backend.logic.services.task_usage.COMPUTE_RATE_CARDS", (rate_card,)),
+            time_machine.travel(rate_start + timedelta(minutes=5), tick=False),
+        ):
+            response = self.client.get(f"/api/projects/@current/tasks/{task.id}/runs/{runs[0].id}/compute_usage/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"compute_cost_usd": 0.2, "billing_meter": "ai_credits"})
 
     def test_empty_task_session_returns_read_only_storage_access(self):
         task = self.create_task(runtime=Task.Runtime.PI)

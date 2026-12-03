@@ -24,12 +24,14 @@ import type {
     ConversationsTicketsAttachmentsCreateBody,
     ConversationsTicketsListParams,
     ConversationsTicketsMessagesListParams,
+    ConversationsTicketsTagsListParams,
     ConversationsViewsListParams,
     IntercomImportJobApi,
     IntercomImportStartApi,
     PaginatedTicketListApi,
     PaginatedTicketMacroListApi,
     PaginatedTicketMessageListApi,
+    PaginatedTicketTagListApi,
     PaginatedTicketViewListApi,
     PatchedTicketMacroApi,
     PatchedTicketNoteUpdateRequestApi,
@@ -37,6 +39,7 @@ import type {
     PatchedTicketViewApi,
     PylonImportJobApi,
     PylonImportStartApi,
+    SetupTestTicketApi,
     SigningSecretApi,
     TicketApi,
     TicketAttachmentApi,
@@ -760,6 +763,62 @@ export const conversationsTicketsComposeCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(composeTicketApi),
+    })
+}
+
+export const getConversationsTicketsSendTestCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/conversations/tickets/send_test/`
+}
+
+/**
+ * Create a test ticket from the requesting team member, so a new team can see a ticket before a customer writes in.
+ *
+ * The ticket arrives on the widget channel with the tag "test". A reply to it is stored and is not delivered anywhere.
+ */
+export const conversationsTicketsSendTestCreate = async (
+    projectId: string,
+    setupTestTicketApi?: SetupTestTicketApi,
+    options?: RequestInit
+): Promise<ComposeTicketResponseApi> => {
+    return apiMutator<ComposeTicketResponseApi>(getConversationsTicketsSendTestCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(setupTestTicketApi),
+    })
+}
+
+export const getConversationsTicketsTagsListUrl = (projectId: string, params?: ConversationsTicketsTagsListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/conversations/tickets/tags/?${stringifiedParams}`
+        : `/api/projects/${projectId}/conversations/tickets/tags/`
+}
+
+/**
+ * List the names of the tags on the team's tickets, in alphabetical order.
+ *
+ * A tag counts when at least one ticket the caller can see carries it. Tags used only on
+ * other resources, such as insights or dashboards, are left out.
+ * @summary List ticket tags
+ */
+export const conversationsTicketsTagsList = async (
+    projectId: string,
+    params?: ConversationsTicketsTagsListParams,
+    options?: RequestInit
+): Promise<PaginatedTicketTagListApi> => {
+    return apiMutator<PaginatedTicketTagListApi>(getConversationsTicketsTagsListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

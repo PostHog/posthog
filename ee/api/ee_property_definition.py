@@ -1,20 +1,28 @@
 from django.utils import timezone
 
-from rest_framework import serializers
+from rest_framework import exceptions, serializers
 
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models.activity_logging.activity_log import Detail, dict_changes_between, log_activity
 from posthog.taxonomy.property_definition_api import PropertyDefinitionTypeSerializerMixin
+from posthog.taxonomy.property_examples import ExampleValuesFieldMixin
+from posthog.taxonomy.query_usage import QueryUsageFieldMixin
 
+from products.event_definitions.backend.facade.api import update_definition_metadata
 from products.event_definitions.backend.models import PropertyDefinition
 
+from ee.api.ee_event_definition import split_definition_update
 from ee.models.property_definition import EnterprisePropertyDefinition
 
 
 class EnterprisePropertyDefinitionSerializer(
-    PropertyDefinitionTypeSerializerMixin, TaggedItemSerializerMixin, serializers.ModelSerializer
+    PropertyDefinitionTypeSerializerMixin,
+    QueryUsageFieldMixin,
+    ExampleValuesFieldMixin,
+    TaggedItemSerializerMixin,
+    serializers.ModelSerializer,
 ):
     updated_by = UserBasicSerializer(read_only=True)
     verified_by = UserBasicSerializer(read_only=True)
@@ -46,7 +54,10 @@ class EnterprisePropertyDefinitionSerializer(
             "warehouse_origin",
             "type",
             "group_type_index",
+            "query_usage",
+            "example_values",
         )
+        extra_kwargs = {"updated_at": {"allow_null": True}}
         read_only_fields = [
             "id",
             "name",
@@ -73,7 +84,9 @@ class EnterprisePropertyDefinitionSerializer(
 
         return validated_data
 
-    def update(self, property_definition: EnterprisePropertyDefinition, validated_data: dict):
+    def update(
+        self, property_definition: EnterprisePropertyDefinition, validated_data: dict
+    ) -> EnterprisePropertyDefinition:
         # If setting hidden=True, ensure verified becomes false
         if validated_data.get("hidden", False):
             validated_data["verified"] = False
@@ -130,4 +143,23 @@ class EnterprisePropertyDefinitionSerializer(
             ),
         )
 
-        return super().update(property_definition, validated_data)
+        validated_data.pop("tags", None)
+        updated_by = validated_data.pop("updated_by")
+        change = split_definition_update(validated_data)
+        written = update_definition_metadata(
+            "property",
+            [property_definition.id],
+            lambda _current: change,
+            updated_by_id=updated_by.pk,
+            update_definitions=bool(change.definition),
+        )
+        if not written:
+            raise exceptions.NotFound("Property definition not found.")
+        for name, value in validated_data.items():
+            setattr(property_definition, name, value)
+        property_definition.updated_by = updated_by
+        updated_at = written[0].after.updated_at
+        assert updated_at is not None  # every write sets it
+        property_definition.updated_at = updated_at
+        self._attempt_set_tags(self.initial_data.get("tags"), property_definition)
+        return property_definition
