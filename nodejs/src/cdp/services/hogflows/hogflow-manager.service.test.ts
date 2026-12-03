@@ -99,7 +99,13 @@ describe('HogFlowManager', () => {
     }
 
     async function publishReload(teamId: number, hogFlowIds: string[]): Promise<void> {
-        const heard = new Promise<void>((resolve) => hub.pubSub.on('reload-hog-flows', () => resolve()))
+        const heard = new Promise<void>((resolve) =>
+            hub.pubSub.on<{ teamId: number; hogFlowIds: string[] }>('reload-hog-flows', (message) => {
+                if (message.teamId === teamId && hogFlowIds.every((id) => message.hogFlowIds.includes(id))) {
+                    resolve()
+                }
+            })
+        )
         await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId, hogFlowIds }))
         await heard
     }
