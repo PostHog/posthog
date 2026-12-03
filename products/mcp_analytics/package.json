@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-mcp-analytics",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests backend/temporal -v --tb=short"
-    },
     "dependencies": {
         "@posthog/icons": "catalog:",
         "@posthog/quill": "workspace:*",

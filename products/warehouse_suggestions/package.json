@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-warehouse-suggestions",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
-    },
     "dependencies": {
         "@posthog/quill": "workspace:*",
         "kea": "catalog:",

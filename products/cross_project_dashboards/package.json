@@ -1,8 +1,5 @@
 {
     "name": "@posthog/products-cross-project-dashboards",
-    "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/tests -v --tb=short"
-    },
     "dependencies": {
         "@posthog/quill": "workspace:*",
         "clsx": "^2.1.1",
