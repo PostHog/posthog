@@ -10,6 +10,7 @@ import boto3
 import aioboto3
 import pytest_asyncio
 import botocore.exceptions
+from botocore.config import Config
 
 # The activity-log post_save signal lazily imports posthog.api.advanced_activity_logs
 # (-> posthog.tasks.usage_report) the first time an ActivityLog row is created. In these
@@ -58,16 +59,18 @@ def bucket_name(request) -> Iterator[str]:
         endpoint_url=settings.OBJECT_STORAGE_ENDPOINT,
         aws_access_key_id=settings.OBJECT_STORAGE_ACCESS_KEY_ID,
         aws_secret_access_key=settings.OBJECT_STORAGE_SECRET_ACCESS_KEY,
+        config=Config(connect_timeout=2, retries={"max_attempts": 0}),
     )
+    # Best effort: a test that never touched storage, or ran with storage down, must not fail here.
     try:
         client.head_bucket(Bucket=name)
-    except botocore.exceptions.ClientError:
-        return
-    for page in client.get_paginator("list_objects_v2").paginate(Bucket=name):
-        objects = page.get("Contents", [])
-        if objects:
-            client.delete_objects(Bucket=name, Delete={"Objects": [{"Key": obj["Key"]} for obj in objects]})
-    client.delete_bucket(Bucket=name)
+        for page in client.get_paginator("list_objects_v2").paginate(Bucket=name):
+            objects = page.get("Contents", [])
+            if objects:
+                client.delete_objects(Bucket=name, Delete={"Objects": [{"Key": obj["Key"]} for obj in objects]})
+        client.delete_bucket(Bucket=name)
+    except (botocore.exceptions.BotoCoreError, botocore.exceptions.ClientError):
+        pass
 
 
 @pytest_asyncio.fixture
