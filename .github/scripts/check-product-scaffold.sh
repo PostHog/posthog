@@ -25,8 +25,8 @@ new_backends=$(
 for product in $new_backends; do
     # Backend already tracked, so this commit is not introducing it.
     git rev-parse -q --verify "HEAD:products/$product/backend" >/dev/null 2>&1 && continue
-    # Scaffolded: bootstrap always writes turbo.json with narrowed inputs.
-    [ -f "products/$product/turbo.json" ] && continue
+    # Scaffolded: bootstrap always writes backend/facade/.
+    [ -d "products/$product/backend/facade" ] && continue
 
     printf "\n\033[33mWarning: products/%s is a new product that did not come from the scaffold.\n" "$product"
     printf "  Run: hogli product:bootstrap %s\n" "$product"
