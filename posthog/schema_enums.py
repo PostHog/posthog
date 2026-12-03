@@ -3468,6 +3468,12 @@ class TraceSpanBreakdownType(StrEnum):
     SPAN_RESOURCE_ATTRIBUTE = "span_resource_attribute"
 
 
+class AnnotationsStyle(StrEnum):
+    MARKERS = "markers"
+    LINES = "lines"
+    HOVER = "hover"
+
+
 class DetailedResultsAggregationType(StrEnum):
     TOTAL = "total"
     AVERAGE = "average"
