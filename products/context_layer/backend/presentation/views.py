@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Literal, cast
 from uuid import UUID
 
@@ -22,8 +23,12 @@ from products.context_layer.backend.presentation.serializers import (
     ChannelWikiPageSerializer,
     CommitBundleSerializer,
     ContextLayerStatusSerializer,
+    DreamPageDeleteSerializer,
+    DreamPageWriteSerializer,
+    DreamPublishSerializer,
     DreamRunDetailSerializer,
     DreamRunListSerializer,
+    DreamTreeQuerySerializer,
     HeadConflictSerializer,
     LintErrorSerializer,
     WikiExportSerializer,
@@ -36,6 +41,7 @@ from products.context_layer.backend.presentation.serializers import (
     WikiTreeSerializer,
 )
 from products.tasks.backend.facade import api as tasks_facade
+from products.tasks.backend.facade.contracts import TaskRunDTO
 
 # Ordinary task runs can land wiki commits with nothing but the writer lock
 # pacing them, so a runaway sandbox agent gets a hard daily ceiling per run.
@@ -130,12 +136,12 @@ _read_page_schema = extend_schema(
 )
 
 
-def _read_page(organization_id, request: Request) -> Response:  # noqa: ANN001
+def _read_page(organization_id, request: Request, read: Callable[[str], facade.WikiPage] | None = None) -> Response:  # noqa: ANN001
     query = WikiPageQuerySerializer(data=request.query_params)
     query.is_valid(raise_exception=True)
     params = query.validated_data
     try:
-        wiki_page = facade.get_page(organization_id, params["path"])
+        wiki_page = read(params["path"]) if read else facade.get_page(organization_id, params["path"])
     except facade.ContextLayerStoreError as error:
         return _store_error_response(error)
     if params.get("head_sha") and params["head_sha"] != wiki_page.head_sha:
@@ -324,20 +330,10 @@ def _assert_run_commit_cap(request: Request) -> None:
 
 def _land_commits(organization_id, request: Request) -> Response:  # noqa: ANN001
     access_token = get_oauth_access_token(request)
-    token_scopes = set((getattr(access_token, "scope", "") or "").split())
-    is_task_run = INTERNAL_RUN_SCOPE in token_scopes
-    maintenance_run = None
-    if is_task_run:
-        maintenance_run = tasks_facade.get_latest_active_internal_task_run_for_organization(
-            organization_id, ai_stage=facade.DREAM_AI_STAGE
-        )
-        if maintenance_run is None or maintenance_run.task_id != getattr(access_token, "sandbox_task_id", None):
-            raise PermissionDenied("Task runs cannot publish wiki bundles. Propose a page edit for the user to review.")
+    if INTERNAL_RUN_SCOPE in set((getattr(access_token, "scope", "") or "").split()):
+        raise PermissionDenied("Task runs cannot publish wiki bundles. Propose a page edit for the user to review.")
     serializer = CommitBundleSerializer(data=request.data)
     serializer.is_valid(raise_exception=True)
-    if is_task_run and serializer.validated_data.get("branch") is None:
-        raise PermissionDenied("Scheduled wiki maintenance must publish a dated dream branch.")
-    _assert_run_commit_cap(request)
     bundle_bytes = serializer.validated_data["bundle"].read()
     branch = serializer.validated_data.get("branch")
     try:
@@ -347,7 +343,6 @@ def _land_commits(organization_id, request: Request) -> Response:  # noqa: ANN00
                 bundle_bytes,
                 branch=branch,
                 summary=serializer.validated_data.get("summary") or None,
-                task_run_id=maintenance_run.id if maintenance_run is not None else None,
             )
         else:
             head_sha = facade.land_commit_bundle(
@@ -356,6 +351,25 @@ def _land_commits(organization_id, request: Request) -> Response:  # noqa: ANN00
     except facade.ContextLayerStoreError as error:
         return _store_error_response(error)
     return Response(ContextLayerStatusSerializer({"head_sha": head_sha}).data)
+
+
+def _active_dream_run(organization_id, request: Request) -> TaskRunDTO:  # noqa: ANN001
+    """The organization's running dream, when the caller is its own run.
+
+    The dream scopes are minted only for server-dispatched runs, but they still
+    say nothing about which run holds them, so the token must also name the
+    task of the dream that is running now.
+    """
+    access_token = get_oauth_access_token(request)
+    task_id = getattr(access_token, "sandbox_task_id", None)
+    run = None
+    if task_id is not None and INTERNAL_RUN_SCOPE in set((getattr(access_token, "scope", "") or "").split()):
+        run = tasks_facade.get_latest_active_internal_task_run_for_organization(
+            organization_id, ai_stage=facade.DREAM_AI_STAGE
+        )
+    if run is None or run.task_id != task_id:
+        raise PermissionDenied("Only the organization's running dream can use its draft.")
+    return run
 
 
 @extend_schema(tags=["context_layer"])
@@ -385,7 +399,7 @@ class ContextLayerViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     # No sandbox-token override here: a run token carries `scoped_teams`, which
     # `APIScopePermission` refuses on this organization-nested route, so it never
-    # reaches these actions. Sandbox runs land commits through the project-nested
+    # reaches these actions. Sandbox runs reach the wiki through the project-nested
     # `ContextLayerAgentViewSet` instead; this route serves humans and
     # `organization:write` tokens.
 
@@ -604,6 +618,11 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     scope_object = "INTERNAL"
     read_actions = ["page", "channel_page"]
     write_actions = ["update_page", "commits", "propose_page"]
+    # Only a dream's own token holds all three; `_active_dream_run` then binds it to the running dream.
+    _DREAM_SCOPES = ["task:read", "internal_run:write", CONTEXT_LAYER_INTERNAL_SCOPE]
+    _DREAM_ACTIONS = frozenset(
+        {"dream_tree", "dream_page", "stage_dream_page", "stage_dream_deletion", "dream_report", "publish_dream"}
+    )
 
     # Each task scope must come with server-minted run provenance. The write path
     # binds each run to its own channel.
@@ -614,7 +633,7 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         "update_page": "task:write",
         "propose_page": "task:write",
     }
-    request_dependent_scope_actions = frozenset(_RUN_TASK_SCOPES)
+    request_dependent_scope_actions = frozenset(_RUN_TASK_SCOPES) | _DREAM_ACTIONS
 
     def dangerously_get_required_scopes(self, request: Request, view=None) -> list[str] | None:  # noqa: ANN001
         """A run acts with task scopes; everyone else faces the organization ones.
@@ -627,6 +646,8 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         deriving. One consequence of INTERNAL: a `*` (full access) token does not
         short-circuit this check, so it has to carry the organization scope too.
         """
+        if self.action in self._DREAM_ACTIONS:
+            return self._DREAM_SCOPES
         task_scope = self._RUN_TASK_SCOPES.get(self.action)
         if task_scope is not None:
             access_token = get_oauth_access_token(request)
@@ -723,3 +744,115 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @action(methods=["POST"], detail=False, parser_classes=[MultiPartParser, FormParser])
     def commits(self, request: Request, **kwargs) -> Response:
         return _land_commits(self.organization.id, request)
+
+    @extend_schema(
+        parameters=[DreamTreeQuerySerializer],
+        responses={200: WikiTreeSerializer},
+        summary="List wiki pages with this dream's draft",
+        description="Every page path at the current head, with pages this dream staged added and staged deletions removed.",
+    )
+    @action(methods=["GET"], detail=False, url_path="dream/tree")
+    def dream_tree(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        query = DreamTreeQuerySerializer(data=request.query_params)
+        query.is_valid(raise_exception=True)
+        try:
+            tree = facade.list_dream_draft_paths(
+                self.organization.id, run.task_id, search=query.validated_data.get("search")
+            )
+        except facade.ContextLayerStoreError as error:
+            return _store_error_response(error)
+        return Response(WikiTreeSerializer(tree).data)
+
+    @_read_page_schema
+    @action(methods=["GET"], detail=False, url_path="dream/pages", url_name="dream_pages")
+    def dream_page(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        return _read_page(
+            self.organization.id,
+            request,
+            lambda path: facade.read_dream_draft_page(self.organization.id, run.task_id, path),
+        )
+
+    @extend_schema(
+        request=DreamPageWriteSerializer,
+        responses={
+            204: None,
+            400: OpenApiResponse(description="The path is outside what a dream may edit."),
+            403: OpenApiResponse(description="The caller is not the organization's running dream."),
+        },
+        summary="Stage a page in this dream's draft",
+    )
+    @dream_page.mapping.put
+    def stage_dream_page(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        serializer = DreamPageWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        return self._stage(run, data["path"], data["content"], data["base_head"])
+
+    @extend_schema(
+        request=DreamPageDeleteSerializer,
+        responses={
+            204: None,
+            400: OpenApiResponse(description="The path is outside what a dream may delete."),
+            403: OpenApiResponse(description="The caller is not the organization's running dream."),
+        },
+        summary="Stage a page deletion in this dream's draft",
+    )
+    @action(methods=["POST"], detail=False, url_path="dream/deletions")
+    def stage_dream_deletion(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        serializer = DreamPageDeleteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        return self._stage(run, serializer.validated_data["path"], None, serializer.validated_data["base_head"])
+
+    def _stage(self, run: TaskRunDTO, path: str, content: str | None, base_head: str) -> Response:
+        try:
+            facade.stage_dream_draft_page(
+                self.organization.id, run.task_id, path=path, content=content, base_head=base_head
+            )
+        except facade.ContextLayerStoreError as error:
+            return _store_error_response(error)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @extend_schema(
+        responses={200: WikiHealthReportSerializer},
+        summary="Check the wiki with this dream's draft",
+        description=(
+            "Structure errors (category `lint`), which block publishing, and health findings for the "
+            "current head with this dream's draft applied."
+        ),
+    )
+    @action(methods=["GET"], detail=False, url_path="dream/report")
+    def dream_report(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        try:
+            report = facade.get_dream_draft_health_report(self.organization.id, run.task_id)
+        except facade.ContextLayerStoreError as error:
+            return _store_error_response(error)
+        return Response(WikiHealthReportSerializer(report).data)
+
+    @extend_schema(
+        request=DreamPublishSerializer,
+        responses={
+            200: ContextLayerStatusSerializer,
+            400: LintErrorSerializer,
+            409: OpenApiResponse(description="A staged page changed after the dream read it; nothing landed."),
+        },
+        summary="Publish this dream's draft",
+        description="Land every staged page as tonight's dream merge commit. Nothing lands when any check fails.",
+    )
+    @action(methods=["POST"], detail=False, url_path="dream/publish")
+    def publish_dream(self, request: Request, **kwargs) -> Response:
+        run = _active_dream_run(self.organization.id, request)
+        serializer = DreamPublishSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        _assert_run_commit_cap(request)
+        try:
+            head_sha = facade.publish_dream_draft(
+                self.organization.id, run.task_id, summary=serializer.validated_data["summary"], task_run_id=run.id
+            )
+        except facade.ContextLayerStoreError as error:
+            return _store_error_response(error)
+        return Response(ContextLayerStatusSerializer({"head_sha": head_sha}).data)

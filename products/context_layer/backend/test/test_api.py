@@ -32,6 +32,8 @@ from posthog.utils import safe_cache_set
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.context_layer.backend import dreams, enablement, store
+from products.context_layer.backend.facade import api as facade
+from products.context_layer.backend.models import DreamDraftPage
 from products.context_layer.backend.presentation import views
 from products.tasks.backend.facade import api as tasks_facade
 
@@ -808,58 +810,138 @@ class TestContextLayerAPI(APIBaseTest):
         )
         assert response.status_code == 403, response.content
 
-    def test_run_commit_landings_are_capped_per_day(self, _flag) -> None:
-        self._enable()
+    def _dream_run(self, *, status: str = "in_progress", internal: bool = True):  # noqa: ANN202
         task = apps.get_model("tasks", "Task").objects.create(
-            team=self.team, created_by=self.user, title="Wiki maintenance", internal=True
+            team=self.team, created_by=self.user, title="Wiki maintenance", internal=internal
         )
         run = apps.get_model("tasks", "TaskRun").objects.create(
             task=task,
             team=self.team,
-            status="in_progress",
+            status=status,
             environment="cloud",
             state={"ai_stage": dreams.DREAM_AI_STAGE},
         )
+        # The scopes a dream's token is minted with: no task:write, and the run-bound write marker.
         token = self._bearer(
-            "task:write internal_run:read context_layer_internal:write",
+            "task:read internal_run:read internal_run:write context_layer_internal:write",
             scoped_teams=[self.team.id],
             sandbox_task_id=task.id,
         )
+        return run, token
+
+    def _stage(self, token: str, path: str, content: str, base_head: str):  # noqa: ANN202
+        return self.client.put(
+            f"{self.agent_url}/dream/pages/",
+            {"path": path, "content": content, "base_head": base_head},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+    def _publish(self, token: str, summary: str = "Recorded the pricing decision."):  # noqa: ANN202
+        return self.client.post(
+            f"{self.agent_url}/dream/publish/",
+            {"summary": summary},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token}",
+        )
+
+    def test_dream_edits_stay_staged_until_the_dream_publishes_them(self, _flag) -> None:
+        head = self._enable()
+        run, token = self._dream_run()
         self.client.logout()
 
-        def land(path: str):
-            bundle_bytes = self._bundle_with_edit(path, _page(path), branch="dream/2026-09-11")
-            return self.client.post(
-                f"{self.agent_url}/commits/",
-                {"bundle": SimpleUploadedFile("out.bundle", bundle_bytes), "branch": "dream/2026-09-11"},
-                format="multipart",
-                HTTP_AUTHORIZATION=f"Bearer {token}",
-            )
+        assert self._stage(token, "areas/dreamt.md", _page("Dreamt"), head).status_code == 204
+        staged = self.client.get(
+            f"{self.agent_url}/dream/pages/", {"path": "areas/dreamt.md"}, HTTP_AUTHORIZATION=f"Bearer {token}"
+        )
+        assert staged.json()["content"] == _page("Dreamt")
+        assert store.get_config(self.organization.id).head_sha == head
+
+        published = self._publish(token)
+
+        assert published.status_code == 200, published.content
+        assert facade.get_page(self.organization.id, "areas/dreamt.md").content == _page("Dreamt")
+        dream = dreams.list_dream_runs(self.organization.id).dreams[0]
+        assert (dream.summary, dream.task_run_id) == ("Recorded the pricing decision.", str(run.id))
+
+    @parameterized.expand(
+        [
+            ("instructions", "AGENTS.md"),
+            ("generated_index", "areas/index.md"),
+            ("new_space_page", "projects/{team_id}/spaces/new-space.md"),
+        ]
+    )
+    def test_dream_cannot_stage_server_owned_or_structural_paths(self, _flag, _name: str, path: str) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
+
+        response = self._stage(token, path.format(team_id=self.team.id), _page("Rogue"), head)
+
+        assert response.status_code == 400, response.content
+        assert not DreamDraftPage.objects.filter(organization_id=self.organization.id).exists()
+
+    def test_dream_publish_lands_nothing_when_the_draft_breaks_the_wiki_structure(self, _flag) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
+        self._stage(token, "areas/broken.md", "# Broken\n", head)
+
+        response = self._publish(token)
+
+        assert response.status_code == 400
+        assert any("areas/broken.md" in error for error in response.json()["errors"])
+        assert store.get_config(self.organization.id).head_sha == head
+
+    def test_dream_publish_lands_nothing_when_a_staged_page_changed_after_the_dream_read_it(self, _flag) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        human_head = facade.write_page(self.organization.id, path="areas/pricing.md", content=_page("Pricing"))
+        self.client.logout()
+        self._stage(token, "areas/pricing.md", _page("Dreamt pricing"), head)
+
+        response = self._publish(token)
+
+        assert response.status_code == 409
+        assert store.get_config(self.organization.id).head_sha == human_head
+
+    @parameterized.expand(
+        [
+            ("ordinary_task", "in_progress", False),
+            ("finished_dream", "completed", True),
+        ]
+    )
+    def test_dream_draft_refuses_any_run_but_the_running_dream(
+        self, _flag, _name: str, status: str, internal: bool
+    ) -> None:
+        head = self._enable()
+        _, token = self._dream_run(status=status, internal=internal)
+        self.client.logout()
+
+        assert self._stage(token, "areas/dreamt.md", _page("Dreamt"), head).status_code == 403
+
+    def test_dream_publishes_are_capped_per_day(self, _flag) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
 
         with patch.object(views, "RUN_COMMITS_PER_DAY_CAP", 1):
-            assert land("areas/first.md").status_code == 200
-            assert dreams.list_dream_runs(self.organization.id).dreams[0].task_run_id == str(run.id)
-            capped = land("areas/second.md")
+            self._stage(token, "areas/first.md", _page("First"), head)
+            assert self._publish(token).status_code == 200
+            capped = self._publish(token)
         assert capped.status_code == 429
 
-    @parameterized.expand([False, True])
-    def test_task_cannot_claim_maintenance_with_a_dream_branch(self, _flag: MagicMock, internal: bool) -> None:
+    @parameterized.expand(
+        [
+            ("ordinary_task", "in_progress", False),
+            ("running_dream", "in_progress", True),
+        ]
+    )
+    def test_task_runs_cannot_post_dream_branches(
+        self, _flag: MagicMock, _name: str, status: str, internal: bool
+    ) -> None:
         head = self._enable()
-        task = apps.get_model("tasks", "Task").objects.create(
-            team=self.team, created_by=self.user, title="Wiki suggestion", internal=internal
-        )
-        apps.get_model("tasks", "TaskRun").objects.create(
-            task=task,
-            team=self.team,
-            status="completed" if internal else "in_progress",
-            environment="cloud",
-            state={"ai_stage": dreams.DREAM_AI_STAGE},
-        )
-        token = self._bearer(
-            "task:write internal_run:read context_layer_internal:write",
-            scoped_teams=[self.team.id],
-            sandbox_task_id=task.id,
-        )
+        _, token = self._dream_run(status=status, internal=internal)
         bundle = self._bundle_with_edit("areas/suggestion.md", _page("Suggestion"), branch="dream/2026-09-11")
         self.client.logout()
         response = self.client.post(

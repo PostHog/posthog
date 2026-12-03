@@ -4,16 +4,22 @@ from datetime import UTC, datetime, timedelta
 from posthog.test.base import BaseTest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from django.apps import apps
 from django.contrib import admin as django_admin
 from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models.oauth import OAuthAccessToken
+from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE
+
 from products.context_layer.backend.admin import ContextLayerConfigAdmin
+from products.context_layer.backend.dreams import DreamRun
 from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.task_profiles import DREAM
 from products.context_layer.backend.temporal import dreaming
+from products.tasks.backend.facade.testing import create_task_run_oauth_access_token
 
 
 class TestDreamPrompt(SimpleTestCase):
@@ -38,10 +44,23 @@ class TestDreamPrompt(SimpleTestCase):
         ]
     )
     def test_activity_window(self, last_dream_started_at, expected_preamble) -> None:
-        assert dreaming._build_dream_prompt(last_dream_started_at).startswith(expected_preamble)
+        assert dreaming._build_dream_prompt(last_dream_started_at, []).startswith(expected_preamble)
+
+    def test_dream_prompt_carries_recent_dream_summaries(self) -> None:
+        recent = DreamRun(
+            sha="b" * 40,
+            date="2026-08-19",
+            committed_at=datetime(2026, 8, 19, 4, 0, tzinfo=UTC),
+            summary="wiki-miss: no page owns the billing model",
+            pages_added=0,
+            pages_modified=1,
+            pages_deleted=0,
+        )
+        prompt = dreaming._build_dream_prompt(None, [recent])
+        assert "### 2026-08-19\n\nwiki-miss: no page owns the billing model" in prompt
 
     def test_dream_prompt_carries_both_skills_without_frontmatter(self) -> None:
-        prompt = dreaming._build_dream_prompt(None)
+        prompt = dreaming._build_dream_prompt(None, [])
         assert "# Context layer dreaming" in prompt
         assert "# Context layer consolidation" in prompt
         assert "channel-list" in prompt
@@ -55,6 +74,10 @@ class TestDreamPrompt(SimpleTestCase):
         assert "next_cursor" in prompt
         assert "offset" in prompt
         assert "name: context-layer-dreaming" not in prompt
+        assert "git log" not in prompt
+        assert "scripts/lint" not in prompt
+        assert "scripts/publish" not in prompt
+        assert "property definitions" not in prompt
 
 
 class TestDreamCandidates(SimpleTestCase):
@@ -158,6 +181,7 @@ class TestDreamingLane(BaseTest):
             patch.object(dreaming, "_record_dispatch_success"),
             patch.object(dreaming, "_capture_lane_event"),
             patch("products.context_layer.backend.enablement.import_channel_context", return_value=[]),
+            patch.object(dreaming.context_layer_facade, "list_dream_runs", return_value=MagicMock(dreams=[])),
             patch("products.tasks.backend.facade.agents.create_task_and_trigger", trigger_mock),
         ):
             result = asyncio.run(
@@ -170,7 +194,9 @@ class TestDreamingLane(BaseTest):
         assert context.model == "gpt-5.6-sol"
         assert context.reasoning_effort == "high"
         assert context.initial_permission_mode == "full-access"
-        assert context.posthog_mcp_scopes == [*dreaming.MCP_READ_SCOPES, dreaming.CONTEXT_LAYER_INTERNAL_SCOPE]
+        assert context.posthog_mcp_scopes == DREAM.mcp_scopes
+        assert {"event-definition-get", "property-definition-update"} <= set(context.mcp_exclude_tools)
+        assert DREAM.agent_policy.tool_only
         assert trigger_mock.call_args.kwargs["ai_stage"] == dreaming.DREAM_AI_STAGE
         assert trigger_mock.call_args.kwargs["profile"] == DREAM
         prompt = trigger_mock.call_args.args[0]
@@ -178,6 +204,20 @@ class TestDreamingLane(BaseTest):
             "This is the first dream: review the last 7 days of organizational activity. Treat this as a seed run:"
         )
         assert "# Context layer dreaming" in prompt
+
+    def test_dream_token_cannot_write_other_tasks_or_the_inbox(self) -> None:
+        task = apps.get_model("tasks", "Task").objects.create(
+            team=self.team, created_by=self.user, title="Wiki maintenance", internal=True
+        )
+        run = apps.get_model("tasks", "TaskRun").objects.create(task=task, team=self.team)
+
+        raw = create_task_run_oauth_access_token(
+            team_id=self.team.id, task_run_id=run.id, user_id=self.user.id, scopes=DREAM.mcp_scopes
+        )
+
+        scopes = set(OAuthAccessToken.objects.get(token=raw).scope.split())
+        assert not scopes & {"task:write", "inbox:write"}
+        assert {"task:read", "internal_run:write", CONTEXT_LAYER_INTERNAL_SCOPE} <= scopes
 
     def test_admin_unpause_action_leaves_the_streak_alone(self) -> None:
         config = self._config(dreaming_paused=True, dream_failure_streak=dreaming.FAILURE_STREAK_PAUSE_THRESHOLD)

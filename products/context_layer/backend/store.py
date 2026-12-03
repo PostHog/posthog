@@ -31,7 +31,7 @@ from posthog.redis import get_client
 from posthog.storage import object_storage
 
 from products.context_layer.backend import repo_lint
-from products.context_layer.backend.models import ContextLayerConfig, WikiPageProposal
+from products.context_layer.backend.models import ContextLayerConfig, DreamDraftPage, WikiPageProposal
 from products.context_layer.backend.repo_lint import lint_repo
 from products.context_layer.backend.scaffold import generate_index, generate_project_indexes, write_default_structure
 
@@ -762,23 +762,94 @@ def land_dream_branch(
         if fetched is None:
             return None
         _assert_bundle_within_bounds(workdir, fetched)
-        _assert_dream_paths(workdir, DEFAULT_BRANCH, fetched)
-        _lint_incoming_commits(workdir, DEFAULT_BRANCH, fetched)
-        # The lint walk leaves HEAD detached at the branch tip; the merge below
-        # must run from main or it silently no-ops and the landing keeps the
-        # old tree.
-        _run_git(["checkout", "--quiet", "--force", DEFAULT_BRANCH], cwd=workdir)
-        _run_git(["branch", "--force", branch, fetched], cwd=workdir)
-        try:
-            merge_args = ["merge", "--no-ff", "--quiet", "-m", f"dream: {branch.removeprefix('dream/')}"]
-            if summary:
-                merge_args.extend(["-m", summary])
-            if task_run_id is not None:
-                merge_args.extend(["-m", f"Task-Run-Id: {task_run_id}"])
-            _run_git([*merge_args, branch], cwd=workdir)
-        except ContextLayerStoreError as error:
-            raise BundleConflictError(f"the dream branch conflicts with the current head: {error}") from error
-        return _run_git(["rev-parse", "HEAD"], cwd=workdir)
+        return _merge_dream_branch(workdir, branch=branch, tip=fetched, summary=summary, task_run_id=task_run_id)
+
+    return _run_landing(organization_id, prepare=prepare, lane="dream")
+
+
+def _merge_dream_branch(
+    workdir: Path, *, branch: str, tip: str, summary: str | None, task_run_id: uuid.UUID | None
+) -> str:
+    _assert_dream_paths(workdir, DEFAULT_BRANCH, tip)
+    _lint_incoming_commits(workdir, DEFAULT_BRANCH, tip)
+    # The lint walk leaves HEAD detached at the branch tip; the merge below
+    # must run from main or it silently no-ops and the landing keeps the
+    # old tree.
+    _run_git(["checkout", "--quiet", "--force", DEFAULT_BRANCH], cwd=workdir)
+    _run_git(["branch", "--force", branch, tip], cwd=workdir)
+    try:
+        merge_args = ["merge", "--no-ff", "--quiet", "-m", f"dream: {branch.removeprefix('dream/')}"]
+        if summary:
+            merge_args.extend(["-m", summary])
+        if task_run_id is not None:
+            merge_args.extend(["-m", f"Task-Run-Id: {task_run_id}"])
+        _run_git([*merge_args, branch], cwd=workdir)
+    except ContextLayerStoreError as error:
+        raise BundleConflictError(f"the dream branch conflicts with the current head: {error}") from error
+    return _run_git(["rev-parse", "HEAD"], cwd=workdir)
+
+
+@frozen
+class DreamDraftChange:
+    """One staged page: its new content, or None to delete it, and the head the run read it at."""
+
+    path: str
+    content: str | None
+    base_head: str
+
+
+def _blob_at(workdir: Path, revision: str, path: str) -> str | None:
+    listing = _run_git(["ls-tree", revision, "--", path], cwd=workdir)
+    return listing.split()[2] if listing else None
+
+
+def land_dream_draft(
+    organization_id: uuid.UUID | str,
+    changes: list[DreamDraftChange],
+    *,
+    branch: str,
+    summary: str | None = None,
+    task_run_id: uuid.UUID | None = None,
+) -> str:
+    """Land a dream run's staged pages the way a posted dream branch lands.
+
+    The staged pages become one commit on `branch` off the current head, merged
+    as the night's `dream: <date>` commit. A page someone else changed after the
+    run read it fails the whole landing, as a merge conflict on a posted dream
+    branch would, so a run never silently overwrites a newer edit.
+    """
+    if not DREAM_BRANCH_RE.fullmatch(branch):
+        raise BundleConflictError(f"{branch!r} is not a dream branch; expected dream/<YYYY-MM-DD>")
+
+    def prepare(workdir: Path) -> str | None:
+        stale = []
+        for change in changes:
+            try:
+                _run_git(["cat-file", "-e", f"{change.base_head}^{{commit}}"], cwd=workdir)
+            except ContextLayerStoreError:
+                stale.append(change.path)
+                continue
+            if _blob_at(workdir, change.base_head, change.path) != _blob_at(workdir, "HEAD", change.path):
+                stale.append(change.path)
+        if stale:
+            raise BundleConflictError(
+                "these pages changed after the dream read them; re-read and stage them again: " + ", ".join(stale)
+            )
+        _run_git(["checkout", "--quiet", "-B", branch], cwd=workdir)
+        root = workdir.resolve()
+        for change in changes:
+            target = workdir / change.path
+            if not target.resolve().is_relative_to(root):
+                raise BundleConflictError(f"{change.path} resolves outside the wiki")
+            if change.content is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(change.content, encoding="utf-8")
+        if not _has_changes(workdir):
+            return None
+        tip = _commit_all(workdir, f"Stage {branch}", SYSTEM_AUTHOR)
+        return _merge_dream_branch(workdir, branch=branch, tip=tip, summary=summary, task_run_id=task_run_id)
 
     return _run_landing(organization_id, prepare=prepare, lane="dream")
 
@@ -806,6 +877,7 @@ def purge_repo_history(organization_id: uuid.UUID | str, *, message: str = "Purg
         head_sha = get_config(organization_id).head_sha
         try:
             WikiPageProposal.objects.unscoped().filter(team__organization_id=organization_id).delete()
+            DreamDraftPage.objects.filter(organization_id=organization_id).delete()
             _prune_bundles_except(organization_id, head_sha)
         except Exception:
             # The rewrite landed but old bundles with the purged content are

@@ -16,6 +16,14 @@ from posthog.dataclasses import frozen
 from posthog.permissions import posthog_feature_flag_enabled
 
 from products.context_layer.backend import store
+from products.context_layer.backend.dream_drafts import (
+    discard_drafts as discard_dream_drafts,
+    get_draft_health_report as get_dream_draft_health_report,
+    list_paths as list_dream_draft_paths,
+    publish as publish_dream_draft,
+    read_page as read_dream_draft_page,
+    stage_page as stage_dream_draft_page,
+)
 from products.context_layer.backend.dreams import (
     DREAM_AI_STAGE,
     ActiveDreamRun,
@@ -82,6 +90,12 @@ COMMITS_PATH_ENV_VAR = "POSTHOG_CONTEXT_LAYER_COMMITS_PATH"
 
 __all__ = [
     "DREAM_AI_STAGE",
+    "discard_dream_drafts",
+    "get_dream_draft_health_report",
+    "list_dream_draft_paths",
+    "publish_dream_draft",
+    "read_dream_draft_page",
+    "stage_dream_draft_page",
     "WikiPageProposalDTO",
     "apply_page_proposal",
     "create_page_proposal",
