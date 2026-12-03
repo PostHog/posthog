@@ -25,6 +25,7 @@ from products.tasks.backend.constants import (
     BAKED_REPO_CLONE_FEATURE_FLAG,
     BENJAMIN_FEATURE_FLAG,
     CODEX_SUBSCRIPTION_EGRESS_DOMAINS,
+    DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
     DESKTOP_WORKSPACE_WARM_FEATURE_FLAG,
     DEV_STACK_IMAGE_NAME,
     DEV_STACK_PREVIEW_FEATURE_FLAG,
@@ -133,6 +134,7 @@ class TaskProcessingContext:
     profile_key: str | None = None
     profile_idle_minutes: int | None = None
     profile_max_wake_minutes: int | None = None
+    resume_snapshot_ttl_days: int = DEFAULT_RESUME_SNAPSHOT_TTL_DAYS
     startup_requested_at: str | None = None
     task_runtime: str = Task.Runtime.ACP
     environment: str | None = None
@@ -930,6 +932,8 @@ def _resolve_sandbox_backend(
     requested_template = (state or {}).get("sandbox_template")
     if requested_template not in (None, SandboxTemplate.DEFAULT_BASE.value):
         return "modal"
+    if (state or {}).get("wizard_config") is not None:
+        return "modal"
     if has_user_custom_image or task_runtime == Task.Runtime.PI:
         return "modal"
 
@@ -1147,7 +1151,24 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
             )
         else:
             sandbox_environment_name = sandbox_environment.name
-            custom_image = sandbox_environment.custom_image
+            network_only = profile is not None and profile.network.picked_environment_network_only
+            if network_only:
+                # Imported here: workflow_tasks reaches this module back through the serializers.
+                from products.tasks.backend.logic.services.workflow_tasks import (
+                    WorkflowTaskSandboxEnvironmentInvalid,
+                    validate_sandbox_environment,
+                )
+
+                # A queued run meets the rule a fresh trigger does, so editing the environment cannot widen it.
+                try:
+                    validate_sandbox_environment(task.team_id, sandbox_environment_id)
+                except WorkflowTaskSandboxEnvironmentInvalid as error:
+                    raise TaskInvalidStateError(
+                        str(error),
+                        {"sandbox_environment_id": sandbox_environment_id, "team_id": task.team_id},
+                        cause=error,
+                    )
+            custom_image = None if network_only else sandbox_environment.custom_image
             if custom_image is not None:
                 has_explicit_custom_image = True
                 if not custom_image.is_accessible_to_user(task.created_by_id):
@@ -1167,6 +1188,14 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
                     )
             if profile is not None and sandbox_environment.internal:
                 allowed_domains = _profile_allowed_domains(profile.network)
+            elif profile is not None and NetworkAccess.FULL not in profile.network.levels:
+                raise TaskInvalidStateError(
+                    f"Task profile {profile.key} does not accept sandbox environment {sandbox_environment_id}",
+                    {"sandbox_environment_id": sandbox_environment_id, "profile": profile.key},
+                    cause=RuntimeError(
+                        f"Task profile {profile.key} limits network access, so its runs cannot use a picked environment"
+                    ),
+                )
             elif sandbox_environment.network_access_level == SandboxEnvironment.NetworkAccessLevel.FULL:
                 allowed_domains = None
             else:
@@ -1507,6 +1536,7 @@ def get_task_processing_context(input: GetTaskProcessingContextInput) -> TaskPro
         profile_key=profile.key if profile else None,
         profile_idle_minutes=profile.idle_minutes if profile else None,
         profile_max_wake_minutes=profile.max_wake_minutes if profile else None,
+        resume_snapshot_ttl_days=profile.resume_snapshot_ttl_days if profile else DEFAULT_RESUME_SNAPSHOT_TTL_DAYS,
         task_runtime=task.runtime,
         environment=task_run.environment,
         task_created_by_id=task.created_by_id,

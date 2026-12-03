@@ -1,5 +1,6 @@
 """DRF serializers for today. Response shapes come from the facade contracts."""
 
+import re
 from typing import Any
 
 from rest_framework import serializers
@@ -31,6 +32,10 @@ from ..facade.contracts import (
     ImpactWorking,
     KeyClause,
     PageLink,
+    Place,
+    PlaceItem,
+    PlaceLinkTarget,
+    Places,
     PreviewLine,
     PullRequestLink,
     PulsePin,
@@ -57,7 +62,10 @@ from ..facade.enums import (
     HogAccessory,
     ImpactNumberKey,
     KeyClauseRole,
+    PlaceIcon,
+    PlaceItemKind,
     PulseSlotStatus,
+    RailDisplay,
     SeasonalActionKind,
     SeasonalItemIcon,
 )
@@ -681,3 +689,298 @@ class SeasonalProgressSerializer(DataclassSerializer):
 
     class Meta:
         dataclass = SeasonalProgress
+
+
+_PLACE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_RESERVED_PLACE_IDS = {"display", "reset", "create", "icons"}
+
+
+def _route_id(value: str, *, place: bool) -> str:
+    if not _PLACE_ID.fullmatch(value) or (place and value in _RESERVED_PLACE_IDS):
+        raise serializers.ValidationError(
+            "Use 1 to 64 letters, digits, - or _" + (", and not display, reset, create or icons." if place else ".")
+        )
+    return value
+
+
+def _known_icon(value: str | None) -> str | None:
+    if not value:
+        return value
+    if value not in PlaceIcon.values:
+        raise serializers.ValidationError("Unknown icon. Pick one of the keys from the places icons list.")
+    return value
+
+
+PLACE_HREF_HELP = "Path of the page inside PostHog, starting with /, such as /insights or /dashboard/12. Leave out the /project/<id> prefix. Links to other sites are rejected."
+PLACE_ICON_HELP = "Icon key. Leave out to show the icon of the product the link points to."
+
+
+class PlaceItemSerializer(DataclassSerializer):
+    id = serializers.CharField(help_text="Id of the item, unique inside its place.")
+    kind = serializers.ChoiceField(
+        choices=PlaceItemKind.choices,
+        help_text="link: a row that opens a page. section: a heading that groups the links after it, up to the next section.",
+    )
+    label = serializers.CharField(max_length=200, help_text="Name of the page or the section.")  # type: ignore[assignment]
+    href = serializers.CharField(required=False, allow_null=True, max_length=2000, help_text=PLACE_HREF_HELP)
+    type = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=100,
+        help_text="Record type when the link opens one record, such as insight, dashboard or feature_flag. Empty for a product page.",
+    )
+    icon_type = serializers.CharField(
+        required=False, allow_null=True, max_length=100, help_text="Product icon the link shows. Set by the app."
+    )
+    icon_color = serializers.ListField(
+        child=serializers.CharField(max_length=200),
+        required=False,
+        allow_null=True,
+        max_length=2,
+        help_text="Colors of the product icon. Set by the app.",
+    )
+    name = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=200,
+        help_text="Name the person gave the link in this place. Shown in place of label when set.",
+    )
+    icon = serializers.CharField(required=False, allow_null=True, max_length=40, help_text=PLACE_ICON_HELP)
+
+    class Meta:
+        dataclass = PlaceItem
+
+    def validate_id(self, value: str) -> str:
+        return _route_id(value, place=False)
+
+    def validate_icon(self, value: str | None) -> str | None:
+        return _known_icon(value)
+
+
+class PlaceLinkTargetSerializer(DataclassSerializer):
+    href = serializers.CharField(max_length=2000, help_text=PLACE_HREF_HELP)
+    label = serializers.CharField(max_length=200, help_text="Name of the page.")  # type: ignore[assignment]
+    type = serializers.CharField(required=False, allow_null=True, max_length=100, help_text="Record type, if any.")
+    icon_type = serializers.CharField(
+        required=False, allow_null=True, max_length=100, help_text="Product icon the tile shows. Set by the app."
+    )
+    icon_color = serializers.ListField(
+        child=serializers.CharField(max_length=200),
+        required=False,
+        allow_null=True,
+        max_length=2,
+        help_text="Colors of the product icon. Set by the app.",
+    )
+
+    class Meta:
+        dataclass = PlaceLinkTarget
+
+
+class PlaceSerializer(DataclassSerializer):
+    id = serializers.CharField(help_text="Id of the place.")
+    name = serializers.CharField(max_length=200, help_text="Name under the place's tile on the rail.")
+    icon = serializers.CharField(
+        max_length=40, allow_blank=True, help_text="Icon key of the tile. Empty on a link tile shows the page's icon."
+    )
+
+    def validate_icon(self, value: str) -> str:
+        return _known_icon(value) or ""
+
+    def validate_id(self, value: str) -> str:
+        return _route_id(value, place=True)
+
+    items = PlaceItemSerializer(
+        many=True, help_text="Links and section headings in the place's sidebar, in order. Empty for a link tile."
+    )
+    show_pinned = serializers.BooleanField(help_text="Whether the sidebar shows the person's pinned pages.")
+    show_recents = serializers.BooleanField(help_text="Whether the sidebar shows the pages the person opened recently.")
+    all_products = serializers.BooleanField(
+        help_text="Whether Pinned and Recents list pages from every product, not only the products in this place."
+    )
+    builtin = serializers.CharField(
+        required=False, allow_null=True, help_text="Key of the default place this one started from, if any."
+    )
+    home_href = serializers.CharField(
+        required=False, allow_null=True, help_text="Page the place opens when it is a default place."
+    )
+    link = PlaceLinkTargetSerializer(
+        required=False,
+        allow_null=True,
+        help_text="Set for a link tile: the tile opens this page with no sidebar.",
+    )
+
+    class Meta:
+        dataclass = Place
+
+
+class PlacesSerializer(DataclassSerializer):
+    places = PlaceSerializer(
+        many=True,
+        allow_null=True,
+        help_text="The person's rail, top to bottom. Null until the person opens the new navigation once, which saves the default places.",
+    )
+    rail_display = serializers.ChoiceField(
+        choices=RailDisplay.choices, help_text="Whether the rail shows icons with labels or icons only."
+    )
+    version = serializers.IntegerField(help_text="Version of the stored places. Every change adds 1.")
+
+    class Meta:
+        dataclass = Places
+
+
+class ReplacePlacesSerializer(serializers.Serializer):
+    places = PlaceSerializer(
+        many=True, allow_null=True, help_text="The whole rail, top to bottom. Null resets to defaults."
+    )
+    rail_display = serializers.ChoiceField(
+        choices=RailDisplay.choices, help_text="Whether the rail shows icons with labels or icons only."
+    )
+    base_version = serializers.IntegerField(
+        min_value=0,
+        help_text="The version the change starts from. The call fails with 409 and the current places when another change came first.",
+    )
+
+
+class PlaceItemDraftSerializer(serializers.Serializer):
+    kind = serializers.ChoiceField(
+        choices=PlaceItemKind.choices,
+        help_text="link: a row that opens a page. section: a heading that groups the links after it.",
+    )
+    label = serializers.CharField(max_length=120, help_text="Name of the page or the section.")  # type: ignore[assignment]
+    href = serializers.CharField(
+        required=False, allow_null=True, max_length=2000, help_text=f"Required for a link. {PLACE_HREF_HELP}"
+    )
+    type = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=100,
+        help_text="Record type when the link opens one record, such as insight, dashboard, feature_flag or cohort. Leave out for a product page.",
+    )
+    icon = serializers.ChoiceField(
+        choices=PlaceIcon.choices, required=False, allow_null=True, help_text=PLACE_ICON_HELP
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["kind"] == PlaceItemKind.LINK and not attrs.get("href"):
+            raise serializers.ValidationError({"href": "A link needs an href."})
+        return attrs
+
+
+class CreatePlaceSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120, help_text="Name under the tile on the rail.")
+    icon = serializers.ChoiceField(
+        choices=PlaceIcon.choices,
+        required=False,
+        allow_null=True,
+        help_text="Icon of the tile. Defaults to star, or to the page's icon for a link tile.",
+    )
+    items = PlaceItemDraftSerializer(  # type: ignore[call-arg]
+        many=True,
+        required=False,
+        max_length=150,
+        help_text="Links and section headings to fill the place with, in order. A section groups the links after it.",
+    )
+    link = PlaceLinkTargetSerializer(
+        required=False,
+        allow_null=True,
+        help_text="Makes a link tile instead of a place: the tile opens this page with no sidebar, and items are ignored.",
+    )
+    position = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=0,
+        help_text="Index on the rail, 0 for the top. Leave out to add it last.",
+    )
+    show_pinned = serializers.BooleanField(default=True, help_text="Whether the sidebar shows pinned pages.")
+    show_recents = serializers.BooleanField(default=True, help_text="Whether the sidebar shows recent pages.")
+    all_products = serializers.BooleanField(
+        default=False, help_text="Whether Pinned and Recents list pages from every product."
+    )
+
+
+class UpdatePlaceSerializer(serializers.Serializer):
+    name = serializers.CharField(required=False, max_length=120, help_text="New name under the tile.")
+    icon = serializers.ChoiceField(choices=PlaceIcon.choices, required=False, help_text="New icon of the tile.")
+    show_pinned = serializers.BooleanField(required=False, help_text="Whether the sidebar shows pinned pages.")
+    show_recents = serializers.BooleanField(required=False, help_text="Whether the sidebar shows recent pages.")
+    all_products = serializers.BooleanField(
+        required=False, help_text="Whether Pinned and Recents list pages from every product."
+    )
+    position = serializers.IntegerField(
+        required=False, allow_null=True, min_value=0, help_text="New index on the rail, 0 for the top."
+    )
+
+
+class AddPlaceItemsSerializer(serializers.Serializer):
+    items = PlaceItemDraftSerializer(  # type: ignore[call-arg]
+        many=True,
+        min_length=1,
+        max_length=150,
+        help_text="Links and section headings to add, in order. A section groups the links after it.",
+    )
+    position = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=0,
+        help_text="Index in the place's item list where the new items go. Leave out to add them last.",
+    )
+
+
+class UpdatePlaceItemSerializer(serializers.Serializer):
+    label = serializers.CharField(  # type: ignore[assignment]
+        required=False,
+        max_length=120,
+        help_text="New name. For a link, the name shown in this place; for a section, its heading.",
+    )
+    icon = serializers.ChoiceField(
+        choices=PlaceIcon.choices,
+        required=False,
+        allow_null=True,
+        help_text="New icon of a link. Null shows the page's own icon.",
+    )
+
+
+class MovePlaceItemSerializer(serializers.Serializer):
+    to_place_id = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Id of the place to move the item to. Leave out to reorder it inside its place.",
+    )
+    position = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=0,
+        help_text="Index in the target place's item list. Leave out to put it last.",
+    )
+    copy = serializers.BooleanField(default=False, help_text="Keep the item in its place and add a copy to the target.")
+
+
+class PlaceIconOptionSerializer(serializers.Serializer):
+    key = serializers.CharField(help_text="Icon key to pass to the icon tool.")
+    label = serializers.CharField(help_text="What the icon shows, for example Rocket.")  # type: ignore[assignment]
+
+
+class PlaceIconsSerializer(serializers.Serializer):
+    icons = PlaceIconOptionSerializer(many=True, help_text="Every icon a place or a link can show.")
+
+
+class SetPlaceIconSerializer(serializers.Serializer):
+    item_id = serializers.CharField(
+        required=False,
+        allow_null=True,
+        max_length=64,
+        help_text="Id of a link inside the place. Leave out to change the icon of the place's tile on the rail.",
+    )
+    icon = serializers.ChoiceField(
+        choices=PlaceIcon.choices,
+        required=False,
+        allow_null=True,
+        help_text="Icon key from the icon list. Leave out to reset: a link or link tile shows its page's own icon, and a place shows the star.",
+    )
+
+
+class RailDisplaySerializer(serializers.Serializer):
+    rail_display = serializers.ChoiceField(
+        choices=RailDisplay.choices,
+        help_text="icons-labels shows names under the icons. icons shows icons only, in a narrower rail.",
+    )

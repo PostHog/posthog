@@ -216,7 +216,7 @@ class TestHighlightRankConsumerRetries(SimpleTestCase):
 
         def timeouts() -> float:
             labels = {"outcome": "timeout"}
-            return REGISTRY.get_sample_value("replay_vision_watch_rank_consumer_theme_naming_total", labels) or 0.0
+            return REGISTRY.get_sample_value("replay_vision_highlight_rank_consumer_theme_naming_total", labels) or 0.0
 
         before = timeouts()
         with (

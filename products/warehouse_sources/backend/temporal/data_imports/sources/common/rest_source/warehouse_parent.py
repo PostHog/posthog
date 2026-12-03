@@ -62,6 +62,16 @@ class WarehouseParentTableNotFoundError(Exception):
     """
 
 
+class WarehouseParentSnapshotFileMissingError(Exception):
+    """A data file of the pinned parent version is gone from the object store mid-scan.
+
+    The pin can no longer be read, so retrying the same version fails again. A caller that
+    stores a position against the pin must drop it, so that the next attempt resolves the
+    current version and sweeps it from the start. The message carries no object key, so every
+    occurrence groups into one error tracking issue.
+    """
+
+
 @dataclass(frozen=True)
 class ParentTableRef:
     """A parent Delta table pinned to one version, so the whole fan-out reads one snapshot."""
@@ -376,6 +386,9 @@ def pin_parent_table_version(table: ParentTableRef, version: int) -> ParentTable
         if first_after is None:
             return None
         tombstoned_from = dt.datetime.fromtimestamp(first_after["timestamp"] / 1000, tz=dt.UTC)
+        # The history above reads only the commits after `version`. Its own log files can be
+        # gone with no checkpoint at or before it, and then only an open shows that.
+        delta_table.load_as_version(version)
     except Exception:
         logger.warning("data_imports.fanout_parent_repin_failed", uri=table.uri, version=version, exc_info=True)
         return None
@@ -572,6 +585,8 @@ def iter_parent_pages_with_positions(
 
     rows_streamed = 0
     outcome = "failed"
+    fragment_index: int | None = None
+    fragment_path: str | None = None
     try:
         delta_table = deltalake.DeltaTable(table.uri, version=table.version, storage_options=delta_storage_options())
         physical_by_api_name = _physical_columns_by_api_name(delta_table, parent_name, columns)
@@ -595,6 +610,7 @@ def iter_parent_pages_with_positions(
         fragments = sorted(dataset.get_fragments(), key=lambda fragment: fragment.path)
 
         for fragment_index, fragment in enumerate(fragments):
+            fragment_path = fragment.path
             if start_position is not None and fragment_index < start_position.fragment_index:
                 continue
             # Rows this fragment already emitted under the same version and filter; the scan
@@ -651,6 +667,21 @@ def iter_parent_pages_with_positions(
                 exc_info=True,
             )
             raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from e
+        if isinstance(e, FileNotFoundError):
+            logger.warning(
+                "data_imports.fanout_parent_scan_file_missing",
+                schema=schema_name,
+                parent=parent_name,
+                uri=table.uri,
+                version=table.version,
+                fragment_index=fragment_index,
+                fragment_path=fragment_path,
+                resumed=start_position is not None,
+                exc_info=True,
+            )
+            raise WarehouseParentSnapshotFileMissingError(
+                f"Parent table '{parent_name}' is missing a data file of its pinned version"
+            ) from e
         raise
     finally:
         # In a `finally` because a consumer can stop early: a resumable child checkpoints

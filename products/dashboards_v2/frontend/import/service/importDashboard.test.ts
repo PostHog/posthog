@@ -1,6 +1,7 @@
 import type { Tile } from '../../dashboard/document/dashboardTypes'
 import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
+import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
 import { DEFAULT_PANELS } from '../../panels/defaultPanels'
 import { type ImportResult, importDashboard } from './importDashboard'
 import { grafanaClassic, grafanaV2, newRelic } from './importDashboard.fixtures'
@@ -36,7 +37,9 @@ describe('importDashboard', () => {
     ])('turns a %s export into a valid board', (_name, input, source) => {
         const result = imported(input, 'Exported dashboard ')
         expect(result.report.source).toBe(source)
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual(
+            []
+        )
     })
 
     test.each([
@@ -66,7 +69,15 @@ describe('importDashboard', () => {
         const result = imported(grafanaClassic)
         const tiles = byTitle(result)
 
-        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-24h', to: 'now' })])
+        expect(result.dashboard.filters).toEqual([
+            timeFilter({ from: 'now-24h', to: 'now' }),
+            {
+                id: 'variable-region',
+                type: 'variable',
+                label: 'region',
+                config: { name: 'region', source: 'custom', options: ['eu', 'us'], default: { values: ['eu'] } },
+            },
+        ])
         expect(tiles['Success rate'].panel.config).toEqual({
             query: { language: 'promql', query: 'sum(rate(checkout_ok_total)) / sum(rate(checkout_total))' },
             viz: { type: 'metric', options: { format: 'percentage' } },
@@ -74,7 +85,7 @@ describe('importDashboard', () => {
         expect(tiles['Requests by route'].panel.config.targets).toEqual([
             {
                 refId: 'A',
-                query: { language: 'promql', query: 'sum by (route) (rate(http_requests_total{region="eu"}))' },
+                query: { language: 'promql', query: 'sum by (route) (rate(http_requests_total{region="$region"}))' },
                 legend: '{{route}}',
             },
         ])
@@ -124,12 +135,8 @@ describe('importDashboard', () => {
             ],
             logStreams: ['{k8s.namespace.name="shop"}'],
         })
-        expect(result.report.variables).toEqual([{ name: 'region', kind: 'custom', value: 'eu' }])
-        expect(result.report.notes).toEqual([
-            expect.stringContaining('variables'),
-            expect.stringContaining('30s'),
-            expect.stringContaining('utc'),
-        ])
+        expect(result.report.variables).toEqual([{ name: 'region', kind: 'custom', value: 'eu', filter: true }])
+        expect(result.report.notes).toEqual([expect.stringContaining('30s'), expect.stringContaining('utc')])
     })
 
     it('maps Grafana 12 tabs, collapsed rows and multi-value variables, and flags MetricsQL', () => {
@@ -137,9 +144,7 @@ describe('importDashboard', () => {
         const tiles = byTitle(result)
 
         expect(result.dashboard.tabs.map((tab) => tab.title)).toEqual(['Overview', 'Details'])
-        expect(tiles['Queue depth'].panel.config.targets[0].query.query).toBe(
-            'sum(queue_depth{service=~"worker-a|worker-b"})'
-        )
+        expect(tiles['Queue depth'].panel.config.targets[0].query.query).toBe('sum(queue_depth{service=~"$service"})')
         expect(tiles['Lag'].panel).toMatchObject({ type: 'section', collapsed: true })
         expect(tiles['Lag spread'].panel.config.targets[0].query.query).toBe(
             'quantiles("p", 0.5, 0.9, max_over_time(queue_lag_seconds))'
@@ -149,7 +154,10 @@ describe('importDashboard', () => {
             reasons: [expect.stringContaining('quantiles()')],
         })
         expect(statuses(result)['Worker logs']).toBe('unsupported')
-        expect(result.dashboard.filters).toEqual([timeFilter({ from: 'now-6h', to: 'now' })])
+        expect(result.dashboard.filters?.[1]).toMatchObject({
+            type: 'variable',
+            config: { name: 'service', multi: true, default: { values: ['worker-a', 'worker-b'] } },
+        })
     })
 
     const panelWith = (overrides: Record<string, any>): Record<string, any> => ({
@@ -169,9 +177,9 @@ describe('importDashboard', () => {
             'mapped',
         ],
         [
-            'a multi-value variable is regex-escaped',
+            'a variable stays in PromQL for the runner to fill from its filter',
             panelWith({ targets: [{ refId: 'A', expr: 'up{instance=~"$host"}' }] }),
-            { language: 'promql', query: 'up{instance=~"a\\\\.example\\\\.com"}' },
+            { language: 'promql', query: 'up{instance=~"$host"}' },
             'mapped',
         ],
         [
@@ -242,7 +250,9 @@ describe('importDashboard', () => {
                 }),
             ],
         })
-        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC])).toEqual([])
+        expect(validateDashboard(result.dashboard, DEFAULT_PANELS, [TIME_FILTER_SPEC, variableFilterSpec()])).toEqual(
+            []
+        )
     })
 
     test.each([

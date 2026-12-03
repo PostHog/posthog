@@ -17,7 +17,7 @@ import type {
     TransactionalEmailLogEntryApi,
 } from 'products/messaging/frontend/generated/api.schemas'
 
-import { templatePageUrl, transactionalEmailSendsUrl } from '../transactionalEmailUrl'
+import { transactionalEmailSendsUrl } from '../transactionalEmailUrl'
 import { ActivityPerson, PersonActivity } from './emailActivity'
 import { fetchActivityPerson, fetchOtherEmails, fetchPersonActivity } from './emailActivityQueries'
 import { EmailClickLinks, EmailClickRow, emailClickRows, hasMoreClicks } from './emailClicks'
@@ -128,7 +128,6 @@ export interface transactionalEmailLogEntryLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         emailPageUrl: (
             email: TransactionalEmailLogDetailApi | null | undefined,
-            featureFlags: FeatureFlagsSet,
             searchParams: Record<string, any>
         ) => string | null
         clickRows: (
@@ -260,15 +259,11 @@ export const transactionalEmailLogEntryLogic = kea<transactionalEmailLogEntryLog
     })),
     selectors({
         emailPageUrl: [
-            (s) => [s.email, s.featureFlags, router.selectors.searchParams],
+            (s) => [s.email, router.selectors.searchParams],
             (
                 email: TransactionalEmailLogDetailApi | null | undefined,
-                featureFlags: FeatureFlagsSet,
                 searchParams: Record<string, unknown>
-            ): string | null =>
-                featureFlags[FEATURE_FLAGS.WORKFLOWS_EMAIL_SEND_LINKS]
-                    ? transactionalEmailSendsUrl(email, searchParams)
-                    : templatePageUrl(email?.template_id),
+            ): string | null => transactionalEmailSendsUrl(email, searchParams),
         ],
         clickRows: [
             (s) => [s.email, s.activity],

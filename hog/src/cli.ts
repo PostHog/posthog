@@ -41,7 +41,7 @@ import { joinList, kebabCase } from '@/core/text'
 import { checkWorker } from '@/error-tracking/worker'
 import { ApiError } from '@/posthog/api'
 import { resolveCredentials } from '@/posthog/credentials'
-import { canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
+import { addToKeyHint, canStepUp, stepUpCommand, workloadScopesHint } from '@/posthog/scope-challenge'
 import { UpdateCheck, updateChecksOff } from '@/updates/check'
 import { Notices } from '@/updates/notices'
 import { shippedBinaries, targetFor } from '@/updates/targets'
@@ -136,18 +136,26 @@ function helpText(command: Command): string {
         .join('\n')
 }
 
+// An access_denied failure is a request PostHog refused that a command wrapped, keeping the status in details.
+function refusedByPostHog(error: unknown): error is HogError {
+    return error instanceof ApiError || (error instanceof HogError && error.code === 'access_denied')
+}
+
 // A 403 without a step-up challenge names the scopes the command declares, which the API client doesn't know about.
 async function withScopeHint(error: unknown, scopes: readonly string[] | undefined, ctx: Context): Promise<unknown> {
-    if (!(error instanceof ApiError) || error.status !== 403 || error.code === 'step_up_required' || !scopes?.length) {
+    if (!refusedByPostHog(error) || httpStatus(error) !== 403 || error.code === 'step_up_required' || !scopes?.length) {
         return error
     }
     const credentials = await ctx.requestedCredentials?.catch(() => undefined)
     if (credentials?.source === 'workload') {
         return error.withHint(workloadScopesHint(scopes))
     }
+    if (credentials?.key.status().kind === 'personal_api_key') {
+        return error.withHint(`${addToKeyHint(scopes)} Check that the key can access this project too.`)
+    }
     if (!canStepUp(credentials)) {
         return error.withHint(
-            `Check that the personal API key has the ${scopes.join(', ')} scope and access to this project.`
+            `Check that your credentials have the ${scopes.join(', ')} scope and access to this project.`
         )
     }
     const { scopesNotCovered } = await import('@/posthog/scopes')
@@ -602,10 +610,18 @@ function stackFrames(error: unknown): Record<string, unknown>[] {
         .reverse()
 }
 
+function httpStatus(error: HogError): number | undefined {
+    if (error instanceof ApiError) {
+        return error.status
+    }
+    const status = error.details?.http_status
+    return typeof status === 'number' ? status : undefined
+}
+
 // Messages and hints can hold paths, setting values and API response text, so like posthog-cli the
 // event carries only the error code, its HTTP details and, for a bug, the stack.
 function captureFailure(telemetry: Telemetry, command: string | undefined, error: HogError, cause: unknown): void {
-    const status = error instanceof ApiError ? error.status : undefined
+    const status = httpStatus(error)
     const bug = !(cause instanceof HogError)
     telemetry.capture('$exception', {
         $exception_list: [
