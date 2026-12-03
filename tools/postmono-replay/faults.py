@@ -153,6 +153,14 @@ class PickResult:
     stderr: str
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Revisions:
+    """The base and head commits a case's diff was rebuilt as."""
+
+    base: str
+    head: str
+
+
 class CaseHistory:
     """Commits a case's diff in its materialized repo as a base and a head revision, so `git diff` gives the case's
     diff back and the candidate can plan it in git mode."""
@@ -172,7 +180,7 @@ class CaseHistory:
         self._git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
         return self._git(repo, "rev-parse", "HEAD")
 
-    def commit(self, repo: Path, diff: list[str]) -> tuple[str, str] | None:
+    def commit(self, repo: Path, diff: list[str]) -> Revisions | None:
         """The base and head SHAs, or None when the diff has a line this cannot rebuild as the same diff."""
         pairs: list[tuple[str, str]] = []
         for line in diff:
@@ -196,7 +204,7 @@ class CaseHistory:
             head = self._commit(repo, [file for _, file in pairs], "head")
         except (OSError, subprocess.CalledProcessError):
             return None
-        return base, head
+        return Revisions(base=base, head=head)
 
 
 class Picker:
@@ -205,9 +213,7 @@ class Picker:
     def __init__(self, command: list[str]) -> None:
         self.command = command
 
-    def plan(
-        self, workdir: Path, facts_text: str | None, name: str, revisions: tuple[str, str] | None = None
-    ) -> PickResult:
+    def plan(self, workdir: Path, facts_text: str | None, name: str, revisions: Revisions | None = None) -> PickResult:
         """Plans the case's diff file, or with `revisions` the base and head commits of its repo."""
         facts_file = workdir / f"facts-{name}.json"
         facts_file.unlink(missing_ok=True)
@@ -219,7 +225,7 @@ class Picker:
         if revisions is None:
             args += ["--diff-file", str(workdir / "diff.txt")]
         else:
-            args += ["--base", revisions[0], "--head", revisions[1]]
+            args += ["--base", revisions.base, "--head", revisions.head]
         args += ["--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         plan = json.loads(out.read_text()) if out.exists() else None
@@ -234,7 +240,7 @@ class FaultInjection:
         self.floor = floor or SafetyFloor()
         self.stages = self.policy.stages
 
-    def _plans(self, case: Case, workdir: Path, label: str, revisions: tuple[str, str] | None = None) -> Plans:
+    def _plans(self, case: Case, workdir: Path, label: str, revisions: Revisions | None = None) -> Plans:
         plans: Plans = {}
         for stage in self.stages:
             for full_pass in (False, True):
@@ -298,7 +304,7 @@ class FaultInjection:
         file: str,
         data: dict[str, Any],
         fault: EvidenceFault,
-        revisions: tuple[str, str] | None = None,
+        revisions: Revisions | None = None,
     ) -> Plans:
         text = fault.change(data)
         path = workdir / EVIDENCE_DIR / file
