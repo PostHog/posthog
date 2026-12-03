@@ -186,7 +186,7 @@ export interface clustersLogicActions {
         loading: boolean
     }
     setClusteringLevel: (level: ClusteringTarget) => {
-        level: ClusteringTarget
+        level: import('../generated/api.schemas').ClusteringAnalysisLevelEnumApi
     }
     setEvalEvaluatorNamesFilter: (names: string[]) => {
         names: string[]
