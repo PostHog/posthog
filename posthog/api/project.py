@@ -156,6 +156,7 @@ from products.authorization.backend.presentation.querysets import filter_visible
 from products.dashboards.backend.facade import api as dashboards_api
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.facade.flags import events_lack_new_flag_calls
+from products.feature_flags.backend.facade.replication import remove_replication_links_of_teams
 from products.feature_flags.backend.models import TeamFeatureFlagDefaultsConfig
 from products.feature_flags.backend.models.evaluation_context import (
     EvaluationContext,
@@ -2282,6 +2283,8 @@ class ProjectViewSet(
             )
             teams = list(project.teams.all())
             was_impersonated = is_impersonated(request)
+            # Links require both projects in one organization, so the move ends the replication.
+            remove_replication_links_of_teams([team.pk for team in teams], user=user, was_impersonated=was_impersonated)
             project_change = Change(
                 type="Project",
                 action="changed",
