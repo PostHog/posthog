@@ -148,7 +148,7 @@ describe('searchLogic', () => {
         ['dashboards cross-project', [FEATURE_FLAGS.CROSS_PROJECT_DASHBOARDS], '/dashboard?tab=cross-project'],
         ['tracing sql', [FEATURE_FLAGS.TRACING, FEATURE_FLAGS.TRACING_SCENE_TABS], '/tracing?tab=sql'],
         ['reusable widgets', [], '/notebooks?tab=widgets'],
-        ['replay vision usage', [], '/replay-vision?tab=usage'],
+        ['replay vision usage', [], '/replay-vision/usage'],
     ])('links the tab row found by %j with flags %j to %s', async (search, flags, href) => {
         featureFlagLogic.actions.setFeatureFlags([], Object.fromEntries(flags.map((flag) => [flag, true])))
         await searchOnceProductsLoad(search)

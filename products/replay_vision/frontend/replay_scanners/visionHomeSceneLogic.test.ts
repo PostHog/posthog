@@ -30,7 +30,7 @@ describe('visionHomeSceneLogic', () => {
     })
 
     test.each([
-        ['scanners', { tab: 'scanners' }, '/replay-vision'],
+        ['scanners', { tab: 'scanners', search: 'checkout' }, '/replay-vision'],
         ['search', { tab: 'search', q: 'refund' }, '/replay-vision/search?q=refund'],
         ['usage', { tab: 'usage' }, '/replay-vision/usage'],
         ['highlights', { tab: 'highlights' }, '/replay-vision'],

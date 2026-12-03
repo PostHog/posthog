@@ -138,11 +138,7 @@ export function HighlightPicksBlockedState({
                         </div>
                     )
                 })}
-                <Link
-                    to={`${urls.replayVision()}?tab=usage`}
-                    className="text-xs"
-                    data-attr="vision-highlight-picks-block-usage"
-                >
+                <Link to={urls.replayVisionUsage()} className="text-xs" data-attr="vision-highlight-picks-block-usage">
                     See usage
                 </Link>
             </div>

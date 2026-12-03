@@ -348,6 +348,8 @@ export const highlightFeedLogic = kea<highlightFeedLogicType>([
             null as Record<string, number> | null,
             {
                 setHighlightCounts: (_, { counts }) => counts,
+                // A failed reload must not leave the last window's counts beside a feed for another window.
+                loadFeedFailure: () => null,
             },
         ],
         feedServed: [

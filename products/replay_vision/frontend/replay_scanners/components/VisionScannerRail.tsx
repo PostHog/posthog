@@ -87,7 +87,7 @@ export function VisionScannerRail({
 }: {
     headingClassName?: string
     listClassName?: string
-}): JSX.Element | null {
+}): JSX.Element {
     const { scanners, scannersLoading } = useValues(visionScannersListLogic)
     const { highlightCountsByScanner } = useValues(highlightFeedLogic)
 
@@ -96,9 +96,6 @@ export function VisionScannerRail({
         [scanners, highlightCountsByScanner]
     )
 
-    if (scanners.length === 0 && !scannersLoading) {
-        return null
-    }
     const shown = entries.slice(0, SCANNER_RAIL_LIMIT)
     const overflow = entries.slice(SCANNER_RAIL_LIMIT)
 
@@ -106,7 +103,7 @@ export function VisionScannerRail({
         <>
             <h3 className={cn('m-0 text-base font-semibold', headingClassName)}>Scanners</h3>
             <nav className={listClassName} aria-label="Scanners">
-                {scanners.length === 0 ? (
+                {scanners.length === 0 && scannersLoading ? (
                     <div className={RAIL_GRID}>
                         <LemonSkeleton className="h-14 rounded-lg" repeat={3} />
                     </div>

@@ -11,7 +11,7 @@ export const REPLAY_VISION_INTENT_DWELL_MS = 15000
 
 // Pinned: the home used to hold these as `?tab=` views, and bookmarks and docs still link them. Any other tab,
 // such as the old scanner list, lands on the home.
-const LEGACY_TAB_URLS: Record<string, () => string> = {
+const LEGACY_TAB_URLS: Partial<Record<string, () => string>> = {
     search: urls.replayVisionSearch,
     usage: urls.replayVisionUsage,
 }
@@ -26,7 +26,12 @@ export const visionHomeSceneLogic = kea<visionHomeSceneLogicType>([
             const { tab, ...rest } = searchParams
             if (typeof tab === 'string') {
                 const target = LEGACY_TAB_URLS[tab]
-                router.actions.replace(target ? target() : urls.replayVision(), rest, router.values.hashParams)
+                // The old scanner list's filters mean nothing on the home, so only a tab with its own page keeps them.
+                router.actions.replace(
+                    target ? target() : urls.replayVision(),
+                    target ? rest : {},
+                    router.values.hashParams
+                )
                 return
             }
             // Shallow product intent: reading the home for a while is interest, and it's the only signal

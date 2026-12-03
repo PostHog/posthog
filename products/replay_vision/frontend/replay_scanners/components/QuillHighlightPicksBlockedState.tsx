@@ -156,7 +156,7 @@ export function QuillHighlightPicksBlockedState({
                     variant="link"
                     size="inline"
                     className="self-start text-xs"
-                    render={<LinkPrimitive to={`${urls.replayVision()}?tab=usage`} />}
+                    render={<LinkPrimitive to={urls.replayVisionUsage()} />}
                     data-attr="vision-highlight-picks-block-usage"
                 >
                     See usage

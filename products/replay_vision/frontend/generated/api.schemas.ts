@@ -3501,7 +3501,7 @@ export interface EstimateResponseApi {
 }
 
 /**
- * `highlight_count` split by scanner id. A scanner with no highlights is left out.
+ * `highlight_count` split by scanner id. A scanner with no highlights is left out. Empty on later pages.
  */
 export type HighlightFeedResponseApiHighlightCountsByScanner = { [key: string]: number }
 
@@ -3580,9 +3580,9 @@ export interface HighlightFeedResponseApi {
     has_more: boolean
     /** The time this feed ranks as of. Send it back with later pages. */
     as_of: string
-    /** How many items across every page carry a finding (`embedding_pick`), so a reader can be told how many highlights the window holds. Padding rows are not counted. */
+    /** How many items across every page carry a finding (`embedding_pick`), so a reader can be told how many highlights the window holds. Padding rows are not counted. 0 on later pages, which repeat the first page's window. */
     highlight_count: number
-    /** `highlight_count` split by scanner id. A scanner with no highlights is left out. */
+    /** `highlight_count` split by scanner id. A scanner with no highlights is left out. Empty on later pages. */
     highlight_counts_by_scanner: HighlightFeedResponseApiHighlightCountsByScanner
 }
 

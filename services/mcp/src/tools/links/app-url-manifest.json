@@ -1604,8 +1604,13 @@
         "params": ["id"],
         "scope": "project"
     },
-    "replayVisionTab": {
-        "template": "/replay-vision",
+    "replayVisionSearch": {
+        "template": "/replay-vision/search",
+        "params": [],
+        "scope": "project"
+    },
+    "replayVisionUsage": {
+        "template": "/replay-vision/usage",
         "params": [],
         "scope": "project"
     },

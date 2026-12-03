@@ -588,6 +588,8 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         self.assertEqual(
             sorted(item["observation"]["session_id"] for item in resp.json()["results"]), ["open-8", "open-9"]
         )
+        # The counts take the same access gate, so a hidden scanner's id never reaches the viewer.
+        self.assertNotIn(str(restricted.id), resp.json()["highlight_counts_by_scanner"])
 
     def test_a_later_page_drops_rows_the_viewer_lost_access_to_after_the_first(self) -> None:
         experiment = create_experiment(self.team, "revoked-flag")
@@ -604,6 +606,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
         with hide_experiment_from_access_filter(experiment.id):
             second = self.client.get(self.feed_url, {"limit": 5, "offset": 1, "as_of": first["as_of"]}).json()
         self.assertEqual(second["results"], [])
+        self.assertEqual((second["highlight_count"], second["highlight_counts_by_scanner"]), (0, {}))
 
     def test_not_useful_hides_a_row_for_that_user_only_until_undone(self) -> None:
         scanner = self._create_scanner(name="m")

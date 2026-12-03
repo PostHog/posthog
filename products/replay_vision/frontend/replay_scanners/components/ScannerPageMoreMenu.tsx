@@ -34,6 +34,7 @@ export function ScannerPageMoreMenu({
         try {
             const response = await visionScannersDuplicateCreate(String(currentTeamId), scannerId)
             lemonToast.success('Scanner duplicated')
+            visionScannersListLogic.findMounted()?.actions.loadScanners()
             router.actions.push(urls.replayVisionScannerConfigure(response.id))
         } catch (error) {
             const detail = readableErrorMessage(error)
