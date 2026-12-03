@@ -28,6 +28,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     RankingPage,
     RecommendationInputs,
     SearchTermStats,
+    SpendChange,
     TermKeywordStats,
     apply_resolutions,
     brands_from_site_urls,
@@ -118,6 +119,76 @@ class TestMarketingRecommendations(SimpleTestCase):
                 (_term("example login", "c1", 1000, 10),),
                 False,
             ),
+            (
+                "extra_spend_paid_off",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {
+                    "target_cpa": 200.0,
+                    "spend_change": SpendChange(
+                        days=30, previous_cost=500, previous_conversions=16, current_cost=1000, current_conversions=40
+                    ),
+                },
+                (),
+                True,
+            ),
+            (
+                "extra_spend_cost_too_much_per_conversion",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {
+                    "target_cpa": 200.0,
+                    "spend_change": SpendChange(
+                        days=30, previous_cost=500, previous_conversions=32, current_cost=1000, current_conversions=40
+                    ),
+                },
+                (),
+                False,
+            ),
+            (
+                "extra_spend_bought_no_conversions",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {
+                    "target_cpa": 200.0,
+                    "spend_change": SpendChange(
+                        days=30, previous_cost=500, previous_conversions=40, current_cost=1000, current_conversions=40
+                    ),
+                },
+                (),
+                False,
+            ),
+            (
+                "too_few_conversions_to_judge_extra_spend",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {
+                    "target_cpa": 200.0,
+                    "spend_change": SpendChange(
+                        days=30, previous_cost=500, previous_conversions=16, current_cost=1000, current_conversions=14
+                    ),
+                },
+                (),
+                True,
+            ),
+            (
+                "spend_barely_changed",
+                ("BUDGET_CONSTRAINED",),
+                "ELIGIBLE",
+                300.0,
+                {
+                    "target_cpa": 200.0,
+                    "spend_change": SpendChange(
+                        days=30, previous_cost=950, previous_conversions=40, current_cost=1000, current_conversions=40
+                    ),
+                },
+                (),
+                True,
+            ),
         ]
     )
     def test_budget_rule_needs_a_budget_limit_google_recommendation_and_cpa_within_benchmark(
@@ -143,6 +214,10 @@ class TestMarketingRecommendations(SimpleTestCase):
             steps = rules[0].steps or []
             assert [step.copyValue for step in steps if step.copyValue][-1] == "300"
             assert all(step.linkText and step.linkText in step.text for step in steps if step.url)
+            assert rules[0].reason.endswith(
+                " In the 30 days up to 7 days ago it spent $500 more than in the 30 days before and got 24 more Google "
+                "Ads conversions, about $21 each."
+            ) == (_name == "extra_spend_paid_off")
 
     @parameterized.expand(
         [
@@ -218,10 +293,26 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("loses_more_to_budget", 0.3, 0.2, None, "Click its budget"),
             ("loses_more_to_rank", 0.1, 0.4, None, "raise the bids"),
             ("loses_more_to_rank_on_a_target_cpa", 0.1, 0.4, 100.0, "raise the target CPA"),
+            (
+                "extra_spend_cost_too_much_per_conversion",
+                0.3,
+                0.2,
+                None,
+                None,
+                SpendChange(
+                    days=30, previous_cost=500, previous_conversions=36, current_cost=1000, current_conversions=40
+                ),
+            ),
         ]
     )
     def test_scale_campaign_step_matches_what_limits_it(
-        self, _name: str, lost_to_budget: float, lost_to_rank: float, target_cpa: float | None, expected: str
+        self,
+        _name: str,
+        lost_to_budget: float,
+        lost_to_rank: float,
+        target_cpa: float | None,
+        expected: str | None,
+        spend_change: SpendChange | None = None,
     ) -> None:
         campaigns = (
             _campaign(
@@ -232,14 +323,18 @@ class TestMarketingRecommendations(SimpleTestCase):
                 lost_to_budget=lost_to_budget,
                 lost_to_rank=lost_to_rank,
                 target_cpa=target_cpa,
+                spend_change=spend_change,
             ),
             _campaign(id="b", name="Expensive", cost=3000, conversions=5),
             _campaign(id="c", name="Average", cost=2000, conversions=20),
         )
 
-        rec = next(rec for rec in recommend(_inputs(campaigns)) if rec.rule == "scale_campaign")
+        recs = [rec for rec in recommend(_inputs(campaigns)) if rec.rule == "scale_campaign"]
 
-        assert expected in (rec.steps or [])[1].text
+        if expected is None:
+            assert recs == []
+        else:
+            assert expected in (recs[0].steps or [])[1].text
 
     @parameterized.expand(
         [
@@ -1240,6 +1335,18 @@ class TestMarketingRecommendations(SimpleTestCase):
             ("rank_above_the_account_cpa", "task tracker", {}, 10, 300),
             ("rank_with_too_few_conversions", "task tracker", {}, 4),
             (
+                "rank_after_extra_spend_that_cost_too_much",
+                "task tracker",
+                {},
+                10,
+                None,
+                3000,
+                20,
+                SpendChange(
+                    days=30, previous_cost=500, previous_conversions=36, current_cost=1000, current_conversions=40
+                ),
+            ),
+            (
                 "rank_at_the_minimum_conversions",
                 "task tracker",
                 {
@@ -1263,6 +1370,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         search_cost: float | None = None,
         peer_cost: float | None = None,
         peer_conversions: float = 20,
+        spend_change: SpendChange | None = None,
     ) -> None:
         pmax = _campaign(
             id="pmax",
@@ -1271,6 +1379,7 @@ class TestMarketingRecommendations(SimpleTestCase):
             status_reasons=("HAS_ASSET_GROUPS_LIMITED_BY_POLICY",),
             lost_to_rank=0.6,
             conversions=conversions,
+            spend_change=spend_change,
         )
         search = () if search_cost is None else (_campaign(cost=search_cost),)
         peer = (

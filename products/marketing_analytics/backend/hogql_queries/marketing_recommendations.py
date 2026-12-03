@@ -156,6 +156,12 @@ HIDDEN_SEARCH_SPEND_CAMPAIGNS_SHOWN = 3
 MIN_CAMPAIGN_BENCHMARK_CONVERSIONS = 15
 MIN_SCALE_CONVERSIONS = 5
 MIN_SCALE_LOST_SHARE = 0.4
+# Below this rise in spend over the previous period, the change is noise and says nothing about extra spend.
+MIN_SPEND_INCREASE = 0.1
+# Extra spend is worth more of the same while each extra conversion costs at most this multiple of the average.
+MARGINAL_CPA_MULTIPLE = 1.5
+# Google Ads credits a conversion to the day of the click, so the most recent days are still filling in.
+CONVERSION_LAG_DAYS = 7
 # Below this many Google Ads sessions, a missing utm_term can be a few visits from links shared without it.
 MIN_KEYWORD_TRACKING_SESSIONS = 30
 # Performance Max and Display clicks have no keyword, so even a configured account leaves some sessions without it.
@@ -243,6 +249,25 @@ class CampaignAssets:
 
 
 @frozen
+class SpendChange:
+    # Two periods of `days` that end a lag before the selected dates do, so late conversions have arrived in both.
+    # Google Ads conversions, so the comparison does not depend on which goals the account tracks.
+    days: int
+    previous_cost: float
+    previous_conversions: float
+    current_cost: float
+    current_conversions: float
+
+    @property
+    def extra_cost(self) -> float:
+        return self.current_cost - self.previous_cost
+
+    @property
+    def extra_conversions(self) -> float:
+        return self.current_conversions - self.previous_conversions
+
+
+@frozen
 class NetworkSpend:
     cost: float
     # As Google Ads counts them, so networks are compared on the same count whatever the campaign CPA uses.
@@ -270,6 +295,8 @@ class CampaignStats:
     conversions_measured: bool = True
     # Set only when `conversions` counts PostHog goals, to compare with what Google Ads bids on.
     google_conversions: float | None = None
+    # Against the previous period of the same length.
+    spend_change: SpendChange | None = None
     targets_search_partners: bool | None = None
     targets_display: bool | None = None
     positive_geo_target_type: str | None = None
@@ -1152,6 +1179,7 @@ class _Recommender:
                 None
                 if self._is_brand_campaign(campaign, brand_spend)
                 or self._holds_spend_advice(campaign, self._leak_to_fix(campaign, brand_spend))
+                or self._extra_spend_too_costly(campaign)
                 else self._budget_constrained(campaign, self._campaign_benchmark(campaign))
             )
             # Campaigns that share a budget each report it as constrained, so one row covers the shared budget.
@@ -1171,6 +1199,7 @@ class _Recommender:
                 recommendations.append(self._brand_leak(campaign, leak, has_brand_campaign))
             elif (
                 (campaign.lost_to_rank or 0) >= MIN_SCALE_LOST_SHARE
+                and not self._extra_spend_too_costly(campaign)
                 and (benchmark := self._performance_max_benchmark(campaign))
                 and (cpa := self._scalable_cpa(campaign, benchmark))
             ):
@@ -1189,7 +1218,7 @@ class _Recommender:
             lost = (campaign.lost_to_budget or 0) + (campaign.lost_to_rank or 0)
             cpa = self._scalable_cpa(campaign, benchmark) if lost >= MIN_SCALE_LOST_SHARE else None
             if cpa:
-                if not self._holds_spend_advice(campaign, leak):
+                if not self._holds_spend_advice(campaign, leak) and not self._extra_spend_too_costly(campaign):
                     recommendations.append(self._scale(campaign, cpa, benchmark, lost))
             elif self._needs_review(campaign, benchmark):
                 recommendations.append(
@@ -1394,6 +1423,37 @@ class _Recommender:
             steps=tuple(steps),
         )
 
+    def _extra_spend(self, campaign: CampaignStats) -> SpendChange | None:
+        change = campaign.spend_change
+        if (
+            not change
+            or change.previous_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            or change.current_conversions < MIN_CAMPAIGN_BENCHMARK_CONVERSIONS
+            or change.current_cost < (1 + MIN_SPEND_INCREASE) * change.previous_cost
+        ):
+            return None
+        return change
+
+    def _extra_spend_too_costly(self, campaign: CampaignStats) -> bool:
+        if not (change := self._extra_spend(campaign)):
+            return False
+        average = change.current_cost / change.current_conversions
+        return (
+            change.extra_conversions <= 0
+            or change.extra_cost / change.extra_conversions > MARGINAL_CPA_MULTIPLE * average
+        )
+
+    def _extra_spend_note(self, campaign: CampaignStats) -> str:
+        if not (change := self._extra_spend(campaign)) or change.extra_conversions <= 0:
+            return ""
+        cost, conversions = change.extra_cost, change.extra_conversions
+        count = f"{conversions:,.1f}".removesuffix(".0")
+        return (
+            f" In the {change.days} days up to {CONVERSION_LAG_DAYS} days ago it spent {self._money(cost)} more than "
+            f"in the {change.days} days before and got {count} more Google Ads conversions, about "
+            f"{self._money(cost / conversions)} each."
+        )
+
     def _budget_constrained(
         self, campaign: CampaignStats, benchmark: _Benchmark | None
     ) -> MarketingAnalyticsRecommendation | None:
@@ -1419,7 +1479,8 @@ class _Recommender:
             campaign,
             f"Raise the daily budget from {self._money(budget)} to {self._money(recommended)}",
             f"Limited by budget, and its {benchmark.compared} is at or below {benchmark.label}. "
-            f"{lost}{self._money(recommended)} a day is Google's recommended budget.",
+            f"{lost}{self._money(recommended)} a day is Google's recommended budget."
+            f"{self._extra_spend_note(campaign)}",
             (recommended - budget) * 30,
             "invest",
             "estimated",
@@ -1579,7 +1640,7 @@ class _Recommender:
             "Raise the budget" if budget_bound else "Raise bids or improve ad quality",
             f"Its {benchmark.compared} is at or below {benchmark.label}. "
             f"It loses {campaign.lost_to_budget or 0:.0%} of impressions to budget "
-            f"and {campaign.lost_to_rank or 0:.0%} to ad rank.",
+            f"and {campaign.lost_to_rank or 0:.0%} to ad rank.{self._extra_spend_note(campaign)}",
             extra * self.per_month,
             "invest",
             "estimated",
@@ -1611,7 +1672,8 @@ class _Recommender:
             "Raise the target CPA or improve its asset groups",
             f"Its {benchmark.compared} is at or below {benchmark.label}. "
             f"It loses {campaign.lost_to_rank or 0:.0%} of eligible search impressions to ad rank "
-            f"and {campaign.lost_to_budget or 0:.0%} to budget, so most missed searches go to better-ranked ads.",
+            f"and {campaign.lost_to_budget or 0:.0%} to budget, so most missed searches go to better-ranked ads."
+            f"{self._extra_spend_note(campaign)}",
             extra * self.per_month,
             "invest",
             "estimated",

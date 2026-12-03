@@ -93,8 +93,16 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         self.addCleanup(cleanup)
         return table.name
 
-    @parameterized.expand([("with_status_columns", True), ("before_status_columns_were_synced", False)])
-    def test_reads_every_campaign_and_tolerates_missing_status_columns(self, _name: str, has_status: bool) -> None:
+    @parameterized.expand(
+        [
+            ("with_status_columns", True),
+            ("before_status_columns_were_synced", False),
+            ("previous_period_partly_synced", True, False),
+        ]
+    )
+    def test_reads_every_campaign_and_tolerates_missing_status_columns(
+        self, _name: str, has_status: bool, previous_fully_synced: bool = True
+    ) -> None:
         count = 101
         campaign_columns = {
             "campaign_id": "Int64",
@@ -138,6 +146,12 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             stats_rows = [f"{row},SEARCH" for row in stats_rows] + [
                 "1,2026-01-16,1000000000,10,SEARCH",
                 "1,2026-01-15,500000000,0,SEARCH_PARTNERS",
+                # Extra spend is judged on 30 days that end a week before the selected dates, against the 30 before
+                # them, and only once every day of that earlier period is synced.
+                f"{count},2025-12-28,0,30,SEARCH",
+                f"{count},2025-11-25,500000000,16,SEARCH",
+                *(f"{count},2025-11-{day},0,0,SEARCH" for day in range(26, 31)),
+                *(f"{count},2025-12-{day:02d},0,0,SEARCH" for day in range(1, 25 if previous_fully_synced else 24)),
             ]
         stats = self._table(
             "campaign_stats", stats_columns, ",".join(stats_columns) + "\n" + "\n".join(stats_rows) + "\n"
@@ -163,6 +177,16 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         ]
         assert budget == (
             [("Campaign 101", "Raise the daily budget from $100 to $300", "1234567890", "101")] if has_status else []
+        )
+        assert [rec.reason.split(". ")[-1] for rec in response.results if rec.rule == "budget_constrained"] == (
+            [
+                "In the 30 days up to 7 days ago it spent $500 more than in the 30 days before and got 24 more Google Ads "
+                "conversions, about $21 each."
+                if previous_fully_synced
+                else "$300 a day is Google's recommended budget."
+            ]
+            if has_status
+            else []
         )
         assert [rec.subject for rec in response.results if rec.rule == "search_settings"] == (
             ["Campaign 1"] if has_status else []

@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional
 
@@ -55,6 +55,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
     BELOW_AVERAGE,
+    CONVERSION_LAG_DAYS,
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
@@ -77,6 +78,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     RankingPage,
     RecommendationInputs,
     SearchTermStats,
+    SpendChange,
     TermKeywordStats,
     apply_resolutions,
     dedupe_account_agnostic_rules,
@@ -569,6 +571,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 source.campaignStatsTable,
             )
         }
+        spend_changes = self._spend_changes(source.campaignStatsTable)
         networks = self._network_spend(source.campaignStatsTable)
         shares = self._impression_shares(source.campaignImpressionShareTable)
         selected = self._selected_campaign_conversions(source.campaignConversionActionTable, actions)
@@ -608,6 +611,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                     # With conversions that match no campaign, a campaign without any may own some of them.
                     conversions_measured=not (has_unmatched_conversions and not conversions),
                     google_conversions=float(google_conversions or 0) if posthog_by_campaign is not None else None,
+                    spend_change=spend_changes.get(campaign_id),
                     targets_search_partners=_setting(definition[11]),
                     targets_display=_setting(definition[12]),
                     positive_geo_target_type=definition[13] or None,
@@ -617,6 +621,52 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 )
             )
         return campaigns
+
+    def _spend_changes(self, table: str) -> dict[str, SpendChange]:
+        date_from, date_to = self.query_date_range.date_from(), self.query_date_range.date_to()
+        days = max((date_to - date_from).days + 1, 1)
+        current_to = date_to - timedelta(days=CONVERSION_LAG_DAYS)
+        current_from = current_to - timedelta(days=days - 1)
+        previous_from = current_from - timedelta(days=days)
+        placeholders = {
+            "previous_from": ast.Constant(value=previous_from),
+            "current_from": ast.Constant(value=current_from),
+            "current_to": ast.Constant(value=current_to),
+        }
+        synced_days = self._select(
+            """
+            SELECT count(DISTINCT toDate(segments_date)) FROM {table}
+            WHERE toDate(segments_date) >= toDate({previous_from}) AND toDate(segments_date) < toDate({current_from})
+            """,
+            table,
+            **placeholders,
+        )
+        # A source that started syncing during the previous period would read as a rise in spend.
+        if not synced_days or synced_days[0][0] < days:
+            return {}
+        return {
+            row[0]: SpendChange(
+                days=days,
+                previous_cost=float(row[1] or 0),
+                previous_conversions=float(row[2] or 0),
+                current_cost=float(row[3] or 0),
+                current_conversions=float(row[4] or 0),
+            )
+            for row in self._select(
+                """
+                SELECT toString(campaign_id),
+                    sumIf(toFloat(metrics_cost_micros), toDate(segments_date) < toDate({current_from})) / 1000000,
+                    sumIf(toFloat(metrics_conversions), toDate(segments_date) < toDate({current_from})),
+                    sumIf(toFloat(metrics_cost_micros), toDate(segments_date) >= toDate({current_from})) / 1000000,
+                    sumIf(toFloat(metrics_conversions), toDate(segments_date) >= toDate({current_from}))
+                FROM {table}
+                WHERE toDate(segments_date) >= toDate({previous_from}) AND toDate(segments_date) <= toDate({current_to})
+                GROUP BY campaign_id
+                """,
+                table,
+                **placeholders,
+            )
+        }
 
     def _network_spend(self, table: str) -> dict[str, dict[str, NetworkSpend]]:
         by_campaign: dict[str, dict[str, NetworkSpend]] = defaultdict(dict)

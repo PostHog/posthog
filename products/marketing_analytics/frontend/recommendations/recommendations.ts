@@ -39,10 +39,10 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
     budget_constrained:
-        'Conversions cost no more than the benchmark CPA, but Google Ads limits the campaign by budget and suggests a higher one.',
+        'Conversions cost no more than the benchmark CPA, but Google Ads limits the campaign by budget and suggests a higher one. Skipped when its extra spend over the previous period bought Google Ads conversions at more than 1.5 times its average Google Ads cost.',
     brand_leak: 'Campaigns that are not about your brand spend on searches for your brand name.',
     scale_campaign:
-        'Conversions cost less than the benchmark CPA, but the campaign loses impressions to budget or ad rank.',
+        'Conversions cost less than the benchmark CPA, but the campaign loses impressions to budget or ad rank. Skipped when its extra spend over the previous period bought Google Ads conversions at more than 1.5 times its average Google Ads cost.',
     review_campaign: 'Conversions cost much more than the benchmark CPA.',
     policy_limited: 'Google limits some ads in these campaigns for policy reasons, so they show less often.',
     brand_overlap: 'You pay for brand searches where your site already ranks in the top 3 organically.',
