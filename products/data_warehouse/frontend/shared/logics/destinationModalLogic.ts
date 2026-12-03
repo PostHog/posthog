@@ -168,6 +168,7 @@ export interface destinationModalLogicActions {
             | 'linkedin-ads'
             | 'meta-ads'
             | 'motherduck'
+            | 'notion'
             | 'pardot'
             | 'pinterest-ads'
             | 'postgresql'

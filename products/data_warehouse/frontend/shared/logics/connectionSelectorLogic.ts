@@ -64,6 +64,7 @@ type ConnectionEngine =
     | 'redshift'
     | 'clickhouse'
     | 'motherduck'
+    | 'notion'
     | 'trino'
 
 const ENGINE_LABELS: Record<ConnectionEngine, string> = {
