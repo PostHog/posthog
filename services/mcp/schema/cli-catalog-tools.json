@@ -53330,6 +53330,59 @@
             "validators": []
         }
     },
+    "view-materialization-eligibility-support": {
+        "name": "view-materialization-eligibility-support",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/data_modeling_support/materialization_eligibility/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "limit",
+                    "key": "limit",
+                    "csv": false
+                },
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "saved_query_ids",
+                    "key": "saved_query_ids",
+                    "csv": false
+                },
+                {
+                    "param": "team_id",
+                    "key": "team_id",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "view-materialize": {
         "name": "view-materialize",
         "kind": "http",

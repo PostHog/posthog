@@ -9,26 +9,47 @@ from django.contrib import messages
 from django.http import HttpRequest, HttpResponse, QueryDict
 from django.urls import reverse
 
+import structlog
+
 from posthog.admin.console.panels import Owner, Tone
 from posthog.admin.console.records import RecordLink
 from posthog.admin.console.registry import console
-from posthog.admin.console.tools import Cell, ConsoleTool, Notice, Page, Row, Table, ToolOperation, ToolPlace
+from posthog.admin.console.tools import (
+    Cell,
+    ConsoleTool,
+    FieldGroup,
+    Filters,
+    Notice,
+    Page,
+    Row,
+    Table,
+    ToolOperation,
+    ToolPlace,
+    paginate_facade,
+)
 from posthog.models.user import User
 
 from products.data_modeling.backend.facade.api import (
     clear_suspension_markers,
+    diagnose_materialization_eligibility,
     find_suspension_markers,
     get_dag_tier_report,
+    missing_saved_query_ids,
 )
 from products.data_modeling.backend.facade.contracts import (
     DagTierReport,
+    ModeEligibility,
+    ModeEligibilityStatus,
     SuspensionMarkerKey,
     SuspensionMarkerSummary,
     SuspensionSelection,
     SuspensionSelectionTooBroadError,
     TierSummary,
+    ViewMaterializationEligibility,
 )
 from products.data_modeling.backend.facade.models import DataModelingJobEngine
+
+logger = structlog.get_logger(__name__)
 
 DATA_MODELING = Owner(name="Data modeling", crest="data-modeling")
 
@@ -404,6 +425,164 @@ class DagTiersTool(ConsoleTool):
                 )
             )
         return dag_tiers_page(report)
+
+
+MAX_ELIGIBILITY_IDS = 200
+VIEWS_PER_PAGE = 20
+
+ELIGIBILITY_TONES = {
+    ModeEligibilityStatus.ELIGIBLE: Tone.SUCCESS,
+    ModeEligibilityStatus.NOT_ELIGIBLE: Tone.DESTRUCTIVE,
+    ModeEligibilityStatus.NOT_FULLY_CHECKED: Tone.WARNING,
+}
+
+
+class EligibilityViewsForm(forms.Form):
+    saved_query_ids = forms.CharField(
+        label="Saved query IDs",
+        required=False,
+        help_text="Comma-separated UUIDs. Leave empty to check every view of the project.",
+    )
+
+    def clean_saved_query_ids(self) -> tuple[UUID, ...]:
+        try:
+            ids = tuple(
+                dict.fromkeys(
+                    UUID(item.strip()) for item in self.cleaned_data["saved_query_ids"].split(",") if item.strip()
+                )
+            )
+        except ValueError:
+            raise forms.ValidationError("Enter valid comma-separated UUIDs.")
+        if len(ids) > MAX_ELIGIBILITY_IDS:
+            raise forms.ValidationError(f"Enter at most {MAX_ELIGIBILITY_IDS} IDs.")
+        return ids
+
+
+class EligibilityProjectForm(EligibilityViewsForm):
+    # Named after the tool's subject, so the console moves a submitted search under that project's URL.
+    team = forms.IntegerField(label="Project ID", min_value=1)
+
+
+def _eligibility_details(mode: ModeEligibility) -> str:
+    lines = [
+        *(f"Blocker: {blocker}" for blocker in mode.blockers),
+        *(f"Warning: {warning}" for warning in mode.warnings),
+        *(f"Not checked: {check}" for check in mode.unchecked),
+    ]
+    if mode.next_step:
+        lines.append(f"Next step: {mode.next_step}")
+    return "\n".join(lines)
+
+
+def _view_state(view: ViewMaterializationEligibility) -> str:
+    if view.is_materialized:
+        return "Materialized, incremental" if view.has_incremental_config else "Materialized"
+    return "View, incremental keys set" if view.has_incremental_config else "View"
+
+
+def _eligibility_row(view: ViewMaterializationEligibility) -> Row:
+    return Row(
+        cells=(
+            Cell(text=view.name, detail=str(view.saved_query_id)),
+            Cell(text=_view_state(view)),
+            Cell(text=view.standard.status.label, tone=ELIGIBILITY_TONES[view.standard.status]),
+            Cell(text=_eligibility_details(view.standard)),
+            Cell(text=view.incremental.status.label, tone=ELIGIBILITY_TONES[view.incremental.status]),
+            Cell(text=_eligibility_details(view.incremental)),
+        )
+    )
+
+
+@console.register_tool
+class MaterializationEligibilityTool(ConsoleTool):
+    key = "materialization-eligibility"
+    title = "Materialization eligibility"
+    owner = DATA_MODELING
+    group = "Data warehouse"
+    description = "Which views of a project can be materialized, and which incrementally. Changes nothing."
+    subject = "team"
+
+    def page(self, request: HttpRequest) -> Page:
+        team = self.subject_of(request)
+        if team is None:
+            return self._project_search(request)
+        return self._project_page(request, team.pk)
+
+    def _project_search(self, request: HttpRequest) -> Page:
+        form = EligibilityProjectForm(request.GET or None)
+        blocks: list[Notice | Filters] = [
+            Notice(text="Enter a project ID to check its views against the materialization rules. Nothing changes.")
+        ]
+        if form.is_valid():
+            blocks.append(Notice(text=f"No project has the ID {form.cleaned_data['team']}.", tone=Tone.WARNING))
+        blocks.append(
+            Filters(
+                form=form,
+                groups=(FieldGroup(title="Views", field_names=("team", "saved_query_ids")),),
+                submit_label="Check views",
+            )
+        )
+        return Page(blocks=tuple(blocks))
+
+    def _project_page(self, request: HttpRequest, team_id: int) -> Page:
+        form = EligibilityViewsForm(request.GET)
+        filters = Filters(
+            form=form,
+            groups=(FieldGroup(title="Views", field_names=("saved_query_ids",)),),
+            submit_label="Check views",
+            compact=True,
+        )
+        heading = Notice(
+            text=(
+                f"Project {team_id}. A dry run of the rules that materializing a view and setting its incremental keys "
+                "apply. Nothing changes. Edit access is not checked, because it depends on who turns materialization on."
+            ),
+            link_text="Back to the project",
+            href=_team_url(team_id),
+        )
+        if not form.is_valid():
+            return Page(blocks=(heading, filters))
+
+        saved_query_ids: tuple[UUID, ...] = form.cleaned_data["saved_query_ids"]
+        logger.info(
+            "data_modeling_materialization_eligibility_viewed",
+            team_id=team_id,
+            staff_user_id=cast(User, request.user).pk,
+            saved_query_ids=[str(saved_query_id) for saved_query_id in saved_query_ids],
+        )
+        views = paginate_facade(
+            request,
+            lambda page: diagnose_materialization_eligibility(team_id, page, saved_query_ids),
+            noun="view",
+            per_page=VIEWS_PER_PAGE,
+        )
+        blocks: list[Notice | Filters | Table] = [heading, filters]
+        missing = missing_saved_query_ids(team_id, saved_query_ids) if saved_query_ids else ()
+        if missing:
+            blocks.append(
+                Notice(
+                    text=(
+                        f"{len(missing)} ID(s) match no view of this project. The view may be deleted or belong to "
+                        f"another project: {', '.join(str(saved_query_id) for saved_query_id in missing)}"
+                    ),
+                    tone=Tone.WARNING,
+                )
+            )
+        blocks.append(
+            Table(
+                columns=(
+                    "View",
+                    "State",
+                    "Materialization",
+                    "Materialization details",
+                    "Incremental refresh",
+                    "Incremental details",
+                ),
+                rows=tuple(_eligibility_row(view) for view in views.rows),
+                empty_text="No views match.",
+            )
+        )
+        return Page(blocks=(*blocks, *((views.paging,) if views.paging else ())))
 
 
 console.register_moved_page(

@@ -269,6 +269,8 @@ export const OAUTH_SCOPES_HIDDEN = [
     'messaging_preference:write',
     'query_performance:read',
     'query_performance:write',
+    'warehouse_view_support:read',
+    'warehouse_view_support:write',
     'wizard_run:write',
     'wizard_session:read',
     'wizard_session:write',

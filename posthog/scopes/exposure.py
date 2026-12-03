@@ -62,6 +62,9 @@ OAUTH_HIDDEN_SCOPE_OBJECTS: frozenset[catalog.APIScopeObject] = frozenset(
         # `is_staff`. Distinct from the public `batch_import` object on purpose: that one is
         # OAuth-advertised, and a customer-grantable scope must never name a staff surface.
         "batch_import_support",
+        # Staff-only, cross-team materialization eligibility of saved views, also gated by `is_staff`.
+        # Distinct from the public `warehouse_view` object for the same reason as `batch_import_support`.
+        "warehouse_view_support",
         # Its only route accepts project secret API keys alone, so only that key picker offers it.
         "messaging_preference",
     }

@@ -600,6 +600,45 @@ class EligibilityResult:
     warnings: list[str] = dataclasses.field(default_factory=list)
 
 
+class ModeEligibilityStatus(LabeledStrEnum):
+    ELIGIBLE = "eligible", "Eligible"
+    NOT_ELIGIBLE = "not_eligible", "Not eligible"
+    NOT_FULLY_CHECKED = "not_fully_checked", "Not fully checked"
+
+
+@frozen
+class ModeEligibility:
+    """Whether a view can use one materialization mode, as a dry run of the rules the write applies.
+
+    `unchecked` names the rules that could not run for lack of data, such as stored column types before a
+    view's first run. They never count as blockers, so a view with only unchecked rules is not fully checked,
+    not ineligible.
+    """
+
+    blockers: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    unchecked: tuple[str, ...] = ()
+    next_step: str = ""
+
+    @property
+    def status(self) -> ModeEligibilityStatus:
+        if self.blockers:
+            return ModeEligibilityStatus.NOT_ELIGIBLE
+        if self.unchecked:
+            return ModeEligibilityStatus.NOT_FULLY_CHECKED
+        return ModeEligibilityStatus.ELIGIBLE
+
+
+@frozen
+class ViewMaterializationEligibility:
+    saved_query_id: UUID
+    name: str
+    is_materialized: bool
+    has_incremental_config: bool
+    standard: ModeEligibility
+    incremental: ModeEligibility
+
+
 RAW_TRINO_MATERIALIZE_REASON = "Views that run raw Trino SQL cannot be materialized yet."
 RAW_TRINO_LINEAGE_REASON = "Views that run raw Trino SQL have no lineage, because only hosted Trino can parse them."
 RAW_TRINO_CLICKHOUSE_REFERENCE_REASON = "HogQL queries cannot reference a view that runs raw Trino SQL."

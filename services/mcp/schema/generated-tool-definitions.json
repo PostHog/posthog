@@ -17672,6 +17672,21 @@
             "readOnlyHint": true
         }
     },
+    "view-materialization-eligibility-support": {
+        "description": "PostHog staff only. For the saved views of any project, by team_id, report whether each view can be materialized with a full refresh (standard) and with incremental refresh (incremental), without impersonating the customer and without changing anything. Pass saved_query_ids to check specific views, or leave them out to page through every view of the project by name with limit and offset. Each mode has a status: eligible, not_eligible (see blockers), or not_fully_checked (no blocker, but the rules in unchecked could not run, for example the nullable unique key check before a view's first run; this is not a no). next_step says what to do, such as the incremental key and unique key to set. missing_saved_query_ids lists requested IDs that match no live view of the project. Edit access is not checked, because it depends on who turns materialization on. The backend requires a staff user and a personal API key that explicitly carries warehouse_view_support:read.",
+        "category": "Data warehouse",
+        "feature": "data_warehouse",
+        "summary": "Check which views of any project can be materialized (PostHog staff only)",
+        "title": "Check which views of any project can be materialized (PostHog staff only)",
+        "required_scopes": ["warehouse_view_support:read"],
+        "api_operations": ["GET /api/data_modeling_support/materialization_eligibility/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "view-materialize": {
         "description": "Enable materialization for a saved query. This creates a physical table from the view's query and sets up a sync schedule to keep it refreshed, daily unless `sync_frequency` asks for another cadence. A cadence is rejected when the view's lineage cannot support it: no more often than its sources deliver new data, and no less often than a downstream view or endpoint needs. Materialized views are faster to query but use storage. Use 'view-unmaterialize' to undo. Rate limited.",
         "category": "Data warehouse",

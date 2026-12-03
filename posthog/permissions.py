@@ -9,7 +9,7 @@ from django.db.models import Model, QuerySet
 
 import posthoganalytics
 from loginas.utils import is_impersonated_session
-from rest_framework.exceptions import NotFound, PermissionDenied
+from rest_framework.exceptions import AuthenticationFailed, NotFound, PermissionDenied
 from rest_framework.permissions import SAFE_METHODS, BasePermission, IsAdminUser
 from rest_framework.request import Request
 from rest_framework.views import APIView
@@ -550,6 +550,44 @@ class TeamMemberAdminManagementPermission(BasePermission):
 
 class IsStaffUser(IsAdminUser):
     message = "You are not a staff user, contact your instance admin."
+
+
+class UnscopedPersonalAPIKeyPermission(BasePermission):
+    """
+    Rejects personal API keys carrying scoped_teams or scoped_organizations.
+
+    For root-level, cross-team staff endpoints. APIScopePermission has no routed team or
+    organization to check a key's scoping against there: scoped-team keys already fail closed,
+    but scoped-ORGANIZATION keys fall through its ValueError handler and would silently bypass
+    their organization ceiling. A staff support key must be unscoped; a scoped one is a
+    misconfiguration either way.
+    """
+
+    message = "This endpoint requires an unscoped personal API key (no scoped organizations or projects)."
+
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        authenticator = request.successful_authenticator
+        if not isinstance(authenticator, PersonalAPIKeyAuthentication):
+            return True
+        key = authenticator.personal_api_key
+        return not key.scoped_organizations and not key.scoped_teams
+
+
+def reject_query_string_personal_api_key(request: Request) -> None:
+    """Refuses `?personal_api_key=` on a staff endpoint. Call it from the viewset's `initial()`.
+
+    PersonalAPIKeyAuthentication accepts a key in the query string, but a paginator rebuilds
+    next/previous links from the full request URL and request logs keep it, so a staff key would
+    leak into response bodies and logs. Raising here, before authentication runs, holds on every
+    auth path, including a logged-in browser session carrying a stray key, which never reaches the
+    key authenticator. It must not live in a custom authenticator: anything that raises during DRF's
+    lazy authentication also fires inside finalize_response (an audit logger that touches
+    request.user) and escapes as a 500.
+    """
+    if "personal_api_key" in request.query_params:
+        raise AuthenticationFailed(
+            "Query-string personal API keys are not accepted on this endpoint - send the key as 'Authorization: Bearer <key>'."
+        )
 
 
 class IsStaffUserOrImpersonating(BasePermission):

@@ -3,10 +3,44 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 27 enabled ops
+ * PostHog API - MCP 28 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
+
+/**
+ * For each saved view of a project, whether it can be materialized with a full refresh and with incremental refresh, with blockers, warnings, rules that could not run, and a next step. Reads only. PostHog staff only.
+ * @summary Check which views of a project can be materialized (PostHog staff only)
+ */
+export const dataModelingSupportMaterializationEligibilityListQueryLimitDefault = 20
+export const dataModelingSupportMaterializationEligibilityListQueryLimitMax = 100
+
+export const dataModelingSupportMaterializationEligibilityListQueryOffsetDefault = 0
+export const dataModelingSupportMaterializationEligibilityListQueryOffsetMin = 0
+
+export const dataModelingSupportMaterializationEligibilityListQuerySavedQueryIdsMax = 200
+
+export const DataModelingSupportMaterializationEligibilityListQueryParams = () => zod.object({
+    limit: zod
+        .number()
+        .min(1)
+        .max(dataModelingSupportMaterializationEligibilityListQueryLimitMax)
+        .default(dataModelingSupportMaterializationEligibilityListQueryLimitDefault)
+        .describe('How many views to check in this page.'),
+    offset: zod
+        .number()
+        .min(dataModelingSupportMaterializationEligibilityListQueryOffsetMin)
+        .default(dataModelingSupportMaterializationEligibilityListQueryOffsetDefault)
+        .describe('How many views to skip, for paging.'),
+    saved_query_ids: zod
+        .array(zod.string())
+        .max(dataModelingSupportMaterializationEligibilityListQuerySavedQueryIdsMax)
+        .optional()
+        .describe(
+            'Saved query (view) IDs to check, at most 200. Leave out to check every view of the project, ordered by name.'
+        ),
+    team_id: zod.number().min(1).describe('ID of the project whose views to check.'),
+})
 
 /**
  * Returns failed/disabled data pipeline items for the Pipeline status side panel.
