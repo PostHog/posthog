@@ -3158,7 +3158,7 @@ class TaskRun(models.Model):
                 TaskOptions.settings_of(state),
                 False,
             ):
-                transaction.on_commit(partial(Task.sync_options_from_latest_run, locked_task_run.task_id))
+                transaction.on_commit(partial(Task.sync_options_from_latest_run, locked_task_run.task_id), robust=True)
             if previous_sandbox != (state.get("sandbox_id"), state.get("sandbox_backend", "modal")):
                 cls.revoke_agent_egress_registrations(run_id, reason="sandbox_changed")
             locked_task_run.state = state
