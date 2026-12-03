@@ -166,12 +166,12 @@ const OWN_MESSAGE_REFUSALS: ReadonlySet<RefusedSendReason> = new Set([
 const refusedMessageId = (reason: RefusedSendReason, runId: string): string =>
     OWN_MESSAGE_REFUSALS.has(reason) ? new UUIDT().toString() : runId
 
-const warnRefusedSendsDropped = (teamId: number, reasons: RefusedSendReason[], dropped: number): void => {
-    if (dropped > 0) {
+const warnRefusedSendsDropped = (teamId: number, droppedReasons: RefusedSendReason[]): void => {
+    if (droppedReasons.length) {
         logger.warn('⚠️', 'dropped the rows of refused sends while too many are in flight', {
             team_id: teamId,
-            reasons: [...new Set(reasons)],
-            dropped,
+            reasons: [...new Set(droppedReasons)],
+            dropped: droppedReasons.length,
         })
     }
 }
@@ -409,7 +409,7 @@ export class TransactionalSends {
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
                     capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
-                warnRefusedSendsDropped(team.id, [reason], written === 'dropped' ? 1 : 0)
+                warnRefusedSendsDropped(team.id, written === 'dropped' ? [reason] : [])
                 void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageId))
             }
             return { outcome: refusal }
@@ -558,7 +558,7 @@ export class TransactionalSends {
         if (!reason || !requests.length) {
             return
         }
-        let dropped = 0
+        const dropped: RefusedSendReason[] = []
         const messageIds = requests.map((request) => {
             const messageId = new UUIDT().toString()
             const written = this.deps.emailStatus.queueRefusedSend({
@@ -570,10 +570,12 @@ export class TransactionalSends {
                 messageCreatedAt: undefined,
                 capped: true,
             })
-            dropped += written === 'dropped' ? 1 : 0
+            if (written === 'dropped') {
+                dropped.push(reason)
+            }
             return messageId
         })
-        warnRefusedSendsDropped(teamId, [reason], dropped)
+        warnRefusedSendsDropped(teamId, dropped)
         void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
     }
 
@@ -583,8 +585,8 @@ export class TransactionalSends {
         runs: { invocation: CyclotronJobInvocationHogFlow }[],
         results: (TransactionalSendResult | null)[]
     ): void {
-        const recorded: RefusedSendReason[] = []
-        let dropped = 0
+        let recorded = false
+        const dropped: RefusedSendReason[] = []
         results.forEach((result, i) => {
             const reason = result && 'outcome' in result && LOGGED_REFUSALS[result.outcome as TransactionalSendRefusal]
             if (reason) {
@@ -598,12 +600,14 @@ export class TransactionalSends {
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
                     capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
-                recorded.push(reason)
-                dropped += written === 'dropped' ? 1 : 0
+                recorded = true
+                if (written === 'dropped') {
+                    dropped.push(reason)
+                }
             }
         })
-        if (recorded.length) {
-            warnRefusedSendsDropped(runs[0].invocation.teamId, recorded, dropped)
+        if (recorded) {
+            warnRefusedSendsDropped(runs[0].invocation.teamId, dropped)
             void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, runs[0].invocation.id))
         }
     }
