@@ -24,7 +24,7 @@ from posthog.tasks.alerts.utils import next_check_at_after_schedule_restriction_
 
 from products.alerts.backend.activity_logging import log_platform_alert_edit
 from products.alerts.backend.evaluation.validation import validate_alert_config
-from products.alerts.backend.facade.contracts import PlatformCannotOwn
+from products.alerts.backend.facade.contracts import NewAlertThreshold, PlatformCannotOwn
 from products.alerts.backend.llm_detector_limits import is_llm_detector_config
 from products.alerts.backend.logic.destinations import retire_alert_hog_functions
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
@@ -40,7 +40,7 @@ from products.alerts.backend.platform_insight_alert import (
     insight_of,
     insight_row_settings,
     interval_of,
-    native_insight_alert_view,
+    rowless_insight_alert_view,
     show_copy_settings,
 )
 from products.alerts.backend.platform_source_cycle import platform_upsert_of
@@ -248,11 +248,31 @@ def _apply_changes(alert: AlertConfiguration, changes: Mapping[str, Any]) -> Non
         alert.threshold.name = name
 
 
-def hand_over_new_alert(*, team_id: int, alert_id: UUID, at: datetime) -> bool:
+def hand_over_new_alert(
+    *, team_id: int, alert_id: UUID, at: datetime, threshold: NewAlertThreshold | None = None
+) -> bool:
     """Hands an alert created in the caller's transaction to the platform unless its team keeps its
-    alerts on insight. False when the alert stays with insight."""
+    alerts on insight. False when the alert stays with insight.
+
+    The copy holds `threshold` when the platform takes the alert, so no `Threshold` row is written for
+    it; otherwise it is saved onto the row."""
     alert = _locked(team_id, alert_id)
-    return alert is not None and on_created(alert, at)
+    if alert is None:
+        return False
+    if threshold is not None:
+        alert.threshold = Threshold(
+            team_id=team_id,
+            insight_id=alert.insight_id,
+            created_by_id=threshold.created_by_id,
+            name=threshold.name,
+            configuration=threshold.configuration,
+        )
+    if on_created(alert, at):
+        return True
+    if alert.threshold is not None and alert.threshold._state.adding:
+        alert.threshold.save()
+        AlertConfiguration.objects.filter(team_id=team_id, id=alert_id).update(threshold=alert.threshold)
+    return False
 
 
 def close_moved_alert_firings(*, team_id: int, alert_id: UUID) -> None:
@@ -391,7 +411,7 @@ def write_native_alert_edit(
 
     Raises like `on_updated`.
     """
-    view = native_insight_alert_view(team_id, alert_id, lock=True)
+    view = rowless_insight_alert_view(team_id, alert_id, lock=True)
     if view is None:
         return None
     # Not the API's presentation, which fills in a threshold the alert may not have.
@@ -399,15 +419,17 @@ def write_native_alert_edit(
     if alert is None:
         return None
     alert.schedule_start_time = view.anchor_time
+    before = copy.copy(alert)
+    before.threshold = copy.copy(alert.threshold)
     _apply_changes(alert, changes)
     if not can_move(alert):
         raise PlatformCannotOwn("The alerts platform runs this alert, and it can't run checks at this frequency.")
     upsert = platform_upsert_of(alert)
     assert upsert is not None
-    return update_configuration(
+    updated = update_configuration(
         team_id=team_id,
         source_kinds=[SourceKind.INSIGHT.value],
-        configuration_id=alert_id,
+        configuration_id=view.id,
         change=_platform_change_of(upsert),
         snooze_until=alert.snoozed_until,
         snooze_changed=snooze_changed,
@@ -415,6 +437,10 @@ def write_native_alert_edit(
         rescheduled=rescheduled,
         source_checked=True,
     )
+    if updated is not None and view.legacy_configuration_id is not None:
+        # A copy whose row is gone keeps its history where its row's edits wrote it.
+        log_platform_alert_edit(before, alert, user=get_current_user(), was_impersonated=get_was_impersonated())
+    return updated
 
 
 def admit_platform_write(

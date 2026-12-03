@@ -168,10 +168,17 @@ export const BillingTeamIdsSchema = z
         'Project IDs to filter by, e.g. `[1,2]`. Omit for every project this request can see: all organization projects for full billing access, or the member-visible and token-scoped projects for member read-only access.'
     )
 
+const billingUsageTypesDescription = BillingUsageRetrieveQueryParams().shape.usage_types.description!
+// The Django help text is the only source of the valid values, so read the enum from it.
+const BILLING_USAGE_TYPES = billingUsageTypesDescription.match(/Valid values: ([^.]+)\./)![1]!.split(', ') as [
+    string,
+    ...string[],
+]
+
 export const BillingUsageTypesSchema = z
-    .array(z.string().min(1))
+    .array(z.enum(BILLING_USAGE_TYPES))
     .nullish()
-    .describe(BillingUsageRetrieveQueryParams().shape.usage_types.description!.replace('JSON-encoded array', 'Array'))
+    .describe(billingUsageTypesDescription.replace('JSON-encoded array', 'Array'))
 
 const EmailSenderConfigFields = IntegrationsEmailPartialUpdateBody().shape.config.unwrap()
 
@@ -1733,7 +1740,9 @@ export const UpdateFeatureFlagFiltersSchema = FeatureFlagUpdateFilters.extend({
         .describe(FeatureFlagUpdateFilters.shape.groups.description!),
 }).describe(
     'Full release-condition object. It replaces the stored filters, so read the flag first and send every ' +
-        'condition you want to keep. The tool description covers condition_id and group targeting.'
+        'condition you want to keep. The tool description covers condition_id and group targeting. If a save ' +
+        "is refused because a cohort has an event-based condition, has realtime off or isn't ready, follow " +
+        '`cohorts-set-realtime`.'
 )
 
 // Rules stay opaque: the server's v2 validator is the only schema, and its field errors name the path to fix.

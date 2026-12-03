@@ -5,14 +5,15 @@ import type { Schemas } from '@/api/generated'
 import { isCustomerAgentCaller } from '@/lib/event-source'
 import { resolveScopePreset } from '@/lib/scope-preset'
 import { formatPrompt } from '@/lib/utils'
-import WITHOUT_GITHUB_OFFER from '@/templates/guidance/self-driving-activation-without-github.md'
 import ACTIVATION_PROMPT from '@/templates/guidance/self-driving-activation.md'
+import type { Context } from '@/tools/types'
 
 import type { RedisLike } from '../cache/RedisCache'
 import type { ResolvedState } from '../request-state-resolver'
 import type { GuidanceCall, GuidanceNotice } from './engine'
 import type { GuidanceProductState } from './product-state'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from './rules'
+import { isSelfDrivingCapOpen, reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from './self-driving-cap'
 
 const RULE_ID = 'error-tracking-sd-activation'
 const SESSION_TTL_SECONDS = 24 * 60 * 60
@@ -24,29 +25,83 @@ const REQUIRED_TOOLS = [
     'inbox-reports-retrieve',
     'inbox-report-artefacts-list',
 ]
-const onboardingSchema = z.object({
-    completed_at: z.string().nullable(),
-    draft: z.record(z.string(), z.unknown()).nullable(),
-    github_optional_available: z.boolean().optional().default(false),
-})
+const SETUP_NOT_STARTED: Schemas.InboxSetupStateEnum = 'not_started'
+const inboxStatusSchema = z.object({ setup_state: z.string() })
+
+/**
+ * Reads the inbox status rather than onboarding progress, because a project can watch through an enabled source, a scout or a replay scanner without ever completing onboarding.
+ * Undefined when the response does not parse. A failed request throws.
+ */
+export async function fetchSelfDrivingSetupNotStarted(
+    context: Context,
+    projectId: string,
+    signal: AbortSignal
+): Promise<boolean | undefined> {
+    const status = inboxStatusSchema.safeParse(
+        await context.api.request<Schemas.InboxStatus>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(projectId)}/signals/inbox_status/`,
+            signal,
+        })
+    )
+    return status.success ? status.data.setup_state === SETUP_NOT_STARTED : undefined
+}
+
+// Mirrors EVAL_INTERACTION_ORIGIN in products/tasks/backend/constants.py. The eval harness runs the agent as a sandboxed task, so its token and headers fail the customer-caller checks below. Any caller can send this consumer header, so it counts only together with a sandbox task token, because token introspection reports `sandbox_task_id` only for a token that the server minted for a task run. Any task run, including one a customer starts, holds such a token, so the exception applies only where the server runs in development or test, where the eval harness runs.
+const EVAL_HARNESS_CONSUMER = 'eval'
+
+// The resolver checks the caller before it builds `ResolvedState`, so this holds only the fields that the check reads.
+export interface SelfDrivingGuidanceCaller extends Pick<
+    ResolvedState,
+    | 'aiConsentGiven'
+    | 'distinctId'
+    | 'isImpersonated'
+    | 'suppressAnalytics'
+    | 'isTaskBound'
+    | 'sandboxTaskId'
+    | 'apiKeyScopes'
+    | 'oauthClientId'
+    | 'clientProfile'
+    | 'requestContext'
+> {}
+
+function isEvalHarnessRun(caller: SelfDrivingGuidanceCaller): boolean {
+    return (
+        (process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') &&
+        caller.clientProfile.consumer === EVAL_HARNESS_CONSUMER &&
+        Boolean(caller.sandboxTaskId)
+    )
+}
+
+function isCustomerCaller(caller: SelfDrivingGuidanceCaller): boolean {
+    return (
+        !caller.isTaskBound &&
+        !caller.sandboxTaskId &&
+        resolveScopePreset(caller.apiKeyScopes) === 'user' &&
+        isCustomerAgentCaller({
+            mcpConsumer: caller.clientProfile.consumer,
+            clientUserAgent: caller.requestContext.clientUserAgent,
+            apiKeyScopes: caller.apiKeyScopes,
+            oauthClientId: caller.oauthClientId,
+        })
+    )
+}
+
+export function isSelfDrivingGuidanceCaller(caller: SelfDrivingGuidanceCaller): boolean {
+    return (
+        !caller.isImpersonated &&
+        !caller.suppressAnalytics &&
+        caller.aiConsentGiven === true &&
+        (isEvalHarnessRun(caller) || isCustomerCaller(caller))
+    )
+}
 
 function isEligibleCall(state: ResolvedState, call: GuidanceCall): boolean {
     return (
         (call.toolName === 'query-error-tracking-issues-list' ||
             (call.toolName === 'query-error-tracking-issue' && typeof call.args?.issueId === 'string')) &&
         !call.isError &&
-        !state.isImpersonated &&
-        !state.suppressAnalytics &&
-        !state.isTaskBound &&
-        !state.sandboxTaskId &&
-        state.aiConsentGiven === true &&
-        resolveScopePreset(state.apiKeyScopes) === 'user' &&
-        isCustomerAgentCaller({
-            mcpConsumer: state.clientProfile.consumer,
-            clientUserAgent: state.requestContext.clientUserAgent,
-            apiKeyScopes: state.apiKeyScopes,
-            oauthClientId: state.oauthClientId,
-        }) &&
+        isSelfDrivingGuidanceCaller(state) &&
         typeof state.toolFeatureFlags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === 'boolean' &&
         REQUIRED_TOOLS.every((name) => state.allTools.some((tool) => tool.name === name))
     )
@@ -72,12 +127,8 @@ function ineligibleKey(state: ResolvedState, projectId: string): string {
     return `mcp:guidance:sd-activation:ineligible:{${identity}}`
 }
 
-function activationText(projectUrl: string, githubOptional: boolean): string {
-    const vars = { project_url: projectUrl }
-    return formatPrompt(ACTIVATION_PROMPT, {
-        ...vars,
-        github_optional_offer: githubOptional ? formatPrompt(WITHOUT_GITHUB_OFFER, vars) : '',
-    }).replace(/\n{3,}/g, '\n\n')
+function activationText(projectUrl: string): string {
+    return formatPrompt(ACTIVATION_PROMPT, { project_url: projectUrl }).replace(/\n{3,}/g, '\n\n')
 }
 
 async function lookupActivationGuidance(
@@ -103,30 +154,30 @@ async function lookupActivationGuidance(
         return undefined
     }
     const negativeKey = ineligibleKey(state, String(projectId))
-    const ineligible = await redis.get(negativeKey)
-    if (ineligible || !productState.hasBudgetLeft()) {
+    const capKeys = selfDrivingCapKeys(state.context, String(projectId), state.distinctId)
+    const [ineligible, capOpen] = await Promise.all([redis.get(negativeKey), isSelfDrivingCapOpen(redis, capKeys)])
+    if (ineligible || !capOpen || !productState.hasBudgetLeft()) {
         return undefined
     }
-    const onboarding = onboardingSchema.safeParse(
-        await state.context.api.request<Schemas.InboxOnboardingState>({
-            method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/onboarding/`,
-            signal: AbortSignal.timeout(1000),
-        })
+    // Let a failed request throw, because the product-state budget records the rejection as a lookup error.
+    const notStarted = await fetchSelfDrivingSetupNotStarted(
+        state.context,
+        String(projectId),
+        AbortSignal.timeout(1000)
     )
-    if (!onboarding.success || !productState.hasBudgetLeft()) {
+    if (notStarted === undefined || !productState.hasBudgetLeft()) {
         return undefined
     }
-    if (onboarding.data.completed_at !== null || onboarding.data.draft !== null) {
+    if (!notStarted) {
         await redis.set(negativeKey, '1', 'EX', INELIGIBLE_TTL_SECONDS)
         return undefined
     }
-
     const reserved = await redis.set(countingKey, '1', 'EX', ttl, 'NX')
     if (reserved !== 'OK') {
         return undefined
     }
     const ownedKeys = [countingKey]
+    let releaseCap: (() => Promise<void>) | undefined
     let keepReservation = false
     try {
         if (!productState.hasBudgetLeft()) {
@@ -148,6 +199,11 @@ async function lookupActivationGuidance(
         if (!productState.hasBudgetLeft()) {
             return undefined
         }
+        // A `flag_off` delivery takes the cap too, so the control group is capped like the shown group.
+        releaseCap = await reserveSelfDrivingCapDelivery(redis, capKeys)
+        if (!releaseCap || !productState.hasBudgetLeft()) {
+            return undefined
+        }
 
         const outcome =
             state.toolFeatureFlags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === true ? 'shown' : 'flag_off'
@@ -155,15 +211,16 @@ async function lookupActivationGuidance(
         const notice: GuidanceNotice = {
             ruleId: RULE_ID,
             outcome,
-            ...(outcome === 'shown'
-                ? { text: activationText(projectUrl, onboarding.data.github_optional_available) }
-                : {}),
+            ...(outcome === 'shown' ? { text: activationText(projectUrl) } : {}),
         }
         keepReservation = true
         return notice
     } finally {
         if (!keepReservation) {
-            await Promise.all(ownedKeys.map((key) => redis.del(key).catch(() => undefined)))
+            await Promise.all([
+                ...ownedKeys.map((key) => redis.del(key).catch(() => undefined)),
+                releaseCap?.().catch(() => undefined),
+            ])
         }
     }
 }

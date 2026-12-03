@@ -5,7 +5,7 @@ from django.db.models import Q, QuerySet
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_field, extend_schema_view
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -15,6 +15,8 @@ from posthog.api.pagination import CappedCountLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.permissions import is_service_auth
 
+from products.data_modeling.backend.facade import api as data_modeling_api
+from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
 
 
@@ -56,6 +58,10 @@ class DataModelingJobSerializer(serializers.ModelSerializer):
         help_text="Why this run rebuilt the whole table instead of updating only new rows, for "
         "example first run, definition changed, or table missing. Null when the run was incremental.",
     )
+    trigger = serializers.SerializerMethodField(
+        help_text="What started this run: scheduled for a run from the model's refresh schedule, manual for a "
+        "run a person started. Null when neither applies, for example a run another product started.",
+    )
 
     class Meta:
         model = DataModelingJob
@@ -68,6 +74,7 @@ class DataModelingJobSerializer(serializers.ModelSerializer):
             "engine",
             "run_mode",
             "full_refresh_reason",
+            "trigger",
             "rows_materialized",
             "error",
             "created_at",
@@ -83,6 +90,11 @@ class DataModelingJobSerializer(serializers.ModelSerializer):
             "usage_updated_at",
         ]
         read_only_fields = fields
+
+    @extend_schema_field(serializers.ChoiceField(choices=MaterializationRunTrigger.choices, allow_null=True))
+    def get_trigger(self, job: DataModelingJob) -> str | None:
+        trigger = data_modeling_api.job_run_trigger(job.parent_workflow_id, job.manually_triggered_by_id is not None)
+        return trigger.value if trigger is not None else None
 
 
 class DataModelingJobPagination(CappedCountLimitOffsetPagination):
@@ -116,6 +128,8 @@ DATA_MODELING_JOB_LIST_FIELDS = (
     "updated_at",
     "workflow_id",
     "workflow_run_id",
+    "parent_workflow_id",
+    "manually_triggered_by_id",
     "rows_expected",
     "read_bytes",
     "read_rows",

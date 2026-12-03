@@ -58,14 +58,14 @@ class CiscoDuoSource(ResumableSource[CiscoDuoSourceConfig, CiscoDuoResumeConfig]
             label="Cisco Duo",
             releaseStatus=ReleaseStatus.BETA,
             keywords=["duo", "duo security", "mfa", "2fa"],
-            caption="""Enter your Duo Admin API credentials to pull your Cisco Duo authentication, administrator, telephony, and activity logs into the PostHog Data warehouse, along with users, groups, group memberships, phones, endpoints, admins, integrations, and policies.
+            caption="""Enter your Duo Admin API credentials to pull your Cisco Duo authentication, administrator, telephony, and activity logs into the PostHog Data warehouse, along with users, groups, group memberships, phones, hardware tokens, WebAuthn credentials, registered devices, endpoints, admins, integrations, and policies.
 
 In the [Duo Admin Panel](https://admin.duosecurity.com/), go to **Applications**, click **Protect an Application**, and protect the **Admin API** application. That gives you the integration key, secret key, and API hostname.
 
 Grant the application the permissions matching the tables you want to sync:
 - **Grant read log**: authentication, administrator, telephony, and activity logs
-- **Grant read resource**: users, groups, group memberships, phones, endpoints, policies
-- **Grant administrators**: admins
+- **Grant read resource**: users, groups, group memberships, phones, hardware tokens, WebAuthn credentials, registered devices, endpoints, policies
+- **Grant administrators**: admins, and the WebAuthn credentials of administrators
 - **Grant applications**: integrations
 """,
             iconPath="/static/services/cisco_duo.png",

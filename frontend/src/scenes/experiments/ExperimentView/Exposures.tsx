@@ -25,9 +25,9 @@ import {
     serverSampleRatioFinding,
 } from 'products/experiments/frontend/health/exposureHealth'
 import { useHealthFindingReporting } from 'products/experiments/frontend/health/useHealthFindingReporting'
+import { filterLowMultipleVariant, resolveMultipleVariantHandling } from 'products/experiments/frontend/utils'
 
 import { experimentLogic } from '../experimentLogic'
-import { filterLowMultipleVariant, resolveMultipleVariantHandling } from '../utils'
 import { exposureCriteriaModalLogic } from './exposureCriteriaModalLogic'
 import { buildExposureSeries, getExposureCriteriaLabel } from './exposuresTransforms'
 import { VariantTag } from './VariantTag'

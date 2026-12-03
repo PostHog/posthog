@@ -137,6 +137,30 @@ describe('todaySessionSelectionLogic', () => {
         expect(logic.values.selectedSessionIds).toEqual(['task-p', 'task-a', 'task-b'])
     })
 
+    it('keeps a Shift-click range to the pins the sidebar shows, not those behind Show more', async () => {
+        const manyPinned = Array.from({ length: 7 }, (_, index) =>
+            session(`pin-${index}`, `2026-09-28T09:0${index}:00Z`)
+        )
+        useMocks({
+            get: {
+                '/api/projects/:team_id/tasks/': ({ request }) => {
+                    const pinned = new URL(request.url).searchParams.get('pinned')
+                    return [200, { results: pinned ? manyPinned : [...manyPinned, ...RECENT], count: 9 }]
+                },
+            },
+        })
+        await expectLogic(todaySpacesLogic, () => todaySpacesLogic.actions.loadPinnedTasks()).toDispatchActions([
+            'loadPinnedTasksSuccess',
+        ])
+
+        logic.actions.setSelection({ ids: [], anchorId: 'pin-0' })
+        logic.actions.selectSessionRange('task-b')
+
+        expect(logic.values.selectedSessionIds).not.toContain('pin-5')
+        expect(logic.values.selectedSessionIds).not.toContain('pin-6')
+        expect(logic.values.selectedSessionIds).toContain('task-b')
+    })
+
     it.each([
         ['a route change', () => router.actions.push(urls.ai())],
         ['Escape', () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))],
