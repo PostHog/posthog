@@ -37,7 +37,12 @@ import {
 import { getToolDefinition } from '@/tools/toolDefinitions'
 
 import { trackSkillInvoked } from './analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+} from './constants'
 import { isInboxNudgeShown } from './inbox-nudge'
 import { getEffectiveMCPClientContext } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
@@ -153,6 +158,9 @@ export class InstructionsBuilder {
                 state.inboxWaitingCount
             ),
             inboxWaitingCount: state.inboxWaitingCount,
+            featureFlagsLaunchEnabled:
+                state.toolFeatureFlags?.[MCP_FEATURE_FLAGS_LAUNCH_FLAG] === true &&
+                state.allTools.some((tool) => tool.name === 'create-feature-flag'),
             metricCatalog: state.metricCatalog,
         }
     }

@@ -165,6 +165,38 @@ describe('InstructionsFormatter prompt snapshots', () => {
         )
     })
 
+    it.each([
+        { name: 'the flag on with the create tool', flag: true, tools: ['create-feature-flag'], expected: true },
+        { name: 'the flag off', flag: false, tools: ['create-feature-flag'], expected: false },
+        { name: 'the flag on without the create tool', flag: true, tools: ['feature-flag-get-all'], expected: false },
+    ])('derives featureFlagsLaunchEnabled from $name', ({ flag, tools, expected }) => {
+        const state = {
+            allTools: tools.map((name) => ({ name })),
+            clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeCode' }),
+            toolFeatureFlags: { 'feature-flags-mcp-launch': flag },
+        } as unknown as ResolvedState
+
+        expect(new InstructionsBuilder(STATIC_CTX.guidelines).buildContext(state).featureFlagsLaunchEnabled).toBe(
+            expected
+        )
+    })
+
+    it.each([
+        {
+            name: 'tools',
+            render: (ctx: InstructionsContext) => new InstructionsFormatter().buildToolsInstructions(ctx),
+        },
+        {
+            name: 'exec',
+            render: (ctx: InstructionsContext) => new InstructionsFormatter().buildExecCommandReference(ctx),
+        },
+    ])('renders the feature flags launch section in $name instructions only when it is enabled', ({ render }) => {
+        const line = 'load the `creating-feature-flags` skill before you create it'
+
+        expect(render({ ...STATIC_CTX, featureFlagsLaunchEnabled: true })).toContain(line)
+        expect(render(STATIC_CTX)).not.toContain(line)
+    })
+
     // `notebooks-add-cell` is flag-gated, so the Python-in-a-notebook guidance has to
     // follow the advertised tool set rather than assume the cell surface exists.
     it('derives notebookCellsEnabled from the advertised tools', () => {
