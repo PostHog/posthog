@@ -364,8 +364,8 @@ def _notify_channel_mode_override(integration: WorkspaceIntegration, event: dict
             channel=channel,
             user=slack_user_id,
             text=(
-                "This channel is set to answer questions automatically, so PostHog answers yours here even though "
-                "your own setting is different. Your setting still applies in other channels."
+                "This channel is set to answer questions automatically. PostHog answers your questions here, and "
+                "your own setting does not apply. Your setting applies in other channels."
             ),
         )
     except Exception:

@@ -152,7 +152,7 @@ export function SlackAppPersonalSettings(): JSX.Element {
                 </SlackAppSettingRow>
                 <SlackAppSettingRow
                     label="Questions in channels"
-                    description="You ask a question in a channel. A channel's own setting replaces this one."
+                    description="You ask a question in a channel. Channel settings replace this setting."
                 >
                     <LemonSegmentedButton
                         size="small"

@@ -8,7 +8,7 @@ Who may change what:
 """
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
@@ -460,6 +460,33 @@ def list_channel_settings(integration: WorkspaceIntegration) -> tuple[SlackChann
     return tuple(_channel_settings(row, approvals.get(row.slack_channel_id)) for row in rows)
 
 
+def _check_protected_channel_changes(
+    integration: WorkspaceIntegration,
+    user: User,
+    *,
+    stored: Mapping[str, object],
+    task_instructions: str | None,
+    untagged_question_mode: str | None,
+    from_agent_task: bool,
+) -> None:
+    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
+    # read would otherwise become a standing instruction for other people's tasks.
+    if from_agent_task and task_instructions != stored["task_instructions"]:
+        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
+    if untagged_question_mode == stored["untagged_question_mode"]:
+        return
+    # The same rule as the instructions: text that a task read must not turn on answers to everyone's messages.
+    if from_agent_task:
+        raise SlackSettingsInvalid(
+            "Change how PostHog answers questions in PostHog. A task cannot change this setting."
+        )
+    if not is_installer_or_project_admin(integration, user):
+        raise WorkspaceSettingsError(
+            "Only a project admin or the person who connected Slack can change how PostHog answers questions "
+            "in a channel."
+        )
+
+
 def update_channel_settings(
     integration: WorkspaceIntegration,
     user: User,
@@ -503,20 +530,14 @@ def update_channel_settings(
     stored = (
         SlackChannelSettingsRow.objects.filter(**lookup).values("task_instructions", "untagged_question_mode").first()
     )
-    stored = stored or {"task_instructions": None, "untagged_question_mode": None}
-    # Every later task in the channel follows the instructions, so a task must not change them: text that a task
-    # read would otherwise become a standing instruction for other people's tasks.
-    if from_agent_task and instructions != stored["task_instructions"]:
-        raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
-    if settings["untagged_question_mode"] != stored["untagged_question_mode"]:
-        # The same rule as the instructions: text that a task read must not turn on answers to everyone's messages.
-        if from_agent_task:
-            raise SlackSettingsInvalid("Change how PostHog answers questions here in PostHog. A task can't change it.")
-        if not is_installer_or_project_admin(integration, user):
-            raise WorkspaceSettingsError(
-                "Only a project admin or the person who connected Slack can change how PostHog answers questions "
-                "in a channel."
-            )
+    _check_protected_channel_changes(
+        integration,
+        user,
+        stored=stored or {"task_instructions": None, "untagged_question_mode": None},
+        task_instructions=instructions,
+        untagged_question_mode=settings["untagged_question_mode"],
+        from_agent_task=from_agent_task,
+    )
     approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
     if all(value is None for value in settings.values()):
         SlackChannelSettingsRow.objects.filter(**lookup).delete()

@@ -4204,7 +4204,7 @@ def _post_untagged_question_prompt(
             }
         )
     footer = (
-        "This channel's settings decide when PostHog offers to answer. A project admin can change them in PostHog."
+        "The settings of this channel decide when PostHog offers an answer. A project admin can change them in PostHog."
         if channel_decides
         else f"You can change this in the {home_tab_label}."
     )
@@ -4365,8 +4365,8 @@ def _handle_untagged_question_turn_off(payload: dict) -> HttpResponse:
         integration, event_channel if isinstance(event_channel, str) else None
     )
     text = (
-        "Got it. I'll only answer your questions in other channels when you tag me. This channel has its own "
-        "setting, so it still decides here. You can change your setting in the PostHog app Home tab."
+        "Got it. In other channels, I answer your questions only when you tag me. This channel has its own "
+        "setting, and that setting applies here. You can change your setting in the PostHog app Home tab."
         if channel_mode is not None
         else "Got it. I'll only answer your questions in channels when you tag me. "
         "You can change this in the PostHog app Home tab."
