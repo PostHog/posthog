@@ -148,17 +148,12 @@ Funnel URLs are stable per machine, and Funnel can only serve ports `443`, `8443
 
 ```text
 $ hogli tasks:funnel status
-Tailscale: <laptop>.<tailnet>.ts.net
-  Funnel on port 443: http://127.0.0.1:28011 (ours)
-  Funnel on port 10000: http://127.0.0.1:28787 (ours)
-  ✓ port forward to <devbox>: running
-  ✓ gate blocks /login: 404 (expected 404)
-  ✓ gate blocks /api without a token: 404 (expected 404)
-  ✓ gate passes /api with a token: 401 (expected not 404)
-  ✓ public URL blocks /login: 404 (expected 404)
-  ✓ public URL blocks /api without a token: 404 (expected 404)
-  ✓ public URL passes /api with a token: 401 (expected not 404)
-  ✓ public MCP needs a token: 401 (expected 401)
+Funnel
+  ✓ tailscale  <laptop>.<tailnet>.ts.net
+  ✓ forward    <devbox>
+  ✓ proxy      5 checks pass
+  ✓ funnel     :443 -> 28011, :10000 -> 28012
+  ✓ public     5 checks pass
 ```
 
 #### Why the token gate
