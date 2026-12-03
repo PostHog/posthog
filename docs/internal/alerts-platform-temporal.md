@@ -609,13 +609,16 @@ That day ended less than 24 hours ago, so a value of 24 or more serves no such c
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
 The check can then be served until the next midnight UTC.
 A payload without `kinds` or without `settled_hours` serves nothing.
+Do not add `event_property_filters` to `kinds` yet.
+A stored count keeps the property types it was built with, so after a property's type changes it can differ from the count on events.
+Serving that kind is safe once a stored count's identity covers the types of the properties it filters on.
 Serving never builds stored values.
 Only a comparison builds them, so keep `alerts-series-values-precompute` on wherever serving is on.
 A served check is not compared.
 It records the outcome `served` on the comparison event.
 A check that was not served although serving is on records the reason in `not_served_reason`.
 A check answered from the serving cache records the outcome of the check that filled the cache.
-When that outcome cannot be read, the check records `unknown_outcome` and is not compared.
+When that outcome cannot be read, or was recorded for an earlier calculation than the cached result, the check records `unknown_outcome` and is not compared.
 The comparison event is recorded when either flag is on for the project.
 When a served read fails, the check runs again on events, unless the query was cancelled or refused for load.
 Served results are cached apart from results on events, so turning the flag off returns checks to the events path at once.
