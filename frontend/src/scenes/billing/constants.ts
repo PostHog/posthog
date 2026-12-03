@@ -34,13 +34,10 @@ export const MAX_CHARTED_BILLING_SERIES = 50
 
 // Labels mirror ee/billing/billing_types.py::USAGE_TYPE_OPTIONS.
 // Values are sent to the `billing` repo as `usage_types`; keep in sync with `billing/billing/types/usage.py::SupportedUsageType`.
-const EVENT_SPEND_TYPES = [
+export const SPEND_TYPES = [
     { label: 'Events', value: 'event_count_in_period' },
     { label: 'Identified events', value: 'enhanced_persons_event_count_in_period' },
     { label: 'Group analytics', value: 'group_analytics' },
-] as const
-
-const OTHER_SPEND_TYPES = [
     { label: 'Recordings', value: 'recording_count_in_period' },
     { label: 'Mobile recordings', value: 'mobile_billable_recording_count_in_period' },
     { label: 'Feature flag requests', value: 'billable_feature_flag_requests_count_in_period' },
@@ -64,11 +61,6 @@ const OTHER_SPEND_TYPES = [
     { label: 'Logs retention (MB-days)', value: 'logs_retention_mb_days_in_period' },
 ] as const
 
-export const SPEND_TYPES = [...EVENT_SPEND_TYPES, ...OTHER_SPEND_TYPES] as const
-
-// Usage-only, but listed beside the other event types in the Usage dropdown.
-const MCP_ANALYTICS_EVENTS_TYPE = { label: 'MCP analytics events', value: 'mcp_event_count_in_period' } as const
-
 export const USAGE_ONLY_TYPES = [
     { label: 'Logs ingested (MB)', value: 'logs_mb_in_period' },
     { label: 'Traces ingested (MB)', value: 'apm_tracing_mb_in_period' },
@@ -79,9 +71,10 @@ export const USAGE_ONLY_TYPES = [
 ] as const
 
 export const USAGE_TYPES = [
-    ...EVENT_SPEND_TYPES,
-    MCP_ANALYTICS_EVENTS_TYPE,
-    ...OTHER_SPEND_TYPES,
+    ...SPEND_TYPES.slice(0, 3),
+    // Usage-only, listed before Recordings.
+    { label: 'MCP analytics events', value: 'mcp_event_count_in_period' },
+    ...SPEND_TYPES.slice(3),
     ...USAGE_ONLY_TYPES,
 ] as const
 
