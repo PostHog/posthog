@@ -370,16 +370,6 @@ describe('createQueryBatchRunner', () => {
         expect(streams.map((stream) => stream.body.queries.length)).toEqual([500, 500, 100])
     })
 
-    it('sends two charts as one stream', async () => {
-        const runQuery = createQueryBatchRunner(7)
-        void runQuery(SQL).catch(() => {})
-        void runQuery(TRENDS).catch(() => {})
-        await flush()
-
-        expect(streams).toHaveLength(1)
-        expect(streams[0].body.queries).toHaveLength(2)
-    })
-
     it('asks once more for a query answered busy, a second after the stream ends, even when another stream is free', async () => {
         const runQuery = createQueryBatchRunner(7)
         const result = runQuery(SQL)

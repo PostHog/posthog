@@ -30,11 +30,11 @@ from products.messaging.backend.presentation.views.refusals import ExplainedRefu
 
 BATCH_MAX_RECIPIENTS = 100
 BATCH_BODY_MAX_BYTES = 5 * 1024 * 1024
-BATCH_REFUSED_FIELDS = ("scheduled_at", "category", *CODE_SEND_EXTRA_FIELDS)
+BATCH_REFUSED_FIELDS = ("scheduled_at", *CODE_SEND_EXTRA_FIELDS)
 FIELDS_THAT_FAIL_ONE_RECIPIENT = frozenset({"to", "distinct_id"})
 UNCONFIRMED_EMAIL = (
     "The email pipeline did not confirm this email, so it may still go out. Send it again with the same "
-    "`idempotency_key` within 24 hours of the first request that used it, so it goes out once."
+    "`idempotency_key` within 7 days of the first request that used it, so it goes out once."
 )
 
 
@@ -62,7 +62,7 @@ class EmailBatchRecipientSerializer(serializers.Serializer):
     idempotency_key = serializers.CharField(
         trim_whitespace=False,
         help_text="A unique key for this recipient's email, 1 to 255 visible ASCII characters, different for each "
-        "recipient of the batch. Retrying with the same key and the same email within 24 hours sends nothing new and "
+        "recipient of the batch. Retrying with the same key and the same email within 7 days sends nothing new and "
         "returns the first send's `message_id`, also when the first send was a single send.",
     )
 
@@ -257,12 +257,12 @@ def batch_too_large() -> ExplainedRefusal:
 def unconfirmed_batch() -> ExplainedRefusal:
     return ExplainedRefusal(
         "The email pipeline did not confirm the batch, so some of its emails may still go out. To retry, send the "
-        "batch again with the same `idempotency_key` for each recipient within 24 hours of the first request that "
+        "batch again with the same `idempotency_key` for each recipient within 7 days of the first request that "
         "used it, so each email goes out once.",
         code="delivery_unavailable",
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         why="PostHog's email pipeline didn't answer for each recipient of the batch.",
-        fix="Send the batch again with the same `idempotency_key` for each recipient within 24 hours of its first "
+        fix="Send the batch again with the same `idempotency_key` for each recipient within 7 days of its first "
         "request.",
     )
 

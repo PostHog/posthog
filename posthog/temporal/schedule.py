@@ -62,7 +62,6 @@ from posthog.temporal.salesforce_enrichment.conversations_slack_workflow import 
 from posthog.temporal.salesforce_enrichment.stripe_workflow import StripeEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.usage_workflow import UsageEnrichmentInputs
 from posthog.temporal.salesforce_enrichment.workflow import SalesforceEnrichmentInputs
-from posthog.temporal.session_replay.enforce_max_replay_retention.types import EnforceMaxReplayRetentionInput
 from posthog.temporal.sync_events_retention.types import SyncEventsRetentionInput
 from posthog.temporal.usage_report.types import RunUsageReportsInputs
 from posthog.temporal.warehouse_sources_queue_partition_management.schedule import (
@@ -283,42 +282,6 @@ async def create_salesforce_conversations_slack_enrichment_schedule(client: Clie
             client,
             "salesforce-conversations-slack-enrichment-schedule",
             salesforce_conversations_slack_enrichment_schedule,
-            trigger_immediately=False,
-        )
-
-
-async def create_enforce_max_replay_retention_schedule(client: Client):
-    """Create or update the schedule for the enforce max replay retention workflow.
-
-    This schedule runs daily at 1 AM UTC.
-    """
-    enforce_max_replay_retention_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "enforce-max-replay-retention",
-            EnforceMaxReplayRetentionInput(dry_run=False),
-            id="enforce-max-replay-retention-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=1,
-            ),
-        ),
-        spec=ScheduleSpec(
-            calendars=[
-                ScheduleCalendarSpec(
-                    comment="Daily at 1 AM UTC",
-                    hour=[ScheduleRange(start=1, end=1)],
-                )
-            ]
-        ),
-    )
-
-    if await a_schedule_exists(client, "enforce-max-replay-retention-schedule"):
-        await a_update_schedule(client, "enforce-max-replay-retention-schedule", enforce_max_replay_retention_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "enforce-max-replay-retention-schedule",
-            enforce_max_replay_retention_schedule,
             trigger_immediately=False,
         )
 
@@ -714,43 +677,6 @@ async def create_reconcile_organization_active_state_schedule(client: Client):
         )
 
 
-async def create_count_all_playlists_schedule(client: Client):
-    """Create or update the schedule for the playlist counting workflow.
-
-    This schedule runs hourly at minute 30, matching the previous Celery schedule.
-    Uses SKIP overlap policy to prevent overlapping runs.
-    """
-    count_all_playlists_schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            "count-all-playlists",
-            None,
-            id="count-all-playlists-schedule",
-            task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(
-                maximum_attempts=3,
-            ),
-        ),
-        spec=ScheduleSpec(
-            intervals=[
-                ScheduleIntervalSpec(every=timedelta(hours=1), offset=timedelta(minutes=30)),
-            ],
-        ),
-        policy=SchedulePolicy(
-            overlap=ScheduleOverlapPolicy.SKIP,
-        ),
-    )
-
-    if await a_schedule_exists(client, "count-all-playlists-schedule"):
-        await a_update_schedule(client, "count-all-playlists-schedule", count_all_playlists_schedule)
-    else:
-        await a_create_schedule(
-            client,
-            "count-all-playlists-schedule",
-            count_all_playlists_schedule,
-            trigger_immediately=False,
-        )
-
-
 async def create_error_tracking_recommendations_refresh_schedule(client: Client):
     """Hourly background refresh of error tracking recommendations.
 
@@ -793,9 +719,7 @@ async def create_error_tracking_recommendations_refresh_schedule(client: Client)
 schedules = [
     cleanup_sync_vectors_schedule,
     create_run_quota_limiting_schedule,
-    create_count_all_playlists_schedule,
     create_error_tracking_recommendations_refresh_schedule,
-    create_enforce_max_replay_retention_schedule,
     create_sync_events_retention_schedule,
     cleanup_replay_count_metrics_schedule,
     create_weekly_digest_schedule,

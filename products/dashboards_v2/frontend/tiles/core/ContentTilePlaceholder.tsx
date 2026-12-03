@@ -2,13 +2,11 @@ import clsx from 'clsx'
 
 import { Card, CardContent, CardHeader, CardTitle } from '@posthog/quill'
 
-import { TILE_PLACEHOLDER_CLASS } from '../../menu/ActionContextMenu'
 import { ErrorBoundary, PANEL_ERROR_TAG } from '../../panels/core/ErrorBoundary'
 import { type PanelType, panelSlots } from '../../panels/core/panelDefinition'
 import { type SavedPanel } from '../../panels/core/panelSchema'
 import { PanelLoading } from '../../panels/core/PanelView'
-import { INTERACTIVE_ONLY_CLASS } from './ContentTile'
-import { isPartShown } from './tileParts'
+import { INTERACTIVE_ONLY_CLASS, TILE_PLACEHOLDER_CLASS, isPartShown } from './tileParts'
 
 /**
  * What a tile shows before its card mounts: the card's header and the panel type's loading state, so a tile that

@@ -175,9 +175,9 @@ _TRINO_CONDITIONAL_WINDOW_FUNCTIONS = {
     "sumif": "sum",
     "stddevpopif": "stddev_pop",
 }
-_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset(
-    {"cume_dist", "dense_rank", "lag", "lead", "ntile", "percent_rank", "rank", "row_number"}
-)
+_TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset({"lag", "lead"})
+_TRINO_RANKING_WINDOW_FUNCTIONS = frozenset({"cume_dist", "dense_rank", "ntile", "percent_rank", "rank", "row_number"})
+_TRINO_PEER_RANKING_WINDOW_FUNCTIONS = frozenset({"dense_rank", "rank"})
 _TRINO_EXTRACT_FIELDS = frozenset(
     {
         "day",
@@ -467,6 +467,11 @@ def _bounds_checked_read(array: str, index: str, default: str, *, literal_index:
     if not literal_index:
         out_of_range = f"{index} = 0 OR {out_of_range}"
     return f"IF({array} IS NOT NULL AND ({out_of_range}), {default}, element_at({array}, {index}))"
+
+
+DECIMAL_ROUNDING_FUNCTIONS = frozenset({"round", "roundbankers", "floor", "ceil", "trunc"})
+LARGEST_SCALE_FUNCTIONS = frozenset({"plus", "minus", "least", "greatest"})
+SCALE_KEEPING_ARITHMETIC_OPS = frozenset({ast.ArithmeticOperationOp.Add, ast.ArithmeticOperationOp.Sub})
 
 
 def _branch_values(node: ast.Expr) -> list[ast.Expr] | None:
@@ -932,11 +937,13 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"if", "multiif"}:
             if len(node.args) < 3 or len(node.args) % 2 == 0 or (name == "if" and len(node.args) != 3):
                 self._invalid_function_arguments(node, f"{node.name} expects condition/value pairs and a default.")
+            values_as_integers = self._mixes_boolean_and_numeric(_branch_values(node) or [])
             cases = [
-                f"WHEN {self._visit_predicate(node.args[index])} THEN {self.visit(node.args[index + 1])}"
+                f"WHEN {self._visit_predicate(node.args[index])} "
+                f"THEN {self._visit_branch_value(node.args[index + 1], values_as_integers)}"
                 for index in range(0, len(node.args) - 1, 2)
             ]
-            return f"CASE {' '.join(cases)} ELSE {self.visit(node.args[-1])} END"
+            return f"CASE {' '.join(cases)} ELSE {self._visit_branch_value(node.args[-1], values_as_integers)} END"
         if (
             name in {"countif", "countdistinctif", "uniqif", "uniqexactif", "sumif", "avgif", "minif", "maxif", "anyif"}
             and node.args
@@ -956,17 +963,8 @@ class TrinoPrinter(PostgresPrinter):
                 for arg in lowered.args
             ]
             return self.visit_call(lowered)
-        if (
-            name in {"coalesce", "ifnull", "nullif"}
-            and any(isinstance(self._resolve_type(arg), ast.BooleanType) for arg in node.args)
-            and any(self._is_numeric(arg) for arg in node.args)
-        ):
-            coerced_args = [
-                f"CAST({self.visit(arg)} AS INTEGER)"
-                if isinstance(self._resolve_type(arg), ast.BooleanType)
-                else self.visit(arg)
-                for arg in node.args
-            ]
+        if name in {"coalesce", "ifnull", "nullif"} and self._mixes_boolean_and_numeric(node.args):
+            coerced_args = [self._visit_branch_value(arg, as_integer=True) for arg in node.args]
             function = "nullif" if name == "nullif" else "coalesce"
             return f"{function}({', '.join(coerced_args)})"
         if (
@@ -1578,6 +1576,17 @@ class TrinoPrinter(PostgresPrinter):
             for key in added:
                 del hoisted[key]
         return f"element_at(transform(ARRAY[ROW({', '.join(values)})], {variable} -> {body}), 1)"
+
+    def _mixes_boolean_and_numeric(self, values: Sequence[ast.Expr]) -> bool:
+        return any(isinstance(self._resolve_type(value), ast.BooleanType) for value in values) and any(
+            self._is_numeric(value) for value in values
+        )
+
+    def _visit_branch_value(self, node: ast.Expr, as_integer: bool) -> str:
+        rendered = self.visit(node)
+        if as_integer and isinstance(self._resolve_type(node), ast.BooleanType):
+            return f"CAST({rendered} AS INTEGER)"
+        return rendered
 
     def _visit_predicate(self, node: ast.Expr) -> str:
         rendered = self.visit(node)
@@ -2478,6 +2487,8 @@ class TrinoPrinter(PostgresPrinter):
             return self._field_decimal_scale(node)
         if isinstance(node, ast.Call):
             return self._call_decimal_scale(node)
+        if isinstance(node, ast.ArithmeticOperation) and node.op in SCALE_KEEPING_ARITHMETIC_OPS:
+            return self._max_decimal_scale([node.left, node.right])
         return None
 
     def _call_decimal_scale(self, node: ast.Call) -> int | None:
@@ -2492,6 +2503,10 @@ class TrinoPrinter(PostgresPrinter):
         if name in {"multiplydecimal", "dividedecimal"} and len(node.args) in {2, 3}:
             if len(node.args) == 3:
                 return constant_integer(node.args[2])
+            return self._max_decimal_scale(node.args)
+        if name in DECIMAL_ROUNDING_FUNCTIONS and node.args:
+            return self._known_decimal_scale(node.args[0])
+        if name in LARGEST_SCALE_FUNCTIONS:
             return self._max_decimal_scale(node.args)
         branch_values = _branch_values(node)
         if branch_values is not None:
@@ -5357,6 +5372,9 @@ class TrinoPrinter(PostgresPrinter):
                 f"Window function '{node.name}' requires ORDER BY in Trino mode.",
                 node,
             )
+        framed_ranking = self._visit_framed_ranking_window(call, target, window_expr)
+        if framed_ranking is not None:
+            return framed_ranking
         if node.over_expr:
             over = f"({self.visit(node.over_expr)})"
         elif node.over_identifier:
@@ -5368,6 +5386,14 @@ class TrinoPrinter(PostgresPrinter):
             value = self._print_identifier("__hogql_group_array_value")
             return f"filter({windowed_call}, {value} -> {value} IS NOT NULL)"
         return windowed_call
+
+    def _visit_framed_ranking_window(self, call: str, target: str, window_expr: ast.WindowExpr | None) -> str | None:
+        if window_expr is None or not window_expr.frame_method or target not in _TRINO_RANKING_WINDOW_FUNCTIONS:
+            return None
+        if target in _TRINO_PEER_RANKING_WINDOW_FUNCTIONS and window_expr.frame_method == "ROWS":
+            call = "row_number()"
+        frameless = replace(window_expr, frame_method=None, frame_start=None, frame_end=None)
+        return f"{call} OVER ({self.visit(frameless)})"
 
     @staticmethod
     def _window_frame_boundary_offset(boundary: ast.WindowFrameExpr) -> float | int | None:

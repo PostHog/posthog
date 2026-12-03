@@ -1,7 +1,11 @@
 # Outbound egress: rate limiting, observability, transport
 
 General-purpose controls for the calls PostHog makes _out_ to third-party APIs.
-A new outbound integration that needs rate limiting or egress telemetry belongs here as a `<domain>/` package (see [Adding a new egress domain](#adding-a-new-egress-domain)), never hand-rolled around `requests`.
+Every new third-party API that PostHog code calls belongs here as a `<domain>/` package (see [Adding a new egress domain](#adding-a-new-egress-domain)), whoever owns the credential, never hand-rolled around `requests`.
+A customer credential that several PostHog jobs use at the same time needs a gated domain, because pacing inside one job cannot see the others.
+Data warehouse sources are the exception: each vendor keeps its own client on the sources SDK, so a new source stays a vendor-only PR.
+A vendor uses a domain only through an SDK re-export, such as `slack_request`, when PostHog owns the credential or several jobs share its quota.
+The `/routing-outbound-api-calls` agent skill holds the full routing table.
 Three lanes, one per subpackage:
 
 - **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic.

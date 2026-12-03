@@ -20,6 +20,7 @@ import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { valueOf } from '../shared/cellLoads'
 import { shellDocsUrl, shellHref, shellLinkParams } from '../shell/shellNavigation'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { TRACE_DRAWER_OPEN_ROW_CLASS, hasOwnClickHandler } from '../trace/traceDrawerRows'
@@ -93,7 +94,7 @@ export function PeopleListHost(): JSX.Element {
                     {
                         id: AiObservabilityPeopleListView.New,
                         label: 'New',
-                        count: newCountLoad.status === 'ready' ? newCountLoad.value : null,
+                        count: valueOf(newCountLoad),
                         countStatus: newCountLoad.status,
                         tooltip:
                             lookbackDays !== null

@@ -589,6 +589,11 @@
         "params": [],
         "scope": "project"
     },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dataCatalog": {
         "template": "/data-catalog",
         "params": [],
@@ -1632,6 +1637,11 @@
     "sdkHealth": {
         "template": "/health/sdk-health",
         "params": [],
+        "scope": "project"
+    },
+    "serviceAccount": {
+        "template": "/settings/organization-service-accounts/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "sessionAttributionExplorer": {

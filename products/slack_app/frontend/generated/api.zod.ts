@@ -14,6 +14,8 @@ import * as zod from 'zod'
  */
 export const slackAppSettingsChannelsUpdateBodyDefaultRepositoryMax = 255
 
+export const slackAppSettingsChannelsUpdateBodyTaskInstructionsMax = 2000
+
 export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
     default_integration_id: zod
         .number()
@@ -35,6 +37,13 @@ export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
         ])
         .describe(
             "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.\n\n\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
+        ),
+    task_instructions: zod
+        .string()
+        .max(slackAppSettingsChannelsUpdateBodyTaskInstructionsMax)
+        .nullish()
+        .describe(
+            "Instructions that the agent gets with every task started in this channel, such as where the code lives or how to format answers. They do not override the request or each person's own instructions. Null or blank removes them."
         ),
 })
 

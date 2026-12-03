@@ -9,7 +9,6 @@ aio-behavior-no-io-calls	products.ai_observability.backend.logic.evaluations.jud
 aio-behavior-no-orm-io	posthog.models.team.team.Team	products.ai_observability.backend.logic.consent	scalar-chain(values_list)	1
 aio-behavior-no-orm-io	posthog.models.team.team.Team	products.ai_observability.backend.logic.traces.summary_generation	instance-single	1
 aio-behavior-no-orm-io	posthog.models.user.User	products.ai_observability.backend.logic.traces.summary_generation	instance-single	1
-aio-behavior-no-orm-io	products.ai_observability.backend.models.clustering_config.ClusteringConfig	products.ai_observability.backend.logic.clustering.eligibility	instance-many(exclude)	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.clustering_job.ClusteringJob	products.ai_observability.backend.logic.clustering.execution	instance-single	1
 aio-behavior-no-orm-io	products.ai_observability.backend.models.eval_suggestions.EvalSuggestion	products.ai_observability.backend.logic.eval_suggestions.accept	lock	2
 aio-behavior-no-orm-io	products.ai_observability.backend.models.eval_suggestions.EvalSuggestion	products.ai_observability.backend.logic.eval_suggestions.coverage	scalar-chain(values_list)	3
@@ -55,8 +54,6 @@ aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluat
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.evaluation_types	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.run_session_evaluation	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.evaluations.preview_units	posthog.temporal.ai_observability.run_trace_evaluation	1
-aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.traces.cluster_queries	posthog.temporal.ai_observability.trace_clustering.constants	1
-aio-no-temporal-workflow-imports	products.ai_observability.backend.logic.traces.clusters	posthog.temporal.ai_observability.trace_clustering.constants	1
 aio-no-temporal-workflow-imports	products.ai_observability.backend.temporal.trace_summary	posthog.temporal.ai_observability.retries	1
 aio-old-code-through-logic	products.ai_observability.backend.facade.api	posthog.hogql_queries.ai.ai_table_resolver	1
 aio-old-code-through-logic	products.ai_observability.backend.facade.api	products.ai_observability.backend.dashboard_templates	1
@@ -201,7 +198,6 @@ drives	product_analytics:backend/hogql_queries/	posthog.api.test.test_alert_real
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql.database.schema.test.test_persons_revenue_analytics	name(TrendsQueryRunner)	2
-drives	product_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(TrendsQueryRunner)	2
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	name(TrendsQueryRunner)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	query-kind(TrendsQuery)	1
 drives	product_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
@@ -250,15 +246,9 @@ drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_tr
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(BOT_IP_DEFINITIONS)	3
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(BOT_USER_AGENTS)	3
 drives	web_analytics:backend/hogql_queries/	posthog.hogql.functions.test.test_traffic_type_real_ua	name(CATEGORY_TO_TRAFFIC_CATEGORY)	2
-drives	web_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(EVENT_PROPERTY_TO_FIELD)	4
-drives	web_analytics:backend/hogql_queries/	posthog.hogql.transforms.test.test_preaggregated_table_transformation	name(SESSION_PROPERTY_TO_FIELD)	4
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_dashboard_filters_overrides	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_insight_actors_query_runner	query-kind(TrendsQuery)	7
 drives	web_analytics:backend/hogql_queries/	posthog.hogql_queries.test.test_query_runner	query-kind(TrendsQuery)	4
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(FloatAwareTestCase)	1
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(WebAnalyticsPreAggregatedTestBase)	1
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_pre_aggregated_timezones	name(WebStatsTableQueryRunner)	2
-drives	web_analytics:backend/hogql_queries/	posthog.models.web_preaggregated.test_web_preaggregated_sql	name(WebAnalyticsPreAggregatedTestBase)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_check_helpers	query-kind(TrendsQuery)	1
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_alert_evaluation	query-kind(TrendsQuery)	5
 drives	web_analytics:backend/hogql_queries/	posthog.tasks.alerts.test.test_metrics_alerts	query-kind(TrendsQuery)	1
@@ -424,7 +414,6 @@ export-shape	products.batch_exports.backend.temporal.destinations.databricks_bat
 export-shape	products.batch_exports.backend.temporal.destinations.postgres_batch_export.PostgreSQLClient	products.batch_exports.backend.facade.destinations.postgres	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.redshift_batch_export.RedshiftClient	products.batch_exports.backend.facade.destinations.redshift	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.s3_batch_export.ConcurrentS3Consumer	products.batch_exports.backend.facade.destinations.s3	export-shape(class)	1
-export-shape	products.batch_exports.backend.temporal.destinations.s3_batch_export.PolicyStatement	products.batch_exports.backend.facade.destinations.s3	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.NamedBytesIO	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.SnowflakeClient	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
 export-shape	products.batch_exports.backend.temporal.destinations.snowflake_batch_export.SnowflakeDestinationField	products.batch_exports.backend.facade.destinations.snowflake	export-shape(class)	1
@@ -1238,7 +1227,6 @@ facade-signature	products.cross_project_dashboards.backend.facade.api	validate_c
 facade-signature	products.customer_analytics.backend.facade.api	create_account	param:properties	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account	return	products.customer_analytics.backend.models.account.Account	1
 facade-signature	products.customer_analytics.backend.facade.api	create_account_notebook	param:team	?	1
-facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_definition	param:organization_id	?	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_descriptions	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_custom_property_source	param:column_property_map	builtins.dict	1
 facade-signature	products.customer_analytics.backend.facade.api	create_customer_journey	param:organization_id	?	1
@@ -2285,7 +2273,6 @@ hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.m
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.notebooks.backend.temporal.frame_materialize	import	1
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.product_analytics.backend.insight_data_checks	import	1
 hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.tracing.backend.alerts.check_query	import	1
-hogql-execution-through-client	posthog.hogql.query.HogQLQueryExecutor	products.web_analytics.dags.web_preaggregated_asset_checks	import	1
 hogql-execution-through-client	posthog.hogql.query.hogql_execution_override	products.dashboards.backend.query_sharing_stream	import	1
 infrastructure-direction	clickhouse_client	access_control	1
 level:isolated	account_audits	1
@@ -2325,6 +2312,7 @@ level:isolated	product_analytics	1
 level:isolated	release	1
 level:isolated	review_hog	1
 level:isolated	security	1
+level:isolated	session_replay	1
 level:isolated	stamphog	1
 level:isolated	streamlit_apps	1
 level:isolated	subscriptions	1
@@ -2802,9 +2790,6 @@ model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	pos
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.tasks.tasks	other(Attribute:delete_expired_assets)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.event_screenshots.activities	write(acreate)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.exports.activities	other(Attribute:objects_including_ttl_deleted)	2
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	instance-single	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	lock	1
-model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	posthog.temporal.session_replay.rasterize_recording.activities.record_failure	instance-single	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.logs.backend.presentation.views.api	write(create)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.media_expiry	write(update)	1
 model-crossings	products.exports.backend.models.exported_asset.ExportedAsset	products.replay_vision.backend.temporal.activities.call_scanner_provider	instance-single	1
@@ -3506,6 +3491,7 @@ no-product-lists-in-core	ee.hogai.core.agent_modes.presets.flags	products.experi
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.flags	products.feature_flags.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.product_analytics	products.alerts.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	products.replay_vision.backend.max_tools	1
+no-product-lists-in-core	ee.hogai.core.agent_modes.presets.session_replay	products.session_replay.backend.max_tools	1
 no-product-lists-in-core	ee.hogai.core.agent_modes.presets.survey	products.surveys.backend.max_tools	1
 no-product-lists-in-core	posthog.apps	products.cdp.backend.tasks.hog_functions	1
 no-product-lists-in-core	posthog.hogql_queries.query_runner	products.access_control.backend.facade.property_access	1
@@ -4124,7 +4110,7 @@ reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Bri
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.Opportunity	team	opportunity_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ProductBrief	team	productbrief_set	1
 reverse-accessor	posthog.models.team.team.Team	products.pulse.backend.models.ResourceLink	team	resourcelink_set	1
-reverse-accessor	posthog.models.team.team.Team	products.replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
+reverse-accessor	posthog.models.team.team.Team	products.session_replay.backend.models.exported_recording.ExportedRecording	team	exported_recordings	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalProjectProfile	team	signal_project_profiles	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalRepositoryAreaActivity	team	signal_repo_area_activities	1
 reverse-accessor	posthog.models.team.team.Team	products.signals.backend.models.SignalScoutConfig	team	signal_scout_configs	1
@@ -4223,7 +4209,7 @@ reverse-accessor	posthog.models.user.User	products.pulse.backend.models.Opportun
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ProductBrief	created_by	productbrief_set	1
 reverse-accessor	posthog.models.user.User	products.pulse.backend.models.ResourceLink	created_by	resourcelink_set	1
 reverse-accessor	posthog.models.user.User	products.reminders.backend.models.reminder.Reminder	created_by	reminder_set	1
-reverse-accessor	posthog.models.user.User	products.replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
+reverse-accessor	posthog.models.user.User	products.session_replay.backend.models.exported_recording.ExportedRecording	created_by	exported_recordings	1
 reverse-accessor	posthog.models.user.User	products.signals.backend.models.SignalUserAutonomyConfig	user	signal_autonomy_config	1
 reverse-accessor	posthog.models.user.User	products.slack_app.backend.models.SlackChannel	approved_by	approved_slack_channels	1
 reverse-accessor	posthog.models.user.User	products.surveys.backend.models.Survey	created_by	surveys	1
@@ -4379,35 +4365,6 @@ temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.stripe_workflow	1
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.usage_workflow	1
 temporal-placement	salesforce_enrichment	posthog.temporal.salesforce_enrichment.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.counting_logic	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.count_playlist_items.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.metrics	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.object_storage	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.staff	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.delete_recordings.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.enforce_max_replay_retention.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.rasterize	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.record_failure	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.storage_keys	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.rasterize_recording.workflow	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.activities	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.types	1
-temporal-placement	session_replay	posthog.temporal.session_replay.replay_count_metrics.workflow	1
 temporal-placement	tests	posthog.temporal.tests.ai	1
 temporal-placement	tests	posthog.temporal.tests.ai.test_anomaly_investigation_event_provenance	1
 temporal-placement	tests	posthog.temporal.tests.ai.test_anomaly_investigation_metric_definition	1
@@ -4431,26 +4388,6 @@ temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_conve
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_stripe_workflow	1
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_usage_workflow	1
 temporal-placement	tests	posthog.temporal.tests.salesforce_enrichment.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_counting_logic	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_expiry_helpers	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.count_playlist_items.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_chunk_storage	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_metrics	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.delete_recordings.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.enforce_max_replay_retention.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_activities	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_record_failure	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_stuck_counter	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.rasterize_recording.test_workflow	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.replay_count_metrics	1
-temporal-placement	tests	posthog.temporal.tests.session_replay.replay_count_metrics.test_workflow	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_activities	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_admission	1
 temporal-placement	tests	posthog.temporal.tests.test_alerts_alert_firing_signal	1

@@ -112,19 +112,6 @@ from posthog.temporal.salesforce_enrichment import (
     ACTIVITIES as SALESFORCE_ENRICHMENT_ACTIVITIES,
     WORKFLOWS as SALESFORCE_ENRICHMENT_WORKFLOWS,
 )
-from posthog.temporal.session_replay.count_playlist_items import (
-    COUNT_PLAYLIST_ITEMS_ACTIVITIES,
-    COUNT_PLAYLIST_ITEMS_WORKFLOWS,
-)
-from posthog.temporal.session_replay.delete_recordings import DELETE_RECORDINGS_ACTIVITIES, DELETE_RECORDINGS_WORKFLOWS
-from posthog.temporal.session_replay.enforce_max_replay_retention import (
-    ENFORCE_MAX_REPLAY_RETENTION_ACTIVITIES,
-    ENFORCE_MAX_REPLAY_RETENTION_WORKFLOWS,
-)
-from posthog.temporal.session_replay.rasterize_recording import (
-    RASTERIZE_RECORDING_ACTIVITIES,
-    RASTERIZE_RECORDING_WORKFLOWS,
-)
 from posthog.temporal.sync_events_retention import SYNC_EVENTS_RETENTION_ACTIVITIES, SYNC_EVENTS_RETENTION_WORKFLOWS
 from posthog.temporal.tests.utils.workflow import (
     ACTIVITIES as TEST_ACTIVITIES,
@@ -216,17 +203,6 @@ _task_queue_specs: list[tuple[str, typing.Any, typing.Any]] = [
         + ENTITLEMENT_REACTIONS_ACTIVITIES,
     ),
     (settings.USAGE_REPORT_AGGREGATION_TASK_QUEUE, [], USAGE_REPORTS_AGGREGATION_ACTIVITIES),
-    (
-        settings.SESSION_REPLAY_TASK_QUEUE,
-        COUNT_PLAYLIST_ITEMS_WORKFLOWS
-        + DELETE_RECORDINGS_WORKFLOWS
-        + ENFORCE_MAX_REPLAY_RETENTION_WORKFLOWS
-        + RASTERIZE_RECORDING_WORKFLOWS,
-        COUNT_PLAYLIST_ITEMS_ACTIVITIES
-        + DELETE_RECORDINGS_ACTIVITIES
-        + ENFORCE_MAX_REPLAY_RETENTION_ACTIVITIES
-        + RASTERIZE_RECORDING_ACTIVITIES,
-    ),
     (settings.WEEKLY_DIGEST_TASK_QUEUE, WEEKLY_DIGEST_WORKFLOWS, WEEKLY_DIGEST_ACTIVITIES),
     (
         settings.LLMA_EVALS_TASK_QUEUE,

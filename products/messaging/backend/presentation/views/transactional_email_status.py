@@ -181,7 +181,7 @@ class MessagingEmailsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             "means an earlier send with the same key, not the one whose response was lost. It answers like the read "
             "by `message_id`, for 30 days after the send, and needs the same `transactional_email:read` scope. A 404 "
             "doesn't mean the email wasn't sent: its first status can take a few seconds to arrive. To make sure it "
-            "goes out, send it again with the same key within 24 hours."
+            "goes out, send it again with the same key within 7 days."
         ),
     )
     @action(detail=False, methods=["GET"], url_path="status")

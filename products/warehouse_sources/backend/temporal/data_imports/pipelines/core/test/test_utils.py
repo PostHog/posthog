@@ -1366,6 +1366,20 @@ class TestEvolveSchemaFirstPass:
         assert values[1] == 3661.0
         assert values[2] is None
 
+    def test_month_day_nano_interval_column_converted_to_string(self):
+        # BigQuery's Storage API yields INTERVAL columns as month_day_nano_interval, which pyarrow's
+        # Parquet writer has no logical type for (ArrowNotImplementedError on write_table).
+        intervals = pa.array(
+            [(14, 3, 9_030_000_000_015), (-14, -3, -9_030_000_000_015), None], type=pa.month_day_nano_interval()
+        )
+        arrow_table = pa.table({"span": intervals})
+        result = evolve_pyarrow_schema(arrow_table, None)
+        assert pa.types.is_string(result.schema.field("span").type)
+        values = result.column("span").to_pylist()
+        assert values[0] == "1-2 3 2:30:30.000000015"
+        assert values[1] == "-1-2 -3 -2:30:30.000000015"
+        assert values[2] is None
+
     @pytest.mark.parametrize("unit", ["ns", "ms", "s"])
     def test_non_microsecond_timestamp_normalized_to_microseconds(self, unit: Literal["ns", "ms", "s"]):
         # Delta only accepts microsecond-precision timestamps. "s"/"ms" reach here e.g. when

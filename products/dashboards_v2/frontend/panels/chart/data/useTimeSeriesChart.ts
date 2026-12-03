@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import { useCallback, useContext, useMemo, useRef } from 'react'
 
 import { type TimeSeriesLineChartConfig, useResolvedChartTheme } from '@posthog/quill-charts'
@@ -11,27 +12,6 @@ import { PanelHostContext } from '../../core/panelHostContext'
 import { type TimeSeriesData, timeSeriesFromFrames, yAxisFor } from './timeSeriesFrames'
 
 type BaseConfig = Pick<TimeSeriesLineChartConfig, 'xAxis' | 'yAxis' | 'legend' | 'tooltip'>
-
-/** The series and the axes, legend and tooltip that every time-series kind of chart shares. */
-export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & { baseConfig: BaseConfig } {
-    const theme = useResolvedChartTheme()
-    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
-    const assignedColors = useRef(new Map<string, string>())
-    const data = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
-    )
-    const baseConfig = useMemo(
-        (): BaseConfig => ({
-            xAxis: { allDays: data.labels, timezone },
-            yAxis: yAxisFor(data.axes, data.series),
-            legend: { show: data.series.length > 1, position: 'top' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
-        }),
-        [data, timezone]
-    )
-    return { ...data, baseConfig }
-}
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -82,7 +62,7 @@ export function zoomedTimeRange(
     return { from: new Date(start).toISOString(), to: new Date(end).toISOString() }
 }
 
-export function useZoomToTimeRange(
+function useZoomToTimeRange(
     labels: string[],
     interval?: string | null
 ): ((range: { startIndex: number; endIndex: number }) => void) | undefined {
@@ -98,4 +78,38 @@ export function useZoomToTimeRange(
         [labels, interval, onChange, timezone]
     )
     return onChange ? onZoom : undefined
+}
+
+/**
+ * The series, the axes, legend and tooltip that every time-series kind of chart shares, and a drag on the plot that
+ * zooms the time range. Put `zoomClassName` on the div around the chart, so the drag does not also move a headerless tile.
+ */
+export function useTimeSeriesChart(frames: DataFrame[]): TimeSeriesData & {
+    baseConfig: BaseConfig
+    onDateRangeZoom: ReturnType<typeof useZoomToTimeRange>
+    zoomClassName: string
+} {
+    const theme = useResolvedChartTheme()
+    const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    const assignedColors = useRef(new Map<string, string>())
+    const data = useMemo(
+        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
+        [frames, theme.colors]
+    )
+    const baseConfig = useMemo(
+        (): BaseConfig => ({
+            xAxis: { allDays: data.labels, timezone },
+            yAxis: yAxisFor(data.axes, data.series),
+            legend: { show: data.series.length > 1, position: 'top' },
+            tooltip: { placement: 'cursor', sortedByValue: true },
+        }),
+        [data, timezone]
+    )
+    const onDateRangeZoom = useZoomToTimeRange(data.labels, frames[0]?.meta?.interval)
+    return {
+        ...data,
+        baseConfig,
+        onDateRangeZoom,
+        zoomClassName: clsx('ChartPanel__zoom-wrapper', onDateRangeZoom && 'TileGrid__zoomable'),
+    }
 }

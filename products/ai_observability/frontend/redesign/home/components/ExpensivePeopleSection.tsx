@@ -1,9 +1,13 @@
-import { LemonButton, LemonSkeleton, Link } from '@posthog/lemon-ui'
+import { Link } from '@posthog/lemon-ui'
 
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
 
 import type { PersonListItemApi } from '../../../generated/api.schemas'
 import { formatCostUsd } from '../../shared/formatCost'
+import { HomeSection } from './HomeSection'
+import { HomeSectionMessage } from './HomeSectionMessage'
+import { HomeSectionRetry } from './HomeSectionRetry'
+import { HomeSectionSkeleton } from './HomeSectionSkeleton'
 
 export interface ExpensivePeopleSectionProps {
     /** Null while the people load, or after a failed read. */
@@ -19,10 +23,6 @@ export interface ExpensivePeopleSectionProps {
 }
 
 const SKELETON_ROWS = 5
-
-function Message({ children }: { children: React.ReactNode }): JSX.Element {
-    return <div className="flex min-h-24 flex-col items-center justify-center gap-1 text-center">{children}</div>
-}
 
 function PersonRow({
     person,
@@ -80,32 +80,20 @@ function Body({
 }: ExpensivePeopleSectionProps): JSX.Element {
     if (failed) {
         return (
-            <Message>
-                <span className="text-sm text-secondary">Could not load the people</span>
-                <LemonButton
-                    size="xsmall"
-                    type="secondary"
-                    onClick={onRetry}
-                    // pinned: data-attrs feed autocapture; tests find the retry by this value
-                    data-attr="home-expensive-people-retry"
-                >
-                    Retry
-                </LemonButton>
-            </Message>
+            <HomeSectionRetry
+                text="Could not load the people"
+                onRetry={onRetry}
+                // pinned: data-attrs feed autocapture; tests find the retry by this value
+                data-attr="home-expensive-people-retry"
+            />
         )
     }
     if (loading || people === null) {
-        return (
-            <div className="flex flex-col gap-3">
-                {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-                    <LemonSkeleton key={index} className="h-6 w-full" />
-                ))}
-            </div>
-        )
+        return <HomeSectionSkeleton rows={SKELETON_ROWS} rowHeight="h-6" />
     }
     if (needsIdentification) {
         return (
-            <Message>
+            <HomeSectionMessage>
                 <span className="text-base font-semibold text-secondary">Not set up</span>
                 <Link
                     to={docsUrl}
@@ -116,15 +104,11 @@ function Body({
                 >
                     Identify your users
                 </Link>
-            </Message>
+            </HomeSectionMessage>
         )
     }
     if (people.length === 0) {
-        return (
-            <Message>
-                <span className="text-sm text-secondary">No people in this range</span>
-            </Message>
-        )
+        return <HomeSectionMessage text="No people in this range" />
     }
     const topCost = Math.max(...people.map((person) => person.cost ?? 0))
     return (
@@ -138,18 +122,14 @@ function Body({
 
 export function ExpensivePeopleSection(props: ExpensivePeopleSectionProps): JSX.Element {
     return (
-        // pinned: data-attrs feed autocapture; dashboards and tests find the section by this value
-        <section
-            className="flex min-w-0 flex-col gap-3 rounded border bg-surface-primary p-3"
+        <HomeSection
+            title="Most expensive users"
+            viewAllHref={props.viewAllHref}
+            // pinned: data-attrs feed autocapture; dashboards and tests find the link and the section by these values
+            viewAllDataAttr="home-expensive-people-view-all"
             data-attr="home-section-expensive-users"
         >
-            <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-                <h3 className="m-0 text-sm font-semibold">Most expensive users</h3>
-                <Link to={props.viewAllHref} subtle className="text-xs" data-attr="home-expensive-people-view-all">
-                    View all
-                </Link>
-            </div>
             <Body {...props} />
-        </section>
+        </HomeSection>
     )
 }
