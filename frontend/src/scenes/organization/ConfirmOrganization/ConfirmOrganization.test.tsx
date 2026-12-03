@@ -33,6 +33,16 @@ describe('ConfirmOrganization', () => {
         cleanup()
     })
 
+    it.each(['Your name', 'Organization name'])(
+        'starts the example in the empty %s field with "e.g.", so it cannot pass for a filled-in value',
+        async (label) => {
+            const input = screen.getByLabelText(label)
+            await userEvent.clear(input)
+
+            expect(input).toHaveAttribute('placeholder', expect.stringMatching(/^e\.g\. \S/))
+        }
+    )
+
     it('points a failed submit at the organization name input', async () => {
         await userEvent.click(screen.getByText('Create organization'))
 
