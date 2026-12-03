@@ -41,6 +41,9 @@ MAX_IDENTITIES_PER_READ: Final = 5000
 MAX_READ_SPAN: Final = timedelta(days=1)
 MIN_READ_SPAN: Final = timedelta(minutes=5)
 MIN_STEP: Final = timedelta(microseconds=1)
+# Pages one read takes through a single instant. An instant with more first sightings than this keeps only
+# these pages, so one runaway source cannot hold the registrar on one instant forever.
+MAX_PAGES_PER_INSTANT: Final = 100
 
 # A fact is visible once its transaction commits, a moment after `recorded_at` is set. A check reads
 # only up to this long ago, so it never passes a fact that is about to become visible.
@@ -166,12 +169,14 @@ class RegistryStore:
         if until <= since:
             return since
         try:
-            seen = list(self.feed.seen(team_id, since, until, MAX_IDENTITIES_PER_READ + 1))
+            seen = list(self.feed.seen(team_id, since, until, MAX_IDENTITIES_PER_READ + 1, 0))
         except Exception:
             if span > MIN_READ_SPAN:
                 cursors.filter(id=cursor.id, read_span=cursor.read_span).update(read_span=max(span / 2, MIN_READ_SPAN))
             raise
         seen, until = _within_read_limit(seen, since, until)
+        if until == since + MIN_STEP:
+            seen = self._rest_of_instant(team_id, since, seen)
         with transaction.atomic():
             _bound_statements()
             locked = cursors.select_for_update().get(id=cursor.id)
@@ -184,6 +189,28 @@ class RegistryStore:
             locked.save(update_fields=["registered_until", "read_span", "advanced_at"])
         return until
 
+    def _rest_of_instant(self, team_id: int, instant: datetime, first_page: list[SeenIdentity]) -> list[SeenIdentity]:
+        """Records every page of an instant with more first sightings than one read, and returns its last page.
+
+        Each page commits on its own, because recording an identity twice changes nothing, so a read that
+        stops partway leaves the cursor at the instant and the next one starts it again.
+        """
+        assert self.feed is not None
+        page, offset = first_page, 0
+        for _ in range(MAX_PAGES_PER_INSTANT):
+            if len(page) < MAX_IDENTITIES_PER_READ:
+                return page
+            with transaction.atomic():
+                _bound_statements()
+                _record_sightings(self.source, team_id, page)
+            offset += len(page)
+            page = [
+                identity
+                for identity in self.feed.seen(team_id, instant, instant + MIN_STEP, MAX_IDENTITIES_PER_READ, offset)
+                if identity.seen_at == instant
+            ]
+        return page
+
 
 def _within_read_limit(
     seen: list[SeenIdentity], since: datetime, until: datetime
@@ -195,9 +222,9 @@ def _within_read_limit(
     cut = seen[MAX_IDENTITIES_PER_READ].seen_at
     if cut > since:
         return [identity for identity in seen if identity.seen_at < cut], cut
-    # One instant holds more first sightings than a read. Record those the read returned and move
-    # just past that instant, so later sightings are read again rather than skipped.
-    return [identity for identity in seen if identity.seen_at == since], since + MIN_STEP
+    # One instant holds more first sightings than a read. The caller pages through the rest of it, then
+    # the read moves just past that instant.
+    return [identity for identity in seen if identity.seen_at == since][:MAX_IDENTITIES_PER_READ], since + MIN_STEP
 
 
 def registrar_targets() -> list[tuple[SourceKind, int]]:

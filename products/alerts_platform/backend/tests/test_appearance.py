@@ -60,10 +60,10 @@ class TestAppearanceAlerts(BaseTest):
             created_at=T0, updated_at=T0
         )
 
-    def _feed_seen(self, team_id: int, since: datetime, until: datetime, limit: int) -> list[SeenIdentity]:
+    def _feed_seen(self, team_id: int, since: datetime, until: datetime, limit: int, offset: int) -> list[SeenIdentity]:
         if self.max_read_span is not None and until - since > self.max_read_span:
             raise TimeoutError("Over the scan budget")
-        return [s for s in self.sightings if since <= s.seen_at < until][:limit]
+        return [s for s in self.sightings if since <= s.seen_at < until][offset : offset + limit]
 
     def _register(self, now: datetime) -> None:
         # The registrar runs on its own schedule, and stamps what it records with the clock.
@@ -151,6 +151,18 @@ class TestAppearanceAlerts(BaseTest):
 
         assert [group.grouping_key for outcome in outcomes for group in outcome.groups] == ["fresh"]
         assert not any(outcome.overflow_is_lower_bound for outcome in outcomes)
+
+    def test_an_instant_with_more_first_sightings_than_a_read_is_recorded_in_full(self) -> None:
+        # Every sighting shares one bucket, and the one the alert wants comes after more than a read holds.
+        bucket = T0 + timedelta(minutes=10)
+        self.sightings = [_seen(f"web-{index}", bucket, service="web") for index in range(5)]
+        self.sightings.append(_seen("fresh", bucket))
+
+        with patch.object(occurrences, "MAX_IDENTITIES_PER_READ", 2):
+            self._register(T0 + timedelta(minutes=20))
+        outcome = self._tick(T0 + timedelta(minutes=21))[0]
+
+        assert [group.grouping_key for group in outcome.groups] == ["fresh"]
 
     @parameterized.expand(
         [
