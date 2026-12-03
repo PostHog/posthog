@@ -456,6 +456,13 @@ New Depot labels must be added to the allow-list in `.github/actionlint.yaml` or
 
 Sizing the Playwright job: the E2E `playwright` job runs on `depot-ubuntu-24.04-16` with 12 Playwright workers and 8 Granian workers in the merge queue, and on `depot-ubuntu-24.04-8` with 6 and 4 on a pull request. Ten full runs a side, the test step takes a median 426s at 6 workers on 8 vCPU against 252s at 12 workers on 16 vCPU, and the job wall 12.6 min against 9.1 min. Workers scale together: extra Playwright workers without extra Granian workers added test failures and no speedup, so the size is what buys the wall. The larger runner costs about 45% more billed vCPU minutes for that job, which is why it stays with the queue: a queue run's wall gates a merge, and a pull request mostly runs selected specs where setup dominates. Sizing every pull request run up was measured at about +$1.9k a month, so it needs a week of `runner_billing_multiplier` telemetry from the capture job before anyone proposes it again.
 
+**A job that runs on `push`, `schedule` or `workflow_run` also runs in the private mirror.**
+That mirror gets every master commit and is the repository with `CD_DEPLOY_ENABLED`, but it is private, so its GitHub-hosted minutes are billed where this repository's are free.
+Give such a job `runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}`, the way the fan-in gates and the CD jobs do.
+Key the expression on this repository and never name the mirror in a workflow.
+The owner check keeps personal forks on GitHub-hosted runners, because Depot serves only repositories the organization owns.
+Do not guard CD out of the mirror with `github.repository == 'PostHog/posthog'`: deploys run there.
+
 Details: `/depot-github-runners`.
 
 ## Draft vs ready-for-review
@@ -475,7 +482,7 @@ What draft state _does_ decide is the fallback when a selection cannot be truste
 
 The real test is not draft-vs-ready, it is whether a later run on this PR exists to defer to.
 So **draft → skip is only valid when the workflow lists `ready_for_review` in its `pull_request` types and its "... Tests Pass" aggregator treats `skipped` as success.**
-Otherwise the fallback is full on drafts too: `ci-nodejs.yml` has a bare `pull_request:` trigger, so a skipped draft would never get a second run, and `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
+Otherwise the fallback is full on drafts too: `ci-e2e-playwright.yml` skips drafts entirely, so there is no draft run to fall back from.
 
 `turbo-discover.js` (`draft ? 'skip' : 'full'`) and `ci-frontend.yml`'s `fall_back` are the two reference implementations of the draft/ready split; `ci-nodejs.yml` and `ci-e2e-playwright.yml` are the reference for always-full.
 Foot-gun: if the job that selects tests is cancelled mid-flight, its `mode` output is empty — normalize empty-mode **on a draft** to `skip`, or the draft grabs the full matrix and serializes the ready run behind it.
@@ -580,7 +587,7 @@ The judgment calls when you adopt or change it:
   After a reuse, `false` means "unchanged since a green run", not "nothing here".
   Backend's coverage cleanup is the example: it clears stale coverage only when `needs.changes.outputs.reused != 'true'`.
 - **Without `ready_for_review` in the trigger types, the first push after a draft is marked ready always runs.**
-  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` and `ci-nodejs.yml` have a bare `pull_request:` trigger.
+  The action refuses a previous run that started before the PR was ready, and `ci-rust.yml` has a bare `pull_request:` trigger.
 - **Declaring outputs in the action's `action.yml` changes the object type** that the ignore pattern in `.github/actionlint.yaml` anchors on.
   Update both patterns in the same change, or actionlint fails on every per-filter output.
 
