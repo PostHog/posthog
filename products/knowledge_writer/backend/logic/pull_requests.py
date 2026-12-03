@@ -1032,12 +1032,10 @@ def publish_joined_commit(
         return "joined_pull_request_approved"
     pull_request_node_id = str(listed.get("node_id") or "")
     source_link = joined_source_link(str(listed.get("body") or ""), source_urls_of(draft.requests), flags)
-    if source_link is not None:
-        link_joined_source(github, writer.docs_repository, joined.number, source_link)
+    link_joined_source(github, writer.docs_repository, joined.number, source_link)
     must_become_draft = not flags.is_ready_for_review and not listed.get("draft")
     if must_become_draft and not set_pull_request_draft(github, pull_request_node_id, is_draft=True):
-        if source_link is not None:
-            unlink_joined_source(github, writer.docs_repository, joined.number, source_link)
+        unlink_joined_source(github, writer.docs_repository, joined.number, source_link)
         raise WriterPullRequestFailed("knowledge writer could not turn a joined pull request into a draft")
     edits = JoinedEdits(
         pull_request_number=joined.number,
@@ -1060,8 +1058,7 @@ def publish_joined_commit(
 
 
 def undo_joined_edits(github: GitHubIntegration, docs_repository: str, edits: JoinedEdits) -> None:
-    if edits.source_link is not None:
-        unlink_joined_source(github, docs_repository, edits.pull_request_number, edits.source_link)
+    unlink_joined_source(github, docs_repository, edits.pull_request_number, edits.source_link)
     if edits.is_newly_draft:
         set_pull_request_draft(github, edits.pull_request_node_id, is_draft=False)
 
@@ -1070,16 +1067,20 @@ def link_joined_source(
     github: GitHubIntegration,
     docs_repository: str,
     pull_request_number: int,
-    source_link: JoinedSourceLink,
+    source_link: JoinedSourceLink | None,
 ) -> None:
+    if source_link is None:
+        return
     updated = github.update_pull_request_body(docs_repository, pull_request_number, source_link.joined_body)
     if not updated.get("success"):
         raise WriterPullRequestFailed(f"knowledge writer could not link a joined source: {updated.get('status_code')}")
 
 
 def unlink_joined_source(
-    github: GitHubIntegration, docs_repository: str, pull_request_number: int, source_link: JoinedSourceLink
+    github: GitHubIntegration, docs_repository: str, pull_request_number: int, source_link: JoinedSourceLink | None
 ) -> None:
+    if source_link is None:
+        return
     unlinked_body = unlinked_pull_request_body(github, docs_repository, pull_request_number, source_link)
     if unlinked_body is None:
         logger.warning("knowledge_writer_joined_source_link_kept", pull_request_number=pull_request_number)
