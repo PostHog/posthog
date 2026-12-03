@@ -306,7 +306,6 @@ class SlackThreadHandler:
         self._team_id_looked_up = False
         self._client: WebClient | None = None
         self._bot_user_id: str | None = None
-        self._fork_flag: bool | None = None
         self._shared_channel_off: bool | None = None
         self._last_answer: _PostedAnswer | None = None
         # Safe to keep for the handler's life: each activity call builds a fresh handler.
@@ -435,18 +434,13 @@ class SlackThreadHandler:
         return reply_footer_block(footer, configure_url)
 
     def _fork_menu(self) -> dict[str, Any] | None:
-        """The overflow menu for this reply, or `None` outside the rollout.
+        """The overflow menu for this reply, or `None` when the install lacks the scopes a fork needs.
 
         Only ever asked for once a footer exists, which is what keeps a reply with
-        nothing to describe off the integration lookup behind the flag — the same
-        bargain `_footer_block` makes.
+        nothing to describe off the integration lookup, the same bargain `_footer_block` makes.
         """
         integration = self._get_integration()
-        # Memoized like the sibling gates: a reply asks for this up to three times, and
-        # the flag is evaluated remotely.
-        if self._fork_flag is None:
-            self._fork_flag = is_slack_app_forking_enabled(integration)
-        if not self._fork_flag:
+        if not is_slack_app_forking_enabled(integration):
             return None
         return fork_menu_element(integration.id)
 

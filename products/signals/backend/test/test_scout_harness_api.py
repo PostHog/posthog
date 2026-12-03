@@ -4079,27 +4079,57 @@ class TestScoutHarnessConfigAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            # Both names are real on-disk canonical scouts, one of each role.
+            # Every name is a real on-disk canonical scout, of both roles.
             (
                 "operational_canonical",
-                "signals-scout-inbox-validation",
+                "signals-scout-dreaming",
                 {"seeded_by": HARNESS_SEEDED_BY},
+                False,
                 "operational",
+                "included",
             ),
-            ("specialist_canonical", "signals-scout-general", {"seeded_by": HARNESS_SEEDED_BY}, "specialist"),
-            ("hand_authored_lookalike", "signals-scout-inbox-validation", {}, "specialist"),
+            # The role reads seed metadata only, but run billing checks the content: an edited copy is charged.
+            (
+                "operational_edited",
+                "signals-scout-dreaming",
+                {"seeded_by": HARNESS_SEEDED_BY},
+                True,
+                "operational",
+                "billed",
+            ),
+            (
+                "specialist_canonical",
+                "signals-scout-general",
+                {"seeded_by": HARNESS_SEEDED_BY},
+                False,
+                "specialist",
+                "billed",
+            ),
+            ("hand_authored_lookalike", "signals-scout-inbox-validation", {}, False, "specialist", "billed"),
         ]
     )
-    def test_list_classifies_role_from_the_canonical_fleet(
-        self, _name: str, skill_name: str, metadata: dict, expected_role: str
+    def test_list_classifies_role_and_run_billing_from_the_canonical_fleet(
+        self,
+        _name: str,
+        skill_name: str,
+        metadata: dict,
+        edited: bool,
+        expected_role: str,
+        expected_run_billing: str,
     ) -> None:
         SignalScoutConfig.objects.create(team=self.team, skill_name=skill_name)
-        LLMSkill.objects.create(team=self.team, name=skill_name, description="d", body="...", metadata=metadata)
+        skill = LLMSkill.objects.create(team=self.team, name=skill_name, description="d", body="...", metadata=metadata)
+        skill.metadata["canonical_hash"] = _compute_row_hash(skill, [])
+        if edited:
+            skill.body = "team-edited body"
+        skill.save(update_fields=["metadata", "body"])
 
         response = self.client.get(self._list_url())
 
         assert response.status_code == status.HTTP_200_OK
-        assert response.json()[0]["scout_role"] == expected_role
+        row = response.json()[0]
+        assert row["scout_role"] == expected_role
+        assert row["run_billing"] == expected_run_billing
 
     @parameterized.expand(["list", "partial_update", "sync"])
     def test_config_responses_carry_the_skills_owners(self, action: str) -> None:
