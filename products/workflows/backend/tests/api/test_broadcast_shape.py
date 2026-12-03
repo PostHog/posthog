@@ -164,7 +164,7 @@ class TestBroadcastShapeAPI(APIBaseTest):
                 "name": "Spring launch",
                 "actions": [
                     TRIGGER,
-                    {**EMAIL, "config": {**EMAIL["config"], "inputs": {**_valid_email_inputs()}}, "name": "Hello"},
+                    {**EMAIL, "name": "Hello"},
                     EXIT,
                 ],
                 "edges": EDGES,
