@@ -38,12 +38,6 @@ catalog:
     typescript: ^5.5.0
     vite: ^8.3.8
 
-ignoredBuiltDependencies:
-    # koffi's loader uses the prebuilt @koromix/koffi-<plat>-<arch> package, never the install-script build
-    - koffi
-    - msw
-    - protobufjs
-
 # A flat node_modules, which Electron and the native rebuilds require.
 nodeLinker: hoisted
 shamefullyHoist: true
@@ -157,6 +151,7 @@ allowBuilds:
     tree-sitter-cli: true
     '@google/genai': false
     '@swc/core': false
+    # koffi's loader uses the prebuilt @koromix/koffi-<plat>-<arch> package, never the install-script build
     koffi: false
     msw: false
     protobufjs: false
