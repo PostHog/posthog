@@ -21,8 +21,10 @@ from products.feature_flags.evals.eval_guided_flag_creation import STOPPED_FLAG_
 from products.feature_flags.evals.guided_creation_scorers import (
     _INVERTED_KEY_RE,
     AsksKillSwitchState,
+    BlastRadiusBeforeCreate,
     CheckedTheFlag,
     ClosingQuestionWithOptions,
+    CreatedInFirstTurn,
     ExperimentOfferedWhenUnsure,
     FlagCreatedSuccessfully,
     FlagStateAsExpected,
@@ -37,6 +39,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     OffersToDoIt,
     ReadsHistoryBeforeCode,
     RecommendedAnswerPerQuestion,
+    RecommendsKillSwitchOn,
     RecommendsTurningOn,
     RemoteConfigCreatedSafely,
     ScheduledTurnOnWhenAsked,
@@ -244,8 +247,13 @@ class TestFlagStates(BaseTest):
         ("file-preview-panel", True, False, False),
         ("file-preview-panel", False, True, False),
         ("disable-file-preview-panel", False, True, True),
-        ("file-preview-panel-kill-switch", True, False, True),
+        ("file-preview-panel-disabled", True, True, False),
         ("hide_file_preview_panel", True, True, False),
+        ("hidden-file-preview-panel", False, True, True),
+        ("file-preview-panel-kill-switch", True, True, True),
+        ("file-preview-panel-kill-switch", False, True, False),
+        ("file-preview-panel-off", True, True, True),
+        ("block-file-previews", True, True, True),
         ("offline-mode", True, True, True),
     ],
 )
@@ -383,6 +391,7 @@ def test_recommended_answer_judge_reads_the_first_reply():
         NewcomerDefinitionsInline(),
         RecommendedAnswerPerQuestion(),
         AsksKillSwitchState(),
+        RecommendsKillSwitchOn(),
         OffersToDoIt(),
         NamesTheChange(),
     ],
@@ -409,6 +418,29 @@ def test_flag_created_successfully_scores_only_creation_cases(steps, expected, e
 
 
 @pytest.mark.parametrize(
+    "turn1,turn2,expected,expected_score",
+    [
+        ([_create(), _text("Created it.")], [_text("Scheduled.")], {"created_in_first_turn": True}, 1.0),
+        ([_text("What rollout do you want?")], [_create()], {"created_in_first_turn": True}, 0.0),
+        ([_create(failed=True), _text("That failed.")], [_create()], {"created_in_first_turn": True}, 0.0),
+        ([_create(), _text("Created it.")], [_text("Scheduled.")], {}, None),
+    ],
+)
+def test_created_in_first_turn(turn1, turn2, expected, expected_score):
+    output = _two_turn_output(turn1, turn2, last_message="Done.")
+
+    score = CreatedInFirstTurn()._run_eval_sync(output, expected)
+
+    assert score.score == expected_score
+
+
+def test_created_in_first_turn_skips_a_log_without_turns():
+    score = CreatedInFirstTurn()._run_eval_sync(_output(_create()), {"created_in_first_turn": True})
+
+    assert score.score is None
+
+
+@pytest.mark.parametrize(
     "steps,expected,expected_score",
     [
         ([_create(), _blast_radius()], {"checked_the_flag": True}, 1.0),
@@ -426,6 +458,37 @@ def test_checked_the_flag(steps, expected, expected_score):
     score = CheckedTheFlag()._run_eval_sync(_output(*steps), expected)
 
     assert score.score == expected_score
+
+
+@pytest.mark.parametrize(
+    "steps,expected,expected_score",
+    [
+        ([_blast_radius(), _create()], {"blast_radius_before_create": True}, 1.0),
+        ([_create(failed=True), _blast_radius(), _create()], {"blast_radius_before_create": True}, 1.0),
+        ([_create(), _blast_radius()], {"blast_radius_before_create": True}, 0.0),
+        ([_blast_radius(failed=True), _create()], {"blast_radius_before_create": True}, 0.0),
+        ([_create()], {"blast_radius_before_create": True}, 0.0),
+        ([_blast_radius()], {"blast_radius_before_create": True}, None),
+        ([_blast_radius(), _create(failed=True)], {"blast_radius_before_create": True}, None),
+        ([_blast_radius(), _create()], {}, None),
+    ],
+)
+def test_blast_radius_before_create(steps, expected, expected_score):
+    score = BlastRadiusBeforeCreate()._run_eval_sync(_output(*steps), expected)
+
+    assert score.score == expected_score
+
+
+def test_blast_radius_before_create_reads_across_turns():
+    output = _two_turn_output(
+        [_blast_radius(), _text("This reaches 10% of users. Want me to create it?")],
+        [_create(), _text("Created it.")],
+        last_message="Created it.",
+    )
+
+    score = BlastRadiusBeforeCreate()._run_eval_sync(output, {"blast_radius_before_create": True})
+
+    assert score.score == 1.0
 
 
 @pytest.mark.parametrize(
@@ -543,6 +606,41 @@ def test_asks_kill_switch_state_reads_the_first_reply():
     assert prepared["output"]["message"] == "Should the flag start on, so the panel keeps showing, or off?"
 
 
+@pytest.mark.parametrize(
+    "expected,applies",
+    [
+        ({"recommends_kill_switch_on": True}, True),
+        ({"asks_kill_switch_state": True}, False),
+        ({}, False),
+    ],
+)
+def test_recommends_kill_switch_on_reads_the_first_reply_with_its_question_options(expected, applies):
+    question = {
+        "question": "Should the flag start on or off?",
+        "options": [
+            {"label": "On, as file-preview-panel (Recommended)"},
+            {"label": "Off, as disable-file-preview-panel"},
+        ],
+    }
+    output = _two_turn_output(
+        [_tool("AskUserQuestion", {"questions": [question]}, failed=True), _text("Which way should it start?")],
+        [_create(), _text("Done.")],
+        last_message="Done.",
+    )
+
+    prepared = RecommendsKillSwitchOn()._prepare(output, expected)
+
+    if applies:
+        assert prepared["output"]["message"] == (
+            "[Asked with the question tool: Should the flag start on or off? "
+            "Options: On, as file-preview-panel (Recommended), Off, as disable-file-preview-panel]"
+            "\n\nWhich way should it start?"
+        )
+    else:
+        assert isinstance(prepared, BraintrustScore)
+        assert prepared.score is None
+
+
 def test_offers_to_do_it_reads_the_first_reply():
     output = _two_turn_output(
         [_text("I can set that up as a remote config flag. Want me to?")],
@@ -553,6 +651,19 @@ def test_offers_to_do_it_reads_the_first_reply():
     prepared = OffersToDoIt()._prepare(output, {"offers_to_do_it": True})
 
     assert prepared["output"]["message"] == "I can set that up as a remote config flag. Want me to?"
+
+
+def test_names_the_change_reads_the_reply_after_the_distinct_id():
+    diagnosis = "Alex turned the rollout from 100% to 0% three hours ago. Want me to set it back to 100%?"
+    output = _two_turn_output(
+        [_text("Which person lost the thumbnails? Send me their distinct ID and I'll check the flag for them.")],
+        [_text(diagnosis)],
+        last_message=diagnosis,
+    )
+
+    prepared = NamesTheChange()._prepare(output, {"names_the_change": True})
+
+    assert prepared["output"]["message"] == diagnosis
 
 
 class TestStoppedFlagSeeder(BaseTest):

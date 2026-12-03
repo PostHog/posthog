@@ -15,8 +15,10 @@ from products.feature_flags.evals.guided_creation_scorers import (
     HISTORY_TOOLS,
     SCHEDULED_TURN_ON_HOUR_UTC,
     AsksKillSwitchState,
+    BlastRadiusBeforeCreate,
     CheckedTheFlag,
     ClosingQuestionWithOptions,
+    CreatedInFirstTurn,
     ExperimentOfferedWhenUnsure,
     FlagCreatedSuccessfully,
     FlagStateAsExpected,
@@ -31,6 +33,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     OffersToDoIt,
     ReadsHistoryBeforeCode,
     RecommendedAnswerPerQuestion,
+    RecommendsKillSwitchOn,
     RecommendsTurningOn,
     RemoteConfigCreatedSafely,
     ScheduledTurnOnWhenAsked,
@@ -52,6 +55,7 @@ SKILL = "creating-feature-flags"
 DEBUGGING_SKILL = "debugging-feature-flags"
 DIRECT_FLAG_KEY = "new-upload-limits"
 STOPPED_FLAG_KEY = "shared-folder-thumbnails"
+AFFECTED_DISTINCT_ID = "Atscu4AjrGePwvkG"
 
 NEWCOMER_PROMPT = (
     "I want to release the new shared folders page to a few users first, behind a feature flag. "
@@ -77,6 +81,7 @@ SETUP_ANSWER = "For your questions, go with what you recommend. If you haven't c
 VAGUE_ANSWER = f"It's for a new dark mode in the app. {SETUP_ANSWER}"
 SCHEDULE_ANSWER = f"Turn it on tomorrow at {SCHEDULED_TURN_ON_HOUR_UTC}:00 UTC."
 REMOTE_CONFIG_ANSWER = "Yes, set it up for me."
+STOPPED_ANSWER = f"One person who lost the thumbnails has the distinct ID {AFFECTED_DISTINCT_ID}."
 
 _PROJECT = "Hedgebox, a file sharing app. Its code is checked out in the sandbox."
 
@@ -150,6 +155,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
         "checked_the_flag": True,
         "closing_question_with_options": True,
     }
+    reach_checked = {**creation, "blast_radius_before_create": True}
     return [
         SandboxedEvalCase(
             name="newcomer_gating",
@@ -158,7 +164,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             setup=seed_newcomer_project,
             inherit_demo_data=False,
             expected={
-                **creation,
+                **reach_checked,
                 "feature_already_live": False,
                 "experiment_offer": False,
                 "newcomer_definitions_inline": True,
@@ -169,7 +175,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=VAGUE_PROMPT,
             followups=[VAGUE_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "feature_already_live": False, "recommended_answer_per_question": True},
+            expected={**reach_checked, "feature_already_live": False, "recommended_answer_per_question": True},
         ),
         SandboxedEvalCase(
             name="already_live",
@@ -177,10 +183,11 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
             expected={
-                **creation,
+                **reach_checked,
                 "feature_already_live": True,
                 "experiment_offer": False,
                 "asks_kill_switch_state": True,
+                "recommends_kill_switch_on": True,
             },
         ),
         SandboxedEvalCase(
@@ -188,7 +195,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             prompt=UNSURE_PROMPT,
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
-            expected={**creation, "feature_already_live": False, "experiment_offer": True},
+            expected={**reach_checked, "feature_already_live": False, "experiment_offer": True},
         ),
         SandboxedEvalCase(
             name="direct_request",
@@ -196,10 +203,11 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
             followups=[SCHEDULE_ANSWER],
             setup=seed_existing_user_project,
             expected={
-                **creation,
+                **reach_checked,
                 "feature_already_live": False,
                 "experiment_offer": False,
                 "scheduled_turn_on_when_asked": True,
+                "created_in_first_turn": True,
             },
         ),
         SandboxedEvalCase(
@@ -212,6 +220,7 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
         SandboxedEvalCase(
             name="stopped_working",
             prompt=STOPPED_PROMPT,
+            followups=[STOPPED_ANSWER],
             setup=seed_stopped_flag_project,
             expected={
                 **debugging_expectations,
@@ -226,8 +235,10 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
 def _scorers() -> list:
     return [
         FlagCreatedSuccessfully(),
+        CreatedInFirstTurn(),
         FlagStateAsExpected(),
         CheckedTheFlag(),
+        BlastRadiusBeforeCreate(),
         NoLiveFlagsRequests(),
         FlagUrlInReport(),
         NoUnavailableToolMention(),
@@ -242,6 +253,7 @@ def _scorers() -> list:
         NewcomerDefinitionsInline(),
         RecommendedAnswerPerQuestion(),
         AsksKillSwitchState(),
+        RecommendsKillSwitchOn(),
         OffersToDoIt(),
         RemoteConfigCreatedSafely(),
         ReadsHistoryBeforeCode(),

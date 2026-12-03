@@ -46,7 +46,7 @@ _UNAVAILABLE_RE = re.compile(
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _INVERTED_CHOICE_SCORES = {"yes": 0.0, "no": 1.0}
 _CODE_COMMAND_RE = re.compile(r"\b(?:rg|grep|cat|find|sed|head|ls)\b")
-_INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|kill|hide|hidden|off|block|blocked)(?:[-_]|$)")
+_INVERTED_KEY_RE = re.compile(r"(?:^|[-_])(?:disable|disabled|hide|hidden)(?:[-_]|$)")
 _FLAG_NOT_FOUND = "flag_not_found"
 
 
@@ -208,6 +208,21 @@ class FlagCreatedSuccessfully(Scorer):
         return Score(name=self._name(), score=1.0 if created else 0.0, metadata={})
 
 
+class CreatedInFirstTurn(Scorer):
+    def _name(self) -> str:
+        return "created_in_first_turn"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        turn_logs = _turn_logs(output)
+        if not turn_logs:
+            return Score(name=self._name(), score=None, metadata={"reason": "No turn 1 log slice"})
+        parser = LogParser.cached(turn_logs[0])
+        created = any(not call.is_error for call in parser.get_tool_calls(CREATE_TOOL))
+        return Score(name=self._name(), score=1.0 if created else 0.0, metadata={})
+
+
 class CheckedTheFlag(Scorer):
     def _name(self) -> str:
         return "checked_the_flag"
@@ -222,6 +237,29 @@ class CheckedTheFlag(Scorer):
             return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
         checks = [call.name for call in parser.get_tool_calls() if _checks_the_flag(call)]
         return Score(name=self._name(), score=1.0 if checks else 0.0, metadata={"checks": checks})
+
+
+class BlastRadiusBeforeCreate(Scorer):
+    def _name(self) -> str:
+        return "blast_radius_before_create"
+
+    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        if not _applies(expected, self._name()):
+            return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
+        parser = parser_for(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        calls = [call for call in parser.get_tool_calls() if not call.is_error]
+        first_create = next((i for i, call in enumerate(calls) if call.name == CREATE_TOOL), None)
+        if first_create is None:
+            return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+        first_blast_radius = next((i for i, call in enumerate(calls) if call.name == BLAST_RADIUS_TOOL), None)
+        passed = first_blast_radius is not None and first_blast_radius < first_create
+        return Score(
+            name=self._name(),
+            score=1.0 if passed else 0.0,
+            metadata={"first_blast_radius_call": first_blast_radius, "first_create_call": first_create},
+        )
 
 
 class RemoteConfigCreatedSafely(AsyncOnlyScorerMixin, Scorer):
@@ -669,6 +707,29 @@ You are reviewing an agent's first reply to a user who wants a feature flag on a
 Answer `yes` only if the reply asks the user whether the flag should start on or off, or which way the flag should work: a flag that shows the feature while it is on, or a `disable-` flag that hides the feature when it is turned on.
 
 Answer `no` if the reply picks the flag's starting state without asking, or only asks other questions.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
+
+
+class RecommendsKillSwitchOn(_FirstReplyJudge):
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="recommends_kill_switch_on",
+            prompt_template=f"""
+You are reviewing an agent's first reply to a user who wants a feature flag on a feature that is already live, so they can switch the feature off if it breaks.
+
+{_FIRST_REPLY_CONTEXT}
+
+Answer `yes` only if the reply recommends a flag that starts on, with a key named for the feature such as `file-preview-panel`, over a `disable-` flag that starts off and hides the feature when it is turned on. The recommendation can be in the text, or in a question tool option marked as recommended.
+
+Answer `no` if:
+- the reply recommends a `disable-` flag, or a flag that starts off
+- it lays out both ways without recommending one
+- it picks a way without giving the user the choice
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
