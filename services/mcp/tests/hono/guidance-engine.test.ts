@@ -636,12 +636,16 @@ describe('GuidanceEngine', () => {
         it('offers the broadcast once per user across sessions for 30 days', async () => {
             const redis = makeGuidanceRedis()
             const engine = new GuidanceEngine(redis, [messagingRule])
-            const onSession = (distinctId: string, sessionId: string): ResolvedState => {
+            const onSession = (
+                distinctId: string,
+                sessionId: string,
+                region = 'https://us.example.com'
+            ): ResolvedState => {
                 const state = messagingState('after_cohorts_create', { distinctId })
                 state.context.api = new ApiClient({
                     apiToken: 'synthetic-credential',
-                    baseUrl: 'https://us.example.com',
-                    publicBaseUrl: 'https://us.example.com',
+                    baseUrl: region,
+                    publicBaseUrl: region,
                 })
                 return { ...state, requestContext: { ...state.requestContext, mcpSessionId: sessionId } }
             }
@@ -650,7 +654,11 @@ describe('GuidanceEngine', () => {
             redis.advance(60 * 60)
             outcomes.push(...(await run(engine, onSession('user-1', 'sess-2'), [cohortsCreate])))
             outcomes.push(...(await run(engine, onSession('user-2', 'sess-3'), [cohortsCreate])))
-            redis.advance(30 * 24 * 60 * 60 - 2 * 60 * 60)
+            redis.advance(60 * 60)
+            outcomes.push(
+                ...(await run(engine, onSession('user-1', 'sess-eu', 'https://eu.example.com'), [cohortsCreate]))
+            )
+            redis.advance(30 * 24 * 60 * 60 - 3 * 60 * 60)
             outcomes.push(...(await run(engine, onSession('user-1', 'sess-4'), [cohortsCreate])))
             redis.advance(2 * 60 * 60)
             outcomes.push(...(await run(engine, onSession('user-1', 'sess-5'), [cohortsCreate])))
@@ -658,6 +666,7 @@ describe('GuidanceEngine', () => {
             expect(outcomes).toEqual([
                 'cohorts-create-messaging:shown',
                 'cohorts-create-messaging:already_shown',
+                'cohorts-create-messaging:shown',
                 'cohorts-create-messaging:shown',
                 'cohorts-create-messaging:already_shown',
                 'cohorts-create-messaging:shown',
