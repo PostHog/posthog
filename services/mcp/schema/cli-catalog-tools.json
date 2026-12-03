@@ -44829,6 +44829,14 @@
                     "key": "max_report_actions_per_day"
                 },
                 {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
+                },
+                {
                     "param": "precheck_query",
                     "key": "precheck_query"
                 },
@@ -47896,6 +47904,14 @@
                 {
                     "param": "max_report_actions_per_day",
                     "key": "max_report_actions_per_day"
+                },
+                {
+                    "param": "spend_limit_usd",
+                    "key": "spend_limit_usd"
+                },
+                {
+                    "param": "spend_limit_window",
+                    "key": "spend_limit_window"
                 },
                 {
                     "param": "precheck_query",

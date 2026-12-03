@@ -23,6 +23,10 @@ from parameterized import parameterized
 # - config-error: stderr of `check --all` on a config with an unknown section.
 # - placement: two new files where `temporal-placement` forbids them, one of them empty.
 # - owned: one such new file in a directory with owners, so Hoglint prints `at (no line)  [team]`.
+# From Hoglint 0.2.6, a merge-queue run of `compare --base HEAD^1 --all` on a pull request that
+# makes model-crossings and get-model block and records their rows in the ledger:
+# - stale: compare's lists keep their first rows and the rows of the check's new findings. The
+#   check part keeps a stale ledger line and all 6 new findings, none on a line the PR changes.
 FIXTURES = Path(__file__).parent / "fixtures" / "hoglint-shadow"
 
 PROBE = "products/visual_review/backend/logic/shadow_probe.py"
@@ -295,7 +299,7 @@ class TestShadowReport:
         blocks, rest = summary.split("**From this PR: reports only**")
         reports, others = rest.split("**Not on lines this PR changes")
         assert "hoglint blocks the rows in this section." in blocks
-        assert "contracts-no-django products.visual_review.backend.facade.contracts django.db.models" in blocks
+        assert f"  at {CONTRACTS}:863  [team-devex]" in blocks.splitlines()
         assert "public-surface" not in blocks
         assert "hoglint blocks" not in reports
         assert "public-surface products.event_definitions.backend.models.event_definition.EventDefinition" in reports
@@ -303,6 +307,93 @@ class TestShadowReport:
         assert "  If the facade of products.event_definitions exports this object" in reports
         assert "contracts-no-django" not in reports
         assert "Advisory rows, which never block: 6041." in others
+
+    def test_rows_the_ledger_accepts_are_for_a_person_s_review_and_do_not_block(self) -> None:
+        summary = report(fixture("stale.out"), "", base="HEAD^1").summary()
+        blocks, rest = summary.split("**From this PR: blocks**")[-1].split("**From this PR: reports only**")
+        review = rest.split("**From this PR: for a person's review**")[1].split("**Not on lines this PR changes")[0]
+        accepted = "get-model apps.get_model posthog.admin.console.organization_deletion_panels unresolved-model-label"
+        assert accepted not in blocks
+        assert "- None." in blocks.splitlines()
+        assert f"  {accepted}  1" in review.splitlines()
+
+    def test_a_problem_that_blocks_opens_the_summary_with_its_fix(self) -> None:
+        summary = report(fixture("stale.out"), "", base="HEAD^1").summary()
+        top = summary.split("**From this PR: blocks**")[0].splitlines()
+        assert top[0] == (
+            "`hoglint compare --base HEAD^1` exited 1. It fails this check on the problems under "
+            "**Problems that block** and the rows under **Not on lines this PR changes**."
+        )
+        stale = next(line for line in fixture("stale.out").splitlines() if line.startswith("  stale "))
+        assert top[top.index("**Problems that block**") + 1 :] == [
+            "",
+            "```text",
+            "hoglint.ledger records 1 finding that the code no longer has.",
+            stale,
+            "  why: the ledger must equal the scan, so a fixed finding leaves the ledger.",
+            "  fix (safe): run `hoglint ledger shrink`, then stage hoglint.ledger. It removes stale lines and never adds one.",
+            "```",
+            "",
+        ]
+
+    # The added lines follow Hoglint 0.2.6's format strings in compare.py: `growth_row`, the
+    # unknown sections' `rule: reason` and the line it prints when the base does not scan.
+    @parameterized.expand(
+        [
+            (
+                "code_growth",
+                "code growth (fails) (0)",
+                ["code growth (fails) (1)", "  model-crossings posthog.models.team.Team posthog: 0 -> 1"],
+                "the rows under **From this PR: blocks**",
+            ),
+            (
+                "exposed_unknown",
+                "incomplete, exposed by the scanner and policy change in code the base already had (blocks) (0)",
+                [
+                    "incomplete, exposed by the scanner and policy change in code the base already had (blocks) (1)",
+                    "  dynamic-imports: dynamic-import 'x' did not resolve",
+                ],
+                "the rows under **From this PR: blocks**",
+            ),
+            (
+                "base_scan_failed",
+                "findings and new pairs are against base code under the base policy",
+                ["base scan failed (blocks): the base does not build"],
+                "the problems under **Problems that block**",
+            ),
+        ]
+    )
+    def test_compare_s_blocking_sections_show_under_what_blocks(
+        self, _name: str, section: str, added: list[str], named: str
+    ) -> None:
+        kept = [] if section.endswith("(0)") else [section]
+        output = fixture("stale.out").replace(section, "\n".join([*added, *kept]), 1)
+        summary = report(output, "", base="HEAD^1").summary()
+        heading = named.split(" under ")[1]
+        part = summary.split(f"\n{heading}\n")[1].split("**From this PR: reports only**")[0]
+        assert named in summary.splitlines()[0]
+        assert all(line in part.splitlines() for line in added)
+
+    def test_the_summary_lists_what_a_person_reviews_apart_from_what_blocks(self) -> None:
+        # The fixture predates limit sites and has no unwatched file. These two rows follow
+        # Hoglint 0.2.6's format strings: `LimitSite.row` in model.py and `stopped_watching` in watched.py.
+        limit = "  limit-12 products/visual_review/backend/logic/shadow_probe.py:4 in run: call: an outer wrapper is not read"
+        unwatched = "  visual_review: products/visual_review/backend/admin.py (was: reached from posthog.admin)"
+        limits_title = "new or changed limit sites: the reading does not follow them (a person's review; never blocks)"
+        unwatched_title = "files that stop being watched (advisory: a change to one no longer runs the full suite)"
+        output = fixture("compare.out").replace(f"{unwatched_title} (0)", f"{unwatched_title} (1)\n{unwatched}")
+        output = with_lines(output, unwatched_title, [f"{limits_title} (1)", limit])
+        summary = report(output, fixture("compare.diff")).summary()
+        before, rest = summary.split("**From this PR: for a person's review**")
+        review, _others = rest.split("**Not on lines this PR changes")
+        rows = ["  visual_review event_definitions import prod", limit, unwatched]
+        assert all(row in review.splitlines() for row in rows)
+        assert not any(row in before for row in rows)
+
+    def test_the_summary_leaves_out_a_review_section_with_no_rows(self) -> None:
+        summary = report(fixture("compare.out"), fixture("compare.diff")).summary()
+        assert "new group edges (pair, kind, context) (2)" in summary
+        assert "files that stop being watched" not in summary
 
     @parameterized.expand(
         [
@@ -319,8 +410,7 @@ class TestShadowReport:
                 "advisory",
                 1,
                 None,
-                "`hoglint check` exited 1, and no row under **From this PR: blocks** explains it. "
-                "Look in the log for a stale ledger line, a failed level claim or a new unknown.",
+                "`hoglint check` exited 1, and nothing in this summary explains it. The log holds hoglint's full output.",
             ),
         ]
     )
