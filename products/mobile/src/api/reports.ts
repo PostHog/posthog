@@ -183,6 +183,14 @@ export interface InboxPageApi {
     results: SignalReportApi[]
     count: number
     next?: string | null
+    /** The stored personal ranking that ordered the page, when one did. */
+    ranking_id?: string | null
+}
+
+export interface InboxPageParam {
+    offset: number
+    /** The first page's personal ranking, so a ranking rebuilt between pages does not reorder the list. */
+    rankingId?: string
 }
 
 export const INBOX_PAGE_SIZE = 20
@@ -236,11 +244,17 @@ function isInboxReport(value: unknown): boolean {
 
 export async function fetchInboxPage(
     scope: ProjectScope | null,
-    offset: number,
+    { offset, rankingId }: InboxPageParam,
     signal?: AbortSignal
 ): Promise<InboxPageApi> {
     const page = await apiJson<InboxPageApi>(scopedPath(scope, 'signals/reports/'), {
-        query: { view: 'for_you', sort: 'priority', limit: INBOX_PAGE_SIZE, offset } satisfies SignalsReportsListParams,
+        query: {
+            view: 'for_you',
+            sort: 'recommended',
+            limit: INBOX_PAGE_SIZE,
+            offset,
+            ranking_id: rankingId,
+        } satisfies SignalsReportsListParams,
         signal,
     })
     if (
@@ -249,7 +263,8 @@ export async function fetchInboxPage(
         !page.results.every(isInboxReport) ||
         !Number.isSafeInteger(page.count) ||
         page.count < 0 ||
-        (page.next !== undefined && page.next !== null && typeof page.next !== 'string')
+        (page.next !== undefined && page.next !== null && typeof page.next !== 'string') ||
+        !isOptionalString(page.ranking_id)
     ) {
         throw new Error("Couldn't load your inbox. Try again.")
     }

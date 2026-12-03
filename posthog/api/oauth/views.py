@@ -63,6 +63,7 @@ from posthog.api.oauth.client_assertion import (
     verify_client_assertion,
 )
 from posthog.api.oauth.client_auth import verify_client_secret
+from posthog.api.oauth.connect_setup_step import connect_setup_step_context
 from posthog.api.oauth.device import (
     DEVICE_CODE_GRANT_TYPE,
     DEVICE_POLL_WAITING_ERRORS,
@@ -93,6 +94,7 @@ from posthog.auth import IDJagAccessTokenAuthentication, OAuthAccessTokenAuthent
 from posthog.cloud_utils import cloud_region
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated_session
 from posthog.helpers.oauth_pending_connection import (
+    PENDING_OAUTH_CONNECTION_COOKIE,
     PendingOAuthConnection,
     clear_pending_oauth_connection_cookie,
     set_pending_oauth_connection_cookie,
@@ -1645,6 +1647,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
                 OAuthGrant.objects.filter(code=codes[0]).only("scope", "scoped_organizations", "scoped_teams").first()
             )
         granted_scopes = (grant.scope if grant else requested_scopes) or ""
+        organization = request.user.organization
         posthoganalytics.capture(
             distinct_id=str(request.user.distinct_id),
             event="oauth_authorization_granted",
@@ -1657,6 +1660,7 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
                 "has_scoped_teams": bool(grant.scoped_teams) if grant else False,
                 **(get_region_info() or {}),
             },
+            groups={"organization": str(organization.id)} if organization is not None else None,
         )
 
     def _capture_scopes_clamped(self, request, application: OAuthApplication, submitted_scope: str) -> None:
@@ -1935,6 +1939,17 @@ class OAuthAuthorizationView(OAuthLibMixin, APIView):
             )
             if oauth_mcp_consent is not None:
                 template_context["oauth_mcp_consent"] = oauth_mcp_consent
+
+        template_context.update(
+            connect_setup_step_context(
+                request.user,
+                client_id=application.client_id,
+                pending_connection_cookie=request.COOKIES.get(PENDING_OAUTH_CONNECTION_COOKIE),
+                resource=resource,
+                redirect_uri=credentials.get("redirect_uri"),
+                impersonated=impersonator_id is not None,
+            )
+        )
 
         return render_template("index.html", request, context=template_context)
 
@@ -2361,6 +2376,7 @@ class OAuthTokenView(TokenView):
                     access_token.application, signed=client_auth_method == "client_assertion"
                 )
             )
+        groups: dict[str, str] | None = None
         # `user` is nullable on an access token (client-credentials grants have no
         # resource owner), so fall back to the client id and skip person processing.
         if access_token.user is None:
@@ -2368,10 +2384,13 @@ class OAuthTokenView(TokenView):
             distinct_id = access_token.application.client_id if access_token.application else "unknown"
         else:
             distinct_id = str(access_token.user.distinct_id)
+            if access_token.user.current_organization_id is not None:
+                groups = {"organization": str(access_token.user.current_organization_id)}
         posthoganalytics.capture(
             distinct_id=distinct_id,
             event="oauth_token_issued",
             properties=properties,
+            groups=groups,
         )
 
     @staticmethod

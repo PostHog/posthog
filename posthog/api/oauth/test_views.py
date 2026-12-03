@@ -7,8 +7,9 @@ import hashlib
 import importlib
 from datetime import timedelta
 from types import SimpleNamespace
-from typing import Optional, cast
+from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlunparse
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -54,7 +55,7 @@ from posthog.models.oauth import (
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.team.team import Team
-from posthog.models.user import User
+from posthog.models.user import OnboardingSkippedReason, User
 from posthog.models.utils import BASE57
 from posthog.scopes.ceilings import MIN_SCOPES_BEFORE_TRUNCATION
 from posthog.scopes.exposure import ALL_SCOPES, UNPRIVILEGED_SCOPES
@@ -513,6 +514,137 @@ class TestOAuthAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         template_context = mock_render.call_args.kwargs["context"]
         self.assertNotIn("oauth_mcp_consent", template_context)
+
+    def _new_connector_signup_consent_url(self, overrides: dict[str, Any]) -> str:
+        case: dict[str, Any] = {
+            "skipped_reason": OnboardingSkippedReason.CONNECTOR,
+            "signup_organization_id": self.organization.id,
+            "ingested_event": False,
+            "resource": "https://mcp.posthog.com/mcp",
+            "redirect_uri": "https://example.com/callback",
+            "pending_connection_client_id": self.confidential_application.client_id,
+            "member_connected_app_is_first_party": None,
+            "member_holds_bare_access_token": False,
+            **overrides,
+        }
+        self.user.onboarding_skipped_reason = case["skipped_reason"]
+        self.user.onboarding_skipped_organization_id = case["signup_organization_id"]
+        self.user.date_joined = timezone.now()
+        self.user.save()
+        self.team.ingested_event = case["ingested_event"]
+        self.team.save()
+        self.confidential_application.redirect_uris = "https://example.com/callback http://localhost:8237/callback"
+        self.confidential_application.save()
+        if case["pending_connection_client_id"] is not None:
+            self.client.cookies[PENDING_OAUTH_CONNECTION_COOKIE] = PendingOAuthConnection(
+                client_name="Signup App", client_id=case["pending_connection_client_id"]
+            ).to_cookie_value()
+        member = User.objects.create_and_join(self.organization, "member@example.com", None)
+        if case["member_connected_app_is_first_party"] is not None:
+            self.public_application.is_first_party = case["member_connected_app_is_first_party"]
+            self.public_application.save()
+            OAuthRefreshToken.objects.create(
+                user=member, application=self.public_application, token="member_refresh_token"
+            )
+        if case["member_holds_bare_access_token"]:
+            OAuthAccessToken.objects.create(
+                user=member,
+                application=self.confidential_application,
+                token="member_access_token",
+                expires=timezone.now() + timedelta(hours=1),
+                scope="openid",
+            )
+        url = self.replace_param_in_url(self.base_authorization_url, "redirect_uri", case["redirect_uri"])
+        return f"{url}&{urlencode({'resource': case['resource']})}"
+
+    @parameterized.expand(
+        [
+            ("test_arm", {}, "test", True, True),
+            ("control_arm", {}, "control", None, True),
+            ("web_signup", {"skipped_reason": None}, "test", None, False),
+            ("organization_already_sends_events", {"ingested_event": True}, "test", None, False),
+            ("signed_up_into_another_organization", {"signup_organization_id": uuid4()}, "test", None, False),
+            ("untrusted_resource", {"resource": "https://evil.example.com/mcp"}, "test", None, False),
+            ("loopback_redirect", {"redirect_uri": "http://localhost:8237/callback"}, "test", None, False),
+            ("no_pending_connection", {"pending_connection_client_id": None}, "test", None, False),
+            (
+                "pending_connection_for_another_client",
+                {"pending_connection_client_id": "test_public_client_id"},
+                "test",
+                None,
+                False,
+            ),
+            (
+                "organization_already_connected_an_app",
+                {"member_connected_app_is_first_party": False},
+                "test",
+                None,
+                False,
+            ),
+            (
+                "organization_holds_only_first_party_and_directly_minted_tokens",
+                {"member_connected_app_is_first_party": True, "member_holds_bare_access_token": True},
+                "test",
+                True,
+                True,
+            ),
+        ]
+    )
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
+    @patch("posthoganalytics.get_feature_flag")
+    def test_authorize_offers_the_setup_step_only_to_new_connector_signups(
+        self,
+        _name: str,
+        overrides: dict[str, Any],
+        flag_variant: str,
+        expected_step: bool | None,
+        expect_exposure: bool,
+        mock_get_feature_flag: MagicMock,
+    ) -> None:
+        mock_get_feature_flag.return_value = flag_variant
+
+        response = self.client.get(self._new_connector_signup_consent_url(overrides))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.context["posthog_app_context"].get("oauth_connect_setup_step"), expected_step)
+        flag_calls = [
+            call for call in mock_get_feature_flag.call_args_list if call.args[0] == "oauth-connect-setup-step"
+        ]
+        self.assertEqual(len(flag_calls), 1 if expect_exposure else 0)
+        if expect_exposure:
+            self.assertEqual(flag_calls[0].kwargs["groups"]["organization"], str(self.organization.id))
+            self.assertIs(flag_calls[0].kwargs["send_feature_flag_events"], True)
+            self.assertIs(flag_calls[0].kwargs["only_evaluate_locally"], True)
+
+    @parameterized.expand(
+        [
+            (
+                "organization_query_fails",
+                "posthog.api.oauth.connect_setup_step.OAuthRefreshToken",
+                {"objects.filter.side_effect": OperationalError("server closed the connection unexpectedly")},
+            ),
+            (
+                "flag_evaluation_fails",
+                "posthog.api.oauth.connect_setup_step.flag_identity",
+                {"side_effect": RuntimeError("flag identity unavailable")},
+            ),
+        ]
+    )
+    @time_machine.travel("2026-03-01 12:00:00", tick=False)
+    def test_authorize_renders_consent_without_the_setup_step_when_the_check_fails(
+        self, _name: str, failing_target: str, failure: dict[str, Any]
+    ) -> None:
+        url = self._new_connector_signup_consent_url({})
+
+        with (
+            patch(failing_target, **failure),
+            patch("posthog.api.oauth.connect_setup_step.capture_exception") as mock_capture_exception,
+        ):
+            response = self.client.get(url)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertNotIn("oauth_connect_setup_step", response.context["posthog_app_context"])
+        mock_capture_exception.assert_called_once()
 
     def test_authorize_reports_whether_access_controls_apply(self):
         def applies() -> bool:
@@ -5899,6 +6031,7 @@ class TestOAuthFunnelInstrumentation(APIBaseTest):
         self.assertEqual(props["granted_scopes"], "openid")
         self.assertEqual(props["granted_scope_count"], 1)
         self.assertFalse(props["has_scoped_organizations"])
+        self.assertEqual(granted[0].kwargs["groups"], {"organization": str(self.organization.id)})
         self.assertEqual(self._events(mock_capture, "oauth_authorization_denied"), [])
 
     def test_declining_consent_captures_denied_not_granted(self):
@@ -5950,6 +6083,7 @@ class TestOAuthFunnelInstrumentation(APIBaseTest):
         issued = self._events(mock_capture, "oauth_token_issued")
         self.assertEqual(len(issued), 1)
         self.assertEqual(issued[0].kwargs["distinct_id"], str(self.user.distinct_id))
+        self.assertEqual(issued[0].kwargs["groups"], {"organization": str(self.organization.id)})
         props = issued[0].kwargs["properties"]
         self.assertEqual(props["grant_type"], "authorization_code")
         self.assertEqual(props["client_name"], self.application.name)

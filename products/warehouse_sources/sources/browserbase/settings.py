@@ -112,6 +112,7 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
             # name keeps the primary key intact even for a row that omits it.
             include_from_parent=["id"],
             parent_field_renames={"id": "sessionId"},
+            child_response_actions=[{"status_code": 410, "action": "ignore"}],
         ),
     ),
     "agent_run_messages": BrowserbaseEndpointConfig(
@@ -176,6 +177,7 @@ BROWSERBASE_ENDPOINTS: dict[str, BrowserbaseEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "sessionId"},
+            child_response_actions=[{"status_code": 410, "action": "ignore"}],
         ),
     ),
 }
