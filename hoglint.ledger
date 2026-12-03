@@ -2254,9 +2254,7 @@ export-shape	products.access_control.backend.facade.user_access_control.UserAcce
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.surveys.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.warehouse_sources.backend.facade.api	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.warehouse_suggestions.backend.facade.api	export-shape(class)	1
-export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.workflows.backend.facade.activity	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.workflows.backend.facade.api	export-shape(class)	1
-export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.workflows.backend.facade.broadcast_conversion	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.workflows.backend.facade.send_calendar	export-shape(class)	1
 export-shape	products.access_control.backend.facade.user_access_control.UserAccessControl	products.workflows.backend.facade.workflows	export-shape(class)	1
 export-shape	products.aeo.backend.temporal.brand_sentiment.WORKFLOWS	products.aeo.backend.facade.temporal	export-unknown	1
@@ -6366,6 +6364,7 @@ receiver-direction	products.product_tours.backend.models.ProductTour	core	postho
 receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.remote_config	1
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1
+removed:public-surface	workflows	products.access_control.backend.property_access_control.get_non_writable_property_names	1
 reverse-accessor	posthog.models.comment.comment.Comment	products.conversations.backend.models.email_thread.EmailThreadMessage	comment	email_thread_message	1
 reverse-accessor	posthog.models.core_event.CoreEvent	products.marketing_analytics.backend.models.marketing_analytics_goal_mapping.MarketingAnalyticsGoalMapping	core_event	marketing_goal_mappings	1
 reverse-accessor	posthog.models.integration.model.Integration	posthog.session_recordings.models.session_recording_external_reference.SessionRecordingExternalReference	integration	external_references	1
