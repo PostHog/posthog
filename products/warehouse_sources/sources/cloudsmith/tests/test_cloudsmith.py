@@ -325,3 +325,89 @@ class TestCloudsmithTransport:
                 "package_slug_perm": "pkg1",
             },
         ]
+
+    def test_team_members_fans_out_over_teams_without_page_params(self) -> None:
+        result = self._driver().run(
+            "team_members",
+            [
+                self._page([{"slug": "eng", "slug_perm": "t1"}, {"slug": "gone", "slug_perm": "t2"}]),
+                ScriptedResponse(
+                    json={
+                        "members": [
+                            {"user": "ada", "role": "Manager", "user_kind": "User"},
+                            {"user": "grace", "role": "Member", "user_kind": "User"},
+                        ]
+                    }
+                ),
+                # A team deleted between the teams page and its members fetch.
+                ScriptedResponse(status=404, json={"detail": "Team not found."}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v1/orgs/acme/teams/",
+            "/v1/orgs/acme/teams/eng/members",
+            "/v1/orgs/acme/teams/gone/members",
+        ]
+        assert result.params("page_size") == ["100", None, None]
+        assert result.params("page") == ["1", None, None]
+        assert result.requests[0].param("sort") == "name"
+        assert result.rows == [
+            {"user": "ada", "role": "Manager", "user_kind": "User", "team_slug": "eng", "team_slug_perm": "t1"},
+            {"user": "grace", "role": "Member", "user_kind": "User", "team_slug": "eng", "team_slug_perm": "t1"},
+        ]
+
+    @parameterized.expand(
+        [
+            ("license_policy_violations", "license-policy-violation"),
+            ("vulnerability_policy_violations", "vulnerability-policy-violation"),
+        ]
+    )
+    def test_policy_violations_follow_next_cursor_and_lift_key_ids(self, endpoint: str, path_segment: str) -> None:
+        base_url = f"https://api.cloudsmith.io/v1/orgs/acme/{path_segment}/"
+        next_url = f"{base_url}?cursor=cD0yMDI2&page_size=100"
+        first = {
+            "event_at": "2026-10-01T09:00:00Z",
+            "package": {"identifier": "pkg1", "name": "left-pad", "version": "1.0.0"},
+            "policy": {"slug_perm": "pol1", "name": "No copyleft"},
+            "reasons": ["Package license is not allowed."],
+        }
+        # The spec does not require the nested identifiers, so a row that lacks one still syncs.
+        partial: dict[str, Any] = {"event_at": "2026-10-02T09:00:00Z", "package": None, "policy": {}, "reasons": []}
+        result = self._driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json={"next": next_url, "previous": None, "results": [first]}),
+                ScriptedResponse(json={"next": None, "previous": base_url, "results": [partial]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [f"/v1/orgs/acme/{path_segment}/"] * 2
+        # The next URL already carries every param, so none is sent twice.
+        assert result.queries == [{"page_size": ("100",)}, {"cursor": ("cD0yMDI2",), "page_size": ("100",)}]
+        assert result.saved_states == [CloudsmithResumeConfig(paginator_state={"next_url": next_url})]
+        assert result.rows == [
+            {**first, "package_identifier": "pkg1", "policy_slug_perm": "pol1"},
+            {**partial, "package_identifier": None, "policy_slug_perm": None},
+        ]
+
+    @parameterized.expand(
+        [
+            ("other_host", "https://evil.example.com/v1/orgs/acme/license-policy-violation/?cursor=x"),
+            ("plain_http", "http://api.cloudsmith.io/v1/orgs/acme/license-policy-violation/?cursor=x"),
+        ]
+    )
+    def test_cursor_pagination_refuses_next_url_off_the_api_origin(self, _name: str, next_url: str) -> None:
+        result = self._driver().run(
+            "license_policy_violations",
+            [
+                ScriptedResponse(json={"next": next_url, "results": [{"package": {"identifier": "p"}}]}),
+                ScriptedResponse(json={"next": None, "results": []}),
+            ],
+        )
+
+        assert isinstance(result.raised, ValueError)
+        assert "Refusing to send request" in str(result.raised)
+        assert result.paths == ["/v1/orgs/acme/license-policy-violation/"]

@@ -18,7 +18,12 @@ from products.warehouse_sources.sources.capsule_crm.capsule_crm import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.capsule_crm.source import CapsuleCRMSource
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    scripted_network,
+)
 
 
 def _driver(access_token: str = "tok") -> SourceDriver:
@@ -93,27 +98,43 @@ class TestRequestParams:
         assert result.raised is None
         assert result.queries == [{key: (str(value),) for key, value in {"perPage": 100, **expected}.items()}]
 
-    def test_entries_embeds_its_associations(self) -> None:
-        # Without the embeds an entry cannot be joined back to the record it belongs to.
-        result = _driver().run("entries", [_response({"entries": []})])
+    @parameterized.expand(
+        [
+            # Without the embeds an entry cannot be joined back to the record it belongs to.
+            ("entries", "party,kase,opportunity,creator,activityType"),
+            # Without memberships a team row cannot be joined to its users.
+            ("teams", "memberships"),
+        ]
+    )
+    def test_lookup_endpoints_embed_their_associations(self, endpoint: str, expected_embed: str) -> None:
+        result = _driver().run(endpoint, [_response({endpoint: []})])
 
         assert result.raised is None
-        assert result.requests[0].param("embed") == "party,kase,opportunity,creator,activityType"
+        assert result.requests[0].param("embed") == expected_embed
 
     @parameterized.expand(
         [
-            ("party_tags", f"{CAPSULE_CRM_BASE_URL}/parties/tags"),
-            ("opportunity_tags", f"{CAPSULE_CRM_BASE_URL}/opportunities/tags"),
-            ("kase_tags", f"{CAPSULE_CRM_BASE_URL}/kases/tags"),
+            # Capsule has no top-level /tags or /fields collection; tag and custom field
+            # definitions hang off each entity type and share one wrapper key per kind.
+            ("party_tags", "/parties/tags", "tags"),
+            ("opportunity_tags", "/opportunities/tags", "tags"),
+            ("kase_tags", "/kases/tags", "tags"),
+            ("party_field_definitions", "/parties/fields/definitions", "definitions"),
+            ("opportunity_field_definitions", "/opportunities/fields/definitions", "definitions"),
+            ("kase_field_definitions", "/kases/fields/definitions", "definitions"),
+            ("teams", "/teams", "teams"),
+            ("goals", "/goals", "goals"),
+            # Track templates live under /trackdefinitions; /tracks only lists the tracks of one record.
+            ("track_definitions", "/trackdefinitions", "trackDefinitions"),
         ]
     )
-    def test_tag_endpoints_are_entity_scoped(self, endpoint: str, expected_url: str) -> None:
-        # Capsule has no top-level /tags collection; tag definitions hang off each entity type and
-        # all three nest under the same "tags" wrapper key.
-        result = _driver().run(endpoint, [_response({"tags": [{"id": 3, "name": "VIP"}]})])
+    def test_lookup_endpoint_reads_rows_from_its_path_and_wrapper_key(
+        self, endpoint: str, path: str, data_key: str
+    ) -> None:
+        result = _driver().run(endpoint, [_response({data_key: [{"id": 3, "name": "VIP"}]})])
 
         assert result.raised is None
-        assert result.requests[0].origin + result.requests[0].path == expected_url
+        assert result.requests[0].origin + result.requests[0].path == f"{CAPSULE_CRM_BASE_URL}{path}"
         assert result.rows == [{"id": 3, "name": "VIP"}]
 
     def test_since_ignored_for_full_refresh_only_endpoint(self) -> None:
@@ -192,6 +213,105 @@ class TestPagination:
         )
         assert isinstance(result.raised, CapsuleCRMUntrustedURLError)
         assert result.requests == []
+
+
+_FANOUT_CASES = [
+    ("goal_periods", "goals", "goals", "/goals/{}/periods", "goalPeriods", "goal_id"),
+    (
+        "opportunity_additional_parties",
+        "opportunities",
+        "opportunities",
+        "/opportunities/{}/parties",
+        "parties",
+        "opportunity_id",
+    ),
+    ("kase_additional_parties", "kases", "kases", "/kases/{}/parties", "parties", "kase_id"),
+]
+
+
+def _fanout_script(
+    parent_path: str, parent_key: str, child_path: str, child_key: str, *, missing_parent: int | None = None
+):
+    parent_page2 = f"{CAPSULE_CRM_BASE_URL}/{parent_path}?perPage=100&page=2"
+    child_page2 = f"{CAPSULE_CRM_BASE_URL}{child_path.format(1)}?perPage=100&page=2"
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        page = request.param("page")
+        if request.path == f"/api/v2/{parent_path}":
+            if page == "2":
+                return _response({parent_key: [{"id": 2}]})
+            return _response({parent_key: [{"id": 1}]}, next_url=parent_page2)
+        for parent_id in (1, 2):
+            if request.path == f"/api/v2{child_path.format(parent_id)}":
+                if parent_id == missing_parent:
+                    return _response({}, status_code=404)
+                if parent_id == 1 and page != "2":
+                    return _response({child_key: [{"id": 10}]}, next_url=child_page2)
+                return _response({child_key: [{"id": 10 + parent_id}]})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    return respond
+
+
+class TestFanout:
+    @parameterized.expand(_FANOUT_CASES)
+    def test_walks_every_parent_and_child_page(
+        self, endpoint: str, parent_path: str, parent_key: str, child_path: str, child_key: str, parent_column: str
+    ) -> None:
+        result = _driver().run(endpoint, _fanout_script(parent_path, parent_key, child_path, child_key))
+
+        assert result.raised is None
+        # The same party id can repeat under several parents, so each row must carry its parent id.
+        assert sorted((row[parent_column], row["id"]) for row in result.rows) == [(1, 10), (1, 11), (2, 12)]
+        assert result.response is not None
+        assert result.response.primary_keys == [parent_column, "id"]
+
+    @parameterized.expand(_FANOUT_CASES)
+    def test_parent_deleted_mid_sync_is_skipped(
+        self, endpoint: str, parent_path: str, parent_key: str, child_path: str, child_key: str, parent_column: str
+    ) -> None:
+        result = _driver().run(
+            endpoint, _fanout_script(parent_path, parent_key, child_path, child_key, missing_parent=2)
+        )
+
+        assert result.raised is None
+        assert sorted((row[parent_column], row["id"]) for row in result.rows) == [(1, 10), (1, 11)]
+
+    def test_resume_skips_completed_parents(self) -> None:
+        resume = CapsuleCRMResumeConfig(
+            fanout_state={"completed": ["/goals/1/periods"], "current": None, "child_state": None}
+        )
+        result = _driver().run(
+            "goal_periods", _fanout_script("goals", "goals", "/goals/{}/periods", "goalPeriods"), resume_state=resume
+        )
+
+        assert result.raised is None
+        assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
+        assert "/api/v2/goals/1/periods" not in result.paths
+
+    def test_resume_starts_parent_listing_at_saved_page(self) -> None:
+        parent_page2 = f"{CAPSULE_CRM_BASE_URL}/goals?perPage=100&page=2"
+        resume = CapsuleCRMResumeConfig(
+            fanout_state={"completed": [], "current": None, "child_state": None, "parent": {"next_url": parent_page2}}
+        )
+        result = _driver().run(
+            "goal_periods", _fanout_script("goals", "goals", "/goals/{}/periods", "goalPeriods"), resume_state=resume
+        )
+
+        assert result.raised is None
+        assert result.urls[0] == parent_page2
+        assert [(row["goal_id"], row["id"]) for row in result.rows] == [(2, 12)]
+
+    def test_hostile_child_next_url_is_rejected(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.path == "/api/v2/goals":
+                return _response({"goals": [{"id": 1}]})
+            return _response({"goalPeriods": [{"id": 10}]}, next_url="https://evil.example.com/api/v2/goals/1/periods")
+
+        result = _driver().run("goal_periods", respond)
+
+        assert isinstance(result.raised, CapsuleCRMUntrustedURLError)
+        assert all(request.origin == "https://api.capsulecrm.com" for request in result.requests)
 
 
 class TestErrorHandling:

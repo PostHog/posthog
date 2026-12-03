@@ -138,6 +138,7 @@ The native build supports rotation; iOS builds use Xcode 27.1 for the full Duo d
   The iOS navigator stays mounted across these transitions. Android retains its existing custom navigation.
   Page titles, the logomark, and header backgrounds keep the app's original styling in every pose.
   Regenerate native glyph images from their SVG components with `node scripts/make-navigation-icons.mjs` (`rsvg-convert` required).
+  The generator centers the narrow Back chevron on the square toolbar image at its original scale.
 - Active division regions determine the inbox and report boundary, including a horizontal fold. If the panes are too small for a pair, the report stays inside the detail pane. Each pane must have enough
   reading space; a narrow window keeps one report instance. A flat display uses the normal width-based split.
   Measure regions above navigator transitions and translate them into the scene's safe content coordinates; a provider inside an animating screen can retain a translated fold frame.
@@ -208,6 +209,9 @@ Optional recovery actions sit below the message and wrap on narrow screens.
 | `PostHogLogomark`, `PostHogLogo`      | `ui/icons/PostHogLogomark.tsx`, `ui/icons/PostHogLogo.tsx` | Brand logomark and landscape lockup as SVG, sized by `height`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Icons                                 | `ui/icons/*.tsx`                                           | One component per glyph, ported from the prototype's SVG paths                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 
+Sheets with multiple pages can pass a `dragResetKey` to `BottomSheet` so it resets its position when the visible page changes.
+In Live filters, dragging down from an editor returns to the filter list with the current draft and the Apply filters button in view.
+
 ## Screens and states
 
 - **Splash**: the centered gradient logomark hops in a ripple, with the head first and the three colored spikes following.
@@ -229,7 +233,10 @@ Optional recovery actions sit below the message and wrap on narrow screens.
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
-  The Inbox slot has an 8pt blue dot while the loaded list has an unread report. Chats in the pill opens the Chats
+  The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
+  The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
+  The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
+  Chats in the pill opens the Chats
   screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
@@ -343,6 +350,7 @@ Optional recovery actions sit below the message and wrap on narrow screens.
   10 recordings per page with a Load more footer. Up to 5 optional recommendations load afterward under Worth watching,
   below the recordings; recommendations matching loaded recordings enrich those rows without moving them.
   Pull to refresh reloads the first page and the recommendations.
+  With **Exclude internal users** on, recommendations appear only with recordings that pass the filter.
   Loading (row-shaped blocks), "Couldn't load your sessions" with Try again, "No recordings yet", the sign-in state and
   the demo state are separate screens. More (pushed only) holds Pin to navigation or Unpin from navigation, with the
   Views toast and Undo, and Open on web.

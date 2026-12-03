@@ -1,5 +1,6 @@
 import asyncio
 import datetime as dt
+import tempfile
 import contextlib
 from collections.abc import AsyncIterator, Callable, Collection, Iterable
 from dataclasses import replace
@@ -14,6 +15,7 @@ from django.conf import settings
 from django.test import override_settings
 
 import httpx
+import aiohttp
 import pyarrow as pa
 import deltalake
 import pyarrow.parquet as pq
@@ -25,6 +27,8 @@ from temporalio.exceptions import ApplicationError
 from trino.exceptions import TrinoUserError
 
 from posthog.hogql.constants import HogQLGlobalSettings
+from posthog.hogql.errors import ServerConfigurationQueryError
+from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.resolver import ResolverFactory
 from posthog.hogql.transforms.trino.errors import TrinoLoweringError
 
@@ -54,7 +58,11 @@ from products.data_modeling.backend.facade.api import (
     link_table_if_materializing,
     set_incremental_state,
 )
-from products.data_modeling.backend.facade.modeling import ResolutionCycleError, bounded_resolver_factory_for_view
+from products.data_modeling.backend.facade.modeling import (
+    ResolutionCycleError,
+    ResolutionTimeoutError,
+    bounded_resolver_factory_for_view,
+)
 from products.data_modeling.backend.facade.models import (
     DataModelingJob,
     DataModelingJobEngine,
@@ -83,14 +91,20 @@ from products.data_modeling.backend.temporal.activities.materialize_view import 
     LOGGER,
     DuplicateOutputColumnError,
     EmptyHogQLResponseColumnsError,
+    HogQLModelQueryError,
+    IncrementalWindow,
     InvalidNodeTypeException,
+    LiveFiles,
     _adaptive_retry_delay,
+    _AttemptProgress,
+    _compact_when_fragmented,
     _describe_columns,
     _recent_capacity_errors,
     _RecentCapacityErrors,
     get_aws_storage_options,
     get_s3_client,
     hogql_table,
+    live_files,
 )
 from products.data_modeling.backend.temporal.activities.materialize_view_managed_warehouse import (
     ManagedWarehouseShadowEligibilityInputs,
@@ -99,6 +113,8 @@ from products.data_modeling.backend.temporal.activities.materialize_view_managed
     materialize_view_managed_warehouse_activity,
 )
 from products.data_modeling.backend.temporal.activities.notify_materialization_failure import _SavedQueryViewers
+from products.data_modeling.backend.temporal.activities.prepare_queryable_table import staged_size_mib
+from products.data_modeling.backend.temporal.workflows.materialize_view import NON_RETRYABLE_ERRORS
 from products.data_quality.backend.facade.enums import (
     CheckRunStatus,
     CheckSeverity,
@@ -149,6 +165,20 @@ async def _make_job(
         parent_workflow_id=parent_workflow_id,
         manually_triggered_by=manually_triggered_by,
     )
+
+
+def _rust_panic() -> BaseException:
+    # pyo3 creates PanicException at runtime, so no module exports it. delta-rs panics on a
+    # decimal buffer that is not 16-byte aligned, which gives a real one.
+    zeros = pa.array([0, 0, 0], pa.int64()).buffers()[1]
+    assert zeros is not None
+    misaligned = pa.Array.from_buffers(pa.decimal128(38, 0), 1, [None, zeros.slice(8, 16)])
+    with tempfile.TemporaryDirectory() as table_path:
+        try:
+            deltalake.write_deltalake(table_path, pa.RecordBatch.from_arrays([misaligned], names=["d"]))
+        except BaseException as panic:
+            return panic
+    raise AssertionError("delta-rs accepted a misaligned decimal buffer")
 
 
 class TestMaterializeViewManagedWarehouseActivity:
@@ -456,6 +486,30 @@ class TestFailMaterializationActivity:
         # The UI derives run duration and the log-search window from last_run_at, so a
         # terminal transition must stamp it (the model default is the job's start time).
         assert ajob.last_run_at > ajob.created_at
+
+    # When the last attempt cannot mark the job failed, the job stays Running with nothing
+    # else watching it, so that attempt has to reach error tracking. Earlier attempts retry.
+    @pytest.mark.parametrize("attempt,expect_captured", [(1, False), (3, True)])
+    async def test_reports_when_the_last_attempt_cannot_mark_the_job_failed(
+        self, activity_environment, ateam, anode, adag, attempt, expect_captured
+    ):
+        activity_environment.info = replace(activity_environment.info, attempt=attempt)
+        inputs = FailMaterializationInputs(
+            team_id=ateam.pk,
+            node_id=str(anode.id),
+            dag_id=str(adag.id),
+            job_id=str(uuid4()),
+            error="Query failed: timeout",
+        )
+        with unittest.mock.patch(
+            "products.data_modeling.backend.temporal.activities.fail_materialization.capture_exception"
+        ) as capture:
+            with pytest.raises(DataModelingJob.DoesNotExist):
+                await activity_environment.run(fail_materialization_activity, inputs)
+
+        assert capture.called is expect_captured
+        if expect_captured:
+            assert isinstance(capture.call_args.args[0], DataModelingJob.DoesNotExist)
 
     @pytest.mark.parametrize(
         "status,error",
@@ -1005,7 +1059,47 @@ class TestNodeSuspension:
             'TrinoQueryError(type=INSUFFICIENT_RESOURCES, name=CLUSTER_OUT_OF_MEMORY, message="Query killed because the cluster is out of memory. Please try again in a few minutes.", query_id=20261011_000000_00000_abcde)',
             'TrinoQueryError(type=INTERNAL_ERROR, name=TOO_MANY_REQUESTS_FAILED, message="Encountered too many errors talking to a worker node. The node may have crashed or be under too much load.", query_id=20261017_000000_00000_abcde)',
             'TrinoQueryError(type=INTERNAL_ERROR, name=PAGE_TRANSPORT_TIMEOUT, message="Page transport timed out. This is probably a transient issue, please retry.", query_id=20261024_000000_00000_abcde)',
+            "TrinoUserError(type=USER_ERROR, name=ADMINISTRATIVELY_KILLED, message=\"Query killed by user 'ops'. Message: this query was cancelled because the Trino instance running it was being replaced; please run it again\", query_id=20261119_000000_00000_abcde)",
+            "Trino restarted while it was building this model, and all 3 attempts failed. The model's query did not cause this. "
+            "The model builds again on its next scheduled run, or you can run it now. Trino query ID: 20261119_000000_00000_abcde",
             "error 403: b'This tenant is not admitted to the pool yet; the request was not dispatched'",
+            "error 502: bad gateway",
+            "error 503: service unavailable",
+            "error 504: gateway timeout",
+            "ClientPayloadError: Response payload is not completed: <TransferEncodingError: 400, "
+            "message='Not enough data to satisfy transfer length header.'>",
+            "Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy "
+            "content length header.'>. ConnectionResetError(104, 'Connection reset by peer')",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: I/O error: Broken pipe, "
+            "while writing to socket (10.0.0.1:9440 -> 10.0.0.2:51000): While executing ExternalTableSink: "
+            "While executing Remote. (NETWORK_ERROR)",
+            "Code: 210. DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "This model has been suspended after 5 consecutive failed materializations. Error: Code: 210. "
+            "DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "OperationalError: [Errno -3] Temporary failure in name resolution",
+            "OperationalError: [Errno -2] Name or service not known",
+            "OperationalError: server login has been failing, cached error: connect failed (server_login_retry)",
+            "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing to create postgresql link from clickhouse",
+            "OSError: Generic S3 error\n  Error performing POST https://bucket.example.com/?delete after 10 retries\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code><Message>Please reduce your request rate."
+            "</Message></Error>",
+            "Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/_delta_log\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            '_delta_log/_last_checkpoint after 10 retries\n  503 Service Unavailable\n  <?xml version="1.0" '
+            'encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Please reduce your request rate.</Message>'
+            "</Error>",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "failed: 407 Request rejected by proxy')))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by NewConnectionError('Failed to establish a new connection: "
+            "[Errno 111] Connection refused'))",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ConnectTimeoutError('Connection to trino.example.com timed out.'))",
+            "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )
     async def test_externally_aborted_failures_do_not_suspend(self, ateam, anode, asaved_query, adag, aborted_error):
@@ -1049,6 +1143,15 @@ class TestNodeSuspension:
                     "ProxyConnectionError",
                     "InvalidMessageFormat: Arrow stream contains bytes that are not an IPC message: ",
                     "InvalidMessageFormat: Encapsulated IPC message format must begin with continuation bytes, received: ",
+                    "x while receiving packet from a While executing Remote. (NETWORK_ERROR)",
+                    "x While executing ExternalTableSink: While executing Remote. (NETWORK_ERROR)",
+                    "ClientPayloadError: Response payload is not completed: ",
+                    "OperationalError: [Errno -2] Name or service not known",
+                    "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing",
+                    "NETWORK_ERROR",
+                    "<Code>SlowDown</Code>",
+                    "failed to execute: HTTPSConnectionPool(",
+                    "Managed warehouse shadow activity did not finalize: Activity cancelled",
                 ]
             ),
             *(
@@ -1057,7 +1160,10 @@ class TestNodeSuspension:
                     "error 403: b'This tenant is not admitted to the pool yet",
                     "name=CLUSTER_OUT_OF_MEMORY,",
                     "name=TOO_MANY_REQUESTS_FAILED,",
+                    "the Trino instance running it was being replaced",
+                    "Trino restarted while it was building this model",
                     "name=PAGE_TRANSPORT_TIMEOUT,",
+                    "error 503: service unavailable",
                 ]
             ),
         ],
@@ -1102,6 +1208,26 @@ class TestNodeSuspension:
             "ClickHouseMemoryLimitExceededError: Code: 241. DB::Exception: Query memory limit exceeded",
             "ClickHouseError: Code: 32. DB::Exception: Cannot parse Int64 from String, because value is too short. "
             "(ATTEMPT_TO_READ_AFTER_EOF)",
+            "TrinoUserError(type=USER_ERROR, name=ADMINISTRATIVELY_KILLED, message=\"Query killed by user 'ops'. Message: runaway query\", query_id=20261119_000000_00000_abcde)",
+            "activity StartToClose timeout",
+            "Activity task timed out\nCaused by TimeoutError: activity StartToClose timeout\n"
+            "Caused by TimeoutError: activity Heartbeat timeout",
+            "ClickHouseError: Code: 210. DB::Exception: Timeout: connect timed out: s3.example.com:443. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Timeout: connect timed "
+            "out: s3.example.com:443: While executing Remote. (NETWORK_ERROR)",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: Connection reset by peer, "
+            "while reading from socket (10.0.0.3:443): While executing Remote. (NETWORK_ERROR)",
+            "OSError: Kernel error -> The operation lacked the necessary privileges to complete for path "
+            "models/_delta_log/_last_checkpoint\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint - Server returned non-2xx status code\n  403 Forbidden\n  <Error>"
+            "<Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+            "OSError: Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/"
+            "_delta_log/_last_checkpoint\n  400 Bad Request\n  <Error><Code>InvalidAccessKeyId</Code></Error>",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Read timed out. "
+            "(read timeout=300)",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ReadTimeoutError(\"HTTPSConnectionPool(host='trino.example.com', "
+            'port=443): Read timed out. (read timeout=300)"))',
         ],
     )
     async def test_suspends_when_the_query_itself_fails(self, ateam, anode, asaved_query, adag, query_error):
@@ -1380,6 +1506,9 @@ class TestNodeSuspension:
         assert is_node_suspended(anode, DataModelingJobEngine.CLICKHOUSE) is True
 
 
+ENRICHABLE_VIEW_COLUMNS = {"amount": {"clickhouse": "Int64", "hogql": "IntegerDatabaseField"}}
+
+
 class TestSucceedMaterializationActivity:
     async def test_marks_job_as_completed(self, activity_environment, ateam, anode, ajob, adag):
         inputs = SucceedMaterializationInputs(
@@ -1476,8 +1605,12 @@ class TestSucceedMaterializationActivity:
         expected = DataWarehouseSavedQuery.Status.MODIFIED if edited_after_the_run_started else None
         assert asaved_query.status == expected
 
-    async def test_flags_enrichment_needed_when_hash_missing(self, activity_environment, ateam, anode, ajob, adag):
+    @pytest.mark.parametrize("columns", [ENRICHABLE_VIEW_COLUMNS, {}])
+    async def test_flags_enrichment_for_a_never_enriched_view_only_when_it_has_columns(
+        self, activity_environment, ateam, anode, ajob, adag, asaved_query, columns
+    ):
         # A view with no stored enrichment hash (never enriched) must signal the workflow to enrich.
+        await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(id=asaved_query.id).update)(columns=columns)
         inputs = SucceedMaterializationInputs(
             team_id=ateam.pk,
             node_id=str(anode.id),
@@ -1487,13 +1620,14 @@ class TestSucceedMaterializationActivity:
             duration_seconds=1.0,
         )
         result = await activity_environment.run(succeed_materialization_activity, inputs)
-        assert result.enrichment_needed is True
+        assert result.enrichment_needed is bool(columns)
         assert result.saved_query_id == str(anode.saved_query_id)
 
     async def test_no_enrichment_when_hash_matches(self, activity_environment, ateam, anode, ajob, adag, asaved_query):
         # A steady-state re-materialization (stored hash still current) must not spawn an enrichment child.
+        asaved_query.columns = ENRICHABLE_VIEW_COLUMNS
         await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(id=asaved_query.id).update)(
-            semantic_enrichment_hash=compute_enrichment_hash(asaved_query)
+            columns=ENRICHABLE_VIEW_COLUMNS, semantic_enrichment_hash=compute_enrichment_hash(asaved_query)
         )
         inputs = SucceedMaterializationInputs(
             team_id=ateam.pk,
@@ -1511,8 +1645,9 @@ class TestSucceedMaterializationActivity:
     ):
         # The definition-only pass stored an unsampled hash. The first run links the table before this
         # activity runs, while its own job is still Running, and that alone must flip the hash.
+        asaved_query.columns = ENRICHABLE_VIEW_COLUMNS
         await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(id=asaved_query.id).update)(
-            semantic_enrichment_hash=compute_enrichment_hash(asaved_query)
+            columns=ENRICHABLE_VIEW_COLUMNS, semantic_enrichment_hash=compute_enrichment_hash(asaved_query)
         )
         table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam, name="test_model", format="Delta"
@@ -1530,15 +1665,58 @@ class TestSucceedMaterializationActivity:
         assert result.enrichment_needed is True
 
 
+def test_a_failed_size_lookup_leaves_the_files_without_sizes():
+    delta_table = unittest.mock.MagicMock()
+    delta_table.file_uris.return_value = ["s3://bucket/model/part-0.parquet"]
+    delta_table._table.get_add_file_sizes.side_effect = OSError("log read failed")
+
+    files = live_files(delta_table)
+
+    assert (files.uris, files.sizes_by_relative_path) == (["s3://bucket/model/part-0.parquet"], {})
+
+
+@pytest.mark.parametrize("files_written,expected_files", [(2, 2), (3, 1)])
+async def test_a_table_is_compacted_only_above_the_file_threshold(tmp_path, files_written, expected_files):
+    table_uri = str(tmp_path / "model")
+    for value in range(files_written):
+        deltalake.write_deltalake(table_uri, pa.table({"id": [value]}), mode="append")
+    delta_table = deltalake.DeltaTable(table_uri)
+
+    with unittest.mock.patch(
+        "products.data_modeling.backend.temporal.activities.materialize_view.COMPACT_FILE_THRESHOLD", 2
+    ):
+        await _compact_when_fragmented(delta_table, LOGGER, _AttemptProgress(job_id="job", attempt=1))
+
+    assert len(delta_table.file_uris()) == expected_files
+
+
+@pytest.mark.parametrize(
+    "file_uris,expected_mib",
+    [
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/part-1.parquet"], 3.0),
+        (["s3://bucket/model/part-0.parquet", "s3://bucket/model/empty.parquet"], None),
+    ],
+)
+def test_staged_size_needs_a_logged_size_for_every_staged_file(file_uris, expected_mib):
+    sizes = {"part-0.parquet": 1024 * 1024, "part-1.parquet": 2 * 1024 * 1024}
+    files = LiveFiles(uris=file_uris, sizes_by_relative_path=sizes)
+    assert staged_size_mib("s3://bucket/model", files) == expected_mib
+
+
 class TestPrepareQueryableTableActivity:
-    async def test_creates_warehouse_table_from_saved_query(self, activity_environment, ateam, asaved_query, ajob):
+    @pytest.mark.parametrize("incremental,expected_row_count", [(False, 100), (True, None)])
+    async def test_creates_warehouse_table_from_saved_query(
+        self, activity_environment, ateam, asaved_query, ajob, incremental, expected_row_count
+    ):
         inputs = PrepareQueryableTableInputs(
             team_id=ateam.pk,
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
+            incremental=incremental,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1555,12 +1733,17 @@ class TestPrepareQueryableTableActivity:
         ):
             mock_prepare.return_value = "test-bucket/queryable_folder"
             mock_create_table.return_value = CreateTableResult(
-                table=warehouse_table, storage_delta_mib=None, total_storage_mib=None
+                table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
             )
             await activity_environment.run(prepare_queryable_table_activity, inputs)
             mock_prepare.assert_called_once()
             mock_create_table.assert_called_once_with(
-                str(ajob.id), str(asaved_query.id), ateam.pk, "test-bucket/queryable_folder"
+                str(ajob.id),
+                str(asaved_query.id),
+                ateam.pk,
+                "test-bucket/queryable_folder",
+                row_count=expected_row_count,
+                size_in_s3_mib=2.0,
             )
         await database_sync_to_async(warehouse_table.delete)()
 
@@ -1575,8 +1758,9 @@ class TestPrepareQueryableTableActivity:
             job_id=str(ajob.id),
             saved_query_id=str(asaved_query.id),
             table_uri="s3://test-bucket/test_table",
-            file_uris=["s3://test-bucket/test_file.parquet"],
+            file_uris=["s3://test-bucket/test_table/part-0.parquet"],
             row_count=100,
+            file_sizes={"part-0.parquet": 2 * 1024 * 1024},
         )
         warehouse_table = await database_sync_to_async(DataWarehouseTable.objects.create)(
             team=ateam,
@@ -1586,6 +1770,13 @@ class TestPrepareQueryableTableActivity:
         refreshed_file_uris = ["s3://test-bucket/test_table/compacted.parquet"]
         mock_delta_table = unittest.mock.MagicMock()
         mock_delta_table.file_uris.return_value = refreshed_file_uris
+        mock_delta_table._table.get_add_file_sizes.return_value = {"compacted.parquet": 1024 * 1024}
+        file_lists_read_during_copy: list[list[str]] = []
+
+        async def copy_that_loses_a_source_file(**kwargs: Any) -> str:
+            file_lists_read_during_copy.append(await kwargs["refresh_file_uris"]())
+            return "test-bucket/queryable_folder"
+
         with (
             unittest.mock.patch(
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.prepare_s3_files_for_querying"
@@ -1602,15 +1793,15 @@ class TestPrepareQueryableTableActivity:
                 return_value=mock_delta_table,
             ) as mock_delta_table_cls,
         ):
-            mock_prepare.return_value = "test-bucket/queryable_folder"
+            mock_prepare.side_effect = copy_that_loses_a_source_file
             mock_create_table.return_value = CreateTableResult(
-                table=warehouse_table, storage_delta_mib=None, total_storage_mib=None
+                table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
             )
             await activity_environment.run(prepare_queryable_table_activity, inputs)
 
-            refresh_file_uris = mock_prepare.call_args.kwargs["refresh_file_uris"]
-            assert await refresh_file_uris() == refreshed_file_uris
+            assert file_lists_read_during_copy == [refreshed_file_uris]
             mock_delta_table_cls.assert_called_once_with(inputs.table_uri, storage_options={})
+            assert mock_create_table.call_args.kwargs["size_in_s3_mib"] is None
         await database_sync_to_async(warehouse_table.delete)()
 
     async def test_updates_saved_query_with_table_reference(self, activity_environment, ateam, asaved_query, ajob):
@@ -1639,13 +1830,11 @@ class TestPrepareQueryableTableActivity:
         ):
             mock_prepare.return_value = "test-bucket/queryable_folder"
             mock_create_table.return_value = CreateTableResult(
-                table=warehouse_table, storage_delta_mib=None, total_storage_mib=None
+                table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
             )
             await activity_environment.run(prepare_queryable_table_activity, inputs)
             await database_sync_to_async(asaved_query.refresh_from_db)()
             assert asaved_query.table_id == warehouse_table.id
-            await database_sync_to_async(warehouse_table.refresh_from_db)()
-            assert warehouse_table.row_count == 250
         await database_sync_to_async(warehouse_table.delete)()
 
     @pytest.mark.parametrize(
@@ -1690,7 +1879,9 @@ class TestPrepareQueryableTableActivity:
             await database_sync_to_async(DataWarehouseSavedQuery.objects.filter(id=asaved_query.id).update)(
                 is_materialized=is_materialized, table=warehouse_table
             )
-            return CreateTableResult(table=warehouse_table, storage_delta_mib=None, total_storage_mib=None)
+            return CreateTableResult(
+                table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
+            )
 
         with (
             unittest.mock.patch(
@@ -1746,7 +1937,9 @@ class TestPrepareQueryableTableActivity:
             ),
             unittest.mock.patch(
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.create_table_from_saved_query",
-                return_value=CreateTableResult(table=warehouse_table, storage_delta_mib=None, total_storage_mib=None),
+                return_value=CreateTableResult(
+                    table=warehouse_table, published=True, storage_delta_mib=None, total_storage_mib=None
+                ),
             ),
             unittest.mock.patch(
                 "products.data_modeling.backend.temporal.activities.prepare_queryable_table.link_table_if_materializing",
@@ -1920,8 +2113,32 @@ class TestMaterializeViewActivity:
             assert materialized.column_names == camel_case_names
             assert materialized.num_rows == 6
 
+    @pytest.mark.parametrize(
+        "first_column,later_column",
+        [
+            pytest.param(pa.array(["r0", "r1"]), pa.array(["r0", "r1"]), id="string"),
+            pytest.param(
+                pa.array([[1], [2]], pa.list_(pa.field("element", pa.int64(), nullable=False))),
+                pa.array([[1, None], [2]], pa.list_(pa.field("element", pa.int64()))),
+                id="list_element_turns_nullable",
+            ),
+            pytest.param(
+                pa.array([{"a": 1}, {"a": 2}], pa.struct([pa.field("a", pa.int64(), nullable=False)])),
+                pa.array([{"a": None}, {"a": 2}], pa.struct([pa.field("a", pa.int64())])),
+                id="struct_field_turns_nullable",
+            ),
+            pytest.param(
+                pa.array(
+                    [[("k", [1])], []],
+                    pa.map_(pa.string(), pa.list_(pa.field("element", pa.int64(), nullable=False))),
+                ),
+                pa.array([[("k", [None])], []], pa.map_(pa.string(), pa.list_(pa.int64()))),
+                id="list_element_in_a_map_value_turns_nullable",
+            ),
+        ],
+    )
     async def test_preserves_column_casing_for_non_nullable_columns_across_batches(
-        self, activity_environment, ateam, anode, ajob, bucket_name, adag
+        self, activity_environment, ateam, anode, ajob, bucket_name, adag, first_column, later_column
     ):
         # regression: ClickHouse emits NON-nullable columns for expressions, constants,
         # concat()/toString(), and non-Nullable source columns. When such a query spans more
@@ -1932,17 +2149,14 @@ class TestMaterializeViewActivity:
         # for any column containing uppercase characters. This mirrors the customer query whose
         # camelCase columns (userId, portfolioId, pHuniqueId, aumDKK, ...) are all non-nullable.
         camel_case_names = ["date", "userId", "portfolioId", "pHuniqueId", "aumDKK", "aum_ETF"]
-        non_nullable_schema = pa.schema([pa.field(name, pa.string(), nullable=False) for name in camel_case_names])
 
         def mock_hogql_table(*args, **kwargs):
             del args, kwargs
-            batches = [
-                pa.RecordBatch.from_arrays(
-                    [pa.array([f"b{i}r0", f"b{i}r1"], type=pa.string()) for _ in camel_case_names],
-                    schema=non_nullable_schema,
-                )
-                for i in range(3)
-            ]
+            batches = []
+            for i in range(3):
+                column = first_column if i == 0 else later_column
+                schema = pa.schema([pa.field(name, column.type, nullable=False) for name in camel_case_names])
+                batches.append(pa.RecordBatch.from_arrays([column for _ in camel_case_names], schema=schema))
 
             async def async_generator():
                 for batch in batches:
@@ -2031,7 +2245,16 @@ class TestMaterializeViewActivity:
             assert empty_parquet.metadata.num_row_groups == 0
             assert empty_parquet.schema_arrow.names == ["id", "name"]
 
-    async def test_write_failure_surfaces(self, activity_environment, ateam, anode, ajob, bucket_name, adag):
+    @pytest.mark.parametrize(
+        "write_error,expected_message",
+        [
+            pytest.param(lambda: RuntimeError("boom"), "boom", id="exception"),
+            pytest.param(_rust_panic, "not aligned with the specified scalar type", id="rust_panic"),
+        ],
+    )
+    async def test_write_failure_surfaces(
+        self, activity_environment, ateam, anode, ajob, bucket_name, adag, write_error, expected_message
+    ):
         # regression: a failure in a per-batch write_deltalake call must surface from the
         # activity so Temporal retries, rather than being swallowed.
         names = ["a", "b"]
@@ -2049,9 +2272,11 @@ class TestMaterializeViewActivity:
 
             return async_generator()
 
+        error = write_error()
+
         def raising_write(*args, **kwargs):
             del args, kwargs
-            raise RuntimeError("boom")
+            raise error
 
         with (
             override_settings(
@@ -2071,7 +2296,7 @@ class TestMaterializeViewActivity:
                 node_id=str(anode.id),
                 job_id=str(ajob.id),
             )
-            with pytest.raises(RuntimeError, match="boom"):
+            with pytest.raises(Exception, match=expected_message):
                 await activity_environment.run(materialize_view_activity, inputs)
 
     @pytest.mark.parametrize(
@@ -2106,6 +2331,24 @@ class TestMaterializeViewActivity:
                 ),
                 2,
                 (dt.timedelta(seconds=20), dt.timedelta(seconds=40)),
+            ),
+            (
+                aiohttp.ClientConnectorError(
+                    unittest.mock.MagicMock(host="clickhouse", port=8443, ssl=True),
+                    OSError(111, "Connect call failed"),
+                ),
+                1,
+                (dt.timedelta(minutes=1), dt.timedelta(minutes=2)),
+            ),
+            (
+                aiohttp.ClientOSError(104, "Connection reset by peer"),
+                1,
+                (dt.timedelta(seconds=10), dt.timedelta(seconds=20)),
+            ),
+            (
+                aiohttp.ServerDisconnectedError("Server disconnected"),
+                1,
+                (dt.timedelta(seconds=10), dt.timedelta(seconds=20)),
             ),
             (
                 ClickHouseError("Code: 241. DB::Exception: Memory limit (total) exceeded. (MEMORY_LIMIT_EXCEEDED)"),
@@ -2303,12 +2546,24 @@ class TestHogqlTableModifiers:
             ("Array(IPv6)", "arrayMap(x -> toString(x), person_ids) AS person_ids"),
             ("Array(DateTime)", "arrayMap(x -> toTimeZone(x, %(hogql_val_0)s), person_ids) AS person_ids"),
             ("Array(Nullable(UUID))", "arrayMap(x -> toString(x), person_ids) AS person_ids"),
+            (
+                "Array(Variant(Int64, String))",
+                "arrayMap(x -> accurateCastOrNull(x, %(hogql_val_0)s), person_ids) AS person_ids",
+            ),
+            ("Variant(Int64, String)", "accurateCastOrNull(person_ids, %(hogql_val_0)s) AS person_ids"),
+            ("Dynamic", "accurateCastOrNull(person_ids, %(hogql_val_0)s) AS person_ids"),
+            ("Tuple(value Variant(Int64, String))", "accurateCastOrNull(person_ids, %(hogql_val_0)s) AS person_ids"),
             ("Array(String)", None),
             ("Array(Tuple(uuid String))", None),
             ("Array(Array(UUID))", None),
+            ("Nullable(DateTime('UTC'))", "toTimeZone(person_ids, %(hogql_val_0)s) AS person_ids"),
+            ("Tuple(a UInt32, b DateTime('UTC'))", None),
+            ("Map(String, DateTime('UTC'))", None),
+            ("Tuple(variant String, dynamic String, uuid String)", None),
+            ("Tuple(`variant` String)", None),
         ],
     )
-    async def test_applies_arrow_conversions_to_array_elements(
+    async def test_applies_arrow_conversions(
         self, ateam: Team, clickhouse_type: str, expected_conversion: str | None
     ) -> None:
         client = _EmptyArrowClient(pa.schema([pa.field("person_ids", pa.list_(pa.string()))]))
@@ -2325,7 +2580,7 @@ class TestHogqlTableModifiers:
 
         assert client.arrow_query is not None
         if expected_conversion is None:
-            assert "arrayMap(" not in client.arrow_query
+            assert client.arrow_query.startswith("SELECT [] AS person_ids FORMAT ArrowStream")
         else:
             assert expected_conversion in client.arrow_query
 
@@ -2588,9 +2843,17 @@ class TestMaterializeViewPromptJev:
 
         with (
             override_settings(AI_GATEWAY_URL="https://gateway.example.com/v1", AI_GATEWAY_API_KEY="test-key"),
-            pytest.raises(ResolutionCycleError),
+            pytest.raises(HogQLModelQueryError) as error,
         ):
             [batch async for batch in hogql_table(query, ateam, LOGGER.bind(), view_name="jev_cycle")]
+
+        assert isinstance(error.value.__cause__, ResolutionCycleError)
+
+    async def test_a_server_without_native_clickhouse_still_reports_and_retries(self, ateam):
+        query = "SELECT jev(text, 'Is this a refund request?') AS is_refund FROM (SELECT 'refund' AS text)"
+
+        with override_settings(CLICKHOUSE_USE_HTTP=True), pytest.raises(ServerConfigurationQueryError):
+            [batch async for batch in hogql_table(query, ateam, LOGGER.bind())]
 
 
 class TestHogqlTableEmptyResults:
@@ -2776,6 +3039,133 @@ class TestHogqlTableDuplicateOutputColumns:
         # a broken saved query is the customer's to fix, so the refusal must not reach error tracking
         assert isinstance(error.value, NonReportableError)
 
+    # ClickHouse keeps the qualifier on the bare column because its plain name is taken, while HogQL
+    # names both columns `event`
+    @pytest.mark.parametrize(
+        ("query", "expected_columns"),
+        [
+            pytest.param(
+                "SELECT a.event, a.timestamp, a.event AS event FROM events AS a",
+                ["a.event", "timestamp", "event"],
+                id="type-the-wrapper-converts",
+            ),
+            pytest.param(
+                "SELECT a.event, a.distinct_id, a.event AS event FROM events AS a",
+                ["a.event", "distinct_id", "event"],
+                id="type-the-wrapper-leaves-alone",
+            ),
+        ],
+    )
+    # an incremental run re-selects the model's output through its guard, which must keep every column
+    @pytest.mark.parametrize(
+        "window",
+        [
+            pytest.param(None, id="full-run"),
+            pytest.param(IncrementalWindow(incremental_key="event", since=""), id="incremental-run"),
+        ],
+    )
+    async def test_a_qualified_column_repeated_under_its_own_name_materializes_as_described(
+        self,
+        ateam: Team,
+        clickhouse_client: ClickHouseClient,
+        query: str,
+        expected_columns: list[str],
+        window: IncrementalWindow | None,
+    ) -> None:
+        events, _, _ = await generate_test_events_in_clickhouse(
+            client=clickhouse_client,
+            team_id=ateam.pk,
+            start_time=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+            end_time=dt.datetime(2024, 1, 2, tzinfo=dt.UTC),
+            count=2,
+            count_outside_range=0,
+            count_other_team=0,
+            table="sharded_events",
+        )
+
+        @contextlib.asynccontextmanager
+        async def get_test_client(**kwargs: object) -> AsyncIterator[ClickHouseClient]:
+            yield clickhouse_client
+
+        with unittest.mock.patch(
+            "products.data_modeling.backend.temporal.activities.materialize_view.get_clickhouse_client", get_test_client
+        ):
+            batches = [batch async for batch in hogql_table(query, ateam, LOGGER.bind(), window=window)]
+
+        assert [name for name, _ in batches[0][1]] == expected_columns
+        assert all(table.schema.names == expected_columns for table, _ in batches)
+        rows = [row for table, _ in batches for row in table.to_pylist()]
+        assert len(rows) == len(events)
+        assert all(row["a.event"] == row["event"] for row in rows)
+
+    @pytest.mark.parametrize(
+        ("query", "expected_columns", "expected_row_count"),
+        [
+            # the pinned aliases sit next to the filter and the sort, so a wrong name would redirect them
+            pytest.param(
+                "SELECT a.event, b.event, a.timestamp FROM events AS a JOIN events AS b ON a.team_id = b.team_id "
+                "WHERE b.event = 'test-1' ORDER BY a.timestamp, a.event",
+                ["a.event", "event", "timestamp"],
+                4,
+                id="join-filtered-on-a-pinned-column",
+            ),
+            # the array join already defines `n`, so pinning must not alias it a second time
+            pytest.param(
+                "SELECT n, timestamp FROM events ARRAY JOIN [1, 2] AS n ORDER BY timestamp, n",
+                ["n", "timestamp"],
+                8,
+                id="array-join-alias-selected-by-name",
+            ),
+        ],
+    )
+    async def test_materializes_the_rows_the_sql_editor_returns(
+        self,
+        ateam: Team,
+        clickhouse_client: ClickHouseClient,
+        query: str,
+        expected_columns: list[str],
+        expected_row_count: int,
+    ) -> None:
+        await generate_test_events_in_clickhouse(
+            client=clickhouse_client,
+            team_id=ateam.pk,
+            start_time=dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
+            end_time=dt.datetime(2024, 1, 2, tzinfo=dt.UTC),
+            count=4,
+            count_outside_range=0,
+            count_other_team=0,
+            table="sharded_events",
+        )
+
+        @contextlib.asynccontextmanager
+        async def get_test_client(**kwargs: object) -> AsyncIterator[ClickHouseClient]:
+            yield clickhouse_client
+
+        with unittest.mock.patch(
+            "products.data_modeling.backend.temporal.activities.materialize_view.get_clickhouse_client", get_test_client
+        ):
+            batches = [batch async for batch in hogql_table(query, ateam, LOGGER.bind())]
+        editor = await database_sync_to_async(execute_hogql_query)(query, ateam)
+
+        assert [name for name, _ in batches[0][1]] == expected_columns
+        materialized = [tuple(row.values()) for table, _ in batches for row in table.to_pylist()]
+        assert materialized == [tuple(row) for row in editor.results]
+        assert len(materialized) == expected_row_count
+
+
+class TestHogqlTableCustomerQueryErrors:
+    async def test_a_query_selecting_a_missing_column_fails_without_retry_or_report(self, ateam: Team) -> None:
+        with pytest.raises(HogQLModelQueryError) as error:
+            _ = [
+                batch
+                async for batch in hogql_table("SELECT column_that_does_not_exist FROM events", ateam, LOGGER.bind())
+            ]
+
+        assert isinstance(error.value, NonReportableError)
+        assert type(error.value).__name__ in NON_RETRYABLE_ERRORS
+        assert str(error.value) == str(error.value.__cause__)
+        assert "column_that_does_not_exist" in str(error.value)
+
 
 class _SlowDescribeClient(_EmptyArrowClient):
     describe_body = b"ts\tDateTime\n"
@@ -2837,6 +3227,19 @@ class TestHogqlTableResolutionDeadline:
 
         assert [name for name, _ in batches[0][1]] == ["ts"]
 
+    async def test_an_exhausted_resolution_deadline_stays_retryable(self, ateam):
+        def expired_deadline_factory(view_name: str | None, **kwargs: Any) -> ResolverFactory:
+            return bounded_resolver_factory_for_view(view_name, **{**kwargs, "deadline_seconds": -1.0})
+
+        with (
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.materialize_view.bounded_resolver_factory_for_view",
+                expired_deadline_factory,
+            ),
+            pytest.raises(ResolutionTimeoutError),
+        ):
+            _ = [batch async for batch in hogql_table("SELECT 1 AS one", ateam, LOGGER.bind())]
+
 
 class TestMaterializeViewStagesPersonPropertyRows:
     """A view feeding a warehouse property stages its projected rows as it writes, so the post-run sync
@@ -2892,6 +3295,7 @@ class TestMaterializeViewStagesPersonPropertyRows:
 
         # The workflow gates the person-property child on this field.
         assert result.person_property_sync_enabled is True
+        assert result.person_property_complete_table_read is True
 
         listing = await minio_client.list_objects_v2(Bucket=bucket_name, Prefix=prefix.removeprefix(f"{bucket_name}/"))
         keys = [obj["Key"] for obj in listing.get("Contents", [])]
@@ -2902,6 +3306,27 @@ class TestMaterializeViewStagesPersonPropertyRows:
         # Only the projected columns leave the pipeline — "plan" isn't mapped by this projection.
         assert table.column_names == ["distinct_id"]
         assert table.column("distinct_id").to_pylist() == ["a", "b"]
+
+    @pytest.mark.parametrize("failing_method", ["clear", "stage_chunk"])
+    async def test_staging_failure_marks_the_full_read_incomplete(
+        self, activity_environment, ateam, anode, asaved_query, ajob, adag, bucket_name, failing_method: str
+    ) -> None:
+        projection = [PersonPropertySourceProjection(key_column="distinct_id", columns=frozenset({"distinct_id"}))]
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+        with (
+            self._env(bucket_name, projection),
+            unittest.mock.patch(
+                f"products.data_modeling.backend.temporal.activities.materialize_view."
+                f"PersonPropertyRowSink.{failing_method}",
+                new=unittest.mock.AsyncMock(side_effect=RuntimeError("staging failed")),
+            ),
+        ):
+            result = await activity_environment.run(materialize_view_activity, inputs)
+
+        assert result.person_property_sync_enabled is True
+        assert result.person_property_complete_table_read is False
 
     async def test_unmapped_view_stages_nothing_and_leaves_the_flag_off(
         self, activity_environment, ateam, anode, ajob, adag, bucket_name, minio_client
@@ -2914,6 +3339,7 @@ class TestMaterializeViewStagesPersonPropertyRows:
             result = await activity_environment.run(materialize_view_activity, inputs)
 
         assert result.person_property_sync_enabled is False
+        assert result.person_property_complete_table_read is False
         listing = await minio_client.list_objects_v2(Bucket=bucket_name, Prefix="person_property_sync/")
         assert listing.get("Contents", []) == []
 
@@ -3002,6 +3428,42 @@ class TestMaterializeViewStagesAccountPropertyRows:
         staged_object = await minio_client.get_object(Bucket=bucket_name, Key=keys[0])
         table = pq.read_table(BytesIO(await staged_object["Body"].read()))
         assert table.column_names == ["mrr", "organization_id"]
+
+    async def test_a_rust_panic_while_reading_the_snapshot_turns_account_sync_off(
+        self, activity_environment, ateam, anode, ajob, adag, bucket_name
+    ) -> None:
+        projection = [
+            AccountPropertySourceProjection(key_column="organization_id", columns=frozenset({"organization_id", "mrr"}))
+        ]
+        panic = _rust_panic()
+        inputs = MaterializeViewInputs(
+            team_id=ateam.pk, dag_id=str(adag.id), node_id=str(anode.id), job_id=str(ajob.id)
+        )
+        with (
+            override_settings(
+                BUCKET_URL=f"s3://{bucket_name}",
+                DATAWAREHOUSE_BUCKET=bucket_name,
+                DATAWAREHOUSE_LOCAL_ACCESS_KEY=settings.OBJECT_STORAGE_ACCESS_KEY_ID,
+                DATAWAREHOUSE_LOCAL_ACCESS_SECRET=settings.OBJECT_STORAGE_SECRET_ACCESS_KEY,
+                DATAWAREHOUSE_LOCAL_BUCKET_REGION="us-east-1",
+                USE_LOCAL_SETUP=True,
+            ),
+            unittest.mock.patch(
+                "products.data_modeling.backend.temporal.activities.materialize_view.hogql_table",
+                self._hogql_table,
+            ),
+            unittest.mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports."
+                "pipelines.core.account_property_row_sink.account_property_projection_for",
+                return_value=projection,
+            ),
+            unittest.mock.patch.object(deltalake.DeltaTable, "version", side_effect=panic),
+        ):
+            result = await activity_environment.run(materialize_view_activity, inputs)
+
+        assert result.row_count == 2
+        assert result.account_property_sync_enabled is False
+        assert result.delta_version is None
 
 
 class TestAwsStorageOptions:

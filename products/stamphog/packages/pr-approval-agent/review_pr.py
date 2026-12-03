@@ -35,7 +35,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from attestations import ReviewedHead, covers, lifted_files, pending_attestations, pending_check_names, pinned_files
+from attestations import (
+    ReviewedHead,
+    applies_to,
+    coverable_files,
+    covers,
+    lifted_files,
+    pending_attestations,
+    pending_check_names,
+    pending_entry,
+    pinned_files,
+)
 from familiarity import AuthorFamiliarity, compute_familiarity, familiarity_evidence
 from gates import (
     DENY_EXEMPT_AUTHOR_TEAMS,
@@ -52,6 +62,7 @@ from gates import (
     detect_deny_categories,
     detect_ownership,
     detect_title_scrutiny_flags,
+    edits_ownership_files,
     has_ci_workflow_changes,
     has_dependency_changes,
     is_allow_listed_only,
@@ -212,7 +223,7 @@ def _describe_deny_category(category: str, files: list[str] | None = None) -> st
         described += f" in {shown}{more}"
     teams = DENY_EXEMPT_AUTHOR_TEAMS.get(category)
     if teams:
-        described += f" (stamphog approves these paths only for authors on {', '.join(teams)})"
+        described += f" (auto-approval covers these paths only for authors on {', '.join(teams)})"
     return described
 
 
@@ -222,6 +233,46 @@ _DENY_FILES_SHOWN = 3
 def _inline_path(path: str) -> str:
     escaped = path.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("`", "'")
     return _sanitize_untrusted(escaped, max_len=120)
+
+
+def _proven_by_ci(
+    attestations: tuple[Attestation, ...], check_runs: list[dict], file_paths: list[str], reviewed: ReviewedHead
+) -> list[dict]:
+    """Each category that a check lifted, with the check's name, the files it proved and their companions.
+
+    A `sibling_files` companion is lifted beside a proven file, but the check never vouched for its content.
+    """
+    proven = []
+    for attestation in attestations:
+        lifted = lifted_files([attestation], check_runs, file_paths, reviewed)
+        for category, files in sorted(lifted.items()):
+            checked = sorted(path for path in files if covers(attestation, path))
+            companions = sorted(path for path in files if not covers(attestation, path))
+            proven.append(
+                {"category": category, "check": attestation.check, "files": checked, "companions": companions}
+            )
+    return proven
+
+
+def _checks_awaited_by_deny(
+    deny: list[str], deny_files: dict[str, list[str]], pending: list[Attestation]
+) -> dict[str, list[str]]:
+    """The pending checks per denied category, for a category whose every matched file a pending check may lift."""
+    awaited: dict[str, list[str]] = {}
+    for category in deny:
+        lifting = [attestation for attestation in pending if category in attestation.lifts]
+        files = deny_files.get(category) or []
+        if not lifting or not files:
+            continue
+        coverable = set().union(*(coverable_files(attestation, files) for attestation in lifting))
+        if not coverable.issuperset(files):
+            continue
+        awaited[category] = [attestation.check for attestation in lifting]
+    return awaited
+
+
+def _awaited_check_names(checks: list[str]) -> str:
+    return " and ".join(f"`{check}`" for check in checks)
 
 
 # ── Pipeline ─────────────────────────────────────────────────────
@@ -341,7 +392,7 @@ class Pipeline:
         unproven = self.classification.get("unattested_files", [])
         if not deny and not unproven:
             return []
-        pending = pending_attestations(self._attestations, self.pr.check_runs, self.pr.file_paths)
+        pending = pending_attestations(self._attestations, self.pr.check_runs, self.pr.file_paths, self.pr.title)
         if any(not any(covers(attestation, path) for attestation in pending) for path in unproven):
             return []
         if not pending or not deny <= set().union(*(set(a.lifts) for a in pending)):
@@ -360,15 +411,72 @@ class Pipeline:
         return self.pending_lifting_attestations()
 
     @property
-    def _attestations(self) -> tuple[Attestation, ...]:
-        """The policy attestations that count for this PR's author.
+    def _publisher_pinned_attestations(self) -> tuple[Attestation, ...]:
+        """The usable policy attestations that pin their publisher, the only ones an admitted bot and routing count.
 
-        For an admitted bot only an entry that declares `publisher_files` counts, because a job of
-        any PR can post the check of every other entry.
+        A job of any PR can post the check of every other entry. An unusable entry proves nothing, so
+        routing never waits for its check. An admitted bot whose policy entry names `attestations`
+        counts only those.
         """
+        pinned = tuple(
+            attestation for attestation in POLICY.attestations if attestation.pins_publisher and attestation.usable
+        )
+        allowed = self._admitted_bot_attestations
+        if not allowed:
+            return pinned
+        return tuple(attestation for attestation in pinned if attestation.name in allowed)
+
+    @property
+    def _admitted_bot_attestations(self) -> tuple[str, ...]:
+        """The attestation names a policy entry limits this PR's bot author to, empty when it sets no limit.
+
+        The match reads the PR author rather than `admitted_bot`, because reviewer routing builds a
+        context without admission. A limit only narrows what counts, so applying it without
+        admission widens nothing.
+        """
+        if not self.pr.author_is_bot:
+            return ()
+        return next(
+            (
+                bot.attestations
+                for bot in POLICY.bot_authors
+                if bot.login == self.pr.author and bot.id == self.pr.author_id
+            ),
+            (),
+        )
+
+    @property
+    def _attestations(self) -> tuple[Attestation, ...]:
+        """The policy attestations that count for this PR's author."""
         if not self.admitted_bot:
             return POLICY.attestations
-        return tuple(attestation for attestation in POLICY.attestations if attestation.publisher_files)
+        return self._publisher_pinned_attestations
+
+    def attestation_proof(self) -> dict:
+        """What the pinned attestations prove about every path of the diff, for the server's reviewer routing.
+
+        Only an entry that pins its publisher counts, as for an admitted bot (see
+        ``_publisher_pinned_attestations``). ``checks`` names each such entry whose `paths` match a path
+        of the diff and whose `title` matches the PR's, and stays empty unless together they match every
+        path. An entry whose title does not match gets no result, so routing must not wait for it.
+        ``proven`` is True only when their verified proofs name every path, the old path of a rename
+        included.
+        """
+        paths = self.pr.deny_paths
+        matching = [
+            attestation
+            for attestation in self._publisher_pinned_attestations
+            if applies_to(attestation, self.pr.title) and any(covers(attestation, path) for path in paths)
+        ]
+        if not paths or any(not any(covers(attestation, path) for attestation in matching) for path in paths):
+            return {"checks": [], "proven": False}
+        pr = self.pr
+        reviewed = ReviewedHead(pr_number=pr.number, head_sha=pr.head_sha, merge_base_sha=pr.merge_base_sha)
+        proven = pinned_files(matching, pr.check_runs, paths, reviewed)
+        return {
+            "checks": [pending_entry(attestation) for attestation in matching],
+            "proven": set(paths) <= proven,
+        }
 
     def refuses_bot_author(self) -> bool:
         """True when the PR author is a bot that neither carve-out admits.
@@ -398,7 +506,7 @@ class Pipeline:
         self.reviewer_output = {
             "verdict": "REFUSE",
             "reasoning": (
-                f"@{self.pr.author} is a bot — stamphog does not review "
+                f"@{self.pr.author} is a bot, and auto-approval does not review "
                 "bot-authored PRs. This change needs a human reviewer."
             ),
             "risk": "unknown",
@@ -446,8 +554,9 @@ class Pipeline:
             "reasoning": (
                 f"{bot_list} still {'have' if len(bots) > 1 else 'has'} a review in flight (👀) after "
                 f"{BOT_REVIEW_WAIT_BUDGET_SECONDS // 60} minutes — not approving over an "
-                "unfinished review. The `stamphog` label has been kept; the review re-runs "
-                "on the next push, or remove and re-apply the label once the reviewer finishes."
+                "unfinished review. The trigger label has been kept; the review re-runs "
+                "on the next push. Once the reviewer finishes, ask through the PostHog MCP "
+                "or comment `@posthog stamp`."
             ),
             "risk": "unknown",
             "issues": [],
@@ -463,8 +572,8 @@ class Pipeline:
             "verdict": "REFUSE",
             "reasoning": (
                 f"The {checks} check has not completed for this commit. "
-                "Wait for it to finish (visible in the PR's Checks tab), then "
-                "re-apply the `stamphog` label to retry."
+                "Wait for it to finish (visible in the PR's Checks tab), then ask again "
+                "through the PostHog MCP or comment `@posthog stamp`."
             ),
             "risk": "unknown",
             "issues": [],
@@ -508,13 +617,14 @@ class Pipeline:
         # A proof may name a rename's old path, so the old path is matched like a changed file.
         pinned = pinned_files(self._attestations, pr.check_runs, pr.deny_paths, reviewed)
         unattested = sorted(set(pr.deny_paths) - pinned) if self.admitted_bot else []
-        pending = pending_attestations(self._attestations, pr.check_runs, file_paths)
+        pending = pending_attestations(self._attestations, pr.check_runs, file_paths, pr.title)
         additive = additive_files(pr.files)
         deny_files = deny_matches(pr.deny_paths, lifted, additive=additive)
         deny = list(deny_files)
-        exception_lifted = bool(POLICY.deny_exceptions) and (
-            detect_deny_categories(pr.deny_paths, lifted, apply_exceptions=False, additive=additive) != deny
-        )
+        # Compared with a deny that skips nothing, so a file that a deny exception, an attestation
+        # and an edit_paths addition each skip still counts. Comparing each skip with the other two
+        # applied let one hide another.
+        deny_skipped = detect_deny_categories(pr.deny_paths, apply_exceptions=False) != deny
         additions_lifted = detect_deny_categories(pr.deny_paths, lifted) != deny
         dep_manifests = dependency_manifests_without_lockfile(file_paths)
         # Deterministic first line for the manifest scripts risk: an edit to
@@ -551,22 +661,28 @@ class Pipeline:
         # Both checks matter: has_dependency_changes catches lockfile-paired
         # manifests, dependency_manifests_without_lockfile catches the rest
         # (tsconfig, setup.py/.cfg) that the reviewer's scripts guard covers.
-        # An owner-only exemption lifts the deny, not the review: a workflow is .yml,
-        # so without this it rides the allow-list to a T0 approval with no reviewer.
-        # An addition to an edit_paths file (an owners.yaml rule) is the same case.
+        # An owner-only exemption, a deny exception, an attestation or an addition to an edit_paths
+        # file (an owners.yaml rule) lifts the deny, not the review: a workflow is .yml, so without
+        # this it rides the allow-list to a T0 approval with no reviewer.
         allow_only = (
             is_allow_listed_only(file_paths)
             and not has_dependency_changes(file_paths)
             and not dep_manifests
             and not owner_exempted
-            and not exception_lifted
-            and not additions_lifted
+            and not deny_skipped
         )
-        is_test = test_only(categories) and not owner_exempted and not exception_lifted and not additions_lifted
+        is_test = test_only(categories) and not owner_exempted and not deny_skipped
+        # The checkout is the PR head, so a PR that changes an ownership file could name the
+        # author's team as the owner of its own files. Such a PR, which only an addition lift or an
+        # owner exemption lets through, reads ownership at the merge base instead.
+        ownership_from_merge_base = additions_lifted or edits_ownership_files(pr.deny_paths)
         ownership_resolvers = (
-            self._merge_base_ownership_resolvers() if additions_lifted else build_ownership(REPO_ROOT, POLICY.ownership)
+            self._merge_base_ownership_resolvers()
+            if ownership_from_merge_base
+            else build_ownership(REPO_ROOT, POLICY.ownership)
         )
-        ownership = detect_ownership(file_paths, ownership_resolvers)
+        ownership_unreadable = ownership_resolvers is None
+        ownership = detect_ownership(file_paths, ownership_resolvers or [])
 
         tier = assign_tier(
             deny_categories=deny,
@@ -602,10 +718,12 @@ class Pipeline:
             "deny_files": {category: deny_files.get(category, []) for category in deny},
             "title_scrutiny_flags": title_flags,
             "lifted_files": {category: sorted(files) for category, files in sorted(lifted.items())},
+            "proven_by_ci": _proven_by_ci(self._attestations, pr.check_runs, file_paths, reviewed),
+            "deny_awaited_checks": _checks_awaited_by_deny(deny, deny_files, pending),
             "unattested_files": unattested,
             # The server polls GitHub for these checks after a WAIT, so the list names each one by the
-            # check name and App id that a check run carries.
-            "attestations": {"pending": [{"check": a.check, "app_id": a.app_id} for a in pending]},
+            # check name and its publisher: the App id a check run carries, or the workflow that signs it.
+            "attestations": {"pending": [pending_entry(a) for a in pending]},
             "allow_listed_only": allow_only,
             "is_test_only": is_test,
             "has_dep_changes": has_dependency_changes(file_paths),
@@ -613,7 +731,8 @@ class Pipeline:
             "manifest_script_changes": risky_manifests,
             "has_ci_changes": has_ci_workflow_changes(file_paths),
             "ownership": ownership,
-            "ownership_from_merge_base": additions_lifted,
+            "ownership_from_merge_base": ownership_from_merge_base,
+            "ownership_unreadable": ownership_unreadable,
             "folder_policy_prose": self.effective_policy.folder_prose,
             "assurance": {
                 **self._summarize_assurance(),
@@ -772,22 +891,31 @@ class Pipeline:
 
     def _check_deny_list(self) -> tuple[bool, str]:
         deny = self.classification["deny_categories"]
-        deny_files = self.classification.get("deny_files") or {}
-        matches = "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in deny)
         risky = self.classification.get("manifest_script_changes", [])
+        # A script edit refuses even when an owner exemption took deps_toolchain out of deny.
+        if not deny and not risky:
+            return True, "no deny categories matched"
+        deny_files = self.classification.get("deny_files") or {}
+        awaited = self.classification.get("deny_awaited_checks") or {}
+        blocked = [c for c in deny if c not in awaited]
+        parts = []
+        if blocked:
+            parts.append("matches: " + "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in blocked))
+        for category, checks in awaited.items():
+            described = _describe_deny_category(category, deny_files.get(category))
+            parts.append(f"waiting on the {_awaited_check_names(checks)} check: {described}")
+        message = "; ".join(parts) or "matches:"
         if risky:
             risky_names = ", ".join(manifest_basenames(risky))
-            return False, f"matches: {matches} (scripts/hooks changed in {risky_names})"
-        if deny:
-            return False, f"matches: {matches}"
-        return True, "no deny categories matched"
+            return False, f"{message} (scripts/hooks changed in {risky_names})"
+        return False, message
 
     def _check_every_file_attested(self) -> tuple[bool, str]:
         """An admitted bot's PR may only hold files that a pinned attestation vouched for.
 
         A human author is trusted for the files no check covers. A bot has no such trust, so a file
         outside every proof, a workflow edit for example, refuses the PR. Only a proof from an
-        attestation that declares `publisher_files` counts, because a check that a job of the PR
+        attestation that pins its publisher counts, because a check that a job of the PR
         can post proves nothing about a PR nobody wrote. A rename's old path counts as a file too,
         so content cannot leave a proven path unproven.
         """
@@ -800,7 +928,8 @@ class Pipeline:
             return False, f"no attestation covers: {', '.join(unattested[:5])}"
         return True, "every file attested"
 
-    def _merge_base_ownership_resolvers(self) -> list:
+    def _merge_base_ownership_resolvers(self) -> list | None:
+        """The ownership resolvers at the merge base, or None when git or the resolver cannot read it."""
         merge_base = self.pr.merge_base_sha
         try:
             if not merge_base:
@@ -814,16 +943,16 @@ class Pipeline:
                 ).stdout.strip()
             return build_ownership(REPO_ROOT, POLICY.ownership, ref=merge_base)
         except (OSError, subprocess.SubprocessError, RuntimeError):
-            return []
+            return None
 
     def _summarize_ownership(self) -> str:
         """Build ownership context for the LLM (not a hard gate)."""
         summary = self._summarize_resolved_ownership()
         if self.classification.get("ownership_from_merge_base"):
             summary += (
-                "; read at the merge base, because this PR adds lines to an ownership file. An added rule"
-                " that takes paths another team owns, or sets inherit: false or sensitive: false, needs"
-                " that team's review"
+                "; read at the merge base, because this PR changes an ownership file. A rule it adds or"
+                " changes that takes paths another team owns, or sets inherit: false or sensitive: false,"
+                " needs that team's review"
             )
         self.classification["ownership_summary"] = summary
         return summary
@@ -855,19 +984,20 @@ class Pipeline:
             parts.append(f"author {author} is not on any owning team")
         if ownership.get("cross_team"):
             parts.append("cross-team change")
-
         self.classification["author_on_owning_team"] = len(author_teams) > 0
         return "; ".join(parts)
 
     def _check_size(self) -> tuple[bool, str]:
-        lines, files = substantive_size(self.pr.files)
+        generated = self.pr.generated_paths
+        size = substantive_size(self.pr.files, generated)
+        lines, files = size.lines, size.files
         binary_count = sum(1 for f in self.pr.files if f.get("binary"))
         exempt_files = len(self.pr.files) - files
         suffix_parts = []
         if binary_count:
             suffix_parts.append(f"{binary_count} binary")
         if exempt_files:
-            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. docs/generated/snapshots")
+            suffix_parts.append(f"{self.pr.lines_total}L/{len(self.pr.files)}F incl. size-exempt files")
         suffix = (", " + "; ".join(suffix_parts)) if suffix_parts else ""
         # Mixed PRs get mixed leniency: each file counts against the budget of
         # the scope governing it for a given ceiling (a folder override or the
@@ -878,7 +1008,7 @@ class Pipeline:
         # without bound as more folders grant.
         budgets = self._size_budgets()
         for scope in budgets.line_scopes:
-            scope_lines, _ = substantive_size(self._files_in(scope))
+            scope_lines = substantive_size(self._files_in(scope), generated).lines
             if scope_lines > scope.ceiling:
                 return (
                     False,
@@ -886,7 +1016,7 @@ class Pipeline:
                     f"ceiling is {scope.ceiling}L; {lines}L, {files}F total{suffix})",
                 )
         for scope in budgets.file_scopes:
-            _, scope_files = substantive_size(self._files_in(scope))
+            scope_files = substantive_size(self._files_in(scope), generated).files
             if scope_files > scope.ceiling:
                 return (
                     False,
@@ -931,7 +1061,12 @@ class Pipeline:
         if cl["tier"] == "T2-never":
             # Only a deny-list match sets T2-never. Size and breadth play no part, so the
             # message names the deny instead of the size figures.
-            return False, f"T2-never because the deny-list matched {', '.join(cl['deny_categories'])}"
+            awaited = cl.get("deny_awaited_checks") or {}
+            blocked = [c for c in cl["deny_categories"] if c not in awaited]
+            if blocked:
+                return False, f"T2-never because the deny-list matched {', '.join(blocked)}"
+            checks = _awaited_check_names(sorted({check for names in awaited.values() for check in names}))
+            return False, f"T2-never while waiting on the {checks} check"
         if cl["tier"] == "T0-deterministic":
             return True, f"T0 auto-approve: {summary}"
         return True, summary
@@ -1067,9 +1202,9 @@ class Pipeline:
                         "verdict": "ERROR",
                         "reasoning": (
                             "The review agent couldn't reach its LLM backend — an infrastructure "
-                            "or credentials issue, not a problem with this PR. The `stamphog` label "
-                            "has been kept; the review retries automatically on the next push, or "
-                            "re-apply the label once the backend recovers."
+                            "or credentials issue, not a problem with this PR. The trigger label "
+                            "has been kept; the review retries automatically on the next push. Once "
+                            "the backend recovers, ask through the PostHog MCP or comment `@posthog stamp`."
                         ),
                         "risk": "unknown",
                         "issues": [err_str],
@@ -1081,7 +1216,7 @@ class Pipeline:
                         "reasoning": (
                             "The review agent could not complete its analysis for this PR "
                             "(likely too complex for the allocated turn budget). "
-                            "The `stamphog` label has been kept; a human review is needed."
+                            "The trigger label has been kept; a human review is needed."
                         ),
                         "risk": "unknown",
                         "issues": [err_str],
@@ -1124,7 +1259,7 @@ class Pipeline:
                 "verdict": "ERROR",
                 "reasoning": (
                     "The review agent could not create the isolated worktree required to review this stacked PR. "
-                    "The `stamphog` label has been kept; retry after the checkout issue is resolved."
+                    "The trigger label has been kept; retry after the checkout issue is resolved."
                 ),
                 "risk": "unknown",
                 "issues": [str(exc)],
@@ -1173,6 +1308,8 @@ class Pipeline:
         pr = self.pr
         fam = self.familiarity
         prov = self.provenance
+        lifted = cl.get("lifted_files") or {}
+        size = substantive_size(pr.files, pr.generated_paths)
         posthoganalytics.capture(
             distinct_id=pr.author,
             event="stamphog_review_completed",
@@ -1194,6 +1331,13 @@ class Pipeline:
                 "stamphog_commit_type": cl.get("commit_type") or "",
                 "stamphog_files_changed": len(pr.files),
                 "stamphog_lines_total": pr.lines_total,
+                "stamphog_substantive_lines": size.lines,
+                "stamphog_substantive_files": size.files,
+                "stamphog_head_sha": pr.head_sha,
+                "stamphog_deny_categories": cl.get("deny_categories", []),
+                "stamphog_failed_gates": [g.gate for g in self.gate_results if not g.passed],
+                "stamphog_lifted_categories": sorted(lifted),
+                "stamphog_lifted_file_count": len(set().union(*lifted.values())),
                 "stamphog_pr_reactions_count": len(pr.pr_reactions),
                 "stamphog_title_scrutiny_flags": cl.get("title_scrutiny_flags", []),
                 "stamphog_owner_teams": (cl.get("ownership") or {}).get("teams", []),
@@ -1255,7 +1399,7 @@ class Pipeline:
         for completed_review in assurance.get("head_review_evidence") or []:
             bullets.append(f"{describe_review_evidence(completed_review)}.")
         if assurance.get("every_file_proven"):
-            bullets.append("A pinned CI check proved every changed file.")
+            bullets.append("Every changed file is covered by a pinned proof.")
         if head_reviewers:
             bullets.append(f"{', '.join(head_reviewers)} reviewed the current head.")
         elif thumbs:
@@ -1299,6 +1443,8 @@ class Pipeline:
                 "breadth": self.classification.get("breadth", ""),
                 "commit_type": self.classification.get("commit_type"),
                 "deny_categories": self.classification.get("deny_categories", []),
+                # The paths that matched each category, so a Broadcast card can name the files a person must check.
+                "deny_files": self.classification.get("deny_files", {}),
                 "title_scrutiny_flags": self.classification.get("title_scrutiny_flags", []),
                 "lifted_files": self.classification.get("lifted_files", {}),
                 "attestations": self.classification.get("attestations", {}),

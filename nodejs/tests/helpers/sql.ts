@@ -268,12 +268,18 @@ export async function createUserTeamAndOrganization(
     })
 
     // Map drop_events_older_than_seconds to drop_events_older_than for database insertion
-    const { drop_events_older_than_seconds, flag_evaluations_mode, ...otherTeamOverrides } = teamOverrides
+    const {
+        drop_events_older_than_seconds,
+        flag_evaluations_mode,
+        keep_writing_flag_calls_to_events,
+        ...otherTeamOverrides
+    } = teamOverrides
     // The team reads flag_evaluations_mode from its organization's config row, not from posthog_team.
     if (flag_evaluations_mode !== undefined) {
         await insertRow(db, 'feature_flags_organizationfeatureflagsconfig', {
             organization_id: organizationId,
             flag_evaluations_mode,
+            keep_writing_flag_calls_to_events: keep_writing_flag_calls_to_events ?? false,
         })
     }
     const teamData: Record<string, any> = {
@@ -536,22 +542,44 @@ export const createOrganizationMembership = async (pg: PostgresRouter, organizat
     return membership.id
 }
 
+const toInternalPerson = (rawPerson: RawPerson): InternalPerson =>
+    ({
+        ...rawPerson,
+        created_at: DateTime.fromISO(rawPerson.created_at).toUTC(),
+        version: Number(rawPerson.version || 0),
+        last_seen_at: rawPerson.last_seen_at ? DateTime.fromISO(rawPerson.last_seen_at).toUTC() : null,
+    }) as InternalPerson
+
 export async function fetchPostgresPersons(postgres: PostgresRouter, teamId: number) {
     // Live persons only, matching production reads: in tombstone mode a merged-away
     // source keeps its row with is_deleted = true.
     const query = `SELECT ${PERSON_COLUMNS} FROM posthog_person WHERE team_id = ${teamId} AND is_deleted = false ORDER BY id`
-    return (await postgres.query(PostgresUse.PERSONS_READ, query, undefined, 'persons')).rows.map(
-        // NOTE: we map to update some values here to maintain
-        // compatibility with `hub.fetchPersons`.
-        // TODO: remove unnecessary property translation operation.
-        (rawPerson: RawPerson) =>
-            ({
-                ...rawPerson,
-                created_at: DateTime.fromISO(rawPerson.created_at).toUTC(),
-                version: Number(rawPerson.version || 0),
-                last_seen_at: rawPerson.last_seen_at ? DateTime.fromISO(rawPerson.last_seen_at).toUTC() : null,
-            }) as InternalPerson
+    return (await postgres.query(PostgresUse.PERSONS_READ, query, undefined, 'persons')).rows.map(toInternalPerson)
+}
+
+/** The live person a distinct id maps to in the persons tables, or undefined. */
+export async function fetchPostgresPersonByDistinctId(
+    postgres: PostgresRouter,
+    teamId: number,
+    distinctId: string
+): Promise<InternalPerson | undefined> {
+    const columns = PERSON_COLUMNS.split(',')
+        .map((column) => `posthog_person.${column.trim()}`)
+        .join(', ')
+    const { rows } = await postgres.query<RawPerson>(
+        PostgresUse.PERSONS_READ,
+        `SELECT ${columns}
+           FROM posthog_person
+           JOIN posthog_persondistinctid
+             ON posthog_persondistinctid.person_id = posthog_person.id
+            AND posthog_persondistinctid.team_id = posthog_person.team_id
+          WHERE posthog_persondistinctid.team_id = $1
+            AND posthog_persondistinctid.distinct_id = $2
+            AND posthog_person.is_deleted = false`,
+        [teamId, distinctId],
+        'personByDistinctId'
     )
+    return rows[0] ? toInternalPerson(rows[0]) : undefined
 }
 
 export async function fetchPostgresDistinctIdsForPerson(postgres: PostgresRouter, personId: string): Promise<string[]> {

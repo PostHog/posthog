@@ -11,7 +11,13 @@ from products.alerts_platform.backend.delivery import routing
 from products.alerts_platform.backend.delivery.message import MessageDetail
 from products.alerts_platform.backend.delivery.routing import deliver_routes
 from products.alerts_platform.backend.delivery.thread_store import ThreadBusy
-from products.alerts_platform.backend.delivery.transport import DeliveryError, DestinationRefused, RefusedEverywhere
+from products.alerts_platform.backend.delivery.transport import (
+    DeliveryError,
+    DestinationRefused,
+    DestinationUnavailable,
+    FailedAtDestinations,
+    RefusedEverywhere,
+)
 from products.alerts_platform.backend.facade.contracts import (
     ROUTING_FLAG,
     AlertDestinationData,
@@ -20,7 +26,6 @@ from products.alerts_platform.backend.facade.contracts import (
     IncidentAction,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
 from products.alerts_platform.backend.logic.platform_alert_events import AnnouncementRead, AnnouncementStatus
 from products.alerts_platform.backend.models import AlertReceiver, AlertRoute, PlatformAlert, PlatformAlertConfiguration
 from products.alerts_platform.backend.temporal.web_start import deliver_inline
@@ -49,7 +54,6 @@ class TestDeliverRoutes(APIBaseTest):
             name="API errors",
             source_kind=SourceKind.LOGS,
             check_interval_minutes=5,
-            destinations_owner=PlatformAlertOwner.PLATFORM,
             labels={"team": "infra"},
             annotations={"runbook": "https://example.com/runbook"},
         )
@@ -85,6 +89,7 @@ class TestDeliverRoutes(APIBaseTest):
         sends_messages: bool = True,
         incident_actions: dict[str, IncidentAction] | None = None,
         inline: bool = False,
+        event_ids_by_kind: dict[str, str] | None = None,
     ) -> int:
         def feature_enabled(key: str, *args: Any, **kwargs: Any) -> Any:
             if isinstance(flag, Exception):
@@ -94,6 +99,8 @@ class TestDeliverRoutes(APIBaseTest):
         request = _request(
             self.team.id, owned_by_platform=True, sends_messages=sends_messages, incident_actions=incident_actions
         )
+        if event_ids_by_kind is not None:
+            request = replace(request, event_ids_by_kind=event_ids_by_kind)
         with (
             patch(
                 "products.alerts_platform.backend.delivery.team_flags.posthoganalytics.feature_enabled",
@@ -138,6 +145,14 @@ class TestDeliverRoutes(APIBaseTest):
                 MessageDetail(label="team", value="infra"),
                 MessageDetail(label="runbook", value="https://example.com/runbook"),
             )
+
+    def test_a_verdict_follow_up_reaches_the_routes_that_hear_the_alert_fire(self) -> None:
+        self._deliver(
+            transitions=(_transition(AlertEventKind.VERDICT_CHANGED),),
+            event_ids_by_kind={"verdict_changed": "$logs_alert_firing"},
+        )
+
+        assert [channel for channel, _ in RecordingTransport.sends] == ["C-infra", "C-all"]
 
     def test_routes_each_group_on_its_own_labels_under_the_rules(self) -> None:
         self._route(
@@ -270,22 +285,35 @@ class TestDeliverRoutes(APIBaseTest):
         if routed:
             with pytest.raises(DeliveryError) as raised:
                 deliver()
-            assert not isinstance(raised.value, RefusedEverywhere)
+            assert type(raised.value) is DeliveryError
         else:
             assert deliver() == 0
         assert RecordingTransport.sends == []
 
-    @parameterized.expand([("every_receiver_refused", True), ("a_receiver_timed_out_too", False)])
-    def test_receivers_that_all_refused_are_not_retried(self, _name: str, permanent: bool) -> None:
+    @parameterized.expand(
+        [
+            (
+                "every_receiver_refused",
+                DestinationRefused("Slack refused the message: not_in_channel."),
+                RefusedEverywhere,
+            ),
+            ("a_receiver_timed_out_too", DeliveryError("Slack's answer was lost: TimeoutError"), DeliveryError),
+            ("a_receiver_was_unavailable", DestinationUnavailable("Slack answered 503."), FailedAtDestinations),
+            ("a_receiver_hit_a_platform_bug", RuntimeError("worker bug"), DeliveryError),
+        ]
+    )
+    def test_a_routed_failure_is_retried_and_fails_the_run_only_as_its_causes_call_for(
+        self, _name: str, other_error: Exception, expected: type[DeliveryError]
+    ) -> None:
         def deliver(**kwargs: Any) -> Any:
-            if kwargs["target"]["slack_channel_id"] == "C-infra" or permanent:
+            if kwargs["target"]["slack_channel_id"] == "C-infra":
                 raise DestinationRefused("Slack refused the message: not_in_channel.")
-            raise DeliveryError("Slack's answer was lost: TimeoutError")
+            raise other_error
 
         with patch(f"{_MODULE}.deliver", side_effect=deliver), pytest.raises(DeliveryError) as raised:
             self._deliver()
 
-        assert isinstance(raised.value, RefusedEverywhere) is permanent
+        assert type(raised.value) is expected
 
     def test_a_refused_trigger_still_lets_the_resolve_of_another_group_through(self) -> None:
         self._route("P-infra", [{"label": "team", "op": "=", "value": "infra"}], 3, PAGERDUTY)

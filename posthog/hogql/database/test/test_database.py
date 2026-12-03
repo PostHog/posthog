@@ -1,4 +1,5 @@
 import io
+import re
 import json
 import time
 import pickle
@@ -7,7 +8,7 @@ import dataclasses
 from collections.abc import Callable, Collection
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 
 import pytest
 from posthog.test.base import BaseTest, FuzzyInt, QueryMatchingTest, snapshot_postgres_queries
@@ -52,6 +53,7 @@ from posthog.hogql.database.direct_mysql_table import DirectMySQLTable
 from posthog.hogql.database.direct_postgres_table import DirectPostgresTable
 from posthog.hogql.database.direct_redshift_table import DirectRedshiftTable
 from posthog.hogql.database.direct_snowflake_table import DirectSnowflakeTable
+from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.lazy_join_tags import FOREIGN_KEY
 from posthog.hogql.database.models import (
     DANGEROUS_NoTeamIdCheckTable,
@@ -67,8 +69,14 @@ from posthog.hogql.database.models import (
     TableNode,
 )
 from posthog.hogql.database.postgres_table import PostgresTable
+from posthog.hogql.database.request_scope import SharedDatabases, sharing_databases
 from posthog.hogql.database.s3_table import DataWarehouseTable as HogQLDataWarehouseTable
 from posthog.hogql.database.schema.sessions_v2 import RawSessionsTableV2
+from posthog.hogql.database.schema.traffic_type import (
+    create_is_bot_field,
+    create_traffic_type_field,
+    log_traffic_fields,
+)
 from posthog.hogql.database.sources_cache import (
     SOURCES_CACHE_MAX_ENTRY_WEIGHT,
     SOURCES_CACHE_TTL_SECONDS,
@@ -82,6 +90,7 @@ from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast
 from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.resolver import resolve_types_from_table
 from posthog.hogql.test.utils import pretty_print_in_tests
 
 from posthog.constants import AvailableFeature
@@ -436,6 +445,26 @@ class TestUnknownTableSuggestions(TestCase):
         assert str(error.exception) == expected_message
 
 
+class TestResolveTypesFromTable(TestCase):
+    @parameterized.expand(
+        [
+            ("logs", log_traffic_fields()["$virt_traffic_type"], ast.StringType(nullable=True)),
+            ("events", create_traffic_type_field("$virt_traffic_type"), ast.StringType(nullable=False)),
+            ("events", create_is_bot_field("$virt_is_bot"), ast.BooleanType(nullable=True)),
+        ]
+    )
+    def test_traffic_field_resolves_to_its_declared_type_without_expanding(
+        self, table_name: str, field: ExpressionField, expected_type: ast.ConstantType
+    ):
+        context = HogQLContext(team_id=1, database=Database())
+
+        resolved = resolve_types_from_table(field.expr, [table_name], context, "hogql")
+
+        assert resolved.type is not None
+        assert resolved.type.resolve_constant_type(context) == expected_type
+        assert resolved.to_hogql() == field.expr.to_hogql()
+
+
 class TestDatabase(BaseTest, QueryMatchingTest):
     snapshot: Any
     allow_dual_schema_snapshots = True
@@ -516,6 +545,16 @@ class TestDatabase(BaseTest, QueryMatchingTest):
                     pretty=False,
                 )
 
+    def test_survey_response_keeps_the_type_of_its_expansion(self):
+        context = HogQLContext(team_id=self.team.pk, team=self.team, database=Database())
+
+        resolved = resolve_types_from_table(
+            parse_expr("getSurveyResponse(0, 'question-id', true)"), ["events"], context, "hogql"
+        )
+
+        assert resolved.type is not None
+        assert isinstance(resolved.type.resolve_constant_type(context), ast.ArrayType)
+
     def test_serialize_database_posthog_table(self):
         database = Database.create_for(team=self.team)
         serialized_database = database.serialize(HogQLContext(team_id=self.team.pk, database=database))
@@ -550,61 +589,68 @@ class TestDatabase(BaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            param("events_mode", FlagEvaluationsMode.EVENTS, False, table_in_catalog=False),
-            # DEBUG puts the table in the catalog on EVENTS, but events still holds every flag call.
-            param("events_mode_under_debug", FlagEvaluationsMode.EVENTS, False, debug=True),
-            param("events_mode_on_cloud", FlagEvaluationsMode.EVENTS, False, cloud=True),
-            param(
-                "events_mode_with_the_table_forced_in",
-                FlagEvaluationsMode.EVENTS,
-                False,
-                include_flag_evaluations_table=True,
-            ),
-            ("read_mode", FlagEvaluationsMode.READ_FLAG_EVALUATIONS, True),
-            param(
-                "read_mode_with_the_union_flag_off",
-                FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
-                True,
-                union_flag_enabled=False,
-            ),
-            param(
-                "read_mode_with_reads_forced_to_events",
-                FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
-                False,
-                reads_forced_to_events=True,
-            ),
-            ("only_mode", FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY, True),
-            param(
-                "only_mode_with_the_union_flag_off",
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                True,
-                union_flag_enabled=False,
-            ),
-            param(
-                "only_mode_with_the_union_disabled",
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                True,
-                union_disabled=True,
-            ),
-            # The switch skips FLAG_EVALUATIONS_ONLY, whose flag calls are no longer in events.
-            param(
-                "only_mode_with_reads_forced_to_events",
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                True,
-                reads_forced_to_events=True,
-            ),
-            param(
-                "only_mode_without_the_table",
-                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
-                False,
-                include_flag_evaluations_table=False,
-                table_in_catalog=False,
-            ),
+            param(f"{case.args[0]}_{builder}", builder, *case.args[1:], **case.kwargs)
+            for case in [
+                param("events_mode", FlagEvaluationsMode.EVENTS, False, table_in_catalog=False),
+                # DEBUG puts the table in the catalog on EVENTS, but events still holds every flag call.
+                param("events_mode_under_debug", FlagEvaluationsMode.EVENTS, False, debug=True),
+                param("events_mode_on_cloud", FlagEvaluationsMode.EVENTS, False, cloud=True),
+                param(
+                    "events_mode_with_the_table_forced_in",
+                    FlagEvaluationsMode.EVENTS,
+                    False,
+                    include_flag_evaluations_table=True,
+                ),
+                param("read_mode", FlagEvaluationsMode.READ_FLAG_EVALUATIONS, True),
+                param(
+                    "read_mode_with_the_union_flag_off",
+                    FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
+                    True,
+                    union_flag_enabled=False,
+                ),
+                param(
+                    "read_mode_with_reads_forced_to_events",
+                    FlagEvaluationsMode.READ_FLAG_EVALUATIONS,
+                    False,
+                    reads_forced_to_events=True,
+                ),
+                param("only_mode", FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY, True),
+                param(
+                    "only_mode_with_the_union_flag_off",
+                    FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                    True,
+                    union_flag_enabled=False,
+                ),
+                param(
+                    "only_mode_with_the_union_disabled",
+                    FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                    True,
+                    union_disabled=True,
+                ),
+                # The switch skips FLAG_EVALUATIONS_ONLY, whose flag calls are no longer in events.
+                param(
+                    "only_mode_with_reads_forced_to_events",
+                    FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                    True,
+                    reads_forced_to_events=True,
+                ),
+                param(
+                    "only_mode_without_the_table",
+                    FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                    False,
+                    include_flag_evaluations_table=False,
+                    table_in_catalog=False,
+                ),
+            ]
+            for builder in ("full", "posthog_tables")
+            # The built-in-only database takes no override of the table gate.
+            if builder == "full" or "include_flag_evaluations_table" not in case.kwargs
         ]
     )
     def test_flag_call_reads_follow_the_read_mode_and_the_union_flag(
         self,
         _name: str,
+        builder: Literal["full", "posthog_tables"],
         mode: FlagEvaluationsMode,
         expected: bool,
         reads_forced_to_events: bool = False,
@@ -630,8 +676,10 @@ class TestDatabase(BaseTest, QueryMatchingTest):
                 side_effect=lambda key, *args, **kwargs: key in enabled_flags,
             ),
         ):
-            database = Database.create_for(
-                team=self.team, include_flag_evaluations_table=include_flag_evaluations_table
+            database = (
+                Database.create_for(team=self.team, include_flag_evaluations_table=include_flag_evaluations_table)
+                if builder == "full"
+                else Database.create_for_posthog_tables(self.team)
             )
 
         assert database.organization_reads_flag_calls_from_flag_evaluations is expected
@@ -1170,6 +1218,45 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         assert database.has_table("self_managed")
         assert cast(HogQLDataWarehouseTable, database.get_table("self_managed")).url == "s3://self/*"
         assert serialized["self_managed"].id == str(table.id)
+
+    def test_table_with_another_teams_credential_does_not_print(self):
+        other_team = Team.objects.create(organization=Organization.objects.create(name="other_org"))
+        credential = DataWarehouseCredential.objects.create(team=other_team, access_key="k", access_secret="s")
+        self._create_warehouse_table(
+            name="self_managed", url_pattern="https://bucket.example.com/data/*", credential=credential
+        )
+
+        database = Database.create_for(team=self.team)
+        context = HogQLContext(team_id=self.team.pk, database=database)
+
+        with self.assertRaises(ExposedHogQLError):
+            database.get_table("self_managed").to_printed_clickhouse(context)
+
+    def test_view_does_not_resolve_to_another_teams_backing_table(self):
+        other_team = Team.objects.create(organization=Organization.objects.create(name="other_org"))
+        backing_table = DataWarehouseTable.objects.create(
+            name="backing_table",
+            format="Parquet",
+            team=other_team,
+            url_pattern="https://bucket.example.com/other/*",
+            columns={"id": "String"},
+        )
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="a_view",
+            query={"query": "SELECT 1 AS id"},
+            columns={"id": "String"},
+            table=backing_table,
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+        )
+
+        modifiers = create_default_modifiers_for_team(
+            self.team, modifiers=HogQLQueryModifiers(useMaterializedViews=True)
+        )
+        database = Database.create_for(team=self.team, modifiers=modifiers)
+
+        assert isinstance(database.get_table("a_view"), SavedQuery)
 
     def test_create_hogql_database_resolves_duplicate_live_table_names_to_newest(self):
         # Two live tables share a name (e.g. a re-sync produced a duplicate): newest wins.
@@ -2341,9 +2428,12 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         assert database._direct_connection_metadata.get("engine") == "postgres"
         assert database._direct_connection_metadata.get("pgcrypto_schema") == "crypto"
 
-    def test_direct_source_keeps_introspected_function_passthrough(self):
+    @parameterized.expand([("no_hidden_columns", None, True), ("a_table_hides_columns", ["id"], False)])
+    def test_direct_source_introspected_function_passthrough(
+        self, _name: str, enabled_columns: list[str] | None, keeps_functions: bool
+    ):
         # A DIRECT source is the user's own connected DB (full access by design), so introspected
-        # passthrough is not a privilege escalation and stays available.
+        # passthrough stays available, unless the column picker hides columns that query_to_xml would read.
         source = ExternalDataSource.objects.create(
             team=self.team,
             source_id="direct_pg_fn_source",
@@ -2358,11 +2448,15 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             },
         )
 
+        ExternalDataSchema.objects.create(
+            team=self.team, source=source, name="public.users", enabled_columns=enabled_columns, deleted=None
+        )
+
         database = Database.create_for(team=self.team, connection_id=str(source.id))
 
         assert database._direct_connection_metadata is not None
-        assert database._direct_connection_metadata.get("available_functions") == ["query_to_xml"]
-        assert database._direct_connection_metadata.get("available_table_functions") == ["some_set_returning_fn"]
+        assert ("available_functions" in database._direct_connection_metadata) is keeps_functions
+        assert ("available_table_functions" in database._direct_connection_metadata) is keeps_functions
 
     @patch("posthog.hogql.query.sync_execute", return_value=([], []))
     def test_build_from_sources_raises_when_modifier_table_has_no_backing_row(self, patch_execute):
@@ -3254,6 +3348,33 @@ class TestDatabase(BaseTest, QueryMatchingTest):
 
         assert [table.id for table in loaded_tables] == [first_table.id]
 
+    @parameterized.expand([("not_preloaded", False, True), ("preloaded_without_hidden_columns", True, False)])
+    def test_direct_table_column_restriction_fails_closed(self, _name: str, preload: bool, expected: bool):
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="restriction_source_id",
+            connection_id="restriction_connection_id",
+            source_type=ExternalDataSourceType.POSTGRES,
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={"schema": "public"},
+        )
+        table = DataWarehouseTable.objects.create(
+            name="orders",
+            format="Parquet",
+            team=self.team,
+            external_data_source=source,
+            url_pattern="direct://postgres",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}},
+        )
+        ExternalDataSchema.objects.create(team=self.team, source=source, name="orders", table=table)
+        if preload:
+            _preload_active_external_data_schemas([table])
+
+        definition = table.hogql_definition()
+
+        assert isinstance(definition, DirectSQLTable)
+        assert definition.column_restricted is expected
+
     def test_adds_foreign_key_joins_for_direct_postgres_tables(self):
         credentials = DataWarehouseCredential.objects.create(
             access_key="test_key", access_secret="test_secret", team=self.team
@@ -3757,8 +3878,13 @@ class TestDatabase(BaseTest, QueryMatchingTest):
         assert isinstance(activitylog_after_events, Table)
         assert activitylog_after_events.fields.get("team") is None
 
+        # A query that shares this catalog may be iterating a table's fields while the build wires its joins.
+        fields_walk = iter(activitylog_after_events.fields.items())
+        next(fields_walk)
+
         # The first warehouse-table access wires the whole graph — forward and reverse joins.
         activitylog = database.get_table("postgres.ph3.posthog_activitylog")
+        list(fields_walk)
         assert isinstance(activitylog.fields.get("team"), LazyJoin)
         assert isinstance(database.get_table("postgres.ph3.posthog_team").fields.get("posthog_activitylogs"), LazyJoin)
 
@@ -4603,8 +4729,6 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             "logs",
             "log_attributes",
             "logs_kafka_metrics",
-            "web_pre_aggregated_stats",
-            "web_pre_aggregated_bounces",
             "web_stats_dimensional_preaggregated",
             "web_bounces_dimensional_preaggregated",
             "preaggregation_results",
@@ -5053,6 +5177,199 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             with pytest.raises(TableAccessDeniedError):
                 database.get_table("system.data_deletion_requests")
 
+    def _access(self) -> UserAccessControl:
+        return UserAccessControl(user=self.user, team=self.team)
+
+    def test_a_sharing_scope_does_not_share_a_users_build_made_without_an_access_snapshot(self) -> None:
+        with sharing_databases(SharedDatabases()):
+            first = Database.create_for(team=self.team, user=self.user)
+            second = Database.create_for(team=self.team, user=self.user)
+
+        assert first is not second
+
+    def test_a_sharing_scope_stops_sharing_when_the_kill_switch_turns_off_mid_batch(self) -> None:
+        enabled = [True]
+        with sharing_databases(SharedDatabases(enabled=lambda: enabled[0])):
+            first = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+            enabled[0] = False
+            after_off = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+
+        assert after_off is not first
+
+    @parameterized.expand(
+        [
+            ("same_inputs", {}, True),
+            (
+                "persons_on_events_mode",
+                {"personsOnEventsMode": PersonsOnEventsMode.PERSON_ID_OVERRIDE_PROPERTIES_JOINED},
+                False,
+            ),
+            ("session_table_version", {"sessionTableVersion": SessionTableVersion.V3}, False),
+            ("new_events_schema", {"useNewEventsSchema": True}, False),
+        ]
+    )
+    def test_a_sharing_scope_reuses_a_database_only_for_the_same_schema_modifiers(
+        self, _name: str, changed: dict[str, Any], shared: bool
+    ) -> None:
+        base = HogQLQueryModifiers(
+            personsOnEventsMode=PersonsOnEventsMode.DISABLED, sessionTableVersion=SessionTableVersion.V2
+        )
+
+        with sharing_databases(SharedDatabases()):
+            first = Database.create_for(
+                team=self.team, user=self.user, user_access_control=self._access(), modifiers=base
+            )
+            second = Database.create_for(
+                team=self.team,
+                user=self.user,
+                user_access_control=self._access(),
+                modifiers=base.model_copy(update=changed),
+            )
+
+        assert (first is second) is shared
+
+    def test_a_sharing_scope_still_rejects_a_team_id_that_does_not_match_the_team(self) -> None:
+        other_team = Team.objects.create(organization=self.organization)
+
+        with sharing_databases(SharedDatabases()):
+            Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+            with pytest.raises(ValueError):
+                Database.create_for(
+                    team_id=other_team.pk, team=self.team, user=self.user, user_access_control=self._access()
+                )
+
+    @parameterized.expand(
+        [
+            ("resource_denied", [], {"resource": "insight", "access_level": "none"}),
+            ("object_blocked", [], {"resource": "insight", "resource_id": "1", "access_level": "none"}),
+            (
+                # The resource is already denied, so the grant changes only the allowlist.
+                "object_allowlisted",
+                [{"resource": "insight", "access_level": "none"}],
+                {"resource": "insight", "resource_id": "1", "access_level": "viewer"},
+            ),
+            (
+                # A table grant that overrides its source's denial changes neither the blocked nor allowlisted ids.
+                "child_grant_under_a_blocked_source",
+                [{"resource": "external_data_source", "resource_id": "1", "access_level": "none"}],
+                {"resource": "warehouse_table", "resource_id": "2", "access_level": "viewer"},
+            ),
+        ]
+    )
+    def test_a_sharing_scope_rebuilds_a_database_when_the_users_access_changes(
+        self, _name: str, before_rows: list[dict[str, Any]], change: dict[str, Any]
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        for row in before_rows:
+            AccessControl.objects.create(team=self.team, organization_member=self.organization_membership, **row)
+
+        with sharing_databases(SharedDatabases()):
+            before = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+            AccessControl.objects.create(team=self.team, organization_member=self.organization_membership, **change)
+            after = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+
+        assert after is not before
+
+    @parameterized.expand(
+        [
+            ("enforcement_turns_on", [False, False]),
+            # The key reads the flag as on and the build reads it as off, so the build must not be stored.
+            ("build_reads_the_flag_differently_from_the_key", [True, False]),
+        ]
+    )
+    def test_a_sharing_scope_rebuilds_a_database_when_warehouse_access_control_turns_on(
+        self, _name: str, first_reads: list[bool]
+    ) -> None:
+        flag = "posthog.hogql.database.database._evaluate_warehouse_access_control_flag"
+
+        with sharing_databases(SharedDatabases()):
+            with patch(flag, side_effect=first_reads):
+                unenforced = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+            with patch(flag, return_value=True):
+                enforced = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+
+        assert enforced is not unenforced
+
+    def test_a_sharing_scope_rebuilds_a_database_past_its_age_so_revoked_access_applies(self) -> None:
+        with sharing_databases(SharedDatabases(max_age_seconds=30)):
+            with patch("posthog.hogql.database.request_scope.monotonic", side_effect=[0, 10, 40, 40, 40]):
+                first = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+                assert Database.create_for(team=self.team, user=self.user, user_access_control=self._access()) is first
+                assert (
+                    Database.create_for(team=self.team, user=self.user, user_access_control=self._access()) is not first
+                )
+
+    @parameterized.expand([("root", False), ("nested_merge", True)])
+    def test_a_shared_database_survives_a_table_added_while_another_query_walks_it(
+        self, _name: str, nested: bool
+    ) -> None:
+        with sharing_databases(SharedDatabases()):
+            database = Database.create_for(team=self.team, user=self.user, user_access_control=self._access())
+        walked = (
+            next(node for node in database.tables.children.values() if node.children) if nested else database.tables
+        )
+        walk = iter(walked.children.items())
+        next(walk)
+
+        added = TableNode(name="added_mid_walk", hidden=True)
+        # A nested add goes through the merge path that deferred revenue views use to graft into an existing node.
+        database.tables.add_child(TableNode(name=walked.name, children={added.name: added}) if nested else added)
+
+        list(walk)
+        assert added.name in walked.children
+
+    def test_a_sharing_scope_stops_keeping_databases_past_its_limit(self) -> None:
+        modifiers = [
+            HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2),
+            HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V3),
+        ]
+
+        with sharing_databases(SharedDatabases(max_databases=1)):
+            kept, over_limit = (
+                Database.create_for(team=self.team, user=self.user, user_access_control=self._access(), modifiers=m)
+                for m in modifiers
+            )
+            assert (
+                Database.create_for(
+                    team=self.team, user=self.user, user_access_control=self._access(), modifiers=modifiers[0]
+                )
+                is kept
+            )
+            assert (
+                Database.create_for(
+                    team=self.team, user=self.user, user_access_control=self._access(), modifiers=modifiers[1]
+                )
+                is not over_limit
+            )
+
+    @parameterized.expand([("member", False), ("member_with_preloaded_access_control", True)])
+    def test_a_sharing_scope_keeps_an_admins_tables_from_a_member(self, _name: str, preload: bool) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        member = self._create_user("member@posthog.com", level=OrganizationMembership.Level.MEMBER)
+
+        with sharing_databases(SharedDatabases()):
+            admin_database = Database.create_for(team=self.team, user=self.user)
+            member_database = Database.create_for(
+                team=self.team,
+                user=member,
+                user_access_control=UserAccessControl(user=member, team=self.team) if preload else None,
+            )
+
+        assert "system.data_deletion_requests" in admin_database.get_system_table_names()
+        assert "system.data_deletion_requests" not in member_database.get_system_table_names()
+        with pytest.raises(TableAccessDeniedError):
+            member_database.get_table("system.data_deletion_requests")
+
     @parameterized.expand(
         [
             ("managed_root", "models", DataWarehouseSavedQuery.Origin.MANAGED_VIEWSET, True),
@@ -5399,14 +5716,23 @@ class TestSourcesCacheConcurrency(TestCase):
 
 
 class TestCreateForPosthogTables(BaseTest):
-    def test_builds_without_postgres_and_applies_modifiers(self):
+    def test_builds_without_the_full_fetch_and_applies_modifiers(self):
         modifiers = HogQLQueryModifiers(sessionTableVersion=SessionTableVersion.V2)
         with (
+            self.is_cloud(True),
             patch.object(Database, "_fetch_sources", side_effect=AssertionError("full database build")),
-            # One cached instance-setting read is fine; the full build issues a dozen queries.
-            self.assertNumQueries(FuzzyInt(0, 1)),
+            CaptureQueriesContext(connection) as queries,
         ):
             database = Database.create_for_posthog_tables(self.team, modifiers=modifiers)
+
+        # The query count varies with the mode and the settings cache, so the test checks which tables the build reads.
+        tables_read = {
+            table
+            for query in queries.captured_queries
+            for table in re.findall(r'(?:FROM|JOIN|INTO|UPDATE) "(\w+)"', query["sql"])
+        }
+        assert "feature_flags_organizationfeatureflagsconfig" in tables_read
+        assert tables_read <= {"feature_flags_organizationfeatureflagsconfig", "posthog_instancesetting"}
 
         assert isinstance(database.get_table("raw_sessions"), RawSessionsTableV2)
         assert "events" in database.get_posthog_table_names()

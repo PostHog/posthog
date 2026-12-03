@@ -13,7 +13,7 @@ export function CodeEmailApiExample({ templateKey }: { templateKey: string }): J
             </p>
             <p className="m-0">
                 The idempotency key makes a retry safe. Use a new key for each email, and the same key when you retry
-                it. A send with the same key within 24 hours returns the first send's message ID instead of sending the
+                it. A send with the same key within 7 days returns the first send's message ID instead of sending the
                 email again.
             </p>
             <CodeSnippet language={Language.Bash} thing="code">

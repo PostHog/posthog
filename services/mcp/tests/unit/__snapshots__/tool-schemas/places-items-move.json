@@ -1,0 +1,43 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "copy": {
+            "default": false,
+            "description": "Keep the item in its place and add a copy to the target.",
+            "type": "boolean"
+        },
+        "item_id": {
+            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        },
+        "place_id": {
+            "pattern": "^(?!(?:display|reset|create|icons)(?:\\/|$))[A-Za-z0-9_-]{1,64}$",
+            "type": "string"
+        },
+        "position": {
+            "anyOf": [
+                {
+                    "minimum": 0,
+                    "type": "number"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Index in the target place's item list. Leave out to put it last."
+        },
+        "to_place_id": {
+            "anyOf": [
+                {
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Id of the place to move the item to. Leave out to reorder it inside its place."
+        }
+    },
+    "required": ["item_id", "place_id"],
+    "type": "object"
+}

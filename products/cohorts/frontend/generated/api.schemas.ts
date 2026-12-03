@@ -218,6 +218,17 @@ export interface CohortFiltersApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -261,6 +272,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -361,6 +377,13 @@ export interface CohortHistoryBuildApi {
 /**
  * * `history_over_limit` - History over limit
  * * `too_large_to_build` - Too large to build
+ * * `unsupported_criteria` - Unsupported criteria
+ * * `action_criteria` - Action criteria
+ * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
+ * * `members_over_limit` - Members over limit
+ * * `test_account_filter` - Test account filter
+ * * `unsupported_time_range` - Unsupported time range
+ * * `negated_criteria` - Negated criteria
  */
 export type CohortRealtimeUnavailableReasonEnumApi =
     (typeof CohortRealtimeUnavailableReasonEnumApi)[keyof typeof CohortRealtimeUnavailableReasonEnumApi]
@@ -368,10 +391,17 @@ export type CohortRealtimeUnavailableReasonEnumApi =
 export const CohortRealtimeUnavailableReasonEnumApi = {
     HistoryOverLimit: 'history_over_limit',
     TooLargeToBuild: 'too_large_to_build',
+    UnsupportedCriteria: 'unsupported_criteria',
+    ActionCriteria: 'action_criteria',
+    IncludesNonRealtimeCohort: 'includes_non_realtime_cohort',
+    MembersOverLimit: 'members_over_limit',
+    TestAccountFilter: 'test_account_filter',
+    UnsupportedTimeRange: 'unsupported_time_range',
+    NegatedCriteria: 'negated_criteria',
 } as const
 
 export interface CohortRealtimeReadinessApi {
-    /** Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. `daily`: its criteria are not supported in realtime, so its membership only comes from the once-a-day calculation. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
+    /** Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
      *
      * * `static` - Static
      * * `person_properties` - Person properties
@@ -389,13 +419,20 @@ export interface CohortRealtimeReadinessApi {
     ready_at: string | null
     /** The build preparing the cohort. Null unless the state is `building` or `rebuilding`. */
     build: CohortHistoryBuildApi | null
-    /** Why feature flags can't target the cohort. `history_over_limit`, on a `daily` cohort: its criteria look back further than realtime cohorts can. On an `off` cohort: its criteria look back further than the project's plan allows, so it can't be turned on. `too_large_to_build`, on a `needs_attention` cohort: the events in its criteria happen too often for PostHog to prepare it automatically. Null in every other case, including a `daily` cohort that other criteria keep off realtime.
+    /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. `history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
      *
      * * `history_over_limit` - History over limit
-     * * `too_large_to_build` - Too large to build */
+     * * `too_large_to_build` - Too large to build
+     * * `unsupported_criteria` - Unsupported criteria
+     * * `action_criteria` - Action criteria
+     * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
+     * * `members_over_limit` - Members over limit
+     * * `test_account_filter` - Test account filter
+     * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria */
     reason: CohortRealtimeUnavailableReasonEnumApi | null
     /**
-     * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
+     * The most days real-time cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
      * @nullable
      */
     history_limit_days: number | null
@@ -459,9 +496,9 @@ export interface CohortApi {
     cohort_type?: CohortTypeEnumApi | BlankEnumApi | null
     /** Flags describing which kinds of conditions the cohort's filters contain. Null when the cohort has no filters to classify. */
     readonly condition_type: CohortConditionTypeFlagsApi | null
-    /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
+    /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
     readonly realtime: CohortRealtimeReadinessApi | null
-    /** Whether realtime is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn realtime on for it. It stays false when the project has no realtime cohorts or the cohort's criteria can't be realtime. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
+    /** Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
     realtime_enabled?: boolean
     readonly experiment_set: readonly number[]
     /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
@@ -534,9 +571,9 @@ export interface PatchedCohortApi {
     cohort_type?: CohortTypeEnumApi | BlankEnumApi | null
     /** Flags describing which kinds of conditions the cohort's filters contain. Null when the cohort has no filters to classify. */
     readonly condition_type?: CohortConditionTypeFlagsApi | null
-    /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
+    /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
     readonly realtime?: CohortRealtimeReadinessApi | null
-    /** Whether realtime is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn realtime on for it. It stays false when the project has no realtime cohorts or the cohort's criteria can't be realtime. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
+    /** Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
     realtime_enabled?: boolean
     readonly experiment_set?: readonly number[]
     /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
@@ -644,31 +681,47 @@ export interface CohortUsedInWorkflowsBlockApi {
     has_more: boolean
 }
 
+export interface CohortCalculationQueryApi {
+    /** Text of the query. */
+    query?: string
+    /** ClickHouse query ID. */
+    query_id?: string
+    /** Query duration in milliseconds. */
+    query_ms?: number
+    /** Peak memory the query used, in megabytes. */
+    memory_mb?: number
+    /** Rows the query read. */
+    read_rows?: number
+    /** Rows the query wrote. */
+    written_rows?: number
+}
+
 export interface CohortCalculationHistoryApi {
     readonly id: string
     /** Cohort filters/properties at time of calculation */
-    filters: unknown
+    readonly filters: unknown
     /**
      * Number of people in cohort
-     * @minimum 0
-     * @maximum 2147483647
      * @nullable
      */
-    count?: number | null
+    readonly count: number | null
     /** When calculation started */
-    started_at?: string
+    readonly started_at: string
     /**
      * When calculation finished
      * @nullable
      */
-    finished_at?: string | null
-    /** Array of query information (query, query_id, query_ms, memory_mb, read_rows, written_rows) */
-    queries?: unknown
+    readonly finished_at: string | null
+    /**
+     * Queries the calculation ran, in order. Each entry only has the keys that were recorded.
+     * @nullable
+     */
+    readonly queries: readonly CohortCalculationQueryApi[] | null
     /**
      * Error message if calculation failed
      * @nullable
      */
-    error?: string | null
+    readonly error: string | null
     /**
      * Calculate duration in seconds if both start and end times are available
      * @nullable
@@ -786,7 +839,7 @@ export interface CohortPersonsResponseApi {
 }
 
 export interface CohortRealtimeRequestApi {
-    /** True turns realtime on for the cohort and for every realtime cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with realtime on, or when the criteria look back further than the plan allows. False turns realtime off. PostHog refuses that while a feature flag, an active workflow, or another cohort with realtime on reads the cohort. */
+    /** True turns real-time on for the cohort and for every real-time cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with real-time on, or when the criteria look back further than the plan allows. True for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again. False turns real-time off. PostHog refuses that while a feature flag, an active workflow, or another cohort with real-time on reads the cohort. */
     enabled: boolean
 }
 
@@ -874,6 +927,24 @@ export interface CohortUsedInEnvironmentsBlockApi {
     has_more: boolean
 }
 
+export interface CohortUsedInExperimentApi {
+    /** Experiment database ID */
+    id: number
+    /** Experiment display name; falls back to 'Unnamed' when empty */
+    name: string
+}
+
+export interface CohortUsedInExperimentsBlockApi {
+    /** Experiments that filter on this cohort and that the caller can view, capped at 100 results */
+    results: CohortUsedInExperimentApi[]
+    /** Total number of experiments filtering on this cohort that the caller can view, before truncation */
+    total: number
+    /** Number of experiments filtering on this cohort that the caller cannot view. They prevent the cohort from being deleted but never appear in results or total */
+    hidden: number
+    /** True when more experiments exist beyond the truncation cap */
+    has_more: boolean
+}
+
 export interface CohortUsedInResponseApi {
     /** Feature flags (active and inactive, excluding soft-deleted) that reference this cohort in their targeting conditions, with truncation metadata */
     feature_flags: CohortUsedInFlagsBlockApi
@@ -885,6 +956,8 @@ export interface CohortUsedInResponseApi {
     test_account_filters: CohortUsedInEnvironmentsBlockApi
     /** Active workflows that trigger on this cohort or branch on its membership. While any exist, the cohort cannot be deleted or edited in a way that stops it updating in real time. */
     workflows: CohortUsedInWorkflowsBlockApi
+    /** Experiments that are not archived or deleted and whose exposure criteria, metrics or linked shared metrics filter on this cohort. While any exist, the cohort cannot be deleted. */
+    experiments: CohortUsedInExperimentsBlockApi
 }
 
 /**
@@ -908,7 +981,7 @@ export const RealtimeCohortsJoinStateEnumApi = {
 } as const
 
 export interface RealtimeCohortsJoinStateApi {
-    /** Where this project stands in joining the realtime cohorts beta. `serving`: the project has realtime cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. `not_open`: this region takes no new projects. `refused`: the project cannot join by itself, and support can turn realtime cohorts on for it. `failed`: the last join did not finish, and a join an hour later tries again.
+    /** Where this project stands in joining the real-time cohorts beta. `serving`: the project has real-time cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. `not_open`: this region takes no new projects. `refused`: the project cannot join by itself, and support can turn real-time cohorts on for it. `failed`: the last join did not finish, and a join an hour later tries again.
      *
      * * `serving` - Serving
      * * `setting_up` - Setting up

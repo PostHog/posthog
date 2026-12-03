@@ -17,7 +17,7 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from policy import DenyException, OwnershipSource, load_effective_policy
+from policy import DenyException, OwnershipSource, compile_deny_pattern, load_effective_policy
 
 if TYPE_CHECKING:
     from owners_yaml.resolver import OwnersResolver
@@ -196,6 +196,14 @@ def _owner_to_team_handle(owner: str) -> str | None:
     return f"@PostHog/{owner}"
 
 
+# The file names `OwnersResolver` reads ownership from.
+OWNERSHIP_FILE_NAMES = frozenset({"owners.yaml", "product.yaml"})
+
+
+def edits_ownership_files(paths: list[str]) -> bool:
+    return any(Path(path).name.lower() in OWNERSHIP_FILE_NAMES for path in paths)
+
+
 class _HogliResolver:
     """hogli-resolver: the shared hogli resolver over distributed ownership files.
 
@@ -360,27 +368,6 @@ POLICY = load_effective_policy(lockfile_names=_ALL_LOCKFILE_NAMES, ownership_for
 _DENY_PATTERN_DEFS: dict[str, dict[str, list[str]]] = POLICY.deny_pattern_defs()
 
 
-def _compile_pattern(p: str, *, for_paths: bool) -> re.Pattern[str]:
-    r"""Compile a single deny pattern into a case-insensitive regex.
-
-    Patterns containing path separators (/) or starting with a dot are
-    treated as literal path fragments — no boundaries added.
-
-    For other patterns, boundary matching depends on context:
-    - Title matching uses \b (standard word boundaries — underscore is
-      a word char, which is correct for natural-language titles).
-    - Path matching uses a looser boundary that also breaks on _ and -,
-      since file paths use those as separators. This ensures "secret"
-      matches "secret_key_store.py" but not "nosecrets.py".
-    """
-    if "/" in p or p.startswith(r"\."):
-        return re.compile(rf"(?i){p}")
-    if for_paths:
-        # Break on non-alphanumeric (including _ and -) or string edges
-        return re.compile(rf"(?i)(?<![a-zA-Z0-9]){p}(?![a-zA-Z0-9])")
-    return re.compile(rf"(?i)\b{p}\b")
-
-
 def _compile_patterns(
     defs: dict[str, dict[str, list[str]]],
 ) -> dict[str, dict[str, list[re.Pattern[str]]]]:
@@ -396,13 +383,14 @@ def _compile_patterns(
         compiled[category] = {}
         for scope, patterns in groups.items():
             if scope in ("paths", "edit_paths"):
-                compiled[category][scope] = [_compile_pattern(p, for_paths=True) for p in patterns]
+                compiled[category][scope] = [compile_deny_pattern(p, for_paths=True) for p in patterns]
             elif scope == "titles":
-                compiled[category][scope] = [_compile_pattern(p, for_paths=False) for p in patterns]
+                compiled[category][scope] = [compile_deny_pattern(p, for_paths=False) for p in patterns]
             else:
                 # "any" — store (path_regex, title_regex) pairs
                 compiled[category][scope] = [
-                    (_compile_pattern(p, for_paths=True), _compile_pattern(p, for_paths=False)) for p in patterns
+                    (compile_deny_pattern(p, for_paths=True), compile_deny_pattern(p, for_paths=False))
+                    for p in patterns
                 ]
     return compiled
 
@@ -423,7 +411,7 @@ def _compile_deny_exceptions(
                 rule for rule in rules if rule.keyword is None or rule.keyword.lower() == pattern.lower()
             )
             if matching_rules:
-                pattern_rules[_compile_pattern(pattern, for_paths=True)] = matching_rules
+                pattern_rules[compile_deny_pattern(pattern, for_paths=True)] = matching_rules
         compiled[category] = pattern_rules
     return compiled
 
@@ -711,6 +699,8 @@ MAX_FILES = POLICY.size_gate.max_files
 # extensive tests isn't auto-denied. Exempt files still count toward
 # tier/subclass classification (which calibrates LLM scrutiny) and still
 # appear in the diff the LLM reads.
+# Lockfiles, Django migrations and Storybook stories are exempt too. Migration risk is the
+# deny-list's and the attestations' job, not the size gate's.
 # Deliberately narrower than ALLOW_ONLY_EXTENSIONS: .json/.yaml/.toml configs
 # change runtime behavior, so they stay in the count.
 SIZE_EXEMPT_EXTENSIONS = {
@@ -738,10 +728,11 @@ SIZE_EXEMPT_EXTENSIONS = {
 _SIZE_EXEMPT_PATH_RE = re.compile(
     r"(?:^|/)docs/.*\.(ts|tsx|js|jsx|json|md|snap|pyi|txt)$"
     r"|(?:^|/)generated/.*\.(ts|tsx|js|jsx|json|md|snap|pyi|txt)$"
-    r"|^services/mcp/src/api/generated\.ts$"
     r"|\.gen\.(ts|tsx|js|jsx)$"
     r"|\.generated\.(ts|tsx|js|jsx)$"
-    r"|^frontend/src/queries/schema/"
+    r"|(?:^|/)migrations/\d{4}_[^/]+\.py$"
+    # Size only: a story must never classify as a test, because the test class opens the T0 path.
+    r"|\.stories\.(tsx|ts|jsx|js)$"
     # Drizzle Kit's schema snapshots: written by `drizzle-kit generate` and read only by its
     # next run, never by the migrator, so a new table adds thousands of lines and no runtime.
     # The sibling _journal.json is what the migrator reads, so it stays counted. Scoped to a
@@ -754,15 +745,25 @@ _SIZE_EXEMPT_PATH_RE = re.compile(
 def is_size_exempt(path: str) -> bool:
     return (
         Path(path).suffix.lower() in SIZE_EXEMPT_EXTENSIONS
+        or Path(path).name.lower() in _ALL_LOCKFILE_NAMES
         or bool(_SIZE_EXEMPT_PATH_RE.search(path))
         or bool(_TEST_FILE_RE.search(path))
     )
 
 
-def substantive_size(files: list[dict]) -> tuple[int, int]:
-    """(changed lines, file count) over the files that count toward the size ceiling."""
-    counted = [f for f in files if not is_size_exempt(f["filename"])]
-    return sum(f["additions"] + f["deletions"] for f in counted), len(counted)
+@dataclass(frozen=True, kw_only=True)
+class SubstantiveSize:
+    lines: int
+    files: int
+
+
+def substantive_size(files: list[dict], generated_paths: frozenset[str] = frozenset()) -> SubstantiveSize:
+    """The changed lines and file count over the files that count toward the size ceiling.
+
+    ``generated_paths`` are the files the base commit's .gitattributes mark linguist-generated.
+    """
+    counted = [f for f in files if not is_size_exempt(f["filename"]) and f["filename"] not in generated_paths]
+    return SubstantiveSize(lines=sum(f["additions"] + f["deletions"] for f in counted), files=len(counted))
 
 
 # ── Tier assignment ──────────────────────────────────────────────

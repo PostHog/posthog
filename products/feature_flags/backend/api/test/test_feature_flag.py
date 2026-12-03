@@ -1,6 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, cast
+from typing import Any, Literal, Optional, cast
 
 import pytest
 import time_machine
@@ -27,7 +27,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from rest_framework import status
-from rest_framework.relations import ManyRelatedField
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from posthog.hogql.database.database import Database
@@ -77,6 +77,7 @@ from products.feature_flags.backend.api.feature_flag import (
     FeatureFlagSerializer,
     FeatureFlagStatusResponseSerializer,
     _flag_write_source,
+    flag_edit_conflict_message,
     parse_created_by_ids,
 )
 from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import TURN_ON_MODES, turn_flag_on
@@ -1360,22 +1361,37 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(instance.key, "feature-with-analytics-dashboards")
         self.assertEqual(instance.analytics_dashboards.all()[0].id, dashboard.pk)
 
+    @parameterized.expand([("another_teams_dashboard",), ("soft_deleted_dashboard",), ("unknown_id",)])
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
-    def test_create_feature_flag_rejects_dashboard_from_other_team(self, mock_report_user_action):
-        other_team = Team.objects.create(organization=self.organization, api_token="token_other", name="Other Team")
-        other_dashboard = Dashboard.objects.create(team=other_team, name="other team dashboard", created_by=self.user)
+    def test_create_feature_flag_rejects_dashboard_the_team_cannot_link(self, case: str, mock_report_user_action):
+        if case == "unknown_id":
+            dashboard_id = 9_999_999
+        else:
+            other_team = Team.objects.create(organization=self.organization, api_token="token_other", name="Other Team")
+            dashboard_id = Dashboard.objects.create(
+                team=other_team if case == "another_teams_dashboard" else self.team,
+                name="unusable dashboard",
+                created_by=self.user,
+                deleted=case == "soft_deleted_dashboard",
+            ).pk
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/feature_flags/",
             {
-                "key": "flag-with-other-dashboard",
-                "analytics_dashboards": [other_dashboard.pk],
+                "key": "flag-with-unusable-dashboard",
+                "analytics_dashboards": [dashboard_id],
             },
             format="json",
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["attr"], "analytics_dashboards")
-        self.assertIn("does not exist", response.json()["detail"])
+        self.assertEqual(
+            {key: response.json()[key] for key in ("attr", "code", "detail")},
+            {
+                "attr": "analytics_dashboards",
+                "code": "does_not_exist",
+                "detail": f'Invalid pk "{dashboard_id}" - object does not exist.',
+            },
+        )
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_update_feature_flag_rejects_dashboard_from_other_team(self, mock_report_user_action):
@@ -1402,17 +1418,14 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.json()["attr"], "analytics_dashboards")
         self.assertIn("does not exist", response.json()["detail"])
 
-    def test_serializer_without_team_context_returns_empty_dashboard_queryset(self):
-        """When team_id is missing from context, analytics_dashboards should allow nothing (fail safe)."""
-        Dashboard.objects.create(team=self.team, name="test dashboard", created_by=self.user)
+    def test_serializer_without_team_context_rejects_every_dashboard(self):
+        dashboard = Dashboard.objects.create(team=self.team, name="test dashboard", created_by=self.user)
+        analytics_field = FeatureFlagSerializer(context={}).fields["analytics_dashboards"]
 
-        # Instantiate serializer WITHOUT team_id in context
-        serializer = FeatureFlagSerializer(context={})
-        fields = serializer.get_fields()
+        with self.assertRaises(ValidationError) as error:
+            analytics_field.run_validation([dashboard.pk])
 
-        # The queryset should be empty (fail safe to prevent IDOR)
-        analytics_field = cast(ManyRelatedField, fields["analytics_dashboards"])
-        self.assertEqual(analytics_field.child_relation.get_queryset().count(), 0)
+        self.assertEqual(error.exception.get_codes(), ["does_not_exist"])
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_create_feature_flag_with_evaluation_runtime(self, mock_report_user_action):
@@ -2067,7 +2080,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             self.assertEqual(response.json().get("type"), "server_error")
             self.assertEqual(
                 response.json().get("detail"),
-                "The feature flag was updated by different_user@posthog.com since you started editing it. Please refresh and try again.",
+                "different_user@posthog.com changed this feature flag since you started editing it. Load the latest version and save again.",
             )
 
             # Grab the feature flag and assert created_by is original user and last_modified_by is different user
@@ -2086,6 +2099,25 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             feature_flag = FeatureFlag.objects.get(id=flag_id)
             self.assertEqual(feature_flag.name, "Another Updated name")
             self.assertEqual(feature_flag.last_modified_by, different_user)
+
+    def test_stale_update_after_own_change_names_the_account_not_its_email(self):
+        flag_id = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "own-change"},
+            format="json",
+        ).json()["id"]
+        url = f"/api/projects/{self.team.id}/feature_flags/{flag_id}"
+        assert self.client.patch(url, {"name": "Updated name", "version": 1}, format="json").status_code == 200
+
+        response = self.client.patch(
+            url,
+            {"name": "Stale name", "version": 1, "original_flag": {"name": "original name", "key": "own-change"}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert response.json()["detail"].startswith("Your account changed this feature flag")
+        assert self.user.email not in response.json()["detail"]
 
     @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
     def test_updating_feature_flag_does_not_fail_concurrency_check_when_changing_different_fields(
@@ -2273,49 +2305,15 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         # Personal-key requests are the app's preview feature, not SDK usage, so they aren't counted.
         self.assertEqual(client.hgetall(f"posthog:remote_config_requests:{self.team.pk}"), {})
 
-    @parameterized.expand(
-        [
-            ("legacy_verifiers_on", True),
-            # With the verifiers off, only the mirror row the rotation minted authenticates the token.
-            ("legacy_verifiers_off", False),
-        ]
-    )
-    def test_remote_config_with_project_secret_api_key(self, _name, accept_team_secret_tokens):
-        self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
-        FeatureFlag.objects.create(
-            team=self.team,
-            key="my-remote-config-flag",
-            name="Remote Config Flag",
-            active=True,
-            filters={
-                "groups": [
-                    {
-                        "properties": [],
-                        "rollout_percentage": 100,
-                    }
-                ],
-                "payloads": {"true": '{"test": true}'},
-            },
-            is_remote_configuration=True,
-        )
-        self.client.logout()
-        with self.settings(ACCEPT_TEAM_SECRET_TOKENS=accept_team_secret_tokens):
-            response = self.client.get(
-                f"/api/projects/{self.team.id}/feature_flags/my-remote-config-flag/remote_config",
-                headers={"authorization": f"Bearer {self.team.secret_api_token}"},
-            )
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json(), '{"test": true}')
-
-    def test_get_remote_config_with_secret_api_token_of_second_environment(self):
+    def test_get_remote_config_with_secret_api_key_of_second_environment(self):
         environment = Team.objects.create(organization=self.organization, project=self.team.project)
-        environment.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        env_token, _ = _make_feature_flag_psak(environment, label="env2")
         self._create_remote_config_flag()
         self.client.logout()
 
         response = self.client.get(
             f"/api/projects/{self.team.id}/feature_flags/my-remote-config-flag/remote_config?token={environment.api_token}",
-            headers={"authorization": f"Bearer {environment.secret_api_token}"},
+            headers={"authorization": f"Bearer {env_token}"},
         )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
@@ -2424,7 +2422,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     def test_remote_config_returns_response_even_if_shadow_raises(self):
         # The throwaway Rust shadow (phase 2) must never break the live endpoint, even if it raises.
-        self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        secret_token, _ = _make_feature_flag_psak(self.team, label="shadow")
         FeatureFlag.objects.create(
             team=self.team,
             key="my-remote-config-flag",
@@ -2443,7 +2441,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         ) as shadow:
             response = self.client.get(
                 f"/api/projects/{self.team.id}/feature_flags/my-remote-config-flag/remote_config",
-                headers={"authorization": f"Bearer {self.team.secret_api_token}"},
+                headers={"authorization": f"Bearer {secret_token}"},
             )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json(), '{"test": true}')
@@ -2494,7 +2492,6 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     # which must replicate both.
     @parameterized.expand(
         [
-            ("project_secret_key", False),
             ("personal_api_key", True),
             ("psak", False),
         ]
@@ -2509,13 +2506,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             PersonalAPIKey.objects.create(
                 label="X", user=self.user, scopes=["*"], secure_value=hash_key_value(auth_token)
             )
-        elif _name == "psak":
-            auth_token, _ = _make_feature_flag_psak(self.team, label="encrypted")
         else:
-            self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
-            secret_token = self.team.secret_api_token
-            assert secret_token is not None
-            auth_token = secret_token
+            auth_token, _ = _make_feature_flag_psak(self.team, label="encrypted")
 
         self.client.logout()
         response = self.client.get(
@@ -2558,7 +2550,6 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
-            ("project_secret_key", False, "198.51.100.7", status.HTTP_200_OK),
             ("personal_api_key", True, "198.51.100.7", status.HTTP_403_FORBIDDEN),
             ("personal_api_key_allowed", True, "203.0.113.7", status.HTTP_200_OK),
             ("psak", False, "198.51.100.7", status.HTTP_200_OK),
@@ -2579,13 +2570,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             )
         elif _name == "session":
             auth_token = None
-        elif _name == "psak":
-            auth_token, _ = _make_feature_flag_psak(self.team, label="encrypted")
         else:
-            self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
-            secret_token = self.team.secret_api_token
-            assert secret_token is not None
-            auth_token = secret_token
+            auth_token, _ = _make_feature_flag_psak(self.team, label="encrypted")
 
         self.client.force_login(self.user)
         response = self.client.get(
@@ -2603,7 +2589,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
     def test_remote_config_increments_remote_config_bucket_by_one_per_request(
         self, _name: str, has_encrypted_payloads: bool
     ):
-        self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        secret_token, _ = _make_feature_flag_psak(self.team, label="bucket")
         FeatureFlag.objects.create(
             team=self.team,
             key="my-remote-config-flag",
@@ -2626,7 +2612,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             for _ in range(3):
                 response = self.client.get(
                     f"/api/projects/{self.team.id}/feature_flags/my-remote-config-flag/remote_config",
-                    headers={"authorization": f"Bearer {self.team.secret_api_token}"},
+                    headers={"authorization": f"Bearer {secret_token}"},
                 )
                 self.assertEqual(response.status_code, status.HTTP_200_OK)
 
@@ -2637,7 +2623,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(client.hgetall(f"posthog:decide_requests:{self.team.pk}"), {})
 
     def test_remote_config_does_not_count_when_flag_is_not_remote_config(self):
-        self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        secret_token, _ = _make_feature_flag_psak(self.team, label="notrc")
         FeatureFlag.objects.create(
             team=self.team,
             key="not-a-remote-config-flag",
@@ -2653,7 +2639,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
         response = self.client.get(
             f"/api/projects/{self.team.id}/feature_flags/not-a-remote-config-flag/remote_config",
-            headers={"authorization": f"Bearer {self.team.secret_api_token}"},
+            headers={"authorization": f"Bearer {secret_token}"},
         )
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(client.hgetall(f"posthog:remote_config_requests:{self.team.pk}"), {})
@@ -2684,13 +2670,13 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     def test_remote_config_with_secret_api_key_prevents_cross_team_access(self):
         # Create two teams with different secret keys
-        self.team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        secret_token, _ = _make_feature_flag_psak(self.team, label="thisteam")
         other_team = Team.objects.create(
             organization=self.organization,
             api_token="phc_other_team_token",
             name="Other Team",
         )
-        other_team.rotate_secret_token_and_save(user=self.user, is_impersonated_session=False)
+        _make_feature_flag_psak(other_team, label="otherteam")
 
         # Create a flag in the other team
         FeatureFlag.objects.create(
@@ -2715,7 +2701,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         # Try to access other team's flag using this team's secret key + other team's project_api_key in body
         response = self.client.get(
             f"/api/projects/{other_team.id}/feature_flags/other-team-flag/remote_config?token={other_team.api_token}",
-            headers={"authorization": f"Bearer {self.team.secret_api_token}"},
+            headers={"authorization": f"Bearer {secret_token}"},
         )
 
         # Should be forbidden due to team mismatch
@@ -4637,6 +4623,31 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
+            ("tags_mixed_case", "tags", ["Finance"], {"finance-flag"}),
+            ("tags_upper_case_with_whitespace", "tags", [" FINANCE "], {"finance-flag"}),
+            ("excluded_tags_mixed_case", "excluded_tags", ["Finance"], {"untagged-flag"}),
+        ]
+    )
+    def test_list_tag_filters_match_stored_tag_names(self, _name, param, tags, expected_keys):
+        for key, flag_tags in [("finance-flag", ["finance"]), ("untagged-flag", [])]:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {
+                    "key": key,
+                    "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]},
+                    "tags": flag_tags,
+                },
+                format="json",
+            )
+            assert response.status_code == 201, response.content
+
+        response = self.client.get(f"/api/projects/{self.team.id}/feature_flags/", {param: json.dumps(tags)})
+        assert response.status_code == 200
+        keys = {flag["key"] for flag in response.json()["results"]}
+        assert keys & {"finance-flag", "untagged-flag"} == expected_keys
+
+    @parameterized.expand(
+        [
             ("filtered", "?eligible_for_experiment=true", {"eligible-flag", "control-second-flag"}),
             ("unfiltered", "", {"eligible-flag", "control-second-flag", "single-variant-flag"}),
         ]
@@ -5940,6 +5951,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 status.HTTP_201_CREATED,
                 None,
+                None,
             ),
             (
                 "realtime_not_backfilled_flag_on",
@@ -5947,7 +5959,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 False,
                 True,
                 status.HTTP_400_BAD_REQUEST,
-                "isn't ready for feature flags yet",
+                "realtime_cohort_not_ready",
+                "isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes.",
             ),
             (
                 "non_realtime_flag_on",
@@ -5955,7 +5968,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 False,
                 True,
                 status.HTTP_400_BAD_REQUEST,
-                "has an event-based condition",
+                "behavioral_cohort_found",
+                "isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
             ),
             (
                 "realtime_backfilled_flag_off",
@@ -5963,7 +5977,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 False,
                 status.HTTP_400_BAD_REQUEST,
-                "has an event-based condition",
+                "behavioral_cohort_found",
+                "has an event-based condition on '$pageview' (performed_event_first_time) and cannot be used in feature flags.",
             ),
             (
                 "realtime_off",
@@ -5971,7 +5986,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 True,
                 status.HTTP_400_BAD_REQUEST,
-                "Realtime is off for cohort",
+                "realtime_cohort_not_ready",
+                "Real-time is off for cohort",
             ),
         ]
     )
@@ -5986,6 +6002,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         is_backfilled,
         flag_enabled,
         expected_status,
+        expected_code,
         expected_detail_fragment,
         mock_feature_enabled,
         mock_realtime_gate,
@@ -6039,6 +6056,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertEqual(response.status_code, expected_status)
 
         if expected_detail_fragment is not None:
+            self.assertEqual(expected_code, response.json()["code"])
             self.assertIn(expected_detail_fragment, response.json()["detail"])
 
     def test_snapshot_cohort_referencing_behavioral_cohort_is_allowed_in_flag(self):
@@ -6715,7 +6733,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             team=self.team,
             created_by=self.user,
             key="purple_button",
-            filters={"multivariate": {"variants": [{"foo": "bar"}]}},
+            filters={"multivariate": {"variants": [{"key": "purple", "rollout_percentage": 100}]}},
         )
 
         filtered_flags_list_boolean = self.client.get(f"/api/projects/@current/feature_flags?type=boolean")
@@ -7748,7 +7766,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         # experiment_set should include both experiments
         response = self.client.get(f"/api/projects/@current/feature_flags/{feature_flag.id}")
         assert response.status_code == 200
-        assert response.json()["experiment_set"] == [experiment_id, experiment2_id]
+        assert sorted(response.json()["experiment_set"]) == sorted([experiment_id, experiment2_id])
 
         # Delete the active experiments
         update_experiment(team_id=self.team.id, experiment_id=experiment_id, deleted=True)
@@ -8021,6 +8039,30 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         viewable_flag.refresh_from_db()
         assert viewable_flag.active is True
         assert viewable_flag.archived is False
+
+        remote_config_flag = self._create_encrypted_flag(
+            stored_payload=flag_payload_codec().encrypt(b'{"secret": "value"}').decode("utf-8")
+        )
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=remote_config_flag.id, team=self.team, access_level="none"
+        )
+        for flag_ref in (remote_config_flag.id, remote_config_flag.key):
+            remote_config_response = self.client.get(
+                f"/api/projects/{self.team.pk}/feature_flags/{flag_ref}/remote_config"
+            )
+            assert remote_config_response.status_code == status.HTTP_403_FORBIDDEN, flag_ref
+
+        # A personal API key is the path that decrypts the payload.
+        personal_api_key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="X", user=user2, scopes=["*"], secure_value=hash_key_value(personal_api_key)
+        )
+        self.client.logout()
+        remote_config_response = self.client.get(
+            f"/api/projects/{self.team.pk}/feature_flags/{remote_config_flag.key}/remote_config",
+            headers={"authorization": f"Bearer {personal_api_key}"},
+        )
+        assert remote_config_response.status_code == status.HTTP_403_FORBIDDEN
 
     def test_org_admin_can_list_flag_with_default_none_after_grantee_removed(self) -> None:
         # Regression: a flag with a team-wide "none" default plus a single explicit
@@ -9189,6 +9231,7 @@ class TestCohortGenerationForFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             flag_key="some-feature",
             expected_version=1,
             expected_property_matching_version=1,
+            expected_null_counts_as_not_set=False,
             cursor=0,
             limit=1_000,
         )
@@ -9267,6 +9310,40 @@ class TestCohortGenerationForFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         self.assertIsNotNone(history.finished_at)
         # The stuck-cohort sweep measures a live run from this open row.
         self.assertEqual(open_history_rows_during_run, [1, 1, 1])
+
+    @parameterized.expand(
+        [
+            # The Rust service reads a missing row as False. A team without one must send False.
+            ("no_config_row", None, False),
+            ("row_false", False, False),
+            ("row_true", True, True),
+        ]
+    )
+    @patch("posthog.api.cohort.batch_evaluate_flag_for_team")
+    def test_every_page_pins_team_null_counts_as_not_set(
+        self, _name, stored_value, expected_value, mock_batch_evaluate
+    ):
+        self._create_flag()
+        if stored_value is None:
+            TeamFeatureFlagsConfig.objects.filter(team=self.team).delete()
+        else:
+            TeamFeatureFlagsConfig.objects.filter(team=self.team).update(null_counts_as_not_set=stored_value)
+        cohort = self._create_static_cohort()
+        pages = iter([self._page([], next_cursor=100), self._page([], next_cursor=None)])
+
+        def evaluate_page(*args, **kwargs):
+            # The mock flips the stored setting during the run. A per-page read would then send a different value.
+            TeamFeatureFlagsConfig.objects.update_or_create(
+                team=self.team, defaults={"null_counts_as_not_set": not expected_value}
+            )
+            return next(pages)
+
+        mock_batch_evaluate.side_effect = evaluate_page
+
+        get_cohort_actors_for_feature_flag(cohort.pk, "some-feature", self.team.pk)
+
+        sent_values = [call.kwargs["expected_null_counts_as_not_set"] for call in mock_batch_evaluate.call_args_list]
+        self.assertEqual(sent_values, [expected_value, expected_value])
 
     @patch("posthog.api.cohort.batch_evaluate_flag_for_team")
     def test_history_write_failure_does_not_fail_a_populated_cohort(self, mock_batch_evaluate):
@@ -9745,6 +9822,182 @@ class TestBlastRadius(ClickhouseTestMixin, APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn(detail_fragment, response.json()["detail"])
+
+    def _restrict_for_member(
+        self, name: str, type_: PropertyDefinition.Type, group_type_index: int | None = None
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        # Org admins bypass member-specific rules.
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        definition = PropertyDefinition.objects.create(
+            team=self.team, name=name, property_type="String", type=type_, group_type_index=group_type_index
+        )
+        create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=definition.id,
+            access_level=PropertyAccessLevel.NONE.value,
+            organization_member_id=self.organization_membership.id,
+        )
+
+    @parameterized.expand([("v1", False), ("v2_sampled", True)])
+    def test_user_blast_radius_honors_member_property_access(self, _name, use_v2):
+        _create_person(team_id=self.team.pk, distinct_ids=["a"], properties={"email": "a@example.com"})
+        _create_person(team_id=self.team.pk, distinct_ids=["b"], properties={"email": "b@example.com"})
+        flush_persons_and_events()
+        condition = {"properties": [{"key": "email", "type": "person", "value": "a@example.com", "operator": "exact"}]}
+        url = f"/api/projects/{self.team.id}/feature_flags/user_blast_radius"
+
+        with patch("products.feature_flags.backend.api.feature_flag.use_blast_radius_query_v2", return_value=use_v2):
+            self._restrict_for_member("email", PropertyDefinition.Type.PERSON)
+            response = self.client.post(url, {"condition": condition})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (response.json()["affected"], response.json()["total"]) == (0, 2)
+
+    def _create_two_group_types(self, properties_by_index: dict[int, dict], group_key: str = "acme") -> None:
+        group_types: list[tuple[Literal[0, 1], str]] = [(0, "organization"), (1, "company")]
+        for index, name in group_types:
+            create_group_type_mapping(
+                team=self.team, project_id=self.team.project_id, group_type=name, group_type_index=index
+            )
+            create_group(
+                team_id=self.team.pk,
+                group_type_index=index,
+                group_key=group_key,
+                properties=properties_by_index[index],
+            )
+        flush_persons_and_events()
+
+    def test_user_blast_radius_honors_member_group_property_access(self):
+        create_group_type_mapping(
+            team=self.team, project_id=self.team.project_id, group_type="organization", group_type_index=0
+        )
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="acme", properties={"industry": "tech"})
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="beta", properties={"industry": "retail"})
+        flush_persons_and_events()
+        body = {
+            "condition": {
+                "properties": [
+                    {"key": "industry", "type": "group", "value": "tech", "operator": "exact", "group_type_index": 0}
+                ]
+            },
+            "group_type_index": 0,
+        }
+        url = f"/api/projects/{self.team.id}/feature_flags/user_blast_radius"
+
+        self._restrict_for_member("industry", PropertyDefinition.Type.GROUP, group_type_index=0)
+        response = self.client.post(url, body)
+
+        assert (response.json()["affected"], response.json()["total"]) == (0, 2)
+
+    def test_user_blast_radius_ignores_another_group_types_property_restriction(self):
+        self._create_two_group_types({0: {"industry": "tech"}, 1: {"industry": "tech"}})
+        self._restrict_for_member("industry", PropertyDefinition.Type.GROUP, group_type_index=1)
+        body = {
+            "condition": {
+                "properties": [
+                    {"key": "industry", "type": "group", "value": "tech", "operator": "exact", "group_type_index": 0}
+                ]
+            },
+            "group_type_index": 0,
+        }
+
+        response = self.client.post(f"/api/projects/{self.team.id}/feature_flags/user_blast_radius", body)
+
+        assert (response.json()["affected"], response.json()["total"]) == (1, 1)
+
+    def test_group_send_ignores_another_group_types_default_property_restriction(self):
+        self._create_two_group_types({0: {"industry": "tech"}, 1: {"industry": "tech"}})
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        definition = PropertyDefinition.objects.create(
+            team=self.team,
+            name="industry",
+            property_type="String",
+            type=PropertyDefinition.Type.GROUP,
+            group_type_index=1,
+        )
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=definition.id, access_level=PropertyAccessLevel.NONE.value
+        )
+        condition = {
+            "properties": [
+                {"key": "industry", "type": "group", "value": "tech", "operator": "exact", "group_type_index": 0}
+            ]
+        }
+
+        assert get_user_blast_radius_persons(self.team, condition, group_type_index=0) == ["acme"]
+
+    def test_group_count_keeps_other_group_type_restrictions_for_hogql_filters(self):
+        self._create_two_group_types({0: {}, 1: {"secret": "hidden"}}, group_key="shared")
+        self._restrict_for_member("secret", PropertyDefinition.Type.GROUP, group_type_index=1)
+        condition = {
+            "properties": [
+                {
+                    "type": "hogql",
+                    "group_type_index": 0,
+                    "key": "key IN (SELECT key FROM groups WHERE index = 1 AND properties.secret = 'hidden')",
+                }
+            ]
+        }
+
+        assert get_user_blast_radius(self.team, condition, 0).affected == 1
+        assert get_user_blast_radius(self.team, condition, 0, user=self.user).affected == 0
+
+    def test_access_controls_action_keeps_its_api_key_scope(self):
+        flag = FeatureFlag.objects.create(team=self.team, key="scoped", created_by=self.user)
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="X",
+            user=self.user,
+            scopes=["feature_flag:read", "access_control:read"],
+            secure_value=hash_key_value(key),
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/access_controls",
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+
+    @parameterized.expand(
+        [
+            ("person_needs_person_read", ["feature_flag:read"], [], None, 403),
+            ("person_with_person_read", ["feature_flag:read", "person:read"], [], None, 200),
+            ("group_needs_group_read", ["feature_flag:read", "person:read"], [], 0, 403),
+            ("group_with_group_read", ["feature_flag:read", "group:read"], [], 0, 200),
+            (
+                "group_read_cannot_run_a_hogql_filter",
+                ["feature_flag:read", "group:read"],
+                [{"type": "hogql", "key": "1", "group_type_index": 0}],
+                0,
+                403,
+            ),
+        ]
+    )
+    def test_user_blast_radius_requires_person_or_group_scope(
+        self, _name, scopes, properties, group_type_index, expected_status
+    ):
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="X", user=self.user, scopes=scopes, secure_value=hash_key_value(key))
+        body: dict = {"condition": {"properties": properties}}
+        if group_type_index is not None:
+            body["group_type_index"] = group_type_index
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/user_blast_radius",
+            body,
+            headers={"authorization": f"Bearer {key}"},
+        )
+
+        assert response.status_code == expected_status
 
     def test_user_blast_radius_endpoint_ignores_test_account_filters(self):
         for i in range(3):
@@ -12697,6 +12950,32 @@ class TestFeatureFlagStatusResponseSerializer(SimpleTestCase):
         assert serialized["rollout"]["max_rollout_percentage"] == 0.5
 
 
+class TestFlagEditConflictMessage(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "another_user",
+                User(pk=2, email="other@example.com"),
+                "other@example.com changed this feature flag",
+                "editor@example.com",
+            ),
+            (
+                "same_account",
+                User(pk=1, email="editor@example.com"),
+                "Your account changed this feature flag",
+                "editor@example.com",
+            ),
+            ("unknown_writer", None, "This feature flag changed", "editor@example.com"),
+        ]
+    )
+    def test_names_where_the_newer_change_came_from(self, _name, last_modified_by, expected_start, forbidden):
+        message = flag_edit_conflict_message(last_modified_by, User(pk=1, email="editor@example.com"))
+
+        assert message.startswith(expected_start)
+        assert "since you started editing it" in message
+        assert forbidden not in message
+
+
 class TestFeatureFlagStatus(APIBaseTest, ClickhouseTestMixin):
     def setUp(self):
         cache.clear()
@@ -14602,25 +14881,6 @@ class TestFeatureFlagLimits(APIBaseTest):
                         "control": {"transforms": [], "rollout_percentage": 50},
                         "test": {"transforms": [], "rollout_percentage": 50},
                     },
-                },
-                format="json",
-            )
-
-        assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert "Maximum of 2 feature flags allowed per team" in str(response.json())
-
-    def test_product_tour_creation_blocked_when_at_flag_limit(self):
-        """Product tour creation with auto_launch should fail when team is at the flag limit."""
-        self._create_flag("flag-1")
-        self._create_flag("flag-2")
-
-        with self.settings(MAX_FEATURE_FLAGS_PER_TEAM=2):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/product_tours",
-                {
-                    "name": "Test Product Tour",
-                    "auto_launch": True,
-                    "content": {"steps": []},
                 },
                 format="json",
             )

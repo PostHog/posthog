@@ -14,7 +14,13 @@ import {
 import { getPostHogClient } from '@/lib/posthog'
 import { StateManager } from '@/lib/StateManager'
 import type { ApiRedactedPersonalApiKey, ApiUser } from '@/schema/api'
-import type { BusinessKnowledgeContent, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
+import type {
+    BusinessKnowledgeContent,
+    CredentialDefaultsState,
+    PinnedActiveContext,
+    SessionScopedState,
+    State,
+} from '@/tools/types'
 
 describe('StateManager', () => {
     let stateManager: StateManager
@@ -40,6 +46,10 @@ describe('StateManager', () => {
         cache = new MemoryCache('test-user')
         await cache.clear()
         stateManager = new StateManager(cache, {} as ApiClient)
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
     })
 
     it.each([
@@ -162,11 +172,9 @@ describe('StateManager', () => {
 
         await (stateManager as any)._reportException(error, 'default_org_project_projects_list_failed')
 
-        expect(capture).toHaveBeenCalledWith(
-            error,
-            undefined,
-            expect.objectContaining({ suppress_analytics: suppressed === true })
-        )
+        expect(capture).toHaveBeenCalledWith(error, {
+            properties: expect.objectContaining({ suppress_analytics: suppressed === true }),
+        })
         expect(lookup).not.toHaveBeenCalled()
         capture.mockRestore()
     })
@@ -635,6 +643,197 @@ describe('StateManager', () => {
             expect(await cache.get('projectId')).toBe('456')
         })
 
+        const notFound = new PostHogApiError({
+            status: 404,
+            statusText: 'Not Found',
+            body: '',
+            url: 'https://us.posthog.com/api/projects/456/',
+            method: 'GET',
+        })
+        const readableKey = { ...mockApiKey, scopes: ['user:read', 'project:read'], user_distinct_id: 'distinct-123' }
+
+        const managersSharingCredentialStores = (
+            label: string,
+            api: (token: string) => ApiClient
+        ): ((token: string, apiKey?: ApiRedactedPersonalApiKey) => Promise<StateManager>) => {
+            const credentialCaches = new Map<string, MemoryCache<CredentialDefaultsState>>()
+            const credentialCacheFor = (ownerKey: string): MemoryCache<CredentialDefaultsState> => {
+                const existing = credentialCaches.get(ownerKey)
+                if (existing) {
+                    return existing
+                }
+                const created = new MemoryCache<CredentialDefaultsState>(`credential-${label}-${credentialCaches.size}`)
+                credentialCaches.set(ownerKey, created)
+                return created
+            }
+            return async (token, apiKey = readableKey) => {
+                const tokenCache = new MemoryCache<State>(`${token}-${label}`)
+                await tokenCache.clear()
+                await tokenCache.setMany({ apiKey, oauthClientId: 'client-1' })
+                return new StateManager(
+                    tokenCache,
+                    api(token),
+                    undefined,
+                    undefined,
+                    new StateLookupCache(),
+                    credentialCacheFor
+                )
+            }
+        }
+
+        it.each([
+            {
+                change: 'the frozen project is still readable',
+                lookup: { success: true, data: { id: 456 } },
+                expected: '456',
+            },
+            { change: 'the frozen project is deleted', lookup: { success: false, error: notFound }, expected: '999' },
+            {
+                change: 'the owner lost access to the frozen project',
+                lookup: {
+                    success: false,
+                    error: new PostHogPermissionError({
+                        detail: 'You do not have access to this project.',
+                        url: '/api/projects/456/',
+                        method: 'GET',
+                    }),
+                },
+                expected: '999',
+            },
+            {
+                change: 'the credential lacks project:read',
+                apiKey: { ...readableKey, scopes: ['user:read'] },
+                lookup: { success: true, data: { id: 456 } },
+                expected: '999',
+            },
+            {
+                change: 'a grant scoped to other teams refreshes',
+                refreshedApiKey: { ...readableKey, scoped_teams: [999] },
+                lookup: { success: true, data: { id: 456 } },
+                expected: '999',
+            },
+        ])(
+            'freezes the sessionless default across an OAuth token refresh unless $change',
+            async ({ change, apiKey, refreshedApiKey, lookup, expected }) => {
+                vi.useFakeTimers()
+                try {
+                    let currentUser = mockUser
+                    const managerForToken = managersSharingCredentialStores(
+                        change,
+                        (token) =>
+                            ({
+                                config: { apiToken: token },
+                                users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                                projects: () => ({ get: async () => lookup }),
+                            }) as unknown as ApiClient
+                    )
+
+                    expect(await (await managerForToken('pha_first', apiKey)).getProjectId()).toBe('456')
+                    currentUser = {
+                        ...mockUser,
+                        team: {
+                            id: 999,
+                            name: 'Project opened in the browser',
+                            organization: 'org-1',
+                            timezone: 'UTC',
+                        },
+                    }
+                    vi.advanceTimersByTime(61 * 60 * 1000)
+
+                    const refreshed = await managerForToken('pha_refreshed', refreshedApiKey ?? apiKey)
+                    expect(await refreshed.getProjectId()).toBe(expected)
+                } finally {
+                    vi.useRealTimers()
+                }
+            }
+        )
+
+        it('checks a frozen project at most once per cache TTL and drops it once deleted', async () => {
+            vi.useFakeTimers()
+            try {
+                let currentUser = mockUser
+                let lookup: unknown = { success: true, data: { id: 456 } }
+                let projectLookups = 0
+                const tokenCache = new MemoryCache<State>('same-token-deleted-project')
+                await tokenCache.clear()
+                await tokenCache.setMany({ apiKey: readableKey, oauthClientId: 'client-1' })
+                const credentialCache = new MemoryCache<CredentialDefaultsState>('credential-same-token')
+                await credentialCache.clear()
+                const api = {
+                    config: { apiToken: 'pha_same' },
+                    users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                    projects: () => ({
+                        get: async () => {
+                            projectLookups += 1
+                            return lookup
+                        },
+                    }),
+                } as unknown as ApiClient
+                const mintedConversation = async (id: string): Promise<StateManager> => {
+                    const sessionCache = new MemoryCache<SessionScopedState>(`minted-${id}`)
+                    await sessionCache.clear()
+                    return new StateManager(
+                        tokenCache,
+                        api,
+                        { pin: {}, sessionScoped: true },
+                        sessionCache,
+                        new StateLookupCache(),
+                        () => credentialCache
+                    )
+                }
+
+                const projectAfter = async (id: string, elapsedMs: number): Promise<number | undefined> => {
+                    vi.advanceTimersByTime(elapsedMs)
+                    return (await (await mintedConversation(id)).setDefaultOrganizationAndProject()).projectId
+                }
+
+                // Seeding reads the current project, so it counts as the first check.
+                expect(await projectAfter('first', 0)).toBe(456)
+                expect(await projectAfter('inside-ttl', 9 * 60 * 1000)).toBe(456)
+                expect(projectLookups).toBe(0)
+                expect(await projectAfter('past-ttl', 2 * 60 * 1000)).toBe(456)
+                expect(projectLookups).toBe(1)
+
+                lookup = { success: false, error: notFound }
+                currentUser = {
+                    ...mockUser,
+                    team: { id: 999, name: 'Project opened in the browser', organization: 'org-1', timezone: 'UTC' },
+                }
+                vi.advanceTimersByTime(11 * 60 * 1000)
+                await tokenCache.set('cachedProjectFetchedAt:456', Date.now())
+
+                expect(
+                    (await (await mintedConversation('after-delete')).setDefaultOrganizationAndProject()).projectId
+                ).toBe(999)
+            } finally {
+                vi.useRealTimers()
+            }
+        })
+
+        it('reads an organization-only sessionless default again once the owner has a project', async () => {
+            let currentUser: ApiUser = { ...mockUser, team: null }
+            const managerForToken = managersSharingCredentialStores(
+                'organization-only',
+                (token) =>
+                    ({
+                        config: { apiToken: token },
+                        users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                        organizations: () => ({
+                            projects: () => ({ list: async () => ({ success: true, data: [] }) }),
+                        }),
+                        projects: () => ({ get: async () => ({ success: false, error: notFound }) }),
+                    }) as unknown as ApiClient
+            )
+
+            await expect((await managerForToken('pha_first')).getProjectId()).rejects.toThrow()
+            currentUser = {
+                ...mockUser,
+                team: { id: 999, name: 'New project', organization: 'org-1', timezone: 'UTC' },
+            }
+
+            expect(await (await managerForToken('pha_refreshed')).getProjectId()).toBe('999')
+        })
+
         it("should use user's active org and team when org is in scoped list", async () => {
             const scopedOrgApiKey = {
                 ...mockApiKey,
@@ -888,44 +1087,65 @@ describe('StateManager', () => {
             })
         })
 
-        it('does not capture a 404 from the scoped-org projects lookup', async () => {
-            // A misconfigured key pointed at a deleted or inaccessible org makes
-            // the org-nested projects endpoint return 404 on every retry. This
-            // is a recoverable user-config state, so it must not flood error
-            // tracking — the agent recovers via switch-project/switch-organization.
-            const scopedOrgApiKey = {
-                ...mockApiKey,
-                scoped_organizations: ['org-3'],
-            }
+        it.each([
+            {
+                error: new PostHogPermissionError({ detail: 'Project access denied.', url: '', method: 'GET' }),
+                captures: 0,
+            },
+            {
+                error: new PostHogApiError({ status: 404, statusText: 'Not Found', body: '', url: '', method: 'GET' }),
+                captures: 0,
+            },
+            {
+                error: new PostHogApiError({
+                    status: 429,
+                    statusText: 'Too Many Requests',
+                    body: '',
+                    url: '',
+                    method: 'GET',
+                }),
+                captures: 0,
+            },
+            {
+                error: new PostHogApiError({
+                    status: 503,
+                    statusText: 'Service Unavailable',
+                    body: '',
+                    url: '',
+                    method: 'GET',
+                }),
+                captures: 1,
+            },
+        ])(
+            'falls back to org-only context after a failed project lookup ($error.message)',
+            async ({ error, captures }) => {
+                const scopedOrgApiKey = {
+                    ...mockApiKey,
+                    scoped_organizations: ['org-3'],
+                }
 
-            const mockApi = stateManager as any
-            vi.spyOn(stateManager, 'getApiKey').mockResolvedValue(scopedOrgApiKey)
-            vi.spyOn(stateManager, 'getUser').mockResolvedValue(mockUser)
-            const reportSpy = vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
-
-            mockApi._api = {
-                organizations: () => ({
-                    projects: () => ({
-                        list: vi.fn().mockResolvedValue({
-                            success: false,
-                            error: new PostHogApiError({
-                                status: 404,
-                                statusText: 'Not Found',
-                                body: '{"detail":"Organization not found."}',
-                                url: 'https://app.posthog.com/api/organizations/org-3/projects/',
-                                method: 'GET',
+                const captureException = vi.spyOn(getPostHogClient(), 'captureException').mockImplementation(() => {})
+                const api = {
+                    organizations: () => ({
+                        projects: () => ({
+                            list: vi.fn().mockResolvedValue({
+                                success: false,
+                                error,
                             }),
                         }),
                     }),
-                }),
+                } as unknown as ApiClient
+                const manager = new StateManager(cache, api)
+                vi.spyOn(manager, 'getApiKey').mockResolvedValue(scopedOrgApiKey)
+                vi.spyOn(manager, 'getUser').mockResolvedValue(mockUser)
+
+                const result = await manager.setDefaultOrganizationAndProject()
+
+                expect(result.organizationId).toBe('org-3')
+                expect(result.projectId).toBeUndefined()
+                expect(captureException).toHaveBeenCalledTimes(captures)
             }
-
-            const result = await stateManager.setDefaultOrganizationAndProject()
-
-            expect(result.organizationId).toBe('org-3')
-            expect(result.projectId).toBeUndefined()
-            expect(reportSpy).not.toHaveBeenCalled()
-        })
+        )
     })
 
     describe('getOrgID', () => {
@@ -1457,6 +1677,60 @@ describe('StateManager', () => {
             expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toEqual(expected)
             expect(request).toHaveBeenCalledWith(expect.objectContaining({ signal: expect.any(AbortSignal) }))
         })
+
+        describe('with an empty answer cached', () => {
+            const empty = { hasSources: false, hasRepositories: false }
+            let request: ReturnType<typeof vi.fn>
+
+            beforeEach(async () => {
+                vi.useFakeTimers()
+                request = vi
+                    .fn()
+                    .mockResolvedValueOnce({ has_sources: false, has_repositories: false })
+                    .mockResolvedValueOnce({ has_sources: true, has_repositories: false })
+                ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
+                expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toEqual(empty)
+            })
+
+            afterEach(() => {
+                vi.useRealTimers()
+            })
+
+            it('keeps it for 59 minutes', async () => {
+                vi.advanceTimersByTime(59 * 60 * 1000)
+
+                expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toEqual(empty)
+            })
+
+            it('reads as unknown after a failed refresh, and retries a minute later', async () => {
+                vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
+                request.mockReset()
+                request
+                    .mockRejectedValueOnce(new Error('Synthetic availability failure'))
+                    .mockResolvedValueOnce({ has_sources: true, has_repositories: false })
+                vi.advanceTimersByTime(61 * 60 * 1000)
+
+                expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toBeUndefined()
+                vi.advanceTimersByTime(59 * 1000)
+                expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toBeUndefined()
+                vi.advanceTimersByTime(2 * 1000)
+
+                expect(await stateManager.getOrFetchBusinessKnowledgeContent('42')).toEqual({
+                    hasSources: true,
+                    hasRepositories: false,
+                })
+            })
+
+            it('reads it again once it is cleared', async () => {
+                await stateManager.clearBusinessKnowledgeContent('42')
+                const nextRequest = new StateManager(cache, (stateManager as any)._api)
+
+                expect(await nextRequest.getOrFetchBusinessKnowledgeContent('42')).toEqual({
+                    hasSources: true,
+                    hasRepositories: false,
+                })
+            })
+        })
     })
 
     describe('getOrFetchMetricCatalog', () => {
@@ -1464,7 +1738,7 @@ describe('StateManager', () => {
             vi.useRealTimers()
         })
 
-        it('re-reads an empty catalog after a minute so a newly saved metric counts', async () => {
+        it('keeps an empty catalog for an hour, then re-reads it so a newly saved metric counts', async () => {
             vi.useFakeTimers()
             const request = vi
                 .fn()
@@ -1472,6 +1746,8 @@ describe('StateManager', () => {
                 .mockResolvedValueOnce({ has_metrics: true })
             ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
 
+            expect(await stateManager.getOrFetchMetricCatalog('42')).toEqual({ hasMetrics: false })
+            vi.advanceTimersByTime(59 * 60 * 1000)
             expect(await stateManager.getOrFetchMetricCatalog('42')).toEqual({ hasMetrics: false })
             vi.advanceTimersByTime(61 * 1000)
 
@@ -1481,20 +1757,25 @@ describe('StateManager', () => {
             )
         })
 
-        it('drops a cached empty catalog when its refresh fails', async () => {
+        it('drops a cached empty catalog when its refresh fails, and retries a minute later', async () => {
             vi.useFakeTimers()
             vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
             const request = vi
                 .fn()
                 .mockResolvedValueOnce({ has_metrics: false })
-                .mockRejectedValue(new Error('Synthetic metric availability failure'))
+                .mockRejectedValueOnce(new Error('Synthetic metric availability failure'))
+                .mockResolvedValueOnce({ has_metrics: true })
             ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
 
             expect(await stateManager.getOrFetchMetricCatalog('42')).toEqual({ hasMetrics: false })
-            vi.advanceTimersByTime(61 * 1000)
+            vi.advanceTimersByTime(60 * 60 * 1000 + 1000)
 
             expect(await stateManager.getOrFetchMetricCatalog('42')).toBeUndefined()
+            vi.advanceTimersByTime(59 * 1000)
             expect(await stateManager.getOrFetchMetricCatalog('42')).toBeUndefined()
+            vi.advanceTimersByTime(2 * 1000)
+
+            expect(await stateManager.getOrFetchMetricCatalog('42')).toEqual({ hasMetrics: true })
         })
 
         it('reads a failed lookup as unknown', async () => {
@@ -1503,6 +1784,54 @@ describe('StateManager', () => {
             ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
 
             expect(await stateManager.getOrFetchMetricCatalog('42')).toBeUndefined()
+        })
+    })
+
+    describe('getOrFetchInboxForYouCount', () => {
+        afterEach(() => {
+            vi.useRealTimers()
+        })
+
+        it('keeps a count for 30 minutes, then reads it again', async () => {
+            vi.useFakeTimers()
+            vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
+            let waiting = 3
+            // Answers only on the count endpoint's path, so a read of any other path shows as no count.
+            const request = vi.fn(async ({ path }: { path: string }) => {
+                if (path !== '/api/projects/42/signals/reports/for_you_count/') {
+                    throw new Error(`Synthetic unknown path ${path}`)
+                }
+                return { count: waiting }
+            })
+            ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
+
+            expect(await stateManager.getOrFetchInboxForYouCount('42')).toBe(3)
+            waiting = 0
+            vi.advanceTimersByTime(29 * 60 * 1000)
+            expect(await stateManager.getOrFetchInboxForYouCount('42')).toBe(3)
+            vi.advanceTimersByTime(61 * 1000)
+
+            expect(await stateManager.getOrFetchInboxForYouCount('42')).toBe(0)
+        })
+
+        it.each<[string, unknown]>([
+            ['a failed refresh', new Error('Synthetic inbox count failure')],
+            ['a count that is not a whole number', { count: '3' }],
+        ])('drops the cached count after %s', async (_name, refreshed) => {
+            vi.useFakeTimers()
+            vi.spyOn(stateManager as any, '_reportException').mockImplementation(() => {})
+            const request = vi
+                .fn()
+                .mockResolvedValueOnce({ count: 3 })
+                .mockImplementationOnce(() =>
+                    refreshed instanceof Error ? Promise.reject(refreshed) : Promise.resolve(refreshed)
+                )
+            ;(stateManager as any)._api = { config: { apiToken: 'phx_test' }, request }
+
+            expect(await stateManager.getOrFetchInboxForYouCount('42')).toBe(3)
+            vi.advanceTimersByTime(30 * 60 * 1000 + 1000)
+
+            expect(await stateManager.getOrFetchInboxForYouCount('42')).toBeUndefined()
         })
     })
 

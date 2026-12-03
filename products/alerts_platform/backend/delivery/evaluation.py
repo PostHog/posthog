@@ -29,7 +29,10 @@ from products.alerts_platform.backend.delivery import (
     recipients,
     subscribers,
 )
-from products.alerts_platform.backend.delivery.destinations import list_alert_destination_groups, live_hog_function_ids
+from products.alerts_platform.backend.delivery.destinations import (
+    copies_of_live_hog_functions,
+    list_alert_destination_groups,
+)
 from products.alerts_platform.backend.delivery.discord import DiscordTransport
 from products.alerts_platform.backend.delivery.dispatch import (
     add_late_image as add_late_image_to_target,
@@ -53,8 +56,9 @@ from products.alerts_platform.backend.delivery.transport import (
     DeliveryError,
     DeliveryTransport,
     DestinationMisconfigured,
-    RefusedEverywhere,
     RootImageEditor,
+    at_destination,
+    delivery_failure,
 )
 from products.alerts_platform.backend.delivery.webhook import WebhookTransport
 from products.alerts_platform.backend.facade.contracts import (
@@ -73,8 +77,8 @@ from products.alerts_platform.backend.facade.contracts import (
     MessageLink,
     StoredAlertDestination,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
-from products.alerts_platform.backend.logic import delivery_holds
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind, PlatformAlertOwner
+from products.alerts_platform.backend.logic import delivery_holds, source_configs
 from products.alerts_platform.backend.logic.alert_destinations import (
     INCIDENT_DESTINATION_TYPES,
     enabled_alert_destinations,
@@ -160,7 +164,10 @@ class _WebhookTransports:
         return self._transport
 
     def _legacy_body(self) -> Callable[[AlertMessage], dict[str, Any]] | None:
-        if legacy_webhook.body_for(self._request.source) is None:
+        if (
+            legacy_webhook.body_for(self._request.source) is None
+            or self._request.alert_kind != PlatformAlertKind.THRESHOLD
+        ):
             return None
         try:
             keeps_legacy_body = legacy_webhook.keeps_legacy_webhook_body(self._team)
@@ -293,6 +300,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
     failures: list[str] = []
     first_refusal: DeliveryError | None = None
     retryable = False
+    at_destinations_only = True
     # Per subscription rather than per destination. A destination subscribes to some of the
     # kinds an alert can announce, so one that asked for firings must not be handed the resolve
     # that another group produced in the same evaluation.
@@ -360,6 +368,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 failures.append(str(error))
                 first_refusal = first_refusal or error
                 retryable = True
+                at_destinations_only = False
                 continue
             try:
                 deliver(
@@ -391,9 +400,11 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 failures.append(str(error))
                 first_refusal = first_refusal or error
                 retryable = retryable or not isinstance(error, DestinationMisconfigured)
+                at_destinations_only = at_destinations_only and at_destination(error)
             except Exception as error:
                 failures.append(type(error).__name__)
                 retryable = True
+                at_destinations_only = False
             else:
                 sent += 1
     # Emitted last and only without a held thread, because the workflow runs a held delivery again
@@ -432,6 +443,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
                 )
                 failures.append(f"legacy events: {type(error).__name__}")
                 retryable = True
+                at_destinations_only = False
                 _count_emissions(request, "failed", len(emissions))
             else:
                 thread_store.delivered(emission, None)
@@ -444,7 +456,7 @@ def deliver_evaluation(request: AlertDeliveryRequest) -> DeliveryOutcome:
         # The failures ride along, so a wait that ends still says which destinations refused.
         raise ThreadBusy("; ".join([*busy, *failures]))
     if failures:
-        failed = DeliveryError if retryable else RefusedEverywhere
+        failed = delivery_failure(retryable=retryable, at_destinations_only=at_destinations_only)
         raise failed(f"{len(failures)} destination(s) failed: " + "; ".join(failures)) from first_refusal
     return DeliveryOutcome(
         live=True,
@@ -572,10 +584,10 @@ def _split_by_path(
     a person built, and the source also emits every transition for it. That includes a function
     from a custom template or one with no `alert_id` filter, which no destination lookup lists, so
     the source emits without asking who listens, as its own stack did. No destination is on both
-    paths, so nothing is sent twice. Moving an existing alert's destinations onto the platform must
-    therefore disable the HogFunctions it copies, or each of them hears every transition as well.
+    paths, so nothing is sent twice. A row that copies a live HogFunction is skipped, so that
+    HogFunction alone sends.
     """
-    if delivery_paths.emitter_for(request.source) is None:
+    if request.alert_kind != PlatformAlertKind.THRESHOLD or delivery_paths.emitter_for(request.source) is None:
         return announced, ()
     if platform_destinations.owns_destinations:
         return announced, _emissions(request, announced.transitions)
@@ -742,17 +754,11 @@ def _platform_destinations(request: AlertDeliveryRequest, *, event_ids: Collecti
     groups for `event_ids`. Read once per delivery, after the check, so a destination removed in between
     is not sent to, and from one snapshot, so a destination that moves during the read is read once."""
     with _one_snapshot():
-        owner = (
-            PlatformAlertConfiguration.objects.for_team(request.team_id)
-            .filter(id=request.configuration_id)
-            .values_list("destinations_owner", flat=True)
-            .first()
-        )
-        owns_destinations = owner == PlatformAlertOwner.PLATFORM
+        owns_destinations = source_configs.keeps_platform_destinations(request.source)
         destinations = enabled_alert_destinations(
             team_id=request.team_id, configuration_id=UUID(request.configuration_id)
         )
-        copies = frozenset() if owns_destinations else _copies_of_live_hog_functions(request.team_id, destinations)
+        copies = _copies_of_live_hog_functions(request.team_id, destinations)
         groups_by_event_id = (
             {}
             if owns_destinations
@@ -835,14 +841,13 @@ def _is_subscriber_group(group: AlertDestinationGroup) -> bool:
 
 def _copies_of_live_hog_functions(team_id: int, destinations: tuple[StoredAlertDestination, ...]) -> frozenset[str]:
     """Read apart from the alert's destination lookup, which misses a HogFunction whose alert filter a
-    person removed, while that function still hears every emitted event. A disabled HogFunction
-    counts too: a person who disabled it did not ask its copy to send instead."""
-    copied = {
-        hog_function_id for destination in destinations for hog_function_id in destination.legacy_hog_function_ids
-    }
-    live = live_hog_function_ids(team_id=team_id, hog_function_ids=copied)
+    person removed, while that function still hears every emitted event."""
     return frozenset(
-        str(destination.id) for destination in destinations if live.intersection(destination.legacy_hog_function_ids)
+        str(destination_id)
+        for destination_id in copies_of_live_hog_functions(
+            team_id=team_id,
+            copied_by_row={destination.id: destination.legacy_hog_function_ids for destination in destinations},
+        )
     )
 
 
@@ -867,7 +872,11 @@ def _destinations(
     are left out. Both are decided from the rows this delivery read, so a backfill that lands in
     between cannot leave a subscriber out of both.
     """
-    rows = _platform_subscribers(event_id, platform_destinations)
+    rows = [
+        row
+        for row in _platform_subscribers(event_id, platform_destinations)
+        if row.id not in platform_destinations.copies
+    ]
     if platform_destinations.owns_destinations:
         return rows
     groups = platform_destinations.groups_by_event_id[event_id]
@@ -881,7 +890,7 @@ def _destinations(
             for group in groups
             if group.fully_enabled and not (platform_destinations.holds_subscribers and _is_subscriber_group(group))
         ),
-        *(row for row in rows if row.id not in platform_destinations.copies),
+        *rows,
     ]
 
 

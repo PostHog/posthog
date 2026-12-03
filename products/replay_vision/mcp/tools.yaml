@@ -235,6 +235,9 @@ tools:
             someone, deep-link the one or two moments it turns on rather than only describing them. A summarizer's
             `model_output.chapters` breaks the recording into ordered parts; each chapter's `start_ms` seeks the same
             way.
+        exclude_params:
+            - watch_group
+            - watch_category
         url_prefix: /replay
     vision-observations-label-create:
         operation: vision_observations_label_create
@@ -423,6 +426,8 @@ tools:
             are not inline. Poll `vision-requests-get` with the returned `id` until `status` is `completed`; each
             session then carries its `state` and, when it succeeded, its `scanner_result`. Sessions past a credit or
             concurrency limit come back as `skipped` with the reason in `scan_outcome`, rather than failing the call.
+            After reporting results, offer to keep scanning new recordings (see the creating-replay-vision-scanners
+            skill).
         requires_ai_consent: true
     vision-requests-get:
         operation: vision_requests_retrieve
@@ -811,7 +816,8 @@ tools:
             already has, so re-asking is cheap and sessions already scanned come back as `already_scanned` rather than
             being charged twice. Scans cost credits per session at the same rate a scanner does; check
             `vision-quota-get` first if the batch is large, since sessions past the monthly limit come back as
-            `skipped_quota` instead of failing the call.
+            `skipped_quota` instead of failing the call. If the question would also apply to future recordings, offer a
+            scanner after answering (see the creating-replay-vision-scanners skill).
         ui_app: inline-scan
         requires_ai_consent: true
     vision-scanners-list:
@@ -864,6 +870,9 @@ tools:
             someone, deep-link the one or two moments it turns on rather than only describing them. A summarizer's
             `model_output.chapters` breaks the recording into ordered parts; each chapter's `start_ms` seeks the same
             way.
+        exclude_params:
+            - watch_group
+            - watch_category
         url_prefix: /replay
     vision-scanners-observations-list:
         operation: vision_scanners_observations_list
@@ -898,6 +907,9 @@ tools:
             from it, so ask them for it and record what they say with `vision-observations-label-create`. Never rate
             from your own reading of the result: the rating is team-wide, and a scanner's output can repeat text from
             the recording it analysed.
+        exclude_params:
+            - watch_group
+            - watch_category
         ui_app: vision-observation-list
         url_prefix: /replay
         response:
@@ -933,6 +945,9 @@ tools:
             scanner has results almost nobody has rated, so it has little to learn from. Say so, and ask the person to
             rate a few results. Record their verdicts with `vision-observations-label-create` rather than supplying your
             own.
+        exclude_params:
+            - watch_group
+            - watch_category
     vision-scanners-scan-session:
         operation: vision_scanners_observe_create
         enabled: true
@@ -952,6 +967,8 @@ tools:
             investigation: pick a scanner that matches the question you want answered, and point it at the session
             you're examining. A scanner can observe a given session only once — re-triggering it on a session that
             already has an observation (even a failed or ineligible one) is a no-op and will not produce a fresh scan.
+            If the scanner has no schedule, offer to turn it on after reporting (see the creating-replay-vision-scanners
+            skill).
         requires_ai_consent: true
     vision-scanners-scan-sessions:
         operation: vision_scanners_bulk_observe_create
@@ -970,7 +987,8 @@ tools:
             batch. Returns `started` and a per-session `results` list with each `scan_outcome`. Sessions the scanner
             already observed are no-ops. Results are not inline: read them with `vision-scanners-observations-list`,
             polling until each leaves `pending`/`running`. For one session use `vision-scanners-scan-session`; for a
-            one-off question without a scanner use `vision-scanners-inline-scan`.
+            one-off question without a scanner use `vision-scanners-inline-scan`. If the scanner has no schedule, offer
+            to turn it on after reporting (see the creating-replay-vision-scanners skill).
         requires_ai_consent: true
     vision-scanners-scout-reports-get:
         operation: vision_scanners_scout_reports_retrieve
@@ -1033,6 +1051,8 @@ tools:
             `vision-scanners-scouts-templates-list` and pass a template's `body` unchanged with its `key` as
             `template_key`: the scout then picks up later improvements to that template, until someone edits it. The
             `scratch` template is the exception: fill in its `<ALL CAPS>` placeholders first.
+        exclude_params:
+            - config.max_messages_per_day
         requires_ai_consent: true
     vision-scanners-scouts-templates-list:
         operation: vision_scanners_scouts_templates_list

@@ -424,13 +424,13 @@ def test_exempt_author_workflow_pr_gets_t1_scrutiny_not_t0(
         pytest.param(
             {"filename": "frontend/src/scenes/x/owners.yaml", "additions": 1, "deletions": 1, "status": "M"},
             "T2-never",
-            ["stamphog_policy"],
+            ["ownership_files"],
             id="changed-line",
         ),
         pytest.param(
             {"filename": "frontend/src/scenes/x/owners.yaml", "additions": 0, "deletions": 0, "status": "R100"},
             "T2-never",
-            ["stamphog_policy"],
+            ["ownership_files"],
             id="rename",
         ),
         pytest.param(
@@ -456,12 +456,20 @@ def test_owners_yaml_denies_only_a_change_to_an_existing_line(
     assert pipeline.classification["tier"] == expected_tier
     assert pipeline.classification["deny_categories"] == expected_deny
     if expected_deny:
-        assert pipeline._check_deny_list() == (False, f"matches: stamphog_policy in `{file['filename']}`")
-        assert pipeline._check_tier() == (False, "T2-never because the deny-list matched stamphog_policy")
+        category = expected_deny[0]
+        assert pipeline._check_deny_list()[1].startswith(f"matches: {category}")
+        assert pipeline._check_tier() == (False, f"T2-never because the deny-list matched {category}")
 
 
-def test_owners_yaml_addition_reads_ownership_at_the_merge_base(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    "additions, deletions",
+    [
+        pytest.param(3, 0, id="added-rule"),
+        pytest.param(3, 1, id="changed-line-under-owner-exemption"),
+    ],
+)
+def test_owners_yaml_change_reads_ownership_at_the_merge_base(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, additions: int, deletions: int
 ) -> None:
     def git(*args: str) -> str:
         return subprocess.run(["git", *args], capture_output=True, text=True, cwd=tmp_path, check=True).stdout.strip()
@@ -484,7 +492,7 @@ def test_owners_yaml_addition_reads_ownership_at_the_merge_base(
     pr = _fake_pr(head_sha=git("rev-parse", "HEAD"))
     pr.merge_base_sha = merge_base
     pr.files = [
-        {"filename": "owners.yaml", "additions": 3, "deletions": 0, "status": "M"},
+        {"filename": "owners.yaml", "additions": additions, "deletions": deletions, "status": "M"},
         {"filename": "api.py", "additions": 1, "deletions": 0, "status": "M"},
     ]
     pipeline.pr = pr
@@ -525,6 +533,17 @@ def test_manifest_scripts_edit_hard_denies(monkeypatch: pytest.MonkeyPatch) -> N
     assert pipeline.classification["tier"] == "T2-never"
     assert "deps_toolchain" in pipeline.classification["deny_categories"]
     assert pipeline.classification["manifest_script_changes"] == ["frontend/package.json"]
+
+
+def test_manifest_scripts_edit_refuses_after_an_owner_exemption() -> None:
+    # An owner exemption can take deps_toolchain out of deny, and the script edit must still refuse.
+    pipeline = Pipeline(pr_number=1, repo="PostHog/posthog")
+    pipeline.classification = {"deny_categories": [], "manifest_script_changes": ["frontend/package.json"]}
+
+    passed, message = pipeline._check_deny_list()
+
+    assert not passed
+    assert "scripts/hooks changed in package.json" in message
 
 
 @pytest.mark.parametrize(
@@ -846,8 +865,17 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
     pipeline.pr = _fake_pr(head_sha="abc123")
     if populated:
         pipeline.classification = {
-            "ownership": {"teams": ["@PostHog/team-devex"], "team_count": 1, "individuals": [], "cross_team": False}
+            "ownership": {"teams": ["@PostHog/team-devex"], "team_count": 1, "individuals": [], "cross_team": False},
+            "deny_categories": ["infra_cicd"],
+            "lifted_files": {
+                "migrations": ["posthog/migrations/0999_add_col.py", "posthog/migrations/max_migration.txt"]
+            },
         }
+        pipeline.pr.files = [
+            {"filename": "posthog/migrations/0999_add_col.py", "additions": 12, "deletions": 1},
+            {"filename": "docs/change.md", "additions": 40, "deletions": 0},
+        ]
+        pipeline.gate_results = [GateResult("deny-list", False, "matches"), GateResult("size", True, "ok")]
         pipeline.familiarity = AuthorFamiliarity(
             band="MODERATE",
             blame_overlap_pct=12.34,
@@ -888,6 +916,12 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
         assert props["stamphog_task_ids"] == ["task-1", "task-2"]
         assert props["stamphog_review_trigger"] == "manual"
         assert props["stamphog_reviewer_engine"] == "openai"
+        assert props["stamphog_head_sha"] == "abc123"
+        assert props["stamphog_deny_categories"] == ["infra_cicd"]
+        assert props["stamphog_failed_gates"] == ["deny-list"]
+        assert props["stamphog_lifted_categories"] == ["migrations"]
+        assert props["stamphog_lifted_file_count"] == 2
+        assert (props["stamphog_substantive_lines"], props["stamphog_substantive_files"]) == (0, 0)
     else:
         assert props["stamphog_owner_teams"] == []
         assert props["stamphog_familiarity_band"] == ""
@@ -899,6 +933,10 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
         assert props["stamphog_review_trigger"] == ""
         # A gate-only verdict ran no reviewer, so it must not name one.
         assert props["stamphog_reviewer_engine"] == ""
+        assert props["stamphog_deny_categories"] == []
+        assert props["stamphog_failed_gates"] == []
+        assert props["stamphog_lifted_categories"] == []
+        assert props["stamphog_lifted_file_count"] == 0
 
 
 def test_capture_review_completed_merges_server_extras_base_wins(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -975,3 +1013,24 @@ def test_reviewer_engine_switch_selects_the_reviewer(
     pipeline = Pipeline(pr_number=1, repo="PostHog/posthog")
 
     assert type(pipeline._new_reviewer(tmp_path)).__name__ == expected_class
+
+
+def test_proven_by_ci_keeps_sibling_files_apart_from_proven_ones() -> None:
+    # The check vouches only for the files its marker names, so a sibling it lifts must not read as proven.
+    migration_risk = next(a for a in review_pr.POLICY.attestations if a.check == "Migration risk")
+    migration = "posthog/migrations/0999_add_col.py"
+    sibling = "posthog/migrations/max_migration.txt"
+    check = {
+        "name": "Migration risk",
+        "app": {"id": migration_risk.app_id},
+        "status": "completed",
+        "conclusion": "success",
+        "output": {"summary": f'<!-- stamphog:v1 ["{migration}"] -->'},
+    }
+    reviewed = review_pr.ReviewedHead(pr_number=1, head_sha="abc123", merge_base_sha="")
+
+    proven = review_pr._proven_by_ci((migration_risk,), [check], [migration, sibling], reviewed)
+
+    assert proven == [
+        {"category": "migrations", "check": "Migration risk", "files": [migration], "companions": [sibling]}
+    ]

@@ -4,8 +4,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { Provider } from 'kea'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { insightsApi } from 'scenes/insights/utils/api'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -188,20 +186,15 @@ describe('MetricsViewer', () => {
         expect(await screen.findByText('Create a dashboard')).toBeInTheDocument()
     })
 
-    // The facet rail ships with the metrics product, so the product flag alone gates it.
-    it.each([
-        ['shows', true],
-        ['hides', false],
-    ])('%s the facet rail toggle when the metrics flag is %s', (_, metricsEnabled) => {
-        featureFlagLogic.actions.setFeatureFlags([], metricsEnabled ? { [FEATURE_FLAGS.METRICS]: true } : {})
-
+    // The facet rail ships with the metrics product, so no flag gates it.
+    it('shows the facet rail toggle in the builder', () => {
         render(
             <Provider>
                 <MetricsViewer />
             </Provider>
         )
 
-        expect(document.querySelector('[data-attr="metrics-facet-rail-toggle"]') !== null).toBe(metricsEnabled)
+        expect(document.querySelector('[data-attr="metrics-facet-rail-toggle"]')).not.toBeNull()
     })
 
     // Request windows resolve in the project timezone at fetch time, so a timezone change must

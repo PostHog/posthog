@@ -76,6 +76,19 @@ CIRCLEBACK_ENDPOINTS: dict[str, CirclebackEndpointConfig] = {
         path="/tag",
         primary_keys=["id"],
     ),
+    "folders": CirclebackEndpointConfig(
+        name="folders",
+        path="/folder",
+        primary_keys=["id"],
+    ),
+    # The API only offers a window relative to now, so this table is a snapshot of upcoming events.
+    "calendar_events": CirclebackEndpointConfig(
+        name="calendar_events",
+        path="/calendar/events",
+        primary_keys=["id"],
+        params={"sortDirection": "ascending"},
+        capture=False,
+    ),
 }
 
 ENDPOINTS = tuple(CIRCLEBACK_ENDPOINTS)

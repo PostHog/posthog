@@ -85,7 +85,7 @@ from products.logs.backend.temporal.batch_slot import LogsBatchSlot
 
 _MODULE = "products.logs.backend.alert_source_cycle"
 CONDITION = {"threshold_count": 10, "threshold_operator": "above", "window_minutes": 5}
-_NATIVE: dict[str, Any] = {"legacy_configuration_id": None, "destinations_owner": "platform"}
+_NATIVE: dict[str, Any] = {"legacy_configuration_id": None}
 _LOGS_OWNED_FIELDS = ("state", "consecutive_failures", "next_check_at", "last_notified_at", "snooze_until")
 # Settings a check reads from the logs alert rather than from its platform copy.
 _LEGACY_ALERT_FIELDS = ("evaluation_periods", "datapoints_to_alarm", "cooldown_minutes", "schedule_restriction")
@@ -805,9 +805,15 @@ class TestLogsAlertEvaluation(APIBaseTest):
         assert after.slot is not None
         assert lapsed.outcomes == () and not lapsed_query.called
 
-    def test_a_logs_alert_with_unreadable_filters_breaks_alone(self) -> None:
+    @parameterized.expand(
+        [
+            ("logs_row_filters_not_a_dict", []),
+            ("malformed_filter_group", {"filterGroup": [{"type": "AND", "values": []}]}),
+        ]
+    )
+    def test_a_logs_alert_with_unreadable_filters_breaks_alone(self, _name: str, filters: Any) -> None:
         unreadable, healthy = self._configuration(), self._configuration()
-        LogsAlertConfiguration.objects.filter(id=self._legacy_ids[unreadable.id]).update(filters=[])
+        LogsAlertConfiguration.objects.filter(id=self._legacy_ids[unreadable.id]).update(filters=filters)
 
         evaluation, _ = self._run(unreadable, healthy)
 

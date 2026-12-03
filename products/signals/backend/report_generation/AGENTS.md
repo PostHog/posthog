@@ -18,6 +18,7 @@ It is exercised locally via management commands, and it is also used by the prod
   - Before the shortcut or agent runs, a source not confirmed public restricts destinations to itself when eligible or to confirmed-private candidates. Missing or non-boolean visibility is unconfirmed. The restricted candidates also govern result validation.
 - `source_repository.py`
   The repository a report's signals were filed against. A single unambiguous GitHub issue repository supplies a selection default; issues from two repositories supply none. An unavailable source can still route to an eligible confirmed-private repository, or to any eligible repository when the source is confirmed public.
+  `source_issue_urls` lists the issues a report was filed from: GitHub issue signals and `source_issue` artefacts. Research and actionability prompts exempt these issues, and their assignees, from the in-flight check, in both prompt variants. A link that another source quotes exempts nothing.
 - `research.py`
   Orchestrates a multi-turn sandbox session over a report's signals.
   With `code_available=False`, the opening prompt states once that no repository is checked out. Research uses project evidence, omits code-history requirements, and converts its response to the canonical `SignalFinding` before persistence.
@@ -82,13 +83,14 @@ It is exercised locally via management commands, and it is also used by the prod
   show previous actionability, priority, title, and summary as context
   the agent confirms still-correct findings/assessments (via the `*Update` wrapper schemas) instead of regenerating them — `ReportResearchOutput` splits its findings/assessments into `old_artefacts` (confirmed unchanged, already persisted) and `new_artefacts` (produced this run), and the caller activity persists the new ones, except a decision a person holds: a person's actionability stands (the activity returns it as the run's choice, so the workflow moves the report on it), and a priority a person changed mid-run is kept; read the report's effective state via the `effective_*` accessors
 
-When a signal matches a resolved or fixed-dismissed report, the grouping pipeline can create a new report for the recurrence.
+When a signal matches a resolved report, or a report dismissed for a reason other than `wontfix_*`, the grouping pipeline can create a new report for the recurrence.
 It writes a directed `recurrence_of` report link from the new report to its parent.
 The caller activity prefers this link and supports legacy `related_to` links for resolved parents only.
-The parent must be resolved or dismissed as fixed. The activity excludes parents whose latest safety judgment rejects their content.
+The parent must be resolved or dismissed as fixed, or dismissed for a reason that leaves the issue open (not `wrong_repo`, whose successor researches another repository). The activity excludes parents whose latest safety judgment rejects their content.
 It reads that judgment from the writer database to avoid replica lag.
 The activity passes `resolved_report_title` and `resolved_report_summary` to a `## Previously closed report` prompt block.
 The agent uses this context to assess regression, a new part of the same issue, or a separate issue.
+A dismissed parent also passes its dismissal reason and note, escaped as untrusted data, and the prompt tells the agent not to reuse an analysis the dismissal rejected.
 
 In production, the `update` path is triggered automatically when a `ready` report is re-promoted after accumulating enough new signals. The caller activity (`temporal/agentic/report.py`) reconstructs the previous `ReportResearchOutput` from stored artefacts and the report's title/summary fields, then passes it to `run_multi_turn_research()`.
 
@@ -141,7 +143,7 @@ A figure with no event or action query behind it, such as a database statistic, 
 
 **`unit` is one word.** A non-currency unit is one lowercase word, such as `users`, `sessions`, `failure`, `ms`, or `s`. A `%` unit is redundant. Revenue uses an uppercase ISO currency code such as `USD`.
 
-The caller activity passes `has_business_knowledge=True` when the team's business knowledge product is both feature-flagged on and has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
+The caller activity passes `has_business_knowledge=True` when the team's business knowledge has at least one READY source (via `products.business_knowledge.backend.logic.is_available_for_team`). When true, the research prompt includes a `## Business knowledge` block that instructs the agent to search the team's curated knowledge base via MCP tools.
 
 ### Tags
 
@@ -149,6 +151,15 @@ The presentation step can also return `tags`, the report's whole slug tag set. T
 
 - **A bad tag never fails the run.** `ReportPresentationOutput` coerces `tags` through `report_tags.coerce_report_tags`: it drops each tag that does not normalize and keeps the first `SignalReport.MAX_TAGS`, with a warning. A value that is not a list reads as omitted.
 - **Each pass replaces the whole set, atomically with the prose.** The ready and pending-input transitions write `tags` with the title and summary. `None` (an omitted field, the no-repo branch, or an older workflow history) keeps the stored set.
+
+### Suggested prompts
+
+The presentation step can also return up to three `suggested_prompts`, the follow-ups the inbox offers above the report's Ask AI box. The authoring guidance is `report_prompts.suggested_prompts_guidance`, shared with the scout report tools. The prompt shows the report's stored prompts, including ones a scout wrote, so a run can keep the ones that still fit.
+
+- **Judged with the report text before they are stored.** The pipeline judges input signals before research runs, so research-written text and prompts need their own pass. A reader's click sends a prompt to an agent run that reads the report. `_judge_research_output` normalizes the set, checks its bounds, and sends it with the title and summary as one signal through `report_safety_judge.judge_suggested_prompts`. A safe verdict covers both.
+- **Unsafe text fails the report, and unsafe prompts only drop.** When the prompt verdict is unsafe or missing, `judge_report_prose` judges the text alone. Unsafe text, a refusal, or a judge error sets `unsafe_prose_explanation`, and the summary workflow fails the report with `research_safety_judge_rejected`. Otherwise the run stores `[]` and logs why.
+- **Never raises.** A raise would make Temporal retry the activity and repeat the whole research.
+- **Each pass replaces the whole set, atomically with the prose.** The run always returns a list, because stored prompts describe the summary the run replaces. The no-repo branch keeps the prose, so it keeps the prompts.
 
 ### Fleet steering
 

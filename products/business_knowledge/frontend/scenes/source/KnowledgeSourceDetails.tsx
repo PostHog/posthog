@@ -7,7 +7,7 @@ import { TZLabel } from 'lib/components/TZLabel'
 
 import type { KnowledgeLibrary } from '../../api'
 import { StatusTag } from '../../components/StatusTag/StatusTag'
-import { formatFileSize } from '../../sourceFormUtils'
+import { formatFileSize, isNotionSource } from '../../sourceFormUtils'
 import type { KnowledgeSource } from '../sources/businessKnowledgeLogic'
 import { SourceLibraries } from './SourceLibraries'
 
@@ -68,7 +68,7 @@ export function KnowledgeSourceDetails({
                     <StatusTag source={source} />
                 </DetailRow>
                 <DetailRow label="Type">
-                    <LemonTag>{SOURCE_TYPE_LABELS[source.source_type]}</LemonTag>
+                    <LemonTag>{isNotionSource(source) ? 'Notion' : SOURCE_TYPE_LABELS[source.source_type]}</LemonTag>
                 </DetailRow>
                 {source.is_generated ? (
                     <DetailRow label="Origin">

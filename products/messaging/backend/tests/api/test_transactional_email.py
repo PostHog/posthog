@@ -1,15 +1,20 @@
 import json
 from collections.abc import Callable
+from contextlib import nullcontext
+from datetime import datetime, timedelta
 from typing import Any, get_args
 from uuid import UUID, uuid4
 
 import pytest
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import ANY, MagicMock, _Call, call, patch
 
 from django.conf import settings
 from django.db import OperationalError, connection
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
 import requests
 from parameterized import parameterized
@@ -21,22 +26,33 @@ from structlog.testing import capture_logs
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
-from posthog.models.file_system.file_system import FileSystem
+from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
+from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.utils import generate_random_token_personal, generate_random_token_secret
+from posthog.rate_limit import get_route_from_path, get_team_allow_list, is_rate_limit_enabled
+from posthog.token_bucket import Budget
 
-from products.access_control.backend.facade.testing import create_access_control
-from products.messaging.backend.facade.transactional_email import report_first_code_send
+from products.access_control.backend.facade.testing import (
+    PropertyAccess,
+    create_access_control,
+    set_member_property_access,
+)
+from products.messaging.backend.facade.contracts import SandboxFieldsUnsupported
+from products.messaging.backend.facade.transactional_email import (
+    CodeEmail,
+    EmailTracking,
+    ReplyHeaders,
+    report_first_code_send,
+    send_code_email,
+)
 from products.messaging.backend.models.first_code_send import FirstCodeSend
 from products.messaging.backend.models.message_category import MessageCategory, MessageCategoryType
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
-from products.messaging.backend.presentation.views.message_templates import (
-    CODE_SEND_FIELDS,
-    EMAIL_FROM_CODE_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
-)
+from products.messaging.backend.presentation.views import message_templates
+from products.messaging.backend.presentation.views.message_templates import CODE_SEND_FIELDS, EMAIL_SCHEDULED_SENDS_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.code_email_source import SOURCE_DETECTION_FLAG
 from products.messaging.backend.services.transactional_email import TransactionalEmailStage, make_transactional
@@ -114,7 +130,7 @@ class TestTransactionalEmail(APIBaseTest):
         )
         self.url = f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/send/"
         self.send_email_url = f"/api/projects/{self.team.id}/messaging/send/email/"
-        self.body = {
+        self.body: dict[str, Any] = {
             "to": "user@example.com",
             "identifiers": {"distinct_id": "user-1"},
             "message_data": {"link": "https://example.com/reset", "nickname": None},
@@ -138,8 +154,12 @@ class TestTransactionalEmail(APIBaseTest):
         mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": invocation_id})
 
     def _send(self, client: APIClient, route: str, body: dict, **kwargs: Any) -> Any:
-        if route == "send_email":
-            return client.post(self.send_email_url, self._flat(body), format="json", **kwargs)
+        if route == "send_email_form":
+            form = {k: v for k, v in self._flat(body).items() if not isinstance(v, dict)}
+            return client.post(self.send_email_url, form, format="multipart", **kwargs)
+        if route in ("send_email", "send_email_key_scoped"):
+            url = "/api/messaging/send/email/" if route == "send_email_key_scoped" else self.send_email_url
+            return client.post(url, self._flat(body), format="json", **kwargs)
         if route == "send_email_nested":
             body = {**body, "template": {"id": str(self.template.id)}}
             return client.post(self.send_email_url, body, format="json", **kwargs)
@@ -150,6 +170,28 @@ class TestTransactionalEmail(APIBaseTest):
         if "identifiers" in body:
             flat["distinct_id"] = body["identifiers"]["distinct_id"]
         return {**flat, "template_id": str(self.template.id)}
+
+    def _send_with_scheduled_at(
+        self,
+        client: APIClient,
+        route: str,
+        scheduled_at: str | list[str] | None,
+        without: tuple[str, ...] = (),
+        key: str | None = None,
+    ) -> Any:
+        headers: dict[str, Any] = {"HTTP_IDEMPOTENCY_KEY": key} if key else {}
+        if route == "template_form":
+            body = {"to": self.body["to"], "scheduled_at": scheduled_at}
+            return client.post(self.url, body, format="multipart", **headers)
+        if route == "send_email_list_value":
+            body = {**self._flat(self.body), "scheduled_at": scheduled_at}
+            return client.post(self.send_email_url, body, format="json", **headers)
+        if route in ("code", "code_form", "code_key_scoped"):
+            body = {k: v for k, v in self._code_send(scheduled_at=scheduled_at).items() if k not in without}
+            url = "/api/messaging/send/email/" if route == "code_key_scoped" else self.send_email_url
+            return client.post(url, body, format="multipart" if route == "code_form" else "json", **headers)
+        body = {k: v for k, v in self.body.items() if k not in without}
+        return self._send(client, route, {**body, "scheduled_at": scheduled_at}, **headers)
 
     def _psak_client(
         self,
@@ -201,9 +243,11 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
         assert _sandbox_fallbacks("sandbox") == fallbacks_before
         stages_after = _stage_counts()
-        assert {stage: stages_after[stage] - stages_before[stage] for stage in stages_after} == dict.fromkeys(
-            stages_after, 1
-        )
+        # The template route has no flag or scheduling check, so it never enters the feature_flag stage.
+        assert {stage: stages_after[stage] - stages_before[stage] for stage in stages_after} == {
+            **dict.fromkeys(stages_after, 1),
+            **({"feature_flag": 0} if route == "template" else {}),
+        }
         assert response.json() == {"message_id": "invocation-1", "replayed": False}
         assert capture.call_args.kwargs["properties"]["route"] == route.removesuffix("_nested")
         assert mock_post.call_args.args[0].endswith(
@@ -214,6 +258,22 @@ class TestTransactionalEmail(APIBaseTest):
             "distinct_id": expected_distinct_id,
             "variables": {"link": "https://example.com/reset", "nickname": None},
         }
+
+    @parameterized.expand([("send_email",), ("send_email_nested",)])
+    def test_template_send_ignores_category(self, mock_post, _flag, _capture, route):
+        body = {**{k: v for k, v in self.body.items() if k != "identifiers"}, "category": "newsletter"}
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send(self._psak_client(["hog_flow:write"]), route, body)
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert cdp.received == [
+            {
+                "to": "user@example.com",
+                "distinct_id": "user@example.com",
+                "variables": {"link": "https://example.com/reset", "nickname": None},
+            }
+        ]
 
     @parameterized.expand([("template",), ("send_email",)])
     def test_a_project_secret_api_key_send_reads_the_key_template_and_workflow_once(
@@ -395,7 +455,7 @@ class TestTransactionalEmail(APIBaseTest):
                 {},
                 {"X-PostHog-Integration": "symfony-mailer/7.3.0"},
                 202,
-                {"client": "symfony-mailer", "source": "api"},
+                {"client": "symfony-mailer", "source": "api", "sender_kind": "own_domain"},
             ),
             (
                 "refused_send",
@@ -643,25 +703,7 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.json()["code"] == expected_code
         setup_url = f"{settings.SITE_URL}/project/{self.team.id}/workflows/channels/email/new"
         assert (setup_url in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
-
-    @parameterized.expand(
-        [
-            ("send", "messaging_templates/{template_id}/send/"),
-            ("make_transactional", "messaging_templates/{template_id}/make_transactional/"),
-            ("send_email", "messaging/send/email/"),
-        ]
-    )
-    def test_is_hidden_while_the_flag_is_off(self, mock_post, flag, _capture, _name, path):
-        flag.return_value = False
-
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/{path.format(template_id=self.template.id)}",
-            self._flat(self.body),
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND
-        mock_post.assert_not_called()
+        assert ("PostHog test sender" in response.json()["detail"]) == pipeline_code.startswith("sandbox_")
 
     @parameterized.expand(
         [
@@ -823,6 +865,58 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
+    @parameterized.expand(
+        [
+            ("lowest_tier", 0, False, None, "secret_key", status.HTTP_429_TOO_MANY_REQUESTS),
+            ("top_tier", 7, False, None, "secret_key", status.HTTP_202_ACCEPTED),
+            ("lowest_tier_on_the_bypass_list", 0, True, None, "secret_key", status.HTTP_202_ACCEPTED),
+            ("top_tier_while_the_cache_is_down", 7, False, "cache_down", "secret_key", status.HTTP_202_ACCEPTED),
+            (
+                "lowest_tier_while_the_tier_lookup_fails",
+                0,
+                False,
+                "lookup_fails",
+                "secret_key",
+                status.HTTP_202_ACCEPTED,
+            ),
+            ("lowest_tier_signed_in_to_the_app", 0, False, None, "session", status.HTTP_202_ACCEPTED),
+            ("lowest_tier_with_an_oauth_token", 0, False, None, "oauth", status.HTTP_429_TOO_MANY_REQUESTS),
+        ]
+    )
+    def test_a_send_past_the_floor_is_refused_unless_the_tier_allows_more(
+        self, mock_post, _flag, _capture, _name, tier, bypass, fault, credential, third_status
+    ):
+        self._cdp_accepts(mock_post)
+        client = self.client if credential == "session" else self._sender_client(credential)
+        TeamWorkflowsConfig.objects.update_or_create(team_id=self.team.id, defaults={"email_sending_tier": tier})
+        route = get_route_from_path(self.url)
+        refusals = {"team_id": str(self.team.id), "scope": "transactional_email_send", "path": route, "route": route}
+        refused_before = REGISTRY.get_sample_value("rate_limit_exceeded_total", refusals) or 0
+        with (
+            override_settings(WORKFLOWS_EMAIL_TIER_MODE="enforce"),
+            override_instance_config("RATE_LIMIT_ENABLED", True),
+            override_instance_config("RATE_LIMITING_ALLOW_LIST_TEAMS", str(self.team.id) if bypass else ""),
+            patch.object(message_templates, "TRANSACTIONAL_EMAIL_SEND_FLOOR", Budget(burst=2, per_hour=2)),
+            patch.object(message_templates.cache, "get", side_effect=ConnectionError)
+            if fault == "cache_down"
+            else nullcontext(),
+            patch(
+                "products.workflows.backend.utils.email_sending_tiers._resolve_team_email_sending_tier",
+                side_effect=OperationalError,
+            )
+            if fault == "lookup_fails"
+            else nullcontext(),
+        ):
+            is_rate_limit_enabled.cache_clear()
+            get_team_allow_list.cache_clear()
+            self.addCleanup(is_rate_limit_enabled.cache_clear)
+            self.addCleanup(get_team_allow_list.cache_clear)
+            statuses = [self._send(client, "template", self.body).status_code for _ in range(3)]
+
+        assert statuses == [status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED, third_status]
+        refused = (REGISTRY.get_sample_value("rate_limit_exceeded_total", refusals) or 0) - refused_before
+        assert refused == (1 if third_status == status.HTTP_429_TOO_MANY_REQUESTS else 0)
+
     def test_a_known_key_keeps_sending_at_the_key_limit_while_a_new_key_is_refused(self, mock_post, _flag, capture):
         self._cdp_accepts(mock_post)
         psak = self._psak_client(["hog_flow:write"])
@@ -872,6 +966,16 @@ class TestTransactionalEmail(APIBaseTest):
                 {"subject": "Welcome, Jane", "text": "Hi", "captureEngagement": True},
             ),
             ("null_copies_and_attachments", {"cc": None, "bcc": None, "attachments": None}, WELCOME_DELIVERED),
+            (
+                "custom_headers",
+                {"headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
+                {**WELCOME_DELIVERED, "headers": {"X-Entity-Ref-ID": "order-1", "List-Id": "<orders.example.com>"}},
+            ),
+            (
+                "tags",
+                {"tags": {"plan": "pro", "Plan": "trial", "flow": "order-shipped"}},
+                {**WELCOME_DELIVERED, "tags": {"plan": "pro", "Plan": "trial", "flow": "order-shipped"}},
+            ),
             ("key_of_256_characters", {"template_key": "k" * 256}, WELCOME_DELIVERED),
             (
                 "cc_and_bcc",
@@ -1079,13 +1183,29 @@ class TestTransactionalEmail(APIBaseTest):
             ("tracking_kind_that_is_not_a_boolean", {"tracking": {"clicks": "sometimes"}}, "tracking"),
             ("tracking_beside_capture_engagement", {"tracking": True, "capture_engagement": True}, "tracking"),
             ("sensitive_that_is_not_a_boolean", {"sensitive": "sometimes"}, "sensitive"),
-            ("field_this_server_lacks", {"scheduled_at": "2026-11-01T09:00:00Z"}, "scheduled_at"),
-            ("empty_key_beside_a_field_this_server_lacks", {"": "", "scheduled_at": "2026-11-01T09:00:00Z"}, None),
+            ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, "headers"),
+            (
+                "field_this_server_lacks",
+                {"labels": ["welcome"]},
+                "labels",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
+            (
+                "category",
+                {"category": "newsletter"},
+                "category",
+                "invalid_input",
+                "PostHog doesn't take this field, so it doesn't send the email without it.",
+            ),
+            ("empty_key_beside_a_field_this_server_lacks", {"": "", "labels": ["welcome"]}, None),
             ("html_over_5_mib_in_utf8", {"html": "é" * (5 * 1024 * 1024 // 2 + 1)}, "html"),
             ("text_over_5_mib_in_utf8", {"text": "é" * (5 * 1024 * 1024 // 2 + 1)}, "text"),
         ]
     )
-    def test_refuses_a_code_send_with_an_invalid_field(self, mock_post, _flag, _capture, _name, fields, attr):
+    def test_refuses_a_code_send_with_an_invalid_field(
+        self, mock_post, _flag, _capture, _name, fields, attr, expected_code=None, expected_detail=None
+    ):
         body = {key: value for key, value in self._code_send(**fields).items() if value is not None}
 
         with FakeCdpApi().serving(mock_post) as cdp:
@@ -1093,6 +1213,10 @@ class TestTransactionalEmail(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
+        if expected_code is not None:
+            assert response.json()["code"] == expected_code
+        if expected_detail is not None:
+            assert response.json()["detail"] == expected_detail
         assert cdp.received == []
 
     @parameterized.expand(
@@ -1141,6 +1265,362 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert (response.json()["attr"], response.json()["type"]) == (field, error_type)
         assert pipeline.queued == []
+
+    @parameterized.expand(
+        [
+            ("a_time", "2026-11-20T09:00:00Z", (), set()),
+            ("an_empty_string", "", (), set()),
+            ("a_time_without_a_recipient", "2026-11-20T09:00:00Z", ("to",), set()),
+            ("a_time_while_scheduled_sends_are_off", "2026-11-20T09:00:00Z", (), {EMAIL_SCHEDULED_SENDS_FLAG}),
+        ]
+    )
+    def test_the_template_route_refuses_a_scheduled_at_for_good(
+        self, mock_post, flag, _capture, _name, scheduled_at, without, flags_off
+    ):
+        flag.side_effect = lambda key, *_args, **_kwargs: key not in flags_off
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send_with_scheduled_at(psak, "template", scheduled_at, without)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert (response.json()["type"], response.json()["attr"]) == ("validation_error", "scheduled_at")
+        assert (self.send_email_url in response.json()["detail"]) == (not flags_off)
+        assert cdp.received == []
+
+    @parameterized.expand(
+        [
+            (f"{name}_{case}", route, scheduled_at)
+            for name, route in (
+                ("template_id", "send_email"),
+                ("nested_template_id", "send_email_nested"),
+                ("template_key", "code"),
+                ("template_key_form", "code_form"),
+                ("template_id_form", "send_email_form"),
+            )
+            for case, scheduled_at in (("a_time", "2026-11-20T09:00:00Z"), ("an_empty_string", ""))
+        ]
+        + [
+            ("template_id_on_the_key_scoped_path_a_time", "send_email_key_scoped", "2026-11-20T09:00:00Z"),
+            ("template_key_on_the_key_scoped_path_a_time", "code_key_scoped", "2026-11-20T09:00:00Z"),
+            ("template_id_of_a_deleted_template_a_time", "send_email", "2026-11-20T09:00:00Z"),
+        ]
+    )
+    def test_a_send_refuses_a_scheduled_at_while_scheduled_sends_are_off(
+        self, mock_post, flag, _capture, name, route, scheduled_at
+    ):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_SCHEDULED_SENDS_FLAG
+        if "deleted_template" in name:
+            MessageTemplate.objects.filter(id=self.template.id).update(deleted=True)
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send_with_scheduled_at(psak, route, scheduled_at)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert (response.json()["type"], response.json()["attr"]) == ("validation_error", "scheduled_at")
+        assert cdp.received == []
+
+    @parameterized.expand(
+        [
+            ("template_route", "template"),
+            ("template_id", "send_email"),
+            ("nested_template_id", "send_email_nested"),
+            ("template_key", "code"),
+        ]
+    )
+    def test_every_send_route_sends_now_when_scheduled_at_is_null(self, mock_post, _flag, _capture, _name, route):
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send_with_scheduled_at(psak, route, None)
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert [(payload["to"], "scheduled_at" in payload) for payload in cdp.received] == [("user@example.com", False)]
+        assert {"status", "scheduled_at"}.isdisjoint(response.json())
+
+    @parameterized.expand(
+        [
+            *(
+                (f"{name}_{case}", route, scheduled_at, forwarded, answered, lead_bucket)
+                for name, route in (("template_id", "send_email"), ("template_key", "code"))
+                for case, scheduled_at, forwarded, answered, lead_bucket in (
+                    (
+                        "in_ninety_minutes",
+                        "2026-11-20T09:30:00Z",
+                        "2026-11-20T09:30:00.000Z",
+                        {"status": "scheduled", "scheduled_at": "2026-11-20T09:30:00.000Z"},
+                        "<1d",
+                    ),
+                    (
+                        "already_passed_in_another_zone",
+                        "2026-11-20T08:30:00.250+01:00",
+                        "2026-11-20T07:30:00.250Z",
+                        {"status": "queued", "scheduled_at": None},
+                        None,
+                    ),
+                    (
+                        "in_year_one_east_of_utc",
+                        "0001-06-01T09:00:00+01:00",
+                        "0001-06-01T08:00:00.000Z",
+                        {"status": "queued", "scheduled_at": None},
+                        None,
+                    ),
+                    (
+                        "in_microseconds",
+                        "2026-11-20T08:10:00.000001Z",
+                        "2026-11-20T08:10:00.001Z",
+                        {"status": "scheduled", "scheduled_at": "2026-11-20T08:10:00.001Z"},
+                        "<1h",
+                    ),
+                    (
+                        "in_tenths_of_a_microsecond",
+                        "2026-11-20T08:10:00.0010001Z",
+                        "2026-11-20T08:10:00.002Z",
+                        {"status": "scheduled", "scheduled_at": "2026-11-20T08:10:00.002Z"},
+                        "<1h",
+                    ),
+                    (
+                        "without_seconds_in_another_zone",
+                        "2026-11-20T10:30+01:00",
+                        "2026-11-20T09:30:00.000Z",
+                        {"status": "scheduled", "scheduled_at": "2026-11-20T09:30:00.000Z"},
+                        "<1d",
+                    ),
+                    (
+                        "seven_days_ahead",
+                        "2026-11-27T08:00:00Z",
+                        "2026-11-27T08:00:00.000Z",
+                        {"status": "scheduled", "scheduled_at": "2026-11-27T08:00:00.000Z"},
+                        "<7d",
+                    ),
+                )
+            ),
+            (
+                "template_key_form_in_microseconds",
+                "code_form",
+                "2026-11-20T08:10:00.000001Z",
+                "2026-11-20T08:10:00.001Z",
+                {"status": "scheduled", "scheduled_at": "2026-11-20T08:10:00.001Z"},
+                "<1h",
+            ),
+            *(
+                (
+                    f"{name}_on_the_key_scoped_path_in_ninety_minutes",
+                    route,
+                    "2026-11-20T09:30:00Z",
+                    "2026-11-20T09:30:00.000Z",
+                    {"status": "scheduled", "scheduled_at": "2026-11-20T09:30:00.000Z"},
+                    "<1d",
+                )
+                for name, route in (("template_id", "send_email_key_scoped"), ("template_key", "code_key_scoped"))
+            ),
+        ]
+    )
+    @time_machine.travel("2026-11-20T08:00:00Z", tick=False)
+    def test_a_send_with_scheduled_at_answers_the_time_it_waits_for(
+        self, mock_post, _flag, capture, _name, route, scheduled_at, forwarded, answered, lead_bucket
+    ):
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send_with_scheduled_at(psak, route, scheduled_at)
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        assert [payload["scheduled_at"] for payload in cdp.received] == [forwarded]
+        assert {key: response.json()[key] for key in ("status", "scheduled_at")} == answered
+        [event] = analytics.properties_of("transactional email api send")
+        assert (event["scheduled"], event["scheduled_lead_bucket"]) == (lead_bucket is not None, lead_bucket)
+
+    @parameterized.expand(
+        [
+            ("without_a_time", {}, (False, None, None)),
+            (
+                "a_time_that_passed_before_cdp_api_read_it",
+                {"scheduled_at": "2026-11-20T08:00:00.500Z"},
+                (False, None, None),
+            ),
+            (
+                "a_time_an_hour_ahead_when_asked",
+                {"scheduled_at": "2026-11-20T09:00:00.500Z"},
+                (True, "<1d", 3600.5 / 3600),
+            ),
+            (
+                "a_time_three_and_a_half_days_ahead",
+                {"scheduled_at": "2026-11-23T20:00:00Z"},
+                (True, "<7d", 84.0),
+            ),
+            ("a_time_ten_minutes_ahead", {"scheduled_at": "2026-11-20T08:10:00Z"}, (True, "<1h", 10 / 60)),
+        ]
+    )
+    def test_the_send_event_reports_what_cdp_api_did_with_the_time_asked_for(
+        self, mock_post, _flag, capture, _name, fields, reported
+    ):
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
+
+        with time_machine.travel("2026-11-20T08:00:00Z", tick=False) as clock, FakeCdpApi().serving(mock_post):
+            answer = mock_post.side_effect
+
+            def answer_a_second_later(*args: Any, **kwargs: Any) -> Any:
+                clock.shift(1)
+                return answer(*args, **kwargs)
+
+            mock_post.side_effect = answer_a_second_later
+            response = self._psak_client(["hog_flow:write"]).post(
+                self.send_email_url, self._code_send(**fields), format="json"
+            )
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        [event] = analytics.properties_of("transactional email api send")
+        assert (event["scheduled"], event["scheduled_lead_bucket"], event["scheduled_lead_hours"]) == reported
+
+    @parameterized.expand(
+        [
+            ("too_far_ahead", True, "2026-11-30T09:00:00Z", 240.0),
+            ("a_millisecond_over_seven_days", True, "2026-11-27T09:00:00.001Z", 604_800_001 / 3_600_000),
+            ("while_scheduled_sends_are_off", False, "2026-11-21T15:00:00Z", 30.0),
+            ("in_the_past_while_scheduled_sends_are_off", False, "2026-11-19T09:00:00Z", -24.0),
+        ]
+    )
+    def test_a_send_refused_for_its_time_reports_how_far_ahead_it_asked(
+        self, mock_post, flag, capture, _name, scheduled_sends_on, scheduled_at, lead_hours
+    ):
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
+
+        with (
+            time_machine.travel("2026-11-20T08:00:00Z", tick=False) as clock,
+            patch(
+                "products.messaging.backend.presentation.views.message_templates.timezone", wraps=timezone
+            ) as send_clock,
+            FakeCdpApi().serving(mock_post) as cdp,
+        ):
+
+            def a_slow_flag_lookup(key: str, *_args: Any, **_kwargs: Any) -> bool:
+                if key != EMAIL_SCHEDULED_SENDS_FLAG:
+                    return True
+                clock.shift(3600)
+                return scheduled_sends_on
+
+            def an_hour_passes_after_each_read() -> datetime:
+                read = timezone.now()
+                clock.shift(3600)
+                return read
+
+            flag.side_effect = a_slow_flag_lookup
+            send_clock.now.side_effect = an_hour_passes_after_each_read
+            response = self._send_with_scheduled_at(self._psak_client(["hog_flow:write"]), "code", scheduled_at)
+
+        assert (response.status_code, response.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, "scheduled_at")
+        assert cdp.received == []
+        [event] = analytics.properties_of("transactional email api send")
+        assert (event["outcome"], event["scheduled_lead_hours"]) == ("rejected", lead_hours)
+
+    @parameterized.expand([("template_key", "code"), ("template_id", "send_email")])
+    def test_a_retry_after_the_due_time_answers_the_time_the_first_send_waited_for(
+        self, mock_post, _flag, capture, _name, route
+    ):
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            with time_machine.travel("2026-11-20T08:00:00Z", tick=False):
+                first = self._send_with_scheduled_at(psak, route, "2026-11-20T09:00:00Z", key="welcome-1")
+            self.body = {**self.body, "message_data": dict(reversed(self.body["message_data"].items()))}
+            with time_machine.travel("2026-11-20T10:00:00Z", tick=False):
+                retry = self._send_with_scheduled_at(psak, route, "2026-11-20T09:00:00Z", key="welcome-1")
+                moved = self._send_with_scheduled_at(psak, route, "2026-11-20T11:00:00Z", key="welcome-1")
+
+        assert (first.status_code, retry.status_code) == (status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED)
+        assert retry.json() == {**first.json(), "replayed": True}
+        assert retry.json()["scheduled_at"] == "2026-11-20T09:00:00.000Z"
+        assert (moved.status_code, moved.json()["code"]) == (422, "idempotency_key_reused")
+        assert len(cdp.queued) == 1
+        events = analytics.properties_of("transactional email api send")
+        assert [
+            (event["scheduled"], event["scheduled_lead_bucket"], event["scheduled_lead_hours"]) for event in events[:2]
+        ] == [
+            (True, "<1d", 1.0),
+            (True, None, None),
+        ]
+
+    @parameterized.expand(
+        [
+            *(
+                (f"{name}_{case}", route, scheduled_at, code)
+                for name, route in (("template_id", "send_email"), ("template_key", "code"))
+                for case, scheduled_at, code in (
+                    ("without_an_offset", "2026-11-20T09:00:00", "no_offset"),
+                    ("a_millisecond_over_seven_days", "2026-11-27T08:00:00.001Z", "scheduled_too_far"),
+                    ("an_offset_past_59_minutes", "2026-11-20T09:00:00+01:99", "invalid_offset"),
+                    ("an_offset_with_seconds", "2026-11-20T09:00:00+01:99:00", "invalid_format"),
+                    ("a_week_date", "2026-W47-5T09:00:00Z", "invalid_format"),
+                    ("a_decimal_comma", "2026-11-20T08:10:00,001Z", "invalid_format"),
+                    ("an_hour_offset", "2026-11-20T10:30:00+01", "invalid_format"),
+                    ("a_compact_offset", "2026-11-20T10:30:00+0100", "invalid_format"),
+                    ("a_space_before_the_time", "2026-11-20 08:10:00Z", "invalid_format"),
+                    ("non_ascii_digits", "2026-11-20T08:10:00.001000\u0660Z", "invalid_format"),
+                    ("a_blank_time", "", "invalid_format"),
+                    ("the_last_microsecond_there_is", "9999-12-31T23:59:59.999999Z", "scheduled_too_far"),
+                    ("the_last_second_there_is_west_of_utc", "9999-12-31T23:59:59-01:00", "scheduled_too_far"),
+                    ("the_first_minute_there_is_east_of_utc", "0001-01-01T00:00:00+00:01", "too_early"),
+                )
+            ),
+            ("template_key_form_a_blank_time", "code_form", "", "invalid_format"),
+            ("template_id_a_list", "send_email_list_value", ["2026-11-21T09:00:00Z"], "invalid_format"),
+            (
+                "template_route_form_two_times",
+                "template_form",
+                ["2026-11-21T09:00:00Z", "2026-11-19T09:00:00Z"],
+                "repeated",
+            ),
+            (
+                "template_key_form_a_later_time_then_one_that_passed",
+                "code_form",
+                ["2026-11-21T09:00:00Z", "2026-11-19T09:00:00Z"],
+                "repeated",
+            ),
+        ]
+    )
+    @time_machine.travel("2026-11-20T08:00:00Z", tick=False)
+    def test_a_send_refuses_a_time_it_cannot_keep(self, mock_post, _flag, _capture, _name, route, scheduled_at, code):
+        psak = self._psak_client(["hog_flow:write"])
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._send_with_scheduled_at(psak, route, scheduled_at)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert (response.json()["attr"], response.json()["code"]) == ("scheduled_at", code)
+        assert cdp.received == []
+
+    @parameterized.expand([("template_route", "template"), ("template_id", "send_email")])
+    def test_a_send_refused_for_its_time_claims_no_key(self, mock_post, flag, _capture, _name, route):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_SCHEDULED_SENDS_FLAG
+        psak = self._psak_client(["hog_flow:write"])
+        key = {"headers": {"Idempotency-Key": "reset:user-1:42"}}
+        fresh_key = {"headers": {"Idempotency-Key": "reset:user-1:43"}}
+        timed = {**self.body, "scheduled_at": "2026-11-20T09:00:00Z"}
+
+        with FakeCdpApi().serving(mock_post) as cdp:
+            first = self._send(psak, route, self.body, **key)
+            retry = self._send(psak, route, timed, **key)
+            again = self._send(psak, route, self.body, **key)
+            refused_first = self._send(psak, route, timed, **fresh_key)
+            corrected = self._send(psak, route, self.body, **fresh_key)
+
+        assert first.status_code == status.HTTP_202_ACCEPTED, first.json()
+        assert (retry.status_code, retry.json()["attr"]) == (status.HTTP_400_BAD_REQUEST, "scheduled_at")
+        assert again.json() == {"message_id": first.json()["message_id"], "replayed": True}
+        assert (refused_first.status_code, refused_first.json()["attr"]) == (
+            status.HTTP_400_BAD_REQUEST,
+            "scheduled_at",
+        )
+        assert (corrected.status_code, corrected.json()["replayed"]) == (status.HTTP_202_ACCEPTED, False)
+        assert len(cdp.queued) == 2
 
     @parameterized.expand(
         [
@@ -1300,6 +1780,8 @@ class TestTransactionalEmail(APIBaseTest):
     ):
         unverified = self._without_a_verified_sender(unverified_sender=unverified_sender)
         mock_post.return_value = MagicMock(status_code=202, json=lambda: pipeline_body)
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
         fallbacks_before = _sandbox_fallbacks("sandbox")
 
         with capture_logs() as logs:
@@ -1313,7 +1795,8 @@ class TestTransactionalEmail(APIBaseTest):
         assert (sandbox.integration_id, sandbox.created_by_id) == ("posthog-managed-sandbox", None)
         assert json.loads(mock_post.call_args.kwargs["data"])["send"]["from"] == {"integrationId": sandbox.id}
         queued = {"message_id": pipeline_body["invocation_id"], "replayed": pipeline_body.get("replayed", False)}
-        reported = capture.call_args.kwargs["properties"]
+        (reported,) = analytics.properties_of("transactional email api send")
+        assert reported["sender_kind"] == "sandbox"
         if not warned:
             assert response.json() == queued
             assert "warning_codes" not in reported
@@ -1416,8 +1899,10 @@ class TestTransactionalEmail(APIBaseTest):
         ]
     )
     def test_a_send_retried_with_the_same_key_replays_the_first_send(
-        self, mock_post, _flag, _capture, _name, starts_on_the_sandbox, change, retry_warned
+        self, mock_post, _flag, capture, _name, starts_on_the_sandbox, change, retry_warned
     ):
+        analytics = FakeAnalytics()
+        capture.side_effect = analytics.capture
         own_sender_id = self.sender.id
         if starts_on_the_sandbox:
             self._without_a_verified_sender(unverified_sender=False)
@@ -1445,6 +1930,11 @@ class TestTransactionalEmail(APIBaseTest):
         }
         first_sender = self._sandbox_senders()[0].id if starts_on_the_sandbox else own_sender_id
         assert [email["from"] for email in cdp.emails()] == [{"integrationId": first_sender}]
+        first_kind = "sandbox" if starts_on_the_sandbox else "own_domain"
+        assert [event["sender_kind"] for event in analytics.properties_of("transactional email api send")] == [
+            first_kind,
+            first_kind,
+        ]
 
     @parameterized.expand(
         [
@@ -1475,11 +1965,43 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("from", {"from": "Example <hello@example.org>"}, "`from`"),
+            ("reply_to", {"reply_to": ["help@example.com"]}, "`reply_to`"),
+            (
+                "both",
+                {"from": "hello@example.org", "reply_to": ["help@example.com"]},
+                "`from` and `reply_to`",
+            ),
+        ]
+    )
+    def test_a_sandbox_code_send_ignores_its_own_sender_and_names_what_it_ignored(
+        self, mock_post, _flag, _capture, _name, fields, named
+    ):
+        self._without_a_verified_sender(unverified_sender=False)
+        pipeline = FakeCdpApi()
+        mock_post.side_effect = pipeline.post
+
+        response = self._psak_client(["hog_flow:write"]).post(
+            self.send_email_url, self._code_send(**fields), format="json"
+        )
+
+        assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
+        (sandbox,) = self._sandbox_senders()
+        (queued,) = pipeline.queued
+        assert queued["send"]["from"] == {"integrationId": sandbox.id}
+        assert "replyTo" not in queued["send"]
+        (warning,) = response.json()["warnings"]
+        assert warning["code"] == "sandbox_sender"
+        assert f"ignored {named}" in warning["message"]
+        assert f"ignored {named}" in warning["agent_action"]
+
+    @parameterized.expand(
+        [
             ("cc", {"cc": ["copy@example.com"]}),
             ("bcc", {"bcc": "hidden@example.com"}),
-            ("reply_to", {"reply_to": ["help@example.com"]}),
             ("attachments", {"attachments": TWO_FILES}),
-            ("from", {"from": "Example <hello@example.org>"}),
+            ("headers", {"headers": {"X-Entity-Ref-ID": "order-1"}}),
+            ("tags", {"tags": {"plan": "pro"}}),
         ]
     )
     def test_refuses_what_the_sandbox_sender_cannot_send_before_setting_it_up(
@@ -1501,6 +2023,24 @@ class TestTransactionalEmail(APIBaseTest):
         assert self._setup_url(None) in body["detail"]
         assert self._sandbox_senders() == []
         assert pipeline.queued == []
+
+    def test_refuses_a_reply_the_sandbox_sender_cannot_thread(self, _mock_post, _flag, _capture):
+        self._without_a_verified_sender(unverified_sender=False)
+        reply = CodeEmail(
+            key="support-reply",
+            subject="Re: help",
+            html="<p>Hi</p>",
+            text="Hi",
+            sender=None,
+            reply_to=(),
+            tracking=EmailTracking(),
+            reply_headers=ReplyHeaders(in_reply_to="<parent@example.com>"),
+        )
+
+        with pytest.raises(SandboxFieldsUnsupported) as refused:
+            send_code_email(self.team, reply, to="customer@example.com", distinct_id=None)
+
+        assert refused.value.attr == "reply_headers"
 
     def test_refuses_a_code_send_from_an_unverified_domain(self, mock_post, _flag, capture):
         response = self._psak_client(["hog_flow:write"]).post(
@@ -1539,7 +2079,7 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
         assert response.json()["code"] == "delivery_unavailable"
         assert "may still go out" in response.json()["detail"]
-        assert "within 24 hours with the same Idempotency-Key" in response.json()["detail"]
+        assert "within 7 days with the same Idempotency-Key" in response.json()["detail"]
         assert "same `Idempotency-Key`" in response.json()["fix"]
 
     def test_the_send_schema_gives_a_template_send_no_code_only_field(self, _mock_post, _flag, _capture):
@@ -1954,22 +2494,34 @@ class TestTransactionalEmail(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("code_send_with_only_its_flag", "code", {EMAIL_FROM_CODE_FLAG}, status.HTTP_202_ACCEPTED),
-            ("code_send_without_its_flag", "code", {TRANSACTIONAL_EMAIL_API_FLAG}, status.HTTP_404_NOT_FOUND),
-            ("template_send_without_its_flag", "template", {EMAIL_FROM_CODE_FLAG}, status.HTTP_404_NOT_FOUND),
+            ("code_send", "code", {}, (202, None, None, ["user@example.com"])),
+            (
+                "template_route_with_a_time",
+                "template_route",
+                {"scheduled_at": "2026-11-20T09:00:00Z"},
+                (400, "validation_error", "scheduled_at", []),
+            ),
         ]
     )
-    def test_each_form_of_a_send_answers_only_while_its_flag_is_on(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, expected_status
+    def test_each_form_of_a_send_answers_without_a_rollout_flag(
+        self, mock_post, flag, _capture, _name, form, extra, expected
     ):
-        self._cdp_accepts(mock_post)
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
-        body = self._code_send() if form == "code" else self._flat(self.body)
+        flag.return_value = False
+        with FakeCdpApi().serving(mock_post) as cdp:
+            if form == "template_route":
+                response = self._send(self.client, "template", {**self.body, **extra})
+            else:
+                body = {**(self._code_send() if form == "code" else self._flat(self.body)), **extra}
+                response = self.client.post(self.send_email_url, body, format="json")
 
-        response = self.client.post(self.send_email_url, body, format="json")
-
-        assert response.status_code == expected_status, response.json()
-        assert mock_post.called == (expected_status == status.HTTP_202_ACCEPTED)
+        reply = response.json()
+        answer = (
+            response.status_code,
+            reply.get("type"),
+            reply.get("attr"),
+            [payload["to"] for payload in cdp.received],
+        )
+        assert answer == expected, reply
 
     def _other_team_template(self) -> MessageTemplate:
         other_team = Team.objects.create(organization=self.organization, name="Other project")
@@ -2150,6 +2702,27 @@ class TestTransactionalEmail(APIBaseTest):
         after = self._workflow(self.hog_flow_id)
         assert (after["version"], after["updated_at"]) == (before["version"], before["updated_at"])
 
+    def test_click_tracking_setting_syncs_to_the_transactional_workflow(self, mock_post, _flag, _capture):
+        url = f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/"
+
+        opted_in = self.client.patch(url, {"sensitive": True, "click_tracking_enabled": True}, format="json")
+        assert opted_in.status_code == status.HTTP_200_OK, opted_in.json()
+        config = self._workflow(self.hog_flow_id)["actions"][1]["config"]
+        assert config["sensitive"] is True
+        assert config["click_tracking_enabled"] is True
+
+        unprotected = self.client.patch(url, {"sensitive": False}, format="json")
+        assert unprotected.status_code == status.HTTP_200_OK, unprotected.json()
+        assert unprotected.json()["click_tracking_enabled"] is None
+        config = self._workflow(self.hog_flow_id)["actions"][1]["config"]
+        assert config["sensitive"] is False
+        assert "click_tracking_enabled" not in config
+
+        disabled = self.client.patch(url, {"click_tracking_enabled": False}, format="json")
+        assert disabled.status_code == status.HTTP_200_OK, disabled.json()
+        config = self._workflow(self.hog_flow_id)["actions"][1]["config"]
+        assert config["click_tracking_enabled"] is False
+
     @parameterized.expand(
         [
             ("marketing_category", "marketing_template"),
@@ -2203,6 +2776,27 @@ class TestTransactionalEmail(APIBaseTest):
         assert self._workflow(self.hog_flow_id)["version"] == 1
 
     def _sender_client(self, sender: str) -> APIClient:
+        if sender == "oauth":
+            application = OAuthApplication.objects.create(
+                name="email sender",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                algorithm="RS256",
+                redirect_uris="https://example.com/callback",
+                organization=self.organization,
+                user=self.user,
+            )
+            token = OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=f"pha_{uuid4().hex}",
+                scope="transactional_email:write",
+                expires=timezone.now() + timedelta(hours=1),
+                scoped_teams=[self.team.id],
+            )
+            client = APIClient()
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {token.token}")
+            return client
         if sender == "personal_api_key":
             token = generate_random_token_personal()
             PersonalAPIKey.objects.create(
@@ -2275,22 +2869,19 @@ class TestTransactionalEmail(APIBaseTest):
                 "a_replay",
                 "key_creator",
                 MagicMock(status_code=202, json=lambda: {"invocation_id": "a", "replayed": True}),
-                True,
                 202,
             ),
-            ("a_key_nobody_made", "key_without_creator", None, True, 202),
-            ("a_personal_api_key", "personal_api_key", None, True, 202),
-            ("a_send_the_pipeline_refuses", "key_creator", MagicMock(status_code=429), True, 503),
-            ("the_flag_off", "key_creator", None, False, 404),
+            ("a_key_nobody_made", "key_without_creator", None, 202),
+            ("a_personal_api_key", "personal_api_key", None, 202),
+            ("a_send_the_pipeline_refuses", "key_creator", MagicMock(status_code=429), 503),
         ]
     )
     def test_reports_no_first_code_send_for(
-        self, mock_post, flag, capture, _name, sender, pipeline_answer, flag_on, expected_status
+        self, mock_post, _flag, capture, _name, sender, pipeline_answer, expected_status
     ):
         self._cdp_accepts(mock_post)
         if pipeline_answer is not None:
             mock_post.return_value = pipeline_answer
-        flag.return_value = flag_on
 
         with self.captureOnCommitCallbacks(execute=True):
             response = self._sender_client(sender).post(self.send_email_url, self._code_send(), format="json")
@@ -2320,18 +2911,11 @@ class TestTransactionalEmail(APIBaseTest):
         assert (failed.status_code, later.status_code) == (status.HTTP_202_ACCEPTED, status.HTTP_202_ACCEPTED)
         assert [sent.properties["addressed_by"] for sent in self._first_code_sends(capture)] == ["template_key"]
 
-    @parameterized.expand(
-        [
-            ("the_template_route", "send", {EMAIL_FROM_CODE_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}),
-            ("send_email_without_the_code_flag", "send_email", {TRANSACTIONAL_EMAIL_API_FLAG}),
-        ]
-    )
-    def test_a_template_send_by_id_reports_no_first_code_send_on(self, mock_post, flag, capture, _name, route, flags):
+    def test_a_send_on_the_template_route_reports_no_first_code_send(self, mock_post, _flag, capture):
         self._cdp_accepts(mock_post)
-        flag.side_effect = lambda name, *args, **kwargs: name in flags
 
         with self.captureOnCommitCallbacks(execute=True):
-            response = self._send(self._sender_client("key_creator"), route, self.body)
+            response = self._send(self._sender_client("key_creator"), "send", self.body)
 
         assert response.status_code == status.HTTP_202_ACCEPTED, response.json()
         assert self._first_code_sends(capture) == []
@@ -2481,185 +3065,60 @@ class TestTransactionalEmailWorkflowAccess(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("linked_workflows_present", False, False),
-            ("linked_workflows_deleted", True, False),
-            ("beside_a_malformed_template_ref", False, True),
+            (operation, access)
+            for operation in ("update", "make_transactional", "code_send")
+            for access in ("restricted", "granted", "admin")
         ]
     )
-    def test_a_folder_delete_reads_only_its_linked_workflows_once_before_locking_templates(
-        self, mock_post, _flag, _name, linked_workflows_deleted, malformed_sibling
-    ):
-        self._login_member("editor@example.com", {None: "editor"})
+    def test_workflow_changes_follow_property_access(
+        self, mock_post, _flag, operation: str, access: PropertyAccess
+    ) -> None:
+        self.client.force_login(self.user)
+        set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+        mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "invocation-1"})
+        plain_template = MessageTemplate.objects.create(
+            team=self.team,
+            name="Receipt",
+            content={"email": {"subject": "Receipt", "html": "<p>Receipt</p>"}},
+            type="email",
+            created_by=self.user,
+        )
+        workflows_before = HogFlow.objects.filter(team=self.team).count()
 
-        def reads_deleting_a_folder_of(count: int, folder: str) -> tuple[int, list[str], list[int], int]:
-            for index in range(count):
-                template = MessageTemplate.objects.create(
-                    team=self.team,
-                    name=f"{folder} email {index}",
-                    content={"email": {"subject": "Hi", "html": "<p>Hi</p>"}},
-                    type="email",
-                    created_by=self.user,
-                )
-                make_transactional(self.team.id, template.id, user_id=self.user.id, from_integration_id=None)
-                template.refresh_from_db()
-                template.save()
-                FileSystem.objects.filter(team=self.team, type="message_template", ref=str(template.id)).update(
-                    path=f"{folder}/{template.name}", depth=2
-                )
-            entry = FileSystem.objects.create(team=self.team, path=folder, depth=1, type="folder")
-            if malformed_sibling:
-                FileSystem.objects.create(
-                    team=self.team, path=f"{folder}/Broken", depth=2, type="message_template", ref="not-a-template-id"
-                )
-            if linked_workflows_deleted:
-                HogFlow.objects.filter(
-                    pk__in=MessageTemplate.objects.filter(team=self.team, name__startswith=folder).values(
-                        "transactional_hog_flow_id"
-                    )
-                ).delete()
-
-            with CaptureQueriesContext(connection) as queries:
-                response = self.client.delete(f"/api/projects/{self.team.id}/file_system/{entry.id}/")
-
-            assert response.status_code in (status.HTTP_200_OK, status.HTTP_204_NO_CONTENT), response.content
-            assert not MessageTemplate.objects.filter(team=self.team, name__startswith=folder, deleted=False).exists()
-            sqls = [query["sql"] for query in queries.captured_queries]
-            access_rule_reads = sum("accesscontrol" in sql for sql in sqls)
-            workflow_reads = [
-                (position, sql)
-                for position, sql in enumerate(sqls)
-                if sql.startswith("SELECT") and 'FROM "posthog_hogflow"' in sql
-            ]
-            template_locks = [
-                position
-                for position, sql in enumerate(sqls)
-                if 'FROM "posthog_messagetemplate"' in sql and "FOR UPDATE NOWAIT" in sql
-            ]
-            workflow_content_reads = sum('"posthog_hogflow"."encrypted_inputs"' in sql for sql in sqls)
-            return (
-                access_rule_reads,
-                [sql for _position, sql in workflow_reads],
-                [position for position, _sql in workflow_reads] + template_locks[:1],
-                workflow_content_reads,
-            )
-
-        one = reads_deleting_a_folder_of(1, "One")
-        three = reads_deleting_a_folder_of(3, "Three")
-        if not linked_workflows_deleted:
-            assert HogFlow.objects.filter(team=self.team).count() > 3
-        assert (one[0], len(one[1])) == (three[0], len(three[1])) == (one[0], 1)
-        assert all('"posthog_hogflow"."id" IN' in sql for sql in one[1] + three[1])
-        assert one[2] == sorted(one[2]) and three[2] == sorted(three[2])
-        assert (one[3], three[3]) == (0, 0)
-
-    def test_a_member_denied_the_workflow_cannot_delete_or_restore_it_through_the_project_tree(self, mock_post, _flag):
-        self.template.refresh_from_db()
-        self.template.save()
-        entry = FileSystem.objects.get(team=self.team, type="message_template", ref=str(self.template.id))
-
-        response = self.client.delete(f"/api/projects/{self.team.id}/file_system/{entry.id}/")
-
-        assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
-        self.template.refresh_from_db()
-        assert not self.template.deleted
-
-        MessageTemplate.objects.filter(pk=self.template.pk).update(deleted=True)
-
-        def restore(ref: str) -> tuple[int, Any]:
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/file_system/undo_delete/",
-                {"items": [{"type": "message_template", "ref": ref}]},
+        if operation == "update":
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/messaging_templates/{self.template.id}/",
+                {"content": {"email": {"subject": "New", "html": "<p>New</p>"}}},
                 format="json",
             )
-            return response.status_code, response.json()
+        elif operation == "make_transactional":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/messaging_templates/{plain_template.id}/make_transactional/",
+                {},
+                format="json",
+            )
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/messaging/send/email/",
+                {"to": "user@example.com", "template_key": "welcome", "subject": "Welcome", "html": "<p>Hi</p>"},
+                format="json",
+            )
 
-        restored = restore(str(self.template.id))
-
-        assert restored == restore("abcdef12-3456-4890-abcd-ef1234567890"), restored
-        assert restored[0] == status.HTTP_400_BAD_REQUEST, restored
         self.template.refresh_from_db()
-        assert self.template.deleted
-
-    @parameterized.expand([("denied", "none"), ("viewer", "viewer")])
-    def test_a_member_without_workflow_edit_access_cannot_place_or_unlink_a_template_file_beside_another(
-        self, mock_post, _flag, _name, workflow_level
-    ):
-        if workflow_level != "none":
-            self._login_member(f"{workflow_level}@example.com", {str(self.hog_flow_id): workflow_level})
-        self.template.refresh_from_db()
-        self.template.save()
-        entry = FileSystem.objects.get(team=self.team, type="message_template", ref=str(self.template.id))
-        FileSystem.objects.create(
-            team=self.team,
-            path="Copies/Password reset",
-            depth=2,
-            type="message_template",
-            ref=str(self.template.id),
-            shortcut=False,
-        )
-        files_url = f"/api/projects/{self.team.id}/file_system/"
-
-        placed = self.client.post(
-            files_url,
-            {"path": "More copies/Password reset", "type": "message_template", "ref": str(self.template.id)},
-            format="json",
-        )
-        unlinked = self.client.delete(f"{files_url}{entry.id}/")
-
-        assert (placed.status_code, unlinked.status_code) == (
-            status.HTTP_403_FORBIDDEN,
-            status.HTTP_403_FORBIDDEN,
-        ), (placed.content, unlinked.content)
-        assert FileSystem.objects.filter(pk=entry.pk).exists()
-
-    def test_restoring_transactional_templates_reads_their_workflows_once_per_batch(self, mock_post, _flag):
-        self.client.force_login(self.user)
-
-        def workflow_reads_restoring(count: int) -> int:
-            templates = [
-                MessageTemplate.objects.create(
-                    team=self.team,
-                    name=f"Synthetic reset {count}-{index}",
-                    content={"email": {"subject": "Reset your password", "html": "<p>Reset</p>"}},
-                    type="email",
-                    created_by=self.user,
-                )
-                for index in range(count)
-            ]
-            for template in templates:
-                make_transactional(self.team.id, template.id, user_id=self.user.id, from_integration_id=None)
-            MessageTemplate.objects.filter(pk__in=[template.pk for template in templates]).update(deleted=True)
-            with CaptureQueriesContext(connection) as queries:
-                restored = self.client.post(
-                    f"/api/projects/{self.team.id}/file_system/undo_delete/",
-                    {"items": [{"type": "message_template", "ref": str(template.id)} for template in templates]},
-                    format="json",
-                )
-            assert restored.status_code == status.HTTP_200_OK, restored.content
-            return sum('FROM "posthog_hogflow"' in query["sql"] for query in queries.captured_queries)
-
-        assert workflow_reads_restoring(3) == workflow_reads_restoring(1)
-
-    def test_restoring_a_template_whose_key_another_template_took_answers_409(self, mock_post, _flag):
-        self.client.force_login(self.user)
-        MessageTemplate.objects.filter(pk=self.template.pk).update(key="synthetic-reset", deleted=True)
-        MessageTemplate.objects.create(
-            team=self.team,
-            name="Password reset v2",
-            content={"email": {"subject": "Reset your password", "html": "<p>Reset</p>"}},
-            type="email",
-            key="synthetic-reset",
-        )
-
-        restored = self.client.post(
-            f"/api/projects/{self.team.id}/file_system/undo_delete/",
-            {"items": [{"type": "message_template", "ref": str(self.template.id)}]},
-            format="json",
-        )
-
-        assert restored.status_code == status.HTTP_409_CONFLICT, restored.content
-        self.template.refresh_from_db()
-        assert self.template.deleted
+        plain_template.refresh_from_db()
+        changed = {
+            "update": self.template.content["email"]["subject"] == "New",
+            "make_transactional": plain_template.transactional_hog_flow_id is not None,
+            "code_send": HogFlow.objects.filter(team=self.team).count() == workflows_before + 1,
+        }[operation]
+        if access == "restricted":
+            assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+            assert "property access" in response.json()["detail"].lower()
+            assert not changed
+            mock_post.assert_not_called()
+        else:
+            assert response.status_code < 300, response.json()
+            assert changed
 
     @parameterized.expand([("unlinked", None), ("linked_to_a_deleted_workflow", uuid4())])
     def test_editor_access_to_one_workflow_cannot_create_another(self, mock_post, _flag, _name, linked_hog_flow_id):

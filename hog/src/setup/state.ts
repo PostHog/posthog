@@ -12,7 +12,7 @@ import { LOGIN_COMMAND } from '@/posthog/login/flow'
 
 import { ProductIdSchema } from './products'
 
-export const SETUP_NEXT = 'hog setup next'
+export const SETUP_COMMAND = 'hog setup'
 
 export const STEP_IDS = [
     'purpose',
@@ -36,6 +36,11 @@ const SkillFileSchema = z.object({
 
 export type SkillFile = z.output<typeof SkillFileSchema>
 
+// An id hog doesn't know, from another hog version, drops out instead of failing the file.
+const ProductIdsSchema = z
+    .array(z.string())
+    .transform((ids) => ids.flatMap((id) => ProductIdSchema.safeParse(id).data ?? []))
+
 // Only what can't be looked up again. Credentials, posthog.json, the AGENTS.md block and the events
 // are checked on every run.
 const SetupStateSchema = z.object({
@@ -43,14 +48,24 @@ const SetupStateSchema = z.object({
     // Epoch milliseconds of the answers to the purpose step. The verify step counts events from then.
     startedAt: z.number(),
     reason: z.string(),
-    // An id hog doesn't know, from another hog version, drops out instead of failing the file.
-    products: z.array(z.string()).transform((ids) => ids.flatMap((id) => ProductIdSchema.safeParse(id).data ?? [])),
+    products: ProductIdsSchema,
     // The host the purpose step picked, so the login goes there before posthog.json names it.
     host: HostSchema,
     // Set when nobody named the host or answered the region, so the login step can offer the other region.
     hostPicked: z.enum(['default', 'last_login']).optional().catch(undefined),
     reads: z.array(SkillFileSchema),
     completed: z.array(z.string()).transform((ids) => ids.filter((id): id is StepId => isStepId(id))),
+    // Products asked for in a folder that was already set up, for the project they were asked for. hog
+    // turns them on only once the agent has read their skills and checked the app's token.
+    adding: z
+        .object({
+            products: ProductIdsSchema,
+            host: HostSchema,
+            projectId: z.string(),
+            handedOff: z.boolean(),
+        })
+        .optional()
+        .catch(undefined),
 })
 
 export type SetupState = z.output<typeof SetupStateSchema>

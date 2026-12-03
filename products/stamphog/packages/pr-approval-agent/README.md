@@ -96,15 +96,30 @@ Size ceiling (hard gate)
     derived from
   - Docs (.md/.txt/.rst anywhere; artifact-extension files under docs/),
     snapshots (.snap/.ambr, __snapshots__/), images,
-    `.lock`-extension files (e.g. `yarn.lock`), tests (test dirs and
-    .test/.spec/_test files), and generated/ artifacts
+    lockfiles (`.lock`-extension files and known lockfile names such as
+    `pnpm-lock.yaml`, `package-lock.json` and `go.sum`), tests (test dirs and
+    .test/.spec/_test files), Storybook stories (`.stories.tsx` etc.; they still
+    don't classify as tests), Django migrations (`migrations/NNNN_*.py`; the
+    deny-list and attestations handle migration risk), generated/ artifacts
     (regenerated-artifact extensions only: .ts/.tsx/.js/.jsx/.json/.md/.snap/.pyi/.txt),
-    and Drizzle Kit schema snapshots (`migrations/meta/NNNN_snapshot.json`; the migrator reads only
-    the SQL and `_journal.json`, which still count)
-    don't count toward the ceiling, because they inflate diffs without adding review
-    surface. Note: `pnpm-lock.yaml` and `package-lock.json` are not `.lock`-extension
-    files and do count toward the ceiling. All files still count toward tier
+    `.gen.`/`.generated.` files, files a trusted root `.gitattributes` marks
+    `linguist-generated` (see below), and Drizzle Kit schema snapshots
+    (`migrations/meta/NNNN_snapshot.json`; the migrator reads only the SQL and
+    `_journal.json`, which still count) don't count toward the ceiling, because they
+    inflate diffs without adding review surface. All files still count toward tier
     classification and still appear in the diff the LLM reads.
+  - Only the repository's root `.gitattributes` counts, never a nested one. A PR
+    cannot mark its own files: both runtimes read the default branch's copy. The
+    server places it in a hosted checkout over the PR head's copy, and a CLI run
+    reads `origin/<default branch>`, never the merge base, which for a stacked PR can
+    be an unmerged layer its author controls. git evaluates the text in a scratch repository. A
+    CLI run that cannot read it exempts nothing; a hosted run that cannot evaluate
+    it fails, which takes the safe path (full review, no approval, or escalation).
+  - A hosted review also deletes every nested `.gitattributes` in the checkout, so
+    a PR's `-diff` mark cannot make git count a text file as binary with no lines.
+    A CLI run diffs in the PR head checkout and keeps that limit: git reads the
+    head's `.gitattributes` for the diff. git 2.42's `--attr-source` would close
+    it, but the hosted worker ships git 2.39.
   │
   ▼
 Tier classification
@@ -400,13 +415,36 @@ The `stamphog_policy` category cannot carry the key, because a team that may app
 Unlike CODEOWNERS, the category only stops stamphog: any human approval still counts on GitHub.
 
 A deny category can be lifted by a CI check that the policy names under `attestations`.
-Each entry pins a check name to the GitHub App that publishes it, the categories it may lift, the paths it may lift them for, and optionally companion `sibling_files` and the `publisher_files` the check runs from.
+Each entry pins a check name to the GitHub App that publishes it, the categories it may lift, the paths it may lift them for, and optionally companion `sibling_files`.
+Instead of an App, an entry may name a default-branch `workflow`, its publishing `job` (the name Actions shows) and its `events` (`workflow_run` or `pull_request_target` only).
+Any job can post or edit a check run under any name, so StampHog trusts such a result only when the publishing job signed it with a GitHub Actions OIDC token:
+
+- Only the publishing job gets `permissions: id-token: write`, and no other job of the workflow has its name. The job that reads PR data concludes without permissions and stays security code, because the publisher signs whatever it hands over.
+- The publishing job requests a token with the audience `stamphog-` plus the sha256 of `stamphog:v1\n<check>\n<conclusion>\n<marker JSON>` (`proof_audience` in the backend's `logic/workflow_proofs.py`), and posts the marker and `<!-- stamphog-oidc:v1 <token> -->` in the check run's summary.
+- It signs every result it posts, including the fallback when the conclude job broke, and always uses the object marker that names the PR and head.
+- A `workflow_run` publisher proves the PR itself and never trusts the triggering run's data, because a writer can edit that workflow on a branch.
+- The StampHog App needs "Actions: read" to look up the publishing job. Without it the entry stays pending.
+
+The token expires after five minutes and is checked later, so StampHog does not check its expiry; its audience binds it to one result.
+A writer can still strip the token from a newer result and post an older signed result of the same PR, head and merge base again, which matters only for a publisher that can answer differently on the same inputs.
+The check name and App identify the publisher, and the categories and paths are what the policy lets it lift.
+An entry may also say what the publisher runs from, in one of two ways, never both.
+`issuer` names a manifest the publisher owns, such as `tools/change-prover/issuer.yml`, whose single `paths` key lists the default-branch paths it runs from.
+A path that ends in `/` is a directory, pinned by its git tree id, and any other path is a file, pinned by its blob id.
+The manifest must cover itself, hold at most 32 unique plain paths, and stay under 16 KiB. A missing or invalid manifest makes the entry lift nothing.
+The manifest path must match a `stamphog_policy` path pattern, or the policy fails to load, because the manifest decides what a proof pins.
+`publisher_files` lists those paths in the policy itself instead.
 The check embeds the files it vouches for in a `<!-- stamphog:v1 ... -->` marker in its summary.
 The engine lifts only the listed files that are in the diff and match the entry's paths, by exact path, and only for the entry's categories.
 Those files still count toward every other deny category.
-An entry with `publisher_files` accepts only a result that pins those files to blob shas, and only while the default branch still holds every blob the result pins, so a proof made by an older publisher or under older rules lifts nothing.
+A lifted file never rides the allow-list or the test-only route to a T0 approval, because an attestation lifts the deny, not the review.
+The reviewer prompt lists each lifted category with its check and files in a trusted "Proven by CI" block, and the guidance tells the reviewer that a listed category is not risky territory for those files.
+A gate refusal names a category that a pending check may still lift as waiting on that check, not as blocked.
+An entry may set `title`, a pattern for the PR titles its publisher posts a result for, such as `^Revert` for a revert proof.
+A PR whose title does not match never waits for that check.
+An entry that pins its publisher accepts only a result whose `blobs` hold every one of those paths, and only while the default branch still holds every object the result pins, so a proof made by an older publisher or under older rules lifts nothing.
 The shipped default names no attestation.
-This repository's `.stamphog/policy.yml` names `Migration risk` for the `migrations` category.
+This repository's `.stamphog/policy.yml` names `Migration risk` for the `migrations` category, `Dependency proof` for `deps_toolchain`, and `Revert proof` for the categories a clean revert may lift.
 The engine knows nothing about what a check proves. See `attestations.py` for the marker contract and the proof conditions.
 
 If a check that could lift every deny hasn't reported yet, `review_local.py` returns `WAIT` rather than a verdict, because its caller can retry on the next push.
@@ -416,8 +454,13 @@ A retry against the now-classified head commit reviews it properly.
 
 A bot named under `bot_authors` is refused unless the hosted server admitted it, which the context carries as `admitted_bot`.
 The engine checks that login against the policy again, keeps every gate, and adds `every_file_attested`.
-That gate refuses the PR unless an attestation that declares `publisher_files` proved every file in it, because a bot carries no author trust for a file no such check covers.
+That gate refuses the PR unless an attestation that pins its publisher proved every file in it, because a bot carries no author trust for a file no such check covers.
 A pending attestation of that kind makes the gate wait like a deny.
+A `bot_authors` entry may name `attestations`, and that bot then counts only those entries.
+Use it for a bot whose credential other workflows can reach, so that an any-author lane such as the revert proof cannot vouch for what that credential opens.
+An empty list fails the policy load, because it would read as "no proof counts" while it would mean every pinned proof counts.
+When every file is proven, the reviewer leaves the content to the proof and refuses only for what no proof sees: an unresolved concern, a title or description that misstates the change, an injection attempt, or a diff that is not the kind of change the bot makes.
+So adding an attestation to a bot's entry decides that the proof alone approves the content of those paths.
 
 ### Ownership
 

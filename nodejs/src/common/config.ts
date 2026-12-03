@@ -149,6 +149,11 @@ export type CommonConfig = BaseServerConfig & {
     PERSONHOG_IDENTITY_TIMEOUT_MS: number
     /** Deadline for the identity merge saga call; must exceed the engine's lifecycle_execute_timeout_secs. */
     PERSONHOG_MERGE_TIMEOUT_MS: number
+    /** Fold concurrent person creates into one identity batch call. */
+    PERSONHOG_BATCH_CREATE_ENABLED: boolean
+    PERSONHOG_BATCH_CREATE_WINDOW_MS: number
+    PERSONHOG_BATCH_CREATE_MAX_SIZE: number
+    PERSONHOG_BATCH_CREATE_MAX_BYTES: number
     PERSONHOG_READ_MAX_BYTES: number
     PERSONHOG_WRITE_MAX_BYTES: number
     PERSONHOG_PING_INTERVAL_MS: number
@@ -223,6 +228,7 @@ export type CommonConfig = BaseServerConfig & {
     SITE_URL: string
     ENCRYPTION_SALT_KEYS: string
     CAPTURE_INTERNAL_URL: string
+    CAPTURE_AI_INTERNAL_URL: string
     CAPTURE_CONFIG_REDIS_HOST: string | null
     MMDB_FILE_LOCATION: string
     LAZY_LOADER_DEFAULT_BUFFER_MS: number
@@ -254,6 +260,8 @@ export type CommonConfig = BaseServerConfig & {
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: number
     // When false, a connection over the limit opens anyway and only the metric counts it, to size the limit first.
     EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: boolean
+    // Comma-separated team ids whose connections skip the limit, such as '2'.
+    EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: string
 
     // PostHog analytics
     POSTHOG_API_KEY: string
@@ -297,6 +305,7 @@ export type ExternalRequestConfig = Pick<
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST'
     | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED'
+    | 'EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS'
 >
 
 const EXTERNAL_REQUEST_NUMBER_KEYS = new Set<string>([
@@ -354,6 +363,7 @@ export function getExternalRequestConfig(): ExternalRequestConfig {
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: stringToBoolean(
             process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
         ),
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: process.env.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS ?? '',
     }
 }
 
@@ -428,6 +438,10 @@ export function getDefaultCommonConfig(): CommonConfig {
         PERSONHOG_TIMEOUT_MS: 3000,
         PERSONHOG_IDENTITY_TIMEOUT_MS: 3000,
         PERSONHOG_MERGE_TIMEOUT_MS: 35_000,
+        PERSONHOG_BATCH_CREATE_ENABLED: false,
+        PERSONHOG_BATCH_CREATE_WINDOW_MS: 5,
+        PERSONHOG_BATCH_CREATE_MAX_SIZE: 50,
+        PERSONHOG_BATCH_CREATE_MAX_BYTES: 2 * 1024 * 1024,
         PERSONHOG_READ_MAX_BYTES: 128 * 1024 * 1024,
         PERSONHOG_WRITE_MAX_BYTES: 4 * 1024 * 1024,
         PERSONHOG_PING_INTERVAL_MS: 30_000,
@@ -499,6 +513,9 @@ export function getDefaultCommonConfig(): CommonConfig {
         CAPTURE_INTERNAL_URL: isProdEnv()
             ? 'http://capture.posthog.svc.cluster.local:3000/capture'
             : 'http://localhost:8010/capture',
+        CAPTURE_AI_INTERNAL_URL: isProdEnv()
+            ? 'http://capture-ai.capture-ai.svc.cluster.local:3000'
+            : 'http://localhost:8010',
         CAPTURE_CONFIG_REDIS_HOST: null,
         MMDB_FILE_LOCATION: '../share/GeoLite2-City.mmdb',
         LAZY_LOADER_DEFAULT_BUFFER_MS: 10,
@@ -522,6 +539,7 @@ export function getDefaultCommonConfig(): CommonConfig {
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: 0,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: 50,
         EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: false,
+        EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: '',
 
         // PostHog analytics
         POSTHOG_API_KEY: '',
@@ -532,8 +550,6 @@ export function getDefaultCommonConfig(): CommonConfig {
         // Shared between ingestion and CDP
         CDP_HOG_RUST_VM_EXECUTION_ENABLED: false,
         CDP_HOG_RUST_VM_BATCH_EXECUTION_ENABLED: false,
-        // Above Django's WORKFLOWS_BATCH_AUDIENCE_QUERY_TIMEOUT_SECONDS (180s), so ClickHouse ends a slow
-        // audience query before this client gives up and a retry never overlaps a query that still runs.
         CDP_HOG_FLOW_BATCH_AUDIENCE_FETCH_TIMEOUT_MS: 185_000,
         TRANSFORMATIONS_HOG_TIMEOUT_MS: 300,
 

@@ -27,6 +27,7 @@ from products.warehouse_sources.sources.sdk import (
 
 _ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "team_activity": "Job activity log. Firecrawl only retains the last 24 hours, so sync frequently to accumulate history - older activity cannot be backfilled.",
+    "agent_runs": "Agent run history. Off by default: each sync re-reads the full history, 20 runs per request.",
     "monitor_checks": "Change-detection runs, one row per check across every monitor. Off by default: it fans out one request per monitor.",
 }
 

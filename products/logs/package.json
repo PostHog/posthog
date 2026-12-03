@@ -34,7 +34,6 @@
         "@types/react-dom": "*",
         "ansi-colors": "*",
         "clsx": "*",
-        "eslint": "*",
         "fast-equals": "catalog:",
         "jest": "*",
         "papaparse": "*",
@@ -42,7 +41,8 @@
         "react-dom": "*",
         "react-window": "*",
         "stylelint": "*",
-        "typescript": "catalog:*",
+        "typescript": "catalog:compiler-api",
+        "typescript-native": "catalog:",
         "use-debounce": "*"
     }
 }

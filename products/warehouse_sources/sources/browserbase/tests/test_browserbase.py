@@ -1,3 +1,5 @@
+from typing import Any
+
 import requests
 from parameterized import parameterized
 
@@ -98,6 +100,24 @@ class TestCursorPagination:
         assert result.params("limit") == ["1000", "1000"]
 
 
+class TestOffsetPagination:
+    def test_follows_offset_until_total_is_reached(self) -> None:
+        # Without the offset paginator a sync silently stops after the first 100 functions.
+        page = [{"id": f"fn_{i}"} for i in range(100)]
+        result = _driver().run(
+            "functions",
+            [
+                ScriptedResponse(json={"data": page, "total": 101}),
+                ScriptedResponse(json={"data": [{"id": "fn_100"}], "total": 101}),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 101
+        assert result.params("offset") == ["0", "100"]
+        assert result.params("limit") == ["100", "100"]
+
+
 class TestFanout:
     def test_project_usage_yields_one_row_per_project_keyed_by_project(self) -> None:
         # The usage body is a bare object with no id of its own, so without the parent id copied
@@ -134,6 +154,67 @@ class TestFanout:
         assert result.rows == [{"sessionId": "sess_1", "pageId": 1, "method": "Page.navigate"}]
         assert result.urls[1] == f"{BROWSERBASE_BASE_URL}/sessions/sess_1/logs"
 
+    def test_agent_run_messages_fetch_every_message_of_each_run(self) -> None:
+        # Without `all`, the API returns only the first 20 messages of a run. Message ids are only
+        # unique within a run, so each row must carry the run id for its key.
+        result = _driver().run(
+            "agent_run_messages",
+            [
+                ScriptedResponse(json={"data": [{"runId": "run_1"}], "nextCursor": None}),
+                ScriptedResponse(
+                    json={
+                        "data": [{"id": "m1", "createdAt": "2026-01-01T00:00:00Z", "message": {"role": "assistant"}}],
+                        "nextSince": "m1",
+                    }
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": "m1", "createdAt": "2026-01-01T00:00:00Z", "message": {"role": "assistant"}, "runId": "run_1"}
+        ]
+        assert result.paths[1] == "/v1/agents/runs/run_1/messages"
+        assert result.params("all") == [None, "true"]
+
+    def test_downloads_bind_session_id_and_page_by_offset(self) -> None:
+        page = [{"id": f"dl_{i}"} for i in range(100)]
+        result = _driver().run(
+            "downloads",
+            [
+                ScriptedResponse(json=[{"id": "sess_1"}]),
+                ScriptedResponse(json={"downloads": page, "total": 101, "limit": 100, "offset": 0}),
+                ScriptedResponse(json={"downloads": [{"id": "dl_100"}], "total": 101, "limit": 100, "offset": 100}),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 101
+        assert {row["sessionId"] for row in result.rows} == {"sess_1"}
+        assert result.params("sessionId") == [None, "sess_1", "sess_1"]
+        assert result.params("offset") == [None, "0", "100"]
+
+    def test_function_invocations_walk_functions_then_versions(self) -> None:
+        # Invocations can only be listed per version, and versions only per function.
+        result = _driver().run(
+            "function_invocations",
+            [
+                ScriptedResponse(json={"data": [{"id": "fn_1"}], "total": 1}),
+                ScriptedResponse(json={"results": [{"id": "ver_1"}, {"id": "ver_2"}], "total": 2}),
+                ScriptedResponse(json={"results": [{"id": "inv_1", "versionId": "ver_1"}], "total": 1}),
+                ScriptedResponse(json={"results": [], "total": 0}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "inv_1", "versionId": "ver_1"}]
+        assert result.paths == [
+            "/v1/functions",
+            "/v1/functions/fn_1/versions",
+            "/v1/functions/versions/ver_1/invocations",
+            "/v1/functions/versions/ver_2/invocations",
+        ]
+
 
 class TestBrowserbaseSource:
     @parameterized.expand(
@@ -145,10 +226,19 @@ class TestBrowserbaseSource:
             # Fan-out children carry no id of their own, so the parent id is part of the key.
             ("project_usage", ["projectId"], None),
             ("session_logs", ["sessionId", "pageId", "method", "timestamp"], None),
+            ("agent_run_messages", ["runId", "id"], "createdAt"),
+            ("downloads", ["sessionId", "id"], "createdAt"),
+            ("functions", ["id"], "createdAt"),
+            ("function_invocations", ["id"], "createdAt"),
         ]
     )
     def test_source_response_shape(self, endpoint: str, primary_keys: list[str], partition_key: str | None) -> None:
-        body = {"data": [], "nextCursor": None} if endpoint in {"agents", "agent_runs"} else []
+        if endpoint in {"agents", "agent_runs", "agent_run_messages"}:
+            body: Any = {"data": [], "nextCursor": None}
+        elif endpoint in {"functions", "function_invocations"}:
+            body = {"data": [], "total": 0}
+        else:
+            body = []
         result = _driver().run(endpoint, [ScriptedResponse(json=body)])
 
         assert result.raised is None

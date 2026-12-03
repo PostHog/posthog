@@ -15,6 +15,7 @@ import {
     pickResponseFields,
     withInformationalResponse,
     omitResponseFields,
+    stripNullFields,
     type WithPostHogUrl,
     type WithInformationalResponse,
 } from '@/tools/tool-utils'
@@ -113,6 +114,9 @@ const fileSystemMove = (): ToolBase<ReturnType<typeof FileSystemMoveSchema>, Sch
         const body: Record<string, unknown> = {}
         if (params.new_path !== undefined) {
             body['new_path'] = params.new_path
+        }
+        if (params.reject_merge !== undefined) {
+            body['reject_merge'] = params.reject_merge
         }
         const result = await context.api.request<Schemas.FileSystem>({
             method: 'POST',
@@ -828,13 +832,18 @@ const projectGet = (): ToolBase<ReturnType<typeof ProjectGetSchema>, Schemas.Pro
             method: 'GET',
             path: `/api/organizations/${encodeURIComponent(String(orgId))}/projects/${encodeURIComponent(String(id))}/`,
         })
-        const filtered = omitResponseFields(result, [
-            'secret_api_token',
-            'secret_api_token_backup',
-            'live_events_token',
-            'heatmaps_screenshot_secret',
-            'default_modifiers',
-        ]) as typeof result
+        const filtered = stripNullFields(
+            omitResponseFields(result, [
+                'live_events_token',
+                'heatmaps_screenshot_secret',
+                'default_modifiers',
+                'available_setup_task_ids',
+                'onboarding_tasks',
+                'live_events_columns',
+                'product_intents.*.created_at',
+                'product_intents.*.updated_at',
+            ])
+        ) as typeof result
         return filtered
     },
 })
@@ -991,9 +1000,6 @@ const projectSettingsUpdate = (): ToolBase<
         if (params.live_events_columns !== undefined) {
             body['live_events_columns'] = params.live_events_columns
         }
-        if (params.recording_domains !== undefined) {
-            body['recording_domains'] = params.recording_domains
-        }
         if (params.inject_web_apps !== undefined) {
             body['inject_web_apps'] = params.inject_web_apps
         }
@@ -1088,8 +1094,6 @@ const projectSettingsUpdate = (): ToolBase<
         })
         const filtered = omitResponseFields(result, [
             'api_token',
-            'secret_api_token',
-            'secret_api_token_backup',
             'live_events_token',
             'heatmaps_screenshot_secret',
             'default_modifiers',

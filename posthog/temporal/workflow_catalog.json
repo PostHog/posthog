@@ -1,5 +1,10 @@
 [
   {
+    "temporal_workflow_type": "MonitorPRWorkflow",
+    "product": "signals",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "MonitoringAssessmentWorkflow",
     "product": "signals",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -60,9 +65,9 @@
     "task_queues": "LLMA_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "ai-sync-vectors",
-    "product": "temporal/ai",
-    "task_queues": "MAX_AI_TASK_QUEUE"
+    "temporal_workflow_type": "alerts-platform-appearance-evaluate",
+    "product": "alerts_platform",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "alerts-platform-deliver",
@@ -93,6 +98,11 @@
     "temporal_workflow_type": "alerts-platform-record-inventory",
     "product": "alerts_platform",
     "task_queues": "ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "alerts-platform-register-occurrences",
+    "product": "alerts_platform",
+    "task_queues": "ALERTS_PLATFORM_REGISTRAR_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "alerts-platform-release-expired-holds",
@@ -320,18 +330,13 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "copy-recordings",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "count-all-playlists",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "count-playlist",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -491,23 +496,28 @@
   },
   {
     "temporal_workflow_type": "delete-recordings-with-person",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-query",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-session-ids",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-recordings-with-team",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "delete-task-storage-after-uploads-expire",
+    "product": "temporal/delete_teams",
+    "task_queues": "GENERAL_PURPOSE_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "delete-teams-data",
@@ -576,7 +586,7 @@
   },
   {
     "temporal_workflow_type": "enforce-max-replay-retention",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -590,12 +600,27 @@
     "task_queues": "DATA_WAREHOUSE_METADATA_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "entitlement-reactions",
+    "product": "temporal/entitlement_reactions",
+    "task_queues": "BILLING_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "error-tracking-alert-delivery",
     "product": "error_tracking",
     "task_queues": "ERROR_TRACKING_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "error-tracking-alert-evaluate",
+    "product": "error_tracking",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "error-tracking-built-in-filters-refresh",
+    "product": "error_tracking",
+    "task_queues": "ERROR_TRACKING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "error-tracking-issue-change-cleanup",
     "product": "error_tracking",
     "task_queues": "ERROR_TRACKING_TASK_QUEUE"
   },
@@ -626,6 +651,11 @@
   },
   {
     "temporal_workflow_type": "error-tracking-symbol-set-cleanup",
+    "product": "error_tracking",
+    "task_queues": "ERROR_TRACKING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "error-tracking-tag-rule-sweep",
     "product": "error_tracking",
     "task_queues": "ERROR_TRACKING_TASK_QUEUE"
   },
@@ -683,6 +713,11 @@
     "temporal_workflow_type": "export-asset",
     "product": "temporal/exports",
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "export-recordings",
+    "product": "session_replay",
+    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "external-data-job",
@@ -785,6 +820,11 @@
     "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "insight-alert-series-values-shadow",
+    "product": "alerts",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "intercom-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -806,6 +846,11 @@
   },
   {
     "temporal_workflow_type": "knowledge-writer-publish",
+    "product": "knowledge_writer",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "knowledge-writer-pull-request",
     "product": "knowledge_writer",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
@@ -885,11 +930,6 @@
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE,LLMA_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "logs-alert-check",
-    "product": "logs",
-    "task_queues": "LOGS_ALERTING_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "logs-alert-evaluate",
     "product": "logs",
     "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
@@ -923,6 +963,16 @@
     "temporal_workflow_type": "mcpa-intent-clustering-coordinator",
     "product": "temporal/mcp_analytics",
     "task_queues": "MCPA_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "mcpa-wrapped-coordinator",
+    "product": "mcp_analytics",
+    "task_queues": "MCPA_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "messaging-provider-contacts-import",
+    "product": "messaging",
+    "task_queues": "MESSAGING_IMPORT_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "messaging-provider-import",
@@ -1030,11 +1080,6 @@
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "purge-deleted-recording-metadata",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "pylon-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -1046,7 +1091,7 @@
   },
   {
     "temporal_workflow_type": "rasterize-recording",
-    "product": "temporal/session_replay",
+    "product": "session_replay",
     "task_queues": "SESSION_REPLAY_TASK_QUEUE"
   },
   {
@@ -1060,9 +1105,9 @@
     "task_queues": "BATCH_EXPORTS_TASK_QUEUE,SYNC_BATCH_EXPORTS_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "replay-count-metrics",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
+    "temporal_workflow_type": "repair-entitlement-reactions",
+    "product": "temporal/entitlement_reactions",
+    "task_queues": "BILLING_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "replay-vision-alert-check",
@@ -1195,11 +1240,6 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "run-tagger",
-    "product": "temporal/ai_observability",
-    "task_queues": "LLMA_EVALS_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "run-trace-evaluation",
     "product": "temporal/ai_observability",
     "task_queues": "LLMA_EVALS_TASK_QUEUE"
@@ -1290,6 +1330,11 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "signal-spend-cleanup",
+    "product": "signals",
+    "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "signals-custom-agent",
     "product": "signals",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
@@ -1307,6 +1352,11 @@
   {
     "temporal_workflow_type": "slack-agent-design-relay",
     "product": "tasks",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "slack-app-daily-focus-agent",
+    "product": "slack_app",
     "task_queues": "TASKS_TASK_QUEUE"
   },
   {
@@ -1341,6 +1391,11 @@
   },
   {
     "temporal_workflow_type": "slack-app-work-focus",
+    "product": "slack_app",
+    "task_queues": "TASKS_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "slack-app-work-focus-agent",
     "product": "slack_app",
     "task_queues": "TASKS_TASK_QUEUE"
   },
@@ -1483,6 +1538,11 @@
     "temporal_workflow_type": "warehouse-suggestions",
     "product": "warehouse_suggestions",
     "task_queues": "DATA_MODELING_TASK_QUEUE"
+  },
+  {
+    "temporal_workflow_type": "web-analytics-cache-warming",
+    "product": "web_analytics",
+    "task_queues": "WEB_ANALYTICS_WARMING_TASK_QUEUE"
   },
   {
     "temporal_workflow_type": "weekly-digest",

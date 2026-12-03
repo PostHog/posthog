@@ -46,7 +46,6 @@ from posthog.api.documentation import FeatureFlagFiltersSchemaSerializer, extend
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.services.flags_service import RETRYABLE_FLAGS_SERVICE_EXCEPTIONS, get_flags_from_service
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import (
@@ -69,7 +68,6 @@ from posthog.auth import (
     OAuthAccessTokenAuthentication,
     PersonalAPIKeyAuthentication,
     ProjectSecretAPIKeyAuthentication,
-    TeamSecretTokenAuthentication,
     WorkloadAccessTokenAuthentication,
 )
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
@@ -89,7 +87,8 @@ from posthog.models.person.point_in_time_properties import (
     get_person_and_distinct_ids_for_identifier,
 )
 from posthog.models.property import Property
-from posthog.permissions import TeamSecretTokenPermission, get_authenticator_scopes, is_service_auth
+from posthog.models.tag import tagify_filter
+from posthog.permissions import get_authenticator_scopes, is_service_auth
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
     ClickHouseBurstRateThrottle,
@@ -119,7 +118,7 @@ from products.approvals.backend.policies import lock_approval_policies
 from products.approvals.backend.presentation.mixins import ApprovalHandlingMixin
 from products.cohorts.backend.models.cohort import Cohort, CohortType
 from products.cohorts.backend.models.util import get_all_cohort_dependencies
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade import api as dashboards_api
 from products.experiments.backend.facade.contracts import LinkedExperiment
 from products.feature_flags.backend.api.code_analysis import FeatureFlagCodeAnalysisMixin
 from products.feature_flags.backend.api.filters_schema import (
@@ -182,7 +181,11 @@ from products.feature_flags.backend.models.evaluation_context import normalize_c
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
-from products.feature_flags.backend.reserved_variant_keys import is_reserved_variant_key
+from products.feature_flags.backend.reserved_variant_keys import (
+    reserved_variant_key,
+    reserved_variant_key_message,
+    variant_keys,
+)
 from products.feature_flags.backend.rollback_reason import RollbackReason, RollbackReasonContext
 from products.feature_flags.backend.session_recording_links import (
     REPLAY_GATE_DELETE_ERROR,
@@ -191,9 +194,12 @@ from products.feature_flags.backend.session_recording_links import (
     teams_gating_replay_on_flag,
 )
 from products.feature_flags.backend.types import PropertyFilterType
+from products.feature_flags.backend.usage_dashboard import update_feature_flag_dashboard
 from products.feature_flags.backend.user_blast_radius import (
+    blast_radius_data_scopes,
     get_person_blast_radius_v2,
     get_user_blast_radius,
+    iter_raw_condition_properties,
     use_blast_radius_query_v2,
 )
 from products.feature_flags.backend.version_history import (
@@ -333,6 +339,7 @@ def _carry_loaded_state(source: FeatureFlag, target: FeatureFlag) -> None:
 
 
 BEHAVIOURAL_COHORT_FOUND_ERROR_CODE = "behavioral_cohort_found"
+REALTIME_COHORT_NOT_READY_ERROR_CODE = "realtime_cohort_not_ready"
 
 # Gates enforcement of `feature_flag:write` on cross-resource flag mutations
 # (Survey / Early Access Feature endpoints). Kept off during the migration grace
@@ -554,17 +561,17 @@ def _validate_behavioral_cohort_for_feature_flag(
             return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and cannot be used in feature flags.",
+                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Realtime is off for cohort '{cohort.name}'. Turn it on from the cohort's page, and feature flags can target the cohort once it's ready.",
-                code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
+                code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as realtime.",
-            code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
+            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
+            code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
     raise serializers.ValidationError(
@@ -599,6 +606,20 @@ def flag_version_conflict_message(sent_version: int, current_version: int) -> st
         f"This feature flag has changed since version {sent_version}; it is now at version {current_version}. "
         "Nothing was written. Read the flag again and decide the change against its current definition."
     )
+
+
+def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> str:
+    next_step = "Load the latest version and save again."
+    if last_modified_by is None:
+        return f"This feature flag changed since you started editing it. {next_step}"
+    # One account also writes through other tabs, PostHog AI, the API, and linked experiments and
+    # surveys, so its own email read back to it does not say where the newer change came from.
+    if last_modified_by.pk == getattr(editor, "pk", None):
+        return (
+            "Your account changed this feature flag since you started editing it, from another tab, "
+            f"PostHog AI, the API, or a linked experiment or survey. {next_step}"
+        )
+    return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
 
 
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
@@ -1052,36 +1073,6 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 _RUST_PROPERTY_TYPES: frozenset[str] = frozenset({*FEATURE_FLAG_PROPERTY_TYPES, "person_metadata"})
 
 
-def _iter_raw_condition_properties(properties: object) -> Iterator[object]:
-    # Classifies each node the way parse_property_group_data does at that position, but yields each property
-    # as sent. The parser drops a property it can't build, so a check over its output never sees an unknown or
-    # missing type. A node that this walk reads as a group but the parser builds as a property skips the check.
-    if isinstance(properties, dict) and "type" in properties and "values" in properties:
-        yield from _iter_raw_group_values(properties["values"])
-    elif isinstance(properties, list):
-        # The parser builds every item of a top-level list as a property, even an item with a "values" key.
-        yield from properties
-    elif isinstance(properties, dict):
-        # The parser reads any other dict as legacy {key: value} filters and builds each key as an event property.
-        yield from ({"key": key, "type": "event"} for key in properties)
-    elif properties:
-        yield properties
-
-
-def _iter_raw_group_values(values: object) -> Iterator[object]:
-    if not isinstance(values, list):
-        if values:
-            yield values
-        return
-    for item in values:
-        # Inside a group, the parser reads an item with "type" and "values" as a nested group, and it rejects
-        # a group type other than AND or OR.
-        if isinstance(item, dict) and "type" in item and "values" in item:
-            yield from _iter_raw_group_values(item["values"])
-        else:
-            yield item
-
-
 def _validate_blast_radius_property_types(condition: object) -> None:
     # Sizing runs the caller's condition as a query, so it accepts only the property types a saved flag accepts.
     # The check sits here and not in user_blast_radius.py, because workflows size event and hogql filters
@@ -1089,7 +1080,7 @@ def _validate_blast_radius_property_types(condition: object) -> None:
     if not isinstance(condition, dict):
         raise exceptions.ValidationError({"condition": "The condition must be an object."})
     supported = ", ".join(sorted(_RUST_PROPERTY_TYPES))
-    for prop in _iter_raw_condition_properties(condition.get("properties")):
+    for prop in iter_raw_condition_properties(condition.get("properties")):
         prop_type = prop.get("type") if isinstance(prop, dict) else None
         if not isinstance(prop_type, str):
             raise exceptions.ValidationError(
@@ -1102,28 +1093,6 @@ def _validate_blast_radius_property_types(condition: object) -> None:
                     f"Use one of: {supported}."
                 }
             )
-
-
-def _variant_keys(filters: Mapping[str, Any]) -> Iterator[str]:
-    multivariate = filters.get("multivariate")
-    if not isinstance(multivariate, dict):
-        return
-    variants = multivariate.get("variants")
-    if not isinstance(variants, list):
-        return
-    for variant in variants:
-        if isinstance(variant, dict) and isinstance(variant.get("key"), str):
-            yield variant["key"]
-
-
-def _reserved_variant_key(filters: dict, *, stored: Mapping[str, Any]) -> str | None:
-    """The first `multivariate.variants[].key` in `filters` that a write may not store over `stored`, if any.
-
-    Checked on the raw request shape ahead of every validation tier, so the rejection does not depend on the #50084
-    rollout switch.
-    """
-    held = set(_variant_keys(stored))
-    return next((key for key in _variant_keys(filters) if is_reserved_variant_key(key, held=held)), None)
 
 
 def _filters_rule_is_enforced(rule_id: str | None) -> bool:
@@ -1563,6 +1532,11 @@ class FeatureFlagExperimentSetMetadataSerializer(serializers.Serializer):
         help_text="Whether the experiment is currently running (started and not yet stopped). "
         "A running experiment blocks deletion of the linked flag."
     )
+    feature_flag_rule_id = serializers.UUIDField(
+        allow_null=True,
+        help_text="The experiment rule of the flag that this experiment runs on, for a flag with rules. "
+        "A rule runs one experiment.",
+    )
 
 
 CONDITION_COHORTS_CONTEXT_KEY = "feature_flag_condition_cohorts"
@@ -1641,6 +1615,31 @@ class FeatureFlagListSerializer(serializers.ListSerializer):
             self.child.context.pop(CONDITION_COHORTS_CONTEXT_KEY, None)
 
 
+class _TeamDashboardIdField(serializers.PrimaryKeyRelatedField):
+    """The id of a live dashboard of the serializer's team, checked through the dashboards facade.
+
+    The validated value is the id, not a dashboard row. Without a `team_id` in the context, every id
+    is rejected. Errors keep the codes and messages of `PrimaryKeyRelatedField`, because API clients
+    read them: an id that is not a live dashboard of the team fails with `does_not_exist`.
+    """
+
+    def get_queryset(self) -> QuerySet[Any]:
+        # DRF refuses a writable related field that has neither a queryset nor its own get_queryset.
+        return super().get_queryset()
+
+    def to_internal_value(self, data: object) -> int:
+        if isinstance(data, bool) or not isinstance(data, int | float | str):
+            self.fail("incorrect_type", data_type=type(data).__name__)
+        try:
+            dashboard_id = int(data)
+        except ValueError:
+            self.fail("incorrect_type", data_type=type(data).__name__)
+        team_id = self.context.get("team_id")
+        if not team_id or dashboards_api.unknown_dashboard_ids([dashboard_id], team_id=team_id):
+            self.fail("does_not_exist", pk_value=data)
+        return dashboard_id
+
+
 class FeatureFlagSerializer(
     TaggedItemSerializerMixin,
     EvaluationContextSerializerMixin,
@@ -1681,15 +1680,14 @@ class FeatureFlagSerializer(
             "Usage charts are on the flag's Usage tab. The API does not create these dashboards."
         ),
     )
-    analytics_dashboards = TeamScopedPrimaryKeyRelatedField(
-        many=True,
-        required=False,
-        queryset=Dashboard.objects.all(),
-    )
+    analytics_dashboards = _TeamDashboardIdField(many=True, required=False)
     is_used_in_replay_settings = serializers.SerializerMethodField()
     is_eligible_for_experiment = serializers.BooleanField(
         read_only=True,
-        help_text="Whether this flag can back an experiment: multivariate with 2 to 20 variants.",
+        help_text=(
+            "Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag "
+            "with rules, an experiment rule with 2 to 20 variants."
+        ),
     )
 
     name = serializers.CharField(
@@ -2350,15 +2348,6 @@ class FeatureFlagSerializer(
                 f"cannot be written to it. {hint} to change other fields.",
                 code="v1_filters_on_v2_flag",
             )
-        reserved_variant_key = _reserved_variant_key(filters, stored=stored_filters)
-        if reserved_variant_key is not None:
-            message = (
-                "Variant keys can't be empty. Enter a key for each variant."
-                if reserved_variant_key == ""
-                else f"The variant key {reserved_variant_key} is reserved. Choose another key."
-            )
-            raise serializers.ValidationError(message, code="reserved_variant_key")
-
         if self._v2_limits is not None:
             # An admitted v2 document passes through untouched (no v1 merge or normalization): a
             # create resolves and validates it in validate(), an update in update() under the lock.
@@ -2370,6 +2359,12 @@ class FeatureFlagSerializer(
             raise serializers.ValidationError(
                 "filters.version is reserved. Remove it from the request.", code="reserved_config_version"
             )
+
+        # Only a v1 document reaches this check, which runs on the raw request ahead of every validation tier, so the
+        # rejection does not depend on the #50084 rollout switch. The v2 writer checks its own documents.
+        reserved_key = reserved_variant_key(filters, held=set(variant_keys(stored_filters)))
+        if reserved_key is not None:
+            raise serializers.ValidationError(reserved_variant_key_message(reserved_key), code="reserved_variant_key")
 
         self._validate_stored_config_format()
 
@@ -2889,9 +2884,9 @@ class FeatureFlagSerializer(
         self._attempt_set_evaluation_contexts(evaluation_contexts, instance)
 
         if analytics_dashboards is not None:
-            for dashboard in analytics_dashboards:
-                # nosemgrep: idor-lookup-without-team -- dashboard objects validated via get_fields() queryset restriction
-                FeatureFlagDashboards.objects.get_or_create(dashboard=dashboard, feature_flag=instance)
+            for dashboard_id in analytics_dashboards:
+                # nosemgrep: idor-lookup-without-team -- the analytics_dashboards field accepts only dashboard ids of this team
+                FeatureFlagDashboards.objects.get_or_create(dashboard_id=dashboard_id, feature_flag=instance)
 
         analytics_metadata = instance.get_analytics_metadata()
         analytics_metadata["creation_context"] = creation_context
@@ -3038,9 +3033,7 @@ class FeatureFlagSerializer(
                         original_flag,
                     )
                     if len(conflicting_changes) > 0:
-                        raise Conflict(
-                            f"The feature flag was updated by {locked_instance.last_modified_by.email if locked_instance.last_modified_by else 'another user'} since you started editing it. Please refresh and try again."
-                        )
+                        raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
                 if not self._v2_write:
@@ -3097,9 +3090,9 @@ class FeatureFlagSerializer(
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
         if analytics_dashboards is not None:
-            for dashboard in analytics_dashboards:
-                # nosemgrep: idor-lookup-without-team -- dashboard objects validated via get_fields() queryset restriction
-                FeatureFlagDashboards.objects.get_or_create(dashboard=dashboard, feature_flag=instance)
+            for dashboard_id in analytics_dashboards:
+                # nosemgrep: idor-lookup-without-team -- the analytics_dashboards field accepts only dashboard ids of this team
+                FeatureFlagDashboards.objects.get_or_create(dashboard_id=dashboard_id, feature_flag=instance)
 
         # The linked feature flag is the source of truth for variants and aggregation group type;
         # experiment reads derive these from the flag (see ExperimentBaseSerializer).
@@ -3438,7 +3431,15 @@ class FeatureFlagSerializer(
     @extend_schema_field(FeatureFlagExperimentSetMetadataSerializer(many=True))
     def get_experiment_set_metadata(self, obj: FeatureFlag) -> list[dict]:
         # `is_running` mirrors the deletion guard: only a running experiment blocks flag deletion
-        return [{"id": exp.id, "name": exp.name, "is_running": exp.is_running} for exp in _live_experiments(obj)]
+        return [
+            {
+                "id": exp.id,
+                "name": exp.name,
+                "is_running": exp.is_running,
+                "feature_flag_rule_id": exp.feature_flag_rule_id,
+            }
+            for exp in _live_experiments(obj)
+        ]
 
 
 # Migration 0546 backfilled `creation_mode="template"` onto dashboards matching these, so together
@@ -3448,8 +3449,6 @@ USAGE_DASHBOARD_DESCRIPTION_PREFIX = "This dashboard was generated by the featur
 
 
 def _update_feature_flag_dashboard(feature_flag: FeatureFlag, old_key: str) -> None:
-    from posthog.helpers.dashboard_templates import update_feature_flag_dashboard
-
     if not old_key:
         return
 
@@ -3557,7 +3556,7 @@ class EvaluationReasonSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Carries the extra signal when the "
-            "reason code is coarse, for example a non-match decided by a behavioral or realtime cohort "
+            "reason code is coarse, for example a non-match decided by a behavioral or real-time cohort "
             "whose membership is not fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -3758,7 +3757,7 @@ class FeatureFlagTestEvaluationResponseSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Set when the reason code is coarse, "
-            "for example a non-match decided by a behavioral or realtime cohort whose membership is not "
+            "for example a non-match decided by a behavioral or real-time cohort whose membership is not "
             "fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -4387,6 +4386,7 @@ class FeatureFlagViewSet(
     # Record a tags change per flag when bulk_update_tags mutates it, matching the single-object path.
     bulk_tag_activity_scope = "FeatureFlag"
     psak_allowed_actions = ["remote_config"]
+    request_dependent_scope_actions = frozenset({"user_blast_radius"})
     # Opt the shared TaggedItemViewSetMixin action into feature_flag:write.
     # Other inheritors of the mixin don't extend write actions and so still
     # reject PAT calls — keeps the scope local to this viewset.
@@ -4674,7 +4674,7 @@ class FeatureFlagViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 enum=["true"],
-                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.",
+                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.",
             ),
         ]
     )
@@ -5872,7 +5872,7 @@ class FeatureFlagViewSet(
                     # Handle both list and JSON string
                     tags = value if isinstance(value, list) else json.loads(value) if isinstance(value, str) else []
                     if tags:
-                        queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+                        queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
                 except (json.JSONDecodeError, TypeError):
                     pass
             elif key == "excluded_tags":
@@ -5885,7 +5885,8 @@ class FeatureFlagViewSet(
                         # Exclude by ID subquery so a flag carrying both an excluded and a
                         # non-excluded tag is still reliably filtered out.
                         flags_with_excluded_tags = FeatureFlag.objects.filter(
-                            team__project_id=self.project_id, tagged_items__tag__name__in=excluded_tags
+                            team__project_id=self.project_id,
+                            tagged_items__tag__name__in=tagify_filter(excluded_tags),
                         ).values("pk")
                         queryset = queryset.exclude(pk__in=flags_with_excluded_tags)
                 except (json.JSONDecodeError, TypeError):
@@ -6036,11 +6037,24 @@ class FeatureFlagViewSet(
 
         return Response(flags_with_evaluation_reasons)
 
+    def dangerously_get_required_scopes(self, request, view) -> Optional[builtins.list[str]]:
+        # Sizing a condition counts persons (or groups) by their property values, so a key also needs
+        # the scope that reads them.
+        if self.action == "user_blast_radius":
+            data = request.data if isinstance(request.data, dict) else {}
+            condition = data.get("condition")
+            properties = condition.get("properties") if isinstance(condition, dict) else None
+            return [
+                "feature_flag:read",
+                *blast_radius_data_scopes(properties, is_group=data.get("group_type_index") is not None),
+            ]
+        return super().dangerously_get_required_scopes(request, view)
+
     @extend_schema(
         request=UserBlastRadiusRequestSerializer,
         responses={200: UserBlastRadiusResponseSerializer},
     )
-    @action(methods=["POST"], detail=False, required_scopes=["feature_flag:read"])
+    @action(methods=["POST"], detail=False)
     def user_blast_radius(self, request: request.Request, **kwargs):
         if "condition" not in request.data:
             raise exceptions.ValidationError("Missing condition for which to get blast radius")
@@ -6051,11 +6065,12 @@ class FeatureFlagViewSet(
         # and the check above doesn't see those.
         condition = {"properties": condition.get("properties")}
         group_type_index = request.data.get("group_type_index", None)
+        user = cast(Optional[User], request.user)
 
         if group_type_index is None and use_blast_radius_query_v2(self.team):
-            result = get_person_blast_radius_v2(self.team, condition)
+            result = get_person_blast_radius_v2(self.team, condition, user=user)
         else:
-            result = get_user_blast_radius(self.team, condition, group_type_index)
+            result = get_user_blast_radius(self.team, condition, group_type_index, user=user)
 
         return Response({"affected": result.affected, "total": result.total})
 
@@ -6621,10 +6636,8 @@ class FeatureFlagViewSet(
         detail=True,
         required_scopes=["feature_flag:read"],
         authentication_classes=[
-            TeamSecretTokenAuthentication,
             ProjectSecretAPIKeyAuthentication,
         ],
-        permission_classes=[TeamSecretTokenPermission],
         throttle_classes=[RemoteConfigThrottle, RemoteConfigProjectSecretApiKeyTeamThrottle],
     )
     @ip_restrictions_exempt_for_secret_keys
@@ -6650,12 +6663,15 @@ class FeatureFlagViewSet(
         except FeatureFlag.DoesNotExist:
             return Response(status=status.HTTP_404_NOT_FOUND)
 
+        # The direct lookup skips get_object(), so the per-flag access check has to run here.
+        self.check_object_permissions(request, feature_flag)
+
         if not feature_flag.is_remote_configuration:
             return Response(status=status.HTTP_404_NOT_FOUND)
 
         # Remote config usage is tracked for telemetry only (never billed), and only genuine SDK
-        # fetches (legacy team secret token or feature-flag-scoped PSAK, both phs_…) count. Session
-        # and personal-key requests are the app's own preview/decrypt feature, not customer usage,
+        # fetches (feature-flag-scoped PSAK, phs_…) count. Session and personal-key requests are
+        # the app's own preview/decrypt feature, not customer usage,
         # and a session-authenticated GET would otherwise let a cross-site request inflate the team's
         # usage numbers.
         should_count = is_service_auth(request)
@@ -6668,9 +6684,9 @@ class FeatureFlagViewSet(
                 return _JSONNullResponse()
             return Response(feature_flag.filters.get("payloads", {}).get("true") or None)
 
-        # Note: This decryption step is protected by the feature_flag:read scope, so we can assume the
-        # user has access to the flag. However get_decrypted_flag_payloads_protected will also check the authentication
-        # method used to make the request as it is used in non-protected endpoints.
+        # The object permission check above makes sure the caller can read this flag.
+        # get_decrypted_flag_payloads_protected also checks the authentication method,
+        # because endpoints without that check use it too.
         try:
             decrypted_flag_payloads = get_decrypted_flag_payloads_protected(
                 request, feature_flag.filters.get("payloads", {})

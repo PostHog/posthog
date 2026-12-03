@@ -6,6 +6,7 @@ import time
 import uuid
 import shlex
 import base64
+import select
 import shutil
 import signal
 import socket
@@ -73,6 +74,7 @@ from .sandbox import (
     list_dir_command,
     parse_list_dir_output,
     parse_sandbox_repo_mount_map,
+    read_bounded_output,
     read_pinned_agent_version,
     redact_sandbox_command,
     sandbox_repo_path,
@@ -105,7 +107,6 @@ STREAMLIT_AUTH_PROXY_PORT = 8080
 _DOCKER_URL_ENV_KEYS = frozenset(
     {
         "AI_GATEWAY_URL",
-        "LLM_GATEWAY_URL",
         "POSTHOG_API_URL",
         "POSTHOG_SITE_URL",
         "POSTHOG_AGENT_OTEL_LOGS_URL",
@@ -518,7 +519,7 @@ class DockerSandbox(AgentServerLaunchMixin):
     def create(config: SandboxConfig) -> DockerSandbox:
         skills_snapshot: tempfile.TemporaryDirectory[str] | None = None
         try:
-            skill_source = DockerSandbox._local_skill_source(config)
+            skill_source = None if config.block_network else DockerSandbox._local_skill_source(config)
             if skill_source == "local":
                 skills_snapshot = tempfile.TemporaryDirectory(prefix="posthog-task-skills-")
                 try:
@@ -541,7 +542,7 @@ class DockerSandbox(AgentServerLaunchMixin):
                             value = DockerSandbox._transform_url_for_docker(value)
                         env_args.extend(["-e", f"{key}={value}"])
 
-            host_port = DockerSandbox._find_available_port()
+            host_port = None if config.block_network else DockerSandbox._find_available_port()
             # Streamlit sandboxes are reached via their auth proxy (8080); everything else
             # via the agent-server. Ports must be published at `docker run` time — the proxy
             # boots later inside the container, so we publish 8080 up front regardless.
@@ -550,7 +551,7 @@ class DockerSandbox(AgentServerLaunchMixin):
             )
             port_args = ["-p", f"{host_port}:{container_port}"]
 
-            mount_map = parse_sandbox_repo_mount_map()
+            mount_map = {} if config.block_network else parse_sandbox_repo_mount_map()
             volume_args: list[str] = []
             for repo_key, local_path in mount_map.items():
                 org, repo = repo_key.split("/", 1)
@@ -559,7 +560,7 @@ class DockerSandbox(AgentServerLaunchMixin):
 
             # Native runtimes need the same files as plugin discovery. Eval snapshots replace
             # whole directories so image-only skills cannot enter the comparison.
-            local_skills_host = os.environ.get(ENV_LOCAL_SKILLS_HOST_PATH)
+            local_skills_host = None if config.block_network else os.environ.get(ENV_LOCAL_SKILLS_HOST_PATH)
             if (
                 skill_source != "local"
                 and not bundled_skills_disabled(config.environment_variables)
@@ -581,6 +582,13 @@ class DockerSandbox(AgentServerLaunchMixin):
             if config.template == SandboxTemplate.PI_BASE:
                 cap_args.extend(["--cap-add", "NET_ADMIN"])
 
+            network_args = ["--add-host", "host.docker.internal:host-gateway"]
+            if config.block_network:
+                network_args = ["--network", "none"]
+                cap_args = []
+                volume_args = []
+                port_args = []
+
             docker_args = [
                 "docker",
                 "run",
@@ -590,8 +598,7 @@ class DockerSandbox(AgentServerLaunchMixin):
                 "--pull=never",
                 "--name",
                 container_name,
-                "--add-host",
-                "host.docker.internal:host-gateway",
+                *network_args,
                 *cap_args,
                 "-w",
                 WORKING_DIR,
@@ -781,6 +788,37 @@ class DockerSandbox(AgentServerLaunchMixin):
                 cause=e,
             )
 
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> ExecutionResult:
+        deadline = time.monotonic() + timeout_seconds
+        with subprocess.Popen(
+            ["docker", "exec", self._container_id, "bash", "-c", command],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as process:
+            assert process.stdout is not None
+            pipe = process.stdout
+
+            def remaining() -> float:
+                return max(0, deadline - time.monotonic())
+
+            def chunks() -> Iterator[bytes]:
+                while remaining() > 0 and select.select([pipe], [], [], remaining())[0]:
+                    chunk = os.read(pipe.fileno(), 16 * 1024)
+                    if not chunk:
+                        return
+                    yield chunk
+                raise TimeoutError("Kernel execution timed out.")
+
+            try:
+                output = read_bounded_output(chunks(), max_output_bytes)
+                exit_code = process.wait(timeout=remaining())
+            except subprocess.TimeoutExpired as error:
+                raise TimeoutError("Kernel execution timed out.") from error
+            finally:
+                if process.poll() is None:
+                    process.kill()
+            return ExecutionResult(stdout=output, stderr="", exit_code=exit_code)
+
     def execute_stream(
         self,
         command: str,
@@ -910,12 +948,15 @@ class DockerSandbox(AgentServerLaunchMixin):
         branch: str | None = None,
         blobless: bool = False,
         gitlab_token: str | None = None,
+        baked_repo_clone: bool = False,
     ) -> ExecutionResult:
         mount_map = parse_sandbox_repo_mount_map()
         if repository.lower() in mount_map:
             logger.info(f"Repository {repository} is bind-mounted from host, skipping clone")
             return ExecutionResult(stdout="", stderr="", exit_code=0, error=None)
-        return super().clone_repository(repository, github_token, shallow, branch, blobless, gitlab_token)
+        return super().clone_repository(
+            repository, github_token, shallow, branch, blobless, gitlab_token, baked_repo_clone
+        )
 
     def setup_repository(self, repository: str) -> ExecutionResult:
         """No-op: Repository setup is now handled by agent-server."""
@@ -983,6 +1024,7 @@ class DockerSandbox(AgentServerLaunchMixin):
         task_run_session_token: str | None = None,
         event_ingest_url: str | None = None,
         repo_ready_file: str | None = None,
+        shell_waits_for_repo: bool = True,
         rtk_enabled: bool = True,
         benjamin_enabled: bool = False,
         pi_acp_conversation: bool = False,
@@ -991,6 +1033,7 @@ class DockerSandbox(AgentServerLaunchMixin):
         codex_model_access: str | None = None,
         codex_run_token_file: str | None = None,
         sandbox_runtime: str | None = None,
+        run_policy: str | None = None,
     ) -> str:
         # The host proxy URL (e.g. localhost:8003) is unreachable from inside the container;
         # rewrite it the same way POSTHOG_API_URL is for Docker sandboxes.
@@ -1015,6 +1058,7 @@ class DockerSandbox(AgentServerLaunchMixin):
             rtk_enabled=rtk_enabled,
             benjamin_enabled=benjamin_enabled,
             pi_acp_conversation=pi_acp_conversation,
+            run_policy=run_policy,
         )
         subscription_flag = build_subscription_flags(claude_model_access, codex_model_access)
         create_pr_flag = f" --createPr {shlex.quote('true' if create_pr else 'false')}"
@@ -1049,7 +1093,7 @@ class DockerSandbox(AgentServerLaunchMixin):
         # agentsh injects HTTP_PROXY pointing at a per-session egress proxy port; undici
         # (Node fetch) honors it for local-host traffic unless NO_PROXY says otherwise. The
         # per-session port can go stale and cause ECONNREFUSED on otherwise-valid local URLs,
-        # so route host.docker.internal traffic (llm-gateway, MCP) around the proxy.
+        # so route host.docker.internal traffic (ai-gateway, MCP) around the proxy.
         no_proxy_export = (
             'export NO_PROXY="host.docker.internal,${NO_PROXY:-localhost,127.0.0.1}"; export no_proxy="$NO_PROXY"; '
         )
@@ -1296,7 +1340,7 @@ class DockerSandbox(AgentServerLaunchMixin):
                 cause=e,
             )
 
-    def create_directory_snapshot(self, path: str) -> str:
+    def create_directory_snapshot(self, path: str, *, ttl_seconds: int) -> str:
         return self.create_snapshot()
 
     def prune_snapshot_heavy_dirs(self, path: str) -> None:

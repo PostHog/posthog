@@ -9,7 +9,7 @@ import { isUsageAtOrOverLimit } from 'lib/logic/billing/usageLimits'
 import { BillingProductV2AddonType, BillingProductV2Type } from '~/types'
 
 import { createProductValueFormatter, formatDisplayUsage, hasDisplayFormatting } from './billing-utils'
-import { BillingGaugeItemType } from './types'
+import { BillingGaugeItemKind, BillingGaugeItemType } from './types'
 
 /*
  * Billing Gauge Item: Individual bars on the billing gauge.
@@ -78,8 +78,13 @@ export function BillingGauge({ items, product }: BillingGaugeProps): JSX.Element
     const isWithinUsageLimit = !isUsageAtOrOverLimit(product.percentage_usage)
 
     const sortedItems = useMemo(() => {
-        return [...items].sort((a, b) => a.value - b.value)
+        return [...items]
+            .filter((item) => item.type !== BillingGaugeItemKind.IncludedUsage)
+            .sort((a, b) => a.value - b.value)
     }, [items])
+    const includedItem = items.find((item) => item.type === BillingGaugeItemKind.IncludedUsage)
+    const currentUsage = items.find((item) => item.type === BillingGaugeItemKind.CurrentUsage)?.value ?? 0
+    const includedSpan = Math.max(currentUsage, includedItem?.value ?? 0)
 
     return (
         <div className="relative h-2 bg-border-light my-16">
@@ -93,6 +98,33 @@ export function BillingGauge({ items, product }: BillingGaugeProps): JSX.Element
                     product={product}
                 />
             ))}
+            {includedItem && includedSpan > 0 && (
+                <Tooltip title={includedItem.tooltip ?? includedItem.text}>
+                    <div
+                        className="absolute top-0 left-0 bottom-0 h-2 z-[1]"
+                        data-attr="billing-gauge-included-usage"
+                        tabIndex={0}
+                        role="img"
+                        aria-label={includedItem.tooltip}
+                        // eslint-disable-next-line react/forbid-dom-props
+                        style={{ width: `${(includedSpan / maxValue) * 100}%` }}
+                    >
+                        <div
+                            className={`BillingGaugeItem BillingGaugeItem--${includedItem.type} absolute top-0 left-0 bottom-0 h-2`}
+                            // eslint-disable-next-line react/forbid-dom-props
+                            style={
+                                {
+                                    // Widths here are relative to the current usage bar. The floor keeps a small
+                                    // share visible, and the cap keeps it inside the bar it is part of.
+                                    '--billing-gauge-item-width': `min(100%, max(0.5rem, ${
+                                        (includedItem.value / includedSpan) * 100
+                                    }%))`,
+                                } as React.CSSProperties
+                            }
+                        />
+                    </div>
+                </Tooltip>
+            )}
         </div>
     )
 }

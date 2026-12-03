@@ -79,6 +79,59 @@ class TestOffsetPagination:
         assert result.params("offset") == ["200"]
 
 
+class TestNextUrlPagination:
+    _NEXT = "https://api.firecrawl.dev/v2/agent?before=1700000000000"
+
+    def test_follows_next_url_until_absent(self) -> None:
+        later = "https://api.firecrawl.dev/v2/agent?before=1690000000000"
+        result = _driver().run(
+            "agent_runs",
+            [
+                _response("agents", [{"id": "run-3"}], extra={"success": True, "next": self._NEXT}),
+                _response("agents", [{"id": "run-2"}], extra={"success": True, "next": later}),
+                _response("agents", [{"id": "run-1"}], extra={"success": True}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["run-3", "run-2", "run-1"]
+        assert result.paths == ["/v2/agent", "/v2/agent", "/v2/agent"]
+        assert result.params("limit") == [None, None, None]
+        assert result.params("before") == [None, "1700000000000", "1690000000000"]
+        assert result.saved_states == [
+            FirecrawlResumeConfig(next_url=self._NEXT),
+            FirecrawlResumeConfig(next_url=later),
+        ]
+
+    def test_resumes_from_saved_next_url(self) -> None:
+        result = _driver().run(
+            "agent_runs",
+            [_response("agents", [{"id": "run-1"}], extra={"success": True})],
+            resume_state=FirecrawlResumeConfig(next_url=self._NEXT),
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["run-1"]
+        assert result.params("before") == ["1700000000000"]
+        assert len(result.requests) == 1
+
+    def test_rejects_off_host_next_url(self) -> None:
+        # Every page carries the bearer token, so an off-host next link must stop the sync unfetched.
+        result = _driver().run(
+            "agent_runs",
+            [
+                _response(
+                    "agents", [{"id": "run-2"}], extra={"next": "https://attacker.example.com/v2/agent?before=1"}
+                ),
+                _response("agents", []),
+            ],
+        )
+
+        assert isinstance(result.raised, ValueError)
+        assert "disallowed host" in str(result.raised)
+        assert len(result.requests) == 1
+
+
 class TestUnpaginated:
     @parameterized.expand(
         [

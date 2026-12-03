@@ -1,5 +1,6 @@
 ---
 name: signals-scout-revenue-analytics
+disable-model-invocation: true
 scout-display-name: Revenue analytics
 description: >
   Signals scout for PostHog revenue analytics. Watches for upstream failures (Stripe sync
@@ -14,6 +15,7 @@ allowed_tools:
   - emit_report
   - edit_report
 metadata:
+  audience: scout
   owner_team: signals
   scope: revenue_analytics
 scout-precheck-query: |

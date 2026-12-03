@@ -51,6 +51,7 @@ jobs:
                       core.info(safe ? 'Compare the complete push range.' : 'Full checks: push baseline is not green.');
                       return safe;
             - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              if: github.event_name == 'pull_request' || (steps.baseline.outcome == 'success' && steps.baseline.outputs.result == 'true')
               with:
                   clean: false
                   sparse-checkout: .github/actions/paths-filter
@@ -212,7 +213,7 @@ jobs:
 
             - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
-                  python-version: '3.14.7'
+                  python-version: '3.14.10'
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - uses: ./.github/actions/setup-uv
@@ -238,10 +239,10 @@ jobs:
                   echo "Generated Python proto stubs are up to date."
 
     node-codegen:
-        name: Check Node proto stubs are up to date (depot-ubuntu-22.04-4)
+        name: Check Node proto stubs are up to date (depot-ubuntu-22.04)
         needs: changes
         if: needs.changes.outputs.proto == 'true'
-        runs-on: depot-ubuntu-22.04-4
+        runs-on: depot-ubuntu-22.04
         timeout-minutes: 10
 
         steps:
@@ -295,7 +296,7 @@ jobs:
     proto_checks:
         needs: [changes, validation, python-codegen, node-codegen]
         name: Proto Checks Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
