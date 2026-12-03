@@ -5,6 +5,7 @@ import { LemonBanner, LemonSegmentedButton, LemonSelect, LemonSkeleton, LemonSwi
 import { urls } from 'scenes/urls'
 
 import type { SlackChatGPTAppsModeEnumApi, SlackReplyDefaultEnumApi } from '../generated/api.schemas'
+import { SlackAppReactionSettings } from './SlackAppReactionSettings'
 import { SlackAppSettingRow } from './SlackAppSettingRow'
 import { SlackAppSettingsGroup } from './SlackAppSettingsGroup'
 import { slackAppSettingsLogic } from './slackAppSettingsLogic'
@@ -195,6 +196,8 @@ export function SlackAppPersonalSettings(): JSX.Element {
                     />
                 </SlackAppSettingRow>
             </SlackAppSettingsGroup>
+
+            <SlackAppReactionSettings level="personal" />
 
             <SlackAppSettingsGroup title="Tips">
                 <SlackAppSettingRow label="Feature tips" description="Short tips about things PostHog can do in Slack.">

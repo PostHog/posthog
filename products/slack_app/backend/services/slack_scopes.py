@@ -39,6 +39,9 @@ SLACK_CANVAS_SCOPE = "canvases:write"
 # Listed in SlackIntegrationScopeInReview, so only DEV and local installs request it until Slack approves it.
 SLACK_USERGROUPS_SCOPE = "usergroups:read"
 
+# Waits on Slack app review, so only DEV and local installs hold it until Slack approves it.
+SLACK_EMOJI_SCOPE = "emoji:read"
+
 
 def has_scopes(integration: IntegrationRecord, required: Iterable[str]) -> bool:
     """Whether the install granted these bot scopes. Fails closed, so an install whose

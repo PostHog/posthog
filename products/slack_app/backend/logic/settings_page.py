@@ -255,6 +255,7 @@ def get_settings(integration: WorkspaceIntegration, user: User) -> SlackAppSetti
             untagged_followup_mode=workspace_row.get("untagged_followup_mode"),
             untagged_question_mode=workspace_row.get("untagged_question_mode"),
             thread_join_mode=workspace_row.get("thread_join_mode"),
+            effective_reactions=resolve_reactions(workspace_reactions, {}),
         ),
         personal=_personal_settings(integration, user, slack_user_id, workspace_reactions, personal_row, workspace_row),
     )

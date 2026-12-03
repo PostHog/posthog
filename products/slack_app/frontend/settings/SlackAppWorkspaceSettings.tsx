@@ -3,6 +3,7 @@ import { useActions, useValues } from 'kea'
 import { LemonBanner, LemonSegmentedButton, LemonSelect, LemonSkeleton, LemonSwitch } from '@posthog/lemon-ui'
 
 import type { SlackUntaggedModeEnumApi } from '../generated/api.schemas'
+import { SlackAppReactionSettings } from './SlackAppReactionSettings'
 import { SlackAppSettingRow } from './SlackAppSettingRow'
 import { SlackAppSettingsGroup } from './SlackAppSettingsGroup'
 import { slackAppSettingsLogic } from './slackAppSettingsLogic'
@@ -146,6 +147,8 @@ export function SlackAppWorkspaceSettings(): JSX.Element {
                     />
                 </SlackAppSettingRow>
             </SlackAppSettingsGroup>
+
+            <SlackAppReactionSettings level="workspace" />
 
             <SlackAppSettingsGroup title="Shared channels">
                 <SlackAppSettingRow
