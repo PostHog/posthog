@@ -2,6 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from parameterized import parameterized
 
+from products.exports.backend.asset_render import record_asset_render_failure
 from products.exports.backend.tasks.failure_handler import (
     FAILURE_TYPE_OTHER,
     FAILURE_TYPE_RENDERER_UNKNOWN,
@@ -10,10 +11,8 @@ from products.exports.backend.tasks.failure_handler import (
     FAILURE_TYPE_UNKNOWN,
     FAILURE_TYPE_USER,
 )
-from products.exports.backend.temporal.recording_render.failure import record_rasterization_failure
-from products.session_replay.backend.facade.contracts import RecordRasterizationFailureInput
 
-_MODULE = "products.exports.backend.temporal.recording_render.failure"
+_MODULE = "products.exports.backend.asset_render"
 
 
 def _make_asset(exception: str | None = None) -> MagicMock:
@@ -31,19 +30,13 @@ def _run(asset: MagicMock, error_code: str = "TIMEOUT", error_message: str = "re
     with (
         patch(f"{_MODULE}.ExportedAsset.objects", mock_qs),
         patch(f"{_MODULE}.close_old_connections"),
-        patch(f"{_MODULE}.report_export_event") as reporter,
+        patch(f"{_MODULE}._report") as reporter,
     ):
-        record_rasterization_failure(
-            RecordRasterizationFailureInput(
-                exported_asset_id=42,
-                error_code=error_code,
-                error_message=error_message,
-            )
-        )
+        record_asset_render_failure(42, error_code=error_code, error_message=error_message)
     return reporter
 
 
-class TestRecordRasterizationFailure:
+class TestRecordAssetRenderFailure:
     @parameterized.expand(
         [
             ("timeout", "TIMEOUT", FAILURE_TYPE_TIMEOUT_GENERATION),
@@ -77,7 +70,7 @@ class TestRecordRasterizationFailure:
         reporter = _run(asset, error_code="NO_SNAPSHOTS", error_message="[NO_SNAPSHOTS] no events for session")
 
         assert asset.exception == "This recording has no playable data, so there is nothing to export."
-        assert reporter.call_args.kwargs["error"] == "[NO_SNAPSHOTS] no events for session"
+        assert reporter.call_args.args[2]["error"] == "[NO_SNAPSHOTS] no events for session"
 
     def test_keeps_an_already_recorded_reason(self):
         """The sweep and a later retry both reach this activity, and neither saw the actual failure."""

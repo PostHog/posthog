@@ -10,11 +10,8 @@ from temporalio.exceptions import ApplicationError
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.session_recordings.recordings.recording_api_jwt import recording_api_signing_keys
 
+from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRender
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.exports.backend.temporal.recording_render.activities import (
-    build_rasterization_input,
-    finalize_rasterization,
-)
 from products.session_replay.backend.facade.api import compute_params_fingerprint
 from products.session_replay.backend.facade.contracts import (
     FinalizeRasterizationInput,
@@ -22,6 +19,12 @@ from products.session_replay.backend.facade.contracts import (
     NavigationChange,
     RasterizationActivityOutput,
 )
+from products.session_replay.backend.temporal.rasterize_recording.activities import (
+    build_rasterization_input,
+    finalize_rasterization,
+)
+
+M = "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps"
 
 MOCK_SETTINGS = MagicMock()
 MOCK_SETTINGS.OBJECT_STORAGE_BUCKET = "posthog"
@@ -31,7 +34,9 @@ MOCK_SETTINGS.OBJECT_STORAGE_EXPORTS_FOLDER = "exports"
 @pytest.fixture(autouse=True)
 def reported_events():
     """Keeps the analytics client out of these unit tests, and exposes what would have been reported."""
-    with patch("products.exports.backend.temporal.recording_render.activities.report_export_event") as reporter:
+    with patch(
+        "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.report_asset_render_event"
+    ) as reporter:
         yield reporter
 
 
@@ -55,37 +60,39 @@ def _make_asset(
     return asset
 
 
+def _asset_render(asset: MagicMock) -> AssetRender:
+    return AssetRender(
+        asset_id=asset.pk,
+        team_id=asset.team_id,
+        export_format=asset.export_format,
+        output_format=RENDERED_EXPORT_FORMATS.get(asset.export_format, "mp4"),
+        export_context=dict(asset.export_context or {}),
+        content_location=asset.content_location,
+        is_system=asset.is_system,
+    )
+
+
 def _patches(asset: MagicMock, head_object_return: dict | None = None):
-    mock_qs = MagicMock()
-    mock_qs.select_related.return_value.get.return_value = asset
-    mock_qs.get.return_value = asset
-    # finalize_rasterization wraps its read-modify-write in transaction.atomic
-    # + select_for_update; both need to be mockable here.
-    mock_qs.select_for_update.return_value.get.return_value = asset
-    mock_qs.select_related.return_value.select_for_update.return_value.get.return_value = asset
+    """Fakes exports' facade, the boundary these activities reach the asset through."""
     head_mock = MagicMock(return_value=head_object_return)
-
-    class _NoopAtomic:
-        def __enter__(self):
-            return None
-
-        def __exit__(self, *exc):
-            return False
-
     return (
         patch(
-            "products.exports.backend.temporal.recording_render.activities.ExportedAsset.objects",
-            mock_qs,
+            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.start_asset_render",
+            side_effect=lambda _asset_id: _asset_render(asset),
         ),
-        patch("products.exports.backend.temporal.recording_render.activities.settings", MOCK_SETTINGS),
-        patch("products.exports.backend.temporal.recording_render.activities.close_old_connections"),
         patch(
-            "products.exports.backend.temporal.recording_render.activities.object_storage.head_object",
+            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.settings",
+            MOCK_SETTINGS,
+        ),
+        patch(
+            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.complete_asset_render"
+        ),
+        patch(
+            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.object_storage.head_object",
             head_mock,
         ),
         patch(
-            "products.exports.backend.temporal.recording_render.activities.transaction.atomic",
-            return_value=_NoopAtomic(),
+            f"products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.record_asset_render_failure"
         ),
     ), head_mock
 
@@ -445,7 +452,7 @@ class TestBuildRasterizationCache:
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             build_rasterization_input(50)
 
-        assert [(call.args[1], call.kwargs.get("cached")) for call in reported_events.call_args_list] == [
+        assert [(call.args[1], call.args[2].get("cached")) for call in reported_events.call_args_list] == [
             ("export started", True),
             ("export succeeded", True),
         ]
@@ -535,23 +542,41 @@ class TestFinalizeRasterization:
         defaults.update(overrides)
         return RasterizationActivityOutput(**defaults)
 
-    @parameterized.expand([("system render", True), ("user export", False)])
-    def test_happy_path(self, _name: str, is_system: bool):
-        asset = _make_asset(pk=42, export_context={"session_recording_id": "s1"})
-        asset.is_system = is_system
+    @pytest.mark.django_db
+    @pytest.mark.parametrize("is_system", [True, False], ids=["system render", "user export"])
+    def test_records_the_render_on_the_asset(self, team, is_system: bool):
+        asset = ExportedAsset.objects.create(
+            team=team,
+            export_format=ExportedAsset.ExportFormat.MP4,
+            export_context={"session_recording_id": "s1"},
+            is_system=is_system,
+            exception="an earlier attempt failed",
+            exception_type="TIMEOUT",
+            failure_type="timeout_generation",
+        )
         navigation = [
             NavigationChange(
                 video_s=3.0, session_s=95.5, window_id="w-a", window_number=1, url="https://ex.com/billing"
             )
         ]
-        result = self._make_result(file_size_bytes=12345, truncated=True, navigation=navigation)
+        result = self._make_result(
+            s3_uri=f"s3://{settings.OBJECT_STORAGE_BUCKET}/exports/mp4/team-1/task-42/video.mp4",
+            file_size_bytes=12345,
+            truncated=True,
+            navigation=navigation,
+        )
 
-        patches, _ = _patches(asset)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        # The activity drops stale connections because it runs in a long-lived worker; here that would
+        # close the connection holding the test's transaction open.
+        with patch("products.exports.backend.asset_render.close_old_connections"):
             finalize_rasterization(
-                FinalizeRasterizationInput(exported_asset_id=42, result=result, render_fingerprint="abc1234567890def")
+                FinalizeRasterizationInput(
+                    exported_asset_id=asset.id, result=result, render_fingerprint="abc1234567890def"
+                )
             )
 
+        asset.refresh_from_db()
+        assert asset.export_context is not None
         assert asset.content_location == "exports/mp4/team-1/task-42/video.mp4"
         assert asset.export_context["video_duration_s"] == 10.0
         assert asset.export_context["playback_speed"] == 4.0
@@ -560,84 +585,36 @@ class TestFinalizeRasterization:
         assert asset.export_context["session_recording_id"] == "s1"
         assert asset.export_context["render_fingerprint"] == "abc1234567890def"
         # Visited URLs would reach the exports API through a user's own video export.
-        assert asset.export_context.get("navigation") == ([n.model_dump() for n in navigation] if is_system else None)
-        asset.save.assert_called_once_with(
-            update_fields=["content_location", "export_context", "exception", "exception_type", "failure_type"]
+        assert asset.export_context.get("navigation") == (
+            [n.model_dump(mode="json") for n in navigation] if is_system else None
         )
         # A re-render must not leave the previous attempt's reason sitting next to fresh content.
         assert asset.exception is None
         assert asset.exception_type is None
         assert asset.failure_type is None
 
-    def test_reports_success(self, reported_events):
+    def test_reports_success_as_uncached(self):
         asset = _make_asset(pk=42, export_context={"session_recording_id": "s1"})
         result = self._make_result(file_size_bytes=12345)
 
         patches, _ = _patches(asset)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        with patches[0], patches[1], patches[2] as complete, patches[3], patches[4]:
             finalize_rasterization(
                 FinalizeRasterizationInput(exported_asset_id=42, result=result, render_fingerprint="abc")
             )
 
-        assert [(call.args[1], call.kwargs.get("cached")) for call in reported_events.call_args_list] == [
-            ("export succeeded", False)
-        ]
+        assert complete.call_args.kwargs["succeeded_properties"]["cached"] is False
 
     def test_wrong_s3_prefix_raises(self):
         asset = _make_asset(pk=42)
         result = self._make_result(s3_uri="s3://wrong-bucket/path/video.mp4")
         patches, _ = _patches(asset)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+        with patches[0], patches[1], patches[2] as complete, patches[3], patches[4]:
             with pytest.raises(ValueError, match="Unexpected s3_uri prefix"):
                 finalize_rasterization(
                     FinalizeRasterizationInput(exported_asset_id=42, result=result, render_fingerprint="x")
                 )
-        asset.save.assert_not_called()
-
-    def test_null_export_context_initialized(self):
-        asset = _make_asset(pk=42, export_context=None)
-        result = self._make_result()
-        patches, _ = _patches(asset)
-        with patches[0], patches[1], patches[2], patches[3], patches[4]:
-            finalize_rasterization(
-                FinalizeRasterizationInput(exported_asset_id=42, result=result, render_fingerprint="x")
-            )
-        assert asset.export_context is not None
-        assert "video_duration_s" in asset.export_context
-        assert asset.export_context["render_fingerprint"] == "x"
-        asset.save.assert_called_once()
-
-    @pytest.mark.django_db
-    def test_finalizes_against_a_real_database(self, team):
-        """The rest of this class mocks the ORM, so it cannot catch a query the database rejects.
-
-        The row is read with both `select_related` and `select_for_update`, and Postgres refuses a row
-        lock that reaches the nullable side of the resulting outer join.
-        """
-        asset = ExportedAsset.objects.create(
-            team=team,
-            export_format=ExportedAsset.ExportFormat.MP4,
-            export_context={"session_recording_id": "s1"},
-            exception="an earlier attempt failed",
-            exception_type="TIMEOUT",
-            failure_type="timeout_generation",
-        )
-        result = self._make_result(
-            s3_uri=f"s3://{settings.OBJECT_STORAGE_BUCKET}/exports/mp4/team-1/task-1/video.mp4",
-        )
-
-        # The activity drops stale connections because it runs in a long-lived worker; here that would
-        # close the connection holding the test's transaction open.
-        with patch("products.exports.backend.temporal.recording_render.activities.close_old_connections"):
-            finalize_rasterization(
-                FinalizeRasterizationInput(exported_asset_id=asset.id, result=result, render_fingerprint="abc")
-            )
-
-        asset.refresh_from_db()
-        assert asset.content_location == "exports/mp4/team-1/task-1/video.mp4"
-        assert asset.exception is None
-        assert asset.exception_type is None
-        assert asset.failure_type is None
+        complete.assert_not_called()
 
     def test_inactivity_periods_round_trip(self):
         period = InactivityPeriod(ts_from_s=1.0, ts_to_s=2.0, active=True)

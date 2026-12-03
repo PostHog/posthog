@@ -9,6 +9,7 @@ from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.temporal.common.client import async_connect
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 
+from products.exports.backend.facade.contracts import AssetRenderRequest
 from products.session_replay.backend.facade.contracts import (
     RASTERIZE_WORKFLOW_TIMEOUT,
     DeletionRequest,
@@ -42,20 +43,20 @@ def _recording_search_attributes(team_id: int, session_id: str) -> TypedSearchAt
     )
 
 
-async def start_exported_recording_render(
-    *, exported_asset_id: int, team_id: int, session_id: str, workflow_id: str
-) -> None:
+async def start_exported_recording_render(request: AssetRenderRequest) -> None:
     """Start rendering an exported asset's recording to video and return without waiting for it."""
     client = await async_connect()
     await client.start_workflow(
         _RASTERIZE_WORKFLOW_NAME,
-        RasterizeRecordingInputs(exported_asset_id=exported_asset_id),
-        id=workflow_id,
+        RasterizeRecordingInputs(exported_asset_id=request.asset_id),
+        id=request.workflow_id,
         task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
         retry_policy=RetryPolicy(maximum_attempts=int(TEMPORAL_WORKFLOW_MAX_ATTEMPTS)),
         id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
         execution_timeout=RASTERIZE_WORKFLOW_TIMEOUT,
-        search_attributes=_recording_search_attributes(team_id, session_id),
+        search_attributes=_recording_search_attributes(
+            request.team_id, str(request.export_context.get("session_recording_id") or "")
+        ),
     )
 
 

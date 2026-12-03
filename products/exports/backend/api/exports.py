@@ -39,7 +39,8 @@ from products.access_control.backend.presentation.access_control import (
     UserAccessControlSerializerMixin,
 )
 from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
-from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
+from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
     get_content_response,
@@ -52,7 +53,6 @@ from products.exports.backend.source_authentication import (
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
-from products.session_replay.backend.facade.temporal_client import start_exported_recording_render
 
 # Full video exports per team per calendar month, tiered by plan.
 FULL_VIDEO_EXPORTS_LIMIT_BY_TIER: dict[Literal["free", "paid", "enterprise"], int] = {
@@ -361,16 +361,26 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                         {"export_format": ["Video export supports session recordings only."]}
                     )
 
+                renderer = get_asset_renderer(instance.export_format)
+                if renderer is None:
+                    raise serializers.ValidationError(
+                        {
+                            "export_format": [
+                                "Video export isn't available right now. Try again later, and contact support if it keeps happening."
+                            ]
+                        }
+                    )
+
                 logger.info("starting_rasterize_recording_workflow", asset_id=instance.id)
 
-                session_recording_id = instance.export_context.get("session_recording_id")
-
                 try:
-                    async_to_sync(start_exported_recording_render)(
-                        exported_asset_id=instance.id,
-                        team_id=team.id,
-                        session_id=session_recording_id,
-                        workflow_id=f"export-video-{instance.id}",
+                    async_to_sync(renderer.start)(
+                        AssetRenderRequest(
+                            asset_id=instance.id,
+                            team_id=team.id,
+                            export_context=instance.export_context,
+                            workflow_id=f"export-video-{instance.id}",
+                        )
                     )
                     logger.info("rasterize_recording_workflow_dispatched", asset_id=instance.id)
                 except Exception as e:

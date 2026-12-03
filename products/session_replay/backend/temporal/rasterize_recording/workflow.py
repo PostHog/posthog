@@ -44,12 +44,13 @@ from products.session_replay.backend.facade.contracts import (
     RecordRasterizationFailureInput,
 )
 
-from .activities import bump_stuck_counter_activity, clear_stuck_counter_activity
-
-# Exports owns the ExportedAsset steps and registers them on this queue under these names.
-_BUILD_RASTERIZATION_INPUT = "build_rasterization_input"
-_FINALIZE_RASTERIZATION = "finalize_rasterization"
-_RECORD_RASTERIZATION_FAILURE = "record_rasterization_failure"
+from .activities import (
+    build_rasterization_input,
+    bump_stuck_counter_activity,
+    clear_stuck_counter_activity,
+    finalize_rasterization,
+    record_rasterization_failure,
+)
 
 # Gates the failure-recording activity added to the except branch. In-flight executions recorded
 # their history without it, so replaying them against an unconditional call fails as non-determinism.
@@ -122,7 +123,7 @@ class RasterizeRecordingWorkflow(PostHogWorkflow):
         cause = unwrap_temporal_cause(exc) or exc
         try:
             await wf.execute_activity(
-                _RECORD_RASTERIZATION_FAILURE,
+                record_rasterization_failure,
                 RecordRasterizationFailureInput(
                     exported_asset_id=exported_asset_id,
                     error_code=error_code,
@@ -192,10 +193,9 @@ class RasterizeRecordingWorkflow(PostHogWorkflow):
         retry_policy = common.RetryPolicy(maximum_attempts=3)
 
         self._phase = "preparing"
-        prep = await wf.execute_activity(
-            _BUILD_RASTERIZATION_INPUT,
+        prep: BuildRasterizationResult = await wf.execute_activity(
+            build_rasterization_input,
             inputs.exported_asset_id,
-            result_type=BuildRasterizationResult,
             start_to_close_timeout=dt.timedelta(minutes=5),
             retry_policy=retry_policy,
         )
@@ -210,7 +210,7 @@ class RasterizeRecordingWorkflow(PostHogWorkflow):
 
         self._phase = "finalizing"
         await wf.execute_activity(
-            _FINALIZE_RASTERIZATION,
+            finalize_rasterization,
             FinalizeRasterizationInput(
                 exported_asset_id=inputs.exported_asset_id,
                 result=result,

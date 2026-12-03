@@ -47,13 +47,18 @@ from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
+from products.exports.backend.facade.exporters import get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
 from products.exports.backend.source_authentication import required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
-from products.session_replay.backend.facade.contracts import RASTERIZE_WORKFLOW_TIMEOUT
+
+# The renderer session replay registers for video exports bounds how long one may take.
+_video_renderer = get_asset_renderer("video/mp4")
+assert _video_renderer is not None
+RASTERIZE_WORKFLOW_TIMEOUT = _video_renderer.timeout
 
 TEST_ROOT_BUCKET = "test_exports"
 

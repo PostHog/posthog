@@ -1950,9 +1950,10 @@ filters:
         - products/exports/backend/source_authentication.py
         - products/exports/backend/tasks/failure_handler.py
         - products/exports/backend/models/exported_asset.py
-        - 'products/exports/backend/temporal/recording_render/**'
-        - '!products/exports/backend/temporal/recording_render/tests/**'
-        - products/exports/backend/facade/temporal.py
+        - products/exports/backend/asset_render.py
+        - products/exports/backend/facade/api.py
+        - products/exports/backend/facade/contracts.py
+        - products/exports/backend/facade/exporters.py
         - products/actions/backend/facade/api.py
         - products/actions/backend/facade/contracts.py
         - products/actions/backend/logic/actions.py
