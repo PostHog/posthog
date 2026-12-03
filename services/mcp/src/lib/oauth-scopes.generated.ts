@@ -281,7 +281,6 @@ export const LEGACY_SCOPE_FALLBACKS: ReadonlyMap<string, string> = new Map([
     ['account_note', 'account'],
     ['feature_request', 'customer_analytics'],
     ['inbox', 'task'],
-    ['messaging', 'hog_flow'],
     ['messaging_preference', 'hog_flow'],
     ['transactional_email', 'hog_flow'],
 ])
