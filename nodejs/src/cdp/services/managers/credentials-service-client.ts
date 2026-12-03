@@ -2,6 +2,7 @@ import { KeyObject, createPrivateKey, randomUUID, sign } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 
 import type { CommonConfig } from '~/common/config'
+import { isProdEnv } from '~/common/utils/env-utils'
 import { logger } from '~/common/utils/logger'
 import { internalFetch } from '~/common/utils/request'
 
@@ -96,7 +97,9 @@ export type CredentialsServiceErrorKind =
 export type CredentialsServiceError = {
     kind: CredentialsServiceErrorKind
     status: number | null
-    /** The service `error.code`, or for `not_configured` the reason the key did not load. */
+    /**
+     * The service `error.code`. For `not_configured`: `insecure_url`, or the reason the key did not load.
+     */
     code: string | null
 }
 
@@ -129,6 +132,26 @@ function serviceErrorCode(body: unknown): string | null {
     }
     const code = (error as { code?: unknown }).code
     return typeof code === 'string' && SERVICE_ERROR_CODES.has(code) ? code : null
+}
+
+/**
+ * The resolve response holds decrypted credentials. The service serves plain HTTP inside the cluster,
+ * so production accepts `http:` only for a cluster-local service host, and `https:` for any host.
+ */
+export function isAllowedServiceUrl(url: string, production: boolean): boolean {
+    let parsed: URL
+    try {
+        parsed = new URL(url)
+    } catch {
+        return false
+    }
+    if (parsed.protocol === 'https:') {
+        return true
+    }
+    if (parsed.protocol !== 'http:') {
+        return false
+    }
+    return !production || parsed.hostname.endsWith('.svc.cluster.local')
 }
 
 export function errorKindForStatus(status: number): CredentialsServiceErrorKind {
@@ -245,11 +268,20 @@ export class CredentialsServiceClient {
 
     constructor(
         private readonly config: CredentialsServiceClientConfig,
-        private readonly caller: string = CREDENTIALS_SERVICE_DEFAULT_CALLER
+        private readonly caller: string = CREDENTIALS_SERVICE_DEFAULT_CALLER,
+        private readonly production: boolean = isProdEnv()
     ) {}
 
     public isConfigured(): boolean {
+        return this.hasSettings() && this.hasAllowedUrl()
+    }
+
+    private hasSettings(): boolean {
         return !!this.config.CREDENTIALS_SERVICE_URL && !!this.config.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH
+    }
+
+    private hasAllowedUrl(): boolean {
+        return isAllowedServiceUrl(this.config.CREDENTIALS_SERVICE_URL, this.production)
     }
 
     /**
@@ -274,8 +306,11 @@ export class CredentialsServiceClient {
         if (uniqueRefs.length === 0) {
             return { ok: true, records: {}, missing: [], errors: {} }
         }
-        if (!this.isConfigured()) {
+        if (!this.hasSettings()) {
             return this.fail({ kind: 'not_configured', status: null, code: null }, uniqueRefs.length)
+        }
+        if (!this.hasAllowedUrl()) {
+            return this.fail({ kind: 'not_configured', status: null, code: 'insecure_url' }, uniqueRefs.length)
         }
         const signing = await this.loadSigningKey()
         if ('error' in signing) {

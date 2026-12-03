@@ -16,6 +16,7 @@ import {
     CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
     CredentialsServiceClient,
     CredentialsServiceErrorKind,
+    isAllowedServiceUrl,
 } from './credentials-service-client'
 
 const SERVICE_URL = 'http://credentials-service.test:8080/'
@@ -449,6 +450,41 @@ describe('CredentialsServiceClient', () => {
         await expect(instance.resolve(1, ['1'])).resolves.toEqual({
             ok: false,
             error: { kind: 'not_configured', status: null, code: null },
+        })
+        expect(mockInternalFetch).not.toHaveBeenCalled()
+    })
+
+    it.each<[string, boolean, boolean]>([
+        ['https://credentials-service.example.com', true, true],
+        ['https://credentials-service.example.com', false, true],
+        ['http://credentials-service.credentials.svc.cluster.local:8080', true, true],
+        ['http://CREDENTIALS-SERVICE.credentials.SVC.CLUSTER.LOCAL', true, true],
+        ['http://credentials-service.example.com', true, false],
+        ['http://svc.cluster.local.example.com', true, false],
+        ['http://credentials-service.svc.cluster.local.', true, false],
+        ['http://10.0.0.5:8080', true, false],
+        ['http://localhost:8080', true, false],
+        ['http://localhost:8080', false, true],
+        ['ftp://credentials-service.credentials.svc.cluster.local', true, false],
+        ['not a url', false, false],
+    ])('allows the service URL %s in production=%s: %s', (url, production, allowed) => {
+        expect(isAllowedServiceUrl(url, production)).toBe(allowed)
+    })
+
+    it('refuses a plain HTTP URL outside the cluster in production and sends nothing', async () => {
+        const instance = new CredentialsServiceClient(
+            {
+                CREDENTIALS_SERVICE_URL: 'http://credentials-service.example.com',
+                CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH: keyPath,
+            },
+            'cdp',
+            true
+        )
+
+        expect(instance.isConfigured()).toBe(false)
+        await expect(instance.resolve(1, ['1'])).resolves.toEqual({
+            ok: false,
+            error: { kind: 'not_configured', status: null, code: 'insecure_url' },
         })
         expect(mockInternalFetch).not.toHaveBeenCalled()
     })
