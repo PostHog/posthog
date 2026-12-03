@@ -1,0 +1,44 @@
+.FilterBar {
+    display: flex;
+    gap: 0.5rem;
+    align-items: center;
+}
+
+.FilterBar__popover {
+    width: auto;
+    min-width: 20rem;
+    max-width: min(40rem, 90vw);
+    padding: 0;
+}
+
+.FilterBar__header {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+    justify-content: space-between;
+    padding-top: 0.5rem;
+    padding-right: 0.75rem;
+    padding-left: 0.75rem;
+}
+
+.FilterBar__title {
+    font-weight: 600;
+}
+
+.FilterBar__count {
+    color: var(--muted-foreground);
+}
+
+.FilterBar__list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    align-items: flex-start;
+    max-height: 60vh;
+    padding: 0.75rem;
+    overflow-y: auto;
+}
+
+.FilterBar__add {
+    padding: 0.5rem;
+}

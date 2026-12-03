@@ -102,7 +102,7 @@ from posthog.integrations import (
     IntegrationRecord,
     IntegrationUsage,
 )
-from posthog.models import OrganizationMembership, ProxyRecord, Team, User
+from posthog.models import OrganizationMembership, ProxyRecord, User
 from posthog.models.github_integration_base import GitHubIntegrationBase
 from posthog.models.integration import (
     ANTHROPIC_DEFAULT_INTEGRATION_ID_PREFIX,
@@ -125,6 +125,7 @@ from posthog.models.integration import (
     AWSRedshiftRoleBasedIntegration,
     AWSS3Integration,
     AWSS3RoleBasedIntegration,
+    AWSWarehouseSourcesRoleBasedIntegration,
     AzureBlobIntegration,
     AzureBlobIntegrationError,
     ClickUpIntegration,
@@ -175,10 +176,9 @@ from posthog.permissions import (
     get_authenticator_scopes,
     is_service_auth,
 )
-from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
-from posthog.utils import absolute_uri, flag_identity, is_relative_url
+from posthog.utils import absolute_uri, is_relative_url
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.slack_app.backend.services.slack_auth import SLACK_AUTH_FAILURE_CODES
@@ -201,8 +201,6 @@ stripe_marketplace_install_counter = Counter(
 )
 
 GITHUB_REPOSITORY_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+")
-
-EMAIL_FROM_CODE_FLAG = "workflows-email-from-code"
 
 
 class EmailProviderUnavailable(APIException):
@@ -1410,6 +1408,27 @@ class IntegrationSerializer(serializers.Serializer):
                 raise ValidationError(str(e))
             return instance
 
+        elif validated_data["kind"] == "aws-warehouse-sources":
+            config = validated_data.get("config", {})
+
+            for key in ("team_id", "created_by", "organization_id"):
+                _ = config.pop(key, None)
+
+            get_organization = self.context.get("get_organization")
+            if get_organization is None:
+                raise ValidationError("Organization context is missing")
+
+            try:
+                instance = AWSWarehouseSourcesRoleBasedIntegration.integration_from_config(
+                    team_id=team_id,
+                    created_by=request.user,
+                    organization_id=str(get_organization().id),
+                    **config,
+                )
+            except IntegrationError as e:
+                raise ValidationError(str(e))
+            return instance
+
         elif validated_data["kind"] == "aws-redshift":
             config = validated_data.get("config", {})
 
@@ -1732,42 +1751,12 @@ class PersonalConnectionRecentAuthPermission(BasePermission):
         return True
 
 
-def email_flag_enabled(flag: str, team: Team, user: User) -> bool:
-    identity = flag_identity(user, team, team.organization)
-    if identity is None:
-        return False
-    return feature_enabled_or_false(
-        flag,
-        identity.distinct_id,
-        groups=identity.groups,
-        person_properties=identity.person_properties,
-        group_properties=identity.group_properties,
-        send_feature_flag_events=False,
-    )
-
-
-def email_from_code_enabled(team: Team, user: User) -> bool:
-    return email_flag_enabled(EMAIL_FROM_CODE_FLAG, team, user)
-
-
 def _points_back_to_posthog(url: str) -> bool:
     try:
         scheme = urlsplit(url).scheme
     except ValueError:
         return False
     return bool(scheme) and url_has_allowed_host_and_scheme(url, allowed_hosts={urlsplit(settings.SITE_URL).netloc})
-
-
-class EmailDomainAgentSetupPermission(BasePermission):
-    message = "This action is not available to API keys or OAuth tokens in this project."
-    token_actions = frozenset({"domain_connect_check", "domain_connect_apply_url", "email_update"})
-
-    def has_permission(self, request: Request, view: APIView) -> bool:
-        if getattr(view, "action", None) not in self.token_actions:
-            return True
-        if get_authenticator_scopes(request.successful_authenticator) is None:
-            return True
-        return email_from_code_enabled(cast("IntegrationViewSet", view).team, cast(User, request.user))
 
 
 _GITHUB_LINKING_ACTIONS = frozenset(
@@ -1851,7 +1840,6 @@ class IntegrationViewSet(
     permission_classes = [
         IntegrationManagementPermission,
         PersonalConnectionRecentAuthPermission,
-        EmailDomainAgentSetupPermission,
         DenyWorkloadTokenGitHubLinking,
     ]
     serializer_class = IntegrationSerializer
@@ -3256,8 +3244,7 @@ class IntegrationViewSet(
         email = self._get_email_integration()
         config = request.validated_data["config"]
         scoped = get_authenticator_scopes(request.successful_authenticator) is not None
-        if scoped or email_from_code_enabled(self.team, cast(User, request.user)):
-            email.reject_address_change(config["email"])
+        email.reject_address_change(config["email"])
         email.update_native_integration(config, email.integration.team_id, keep_shared_mail_from=scoped)
         return Response(IntegrationSerializer(email.integration).data)
 

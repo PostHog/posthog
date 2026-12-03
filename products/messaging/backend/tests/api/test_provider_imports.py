@@ -176,15 +176,46 @@ class TestProviderImportsAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("unknown_step", ["automations"], None, status.HTTP_400_BAD_REQUEST, "no step named automations"),
+            (
+                "unknown_step",
+                {"steps": ["automations"], "api_key": "app-key"},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "no step named automations",
+                None,
+            ),
+            (
+                "no_key",
+                {"steps": ["suppressions"]},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "API key",
+                "missing_credentials",
+            ),
             (
                 "rejected_key",
-                ["suppressions"],
+                {"steps": ["suppressions"], "api_key": "app-key"},
                 401,
                 status.HTTP_400_BAD_REQUEST,
                 "Customer.io rejected the App API key",
+                "invalid_credentials",
             ),
-            ("provider_down", ["suppressions"], 503, status.HTTP_503_SERVICE_UNAVAILABLE, "returned HTTP 503"),
+            (
+                "unknown_setting",
+                {"steps": ["suppressions"], "api_key": "app-key", "settings": {"colour": "blue"}},
+                None,
+                status.HTTP_400_BAD_REQUEST,
+                "no setting named colour",
+                "invalid_settings",
+            ),
+            (
+                "provider_down",
+                {"steps": ["suppressions"], "api_key": "app-key"},
+                503,
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "returned HTTP 503",
+                None,
+            ),
         ]
     )
     def test_does_not_start_an_import_that_cannot_run(
@@ -192,20 +223,25 @@ class TestProviderImportsAPI(APIBaseTest):
         mock_client_class: MagicMock,
         start_workflow: MagicMock,
         _name: str,
-        steps: list[str],
+        body: dict,
         topics_status: int | None,
         expected_status: int,
         expected_detail: str,
+        expected_reason: str | None,
     ) -> None:
         if topics_status is not None:
             mock_client_class.return_value.get_subscription_topics.side_effect = CustomerIOAPIError(
                 "Customer.io API error", status_code=topics_status
             )
 
-        response = self.client.post(self._url(), {"provider": "customerio", "steps": steps, "api_key": "app-key"})
+        with patch("products.messaging.backend.presentation.views.provider_imports.report_user_action") as report:
+            response = self.client.post(self._url(), {"provider": "customerio", **body})
 
         assert response.status_code == expected_status, response.json()
         assert expected_detail in response.json()["detail"]
+        assert [call.args[2].get("reason") for call in report.call_args_list] == (
+            [expected_reason] if expected_reason else []
+        )
         start_workflow.assert_not_called()
         assert not Integration.objects.filter(team_id=self.team.id, kind="customerio-app").exists()
 
@@ -304,7 +340,7 @@ class TestProviderImportFlag(APIBaseTest):
         self, _name: str, contacts_on: bool, start: MagicMock, flag: MagicMock
     ) -> None:
         flag.side_effect = lambda key, *_args, **_kwargs: contacts_on or key == "workflows-sendgrid-import"
-        start.side_effect = ProviderImportRejected("started")
+        start.side_effect = ProviderImportRejected("started", "invalid_credentials")
         url = f"/api/projects/{self.team.id}/messaging_provider_imports/"
 
         sendgrid = next(row for row in self.client.get(f"{url}providers/").json() if row["key"] == "sendgrid")

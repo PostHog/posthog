@@ -59,7 +59,6 @@ SLACK_APP_ONBOARDING_FLAG = "slack-app-onboarding"
 SLACK_APP_LINK_SEARCH_SCOPES_FLAG = "slack-app-link-search-scopes"
 SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG = "slack-app-connect-tool-from-chat"
 SLACK_APP_DAILY_WORK_FOCUS_FLAG = "slack-app-daily-work-focus"
-SLACK_APP_JEV_NEEDS_REPO_FLAG = "slack-app-jev-needs-repo"
 SLACK_APP_SLACK_MCP_FLAG = "slack-app-slack-mcp"
 SLACK_APP_DAILY_SUMMARY_FLAG = "slack-app-daily-summary"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
@@ -152,20 +151,6 @@ def is_slack_app_agent_design_enabled(integration: IntegrationRecord, distinct_i
         SLACK_APP_AGENT_DESIGN_FLAG,
         integration,
         failure_log_key="slack_app_agent_design_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
-def is_slack_app_jev_needs_repo_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """Gate for asking Jev whether a mention needs code before any repository is picked.
-
-    ``distinct_id`` is the PostHog user who mentioned the app. Off, repository selection
-    keeps the cascade it had before: one connected repository is used without asking.
-    """
-    return _workspace_flag_enabled(
-        SLACK_APP_JEV_NEEDS_REPO_FLAG,
-        integration,
-        failure_log_key="slack_app_jev_needs_repo_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

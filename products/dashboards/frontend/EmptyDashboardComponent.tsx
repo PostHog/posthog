@@ -9,6 +9,7 @@ import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductI
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonMenu } from 'lib/lemon-ui/LemonMenu'
 import { Link } from 'lib/lemon-ui/Link'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import {
     reportDashboardEmptyAddChartClicked,
     reportDashboardEmptyWebAnalyticsClicked,
@@ -143,6 +144,7 @@ function EmptyDashboardContent({ canEdit }: { canEdit: boolean }): JSX.Element {
     const { dashboard } = useValues(dashboardLogic)
     const { setAddWidgetModalOpen, openTextTileModal, openImageTileModal, openButtonTileModal } =
         useActions(dashboardLogic)
+
     const { openSidePanel } = useActions(sidePanelStateLogic)
     const { dataProcessingAccepted, dataProcessingApprovalDisabledReason } = useValues(maxGlobalLogic)
     const aiDisabledReason =
@@ -152,8 +154,7 @@ function EmptyDashboardContent({ canEdit }: { canEdit: boolean }): JSX.Element {
     const onOpenAiWithPrompt = (prompt: string): void => {
         const trimmed = prompt.trim()
         if (trimmed) {
-            // `!` = auto-send after mount (parseCommandString in maxLogic); same as #panel=max:!…
-            openSidePanel(SidePanelTab.Max, `!${trimmed}`)
+            void openAiPrompt(trimmed)
         } else {
             openSidePanel(SidePanelTab.Max)
         }

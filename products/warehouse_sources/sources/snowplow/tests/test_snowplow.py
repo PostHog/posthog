@@ -227,6 +227,128 @@ class TestFailedEventMetricsFanOut:
         assert "/metrics/v1/pipelines/p1/failed-events" not in [path for path, _ in _data_calls(result)]
 
 
+class TestPipelineFanOut:
+    def _handler(self, path: str, request: RecordedRequest) -> Any:
+        if path == "/pipelines/v1":
+            return {"pipelines": [{"id": "p1"}, {"name": "no-id"}, {"id": "p2"}]}
+        if path.endswith("/enrichments"):
+            return [
+                {
+                    "name": "sql-query",
+                    "enabled": True,
+                    "schemaKey": "iglu:com.snowplowanalytics.snowplow.enrichments/sql_query_enrichment_config/jsonschema/1-0-0",
+                    "userData": {"parameters": {"database": {"password": "fake-password"}}},
+                },
+                {"enabled": False},
+            ]
+        if path.endswith("/failed-events"):
+            return [{"errorId": "e1"}, {"schemaKey": "no-error-id"}, {"errorId": "gone"}]
+        if path.endswith("/failed-events/gone"):
+            return ScriptedResponse(status=404)
+        return {
+            "errorId": "e1",
+            "schemaKey": "iglu:com.example/checkout/jsonschema/1-0-0",
+            "classification": "Validation",
+            "lastSeen": "2026-07-15T01:00:00Z",
+            "appIds": ["web"],
+        }
+
+    @parameterized.expand(
+        [
+            (
+                "enrichments_drop_the_configuration",
+                "pipeline_enrichments",
+                {
+                    "pipelineId": "p1",
+                    "name": "sql-query",
+                    "enabled": True,
+                    "schemaKey": "iglu:com.snowplowanalytics.snowplow.enrichments/sql_query_enrichment_config/jsonschema/1-0-0",
+                },
+            ),
+            (
+                "failed_event_details_skip_unkeyed_and_missing_errors",
+                "failed_event_details",
+                {
+                    "pipelineId": "p1",
+                    "errorId": "e1",
+                    "schemaKey": "iglu:com.example/checkout/jsonschema/1-0-0",
+                    "classification": "Validation",
+                    "lastSeen": "2026-07-15T01:00:00Z",
+                    "appIds": ["web"],
+                },
+            ),
+        ]
+    )
+    def test_rows_carry_the_pipeline_id(self, _name: str, endpoint: str, expected_p1_row: dict[str, Any]) -> None:
+        result = _run_endpoint(endpoint, _api(self._handler))
+
+        assert result.raised is None
+        assert [r for r in result.rows if r["pipelineId"] == "p1"] == [expected_p1_row]
+        assert [r["pipelineId"] for r in result.rows] == ["p1", "p2"]
+        assert "fake-password" not in repr(result.rows)
+        # A pipeline is marked done before its rows are yielded, so the cursor commits with them.
+        assert [s.completed_pipeline_ids for s in result.saved_states] == [["p1"], ["p1", "p2"]]
+
+    def test_failed_event_details_use_the_default_range(self) -> None:
+        result = _run_endpoint("failed_event_details", _api(self._handler))
+
+        assert ("/metrics/v1/pipelines/p1/failed-events", {}) in _data_calls(result)
+        assert ("/metrics/v1/pipelines/p1/failed-events/e1", {}) in _data_calls(result)
+
+    @parameterized.expand([("pipeline_enrichments",), ("failed_event_details",)])
+    def test_resume_skips_completed_pipelines(self, endpoint: str) -> None:
+        result = _run_endpoint(
+            endpoint, _api(self._handler), resume_state=SnowplowResumeConfig(completed_pipeline_ids=["p1"])
+        )
+
+        assert [r["pipelineId"] for r in result.rows] == ["p2"]
+        assert not any("/p1/" in path for path, _ in _data_calls(result))
+
+
+class TestDataStructureDeployments:
+    def test_walks_every_structure_and_deployment_page(self) -> None:
+        structures = [
+            {"hash": f"h{i}", "vendor": "com.example", "name": f"s{i}", "format": "jsonschema"} for i in range(100)
+        ]
+        structures.append({"vendor": "com.example", "name": "no-hash"})
+        structures.append({"hash": "deleted"})
+
+        def handler(path: str, request: RecordedRequest) -> Any:
+            offset = int(request.param("from") or 0)
+            if path == "/data-structures/v1":
+                return structures[offset : offset + 100]
+            if path == "/data-structures/v1/deleted/deployments":
+                return ScriptedResponse(status=404)
+            if path == "/data-structures/v1/h0/deployments":
+                history = [
+                    {"version": "1-0-0", "patchLevel": 0, "env": "DEV", "ts": f"2026-07-{1 + i % 28:02d}T00:00:00Z"}
+                    for i in range(150)
+                ]
+                return history[offset : offset + 100]
+            if path == "/data-structures/v1/h99/deployments":
+                return [{"version": "1-0-1", "patchLevel": 0, "env": "PROD", "ts": "2026-07-14T10:41:12.095073059Z"}]
+            return []
+
+        result = _run_endpoint("data_structure_deployments", _api(handler))
+
+        assert result.raised is None
+        assert len(result.rows) == 151
+        assert result.rows[-1] == {
+            "version": "1-0-1",
+            "patchLevel": 0,
+            "env": "PROD",
+            "ts": "2026-07-14T10:41:12.095073059Z",
+            "schemaHash": "h99",
+            "vendor": "com.example",
+            "schemaName": "s99",
+            "format": "jsonschema",
+        }
+        calls = _data_calls(result)
+        assert ("/data-structures/v1/h0/deployments", {"from": "100", "size": "100"}) in calls
+        assert ("/data-structures/v1", {"from": "100", "size": "100"}) in calls
+        assert not any("no-hash" in path or "None" in path for path, _ in calls)
+
+
 class TestListEndpoints:
     @parameterized.expand(
         [
@@ -376,6 +498,9 @@ class TestSourceResponse:
             ("job_runs", "desc", "startTime", ["runId"]),
             ("job_run_steps", "desc", "runStartTime", ["runId", "name"]),
             ("failed_event_metrics", "desc", "window", ["pipelineId", "errorId", "window"]),
+            ("failed_event_details", "asc", None, ["pipelineId", "errorId"]),
+            ("pipeline_enrichments", "asc", None, ["pipelineId", "name"]),
+            ("data_structure_deployments", "asc", "ts", ["schemaHash", "env", "version", "patchLevel", "ts"]),
         ]
     )
     def test_sort_mode_partition_and_primary_keys(
