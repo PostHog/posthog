@@ -22,6 +22,13 @@ from products.workflows.backend.services.ab_tests import _goal_series, ab_test_j
 from products.workflows.backend.services.hog_flow_writes import _save_live
 
 STEP_ID = "ab_1"
+SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
+ALL_EVENTS_PAID = {
+    "id": None,
+    "type": "events",
+    "properties": [{"key": "plan", "value": "paid", "operator": "exact", "type": "event"}],
+}
+PAID_PERSON = {"key": "plan", "value": "paid", "operator": "exact", "type": "person"}
 
 
 def _flag(enabled: bool):
@@ -235,6 +242,49 @@ class TestABTestSteps(APIBaseTest):
         assert (primary["conversion_window"], primary["conversion_window_unit"]) == (4, "day")
         guardrails = [(metric["name"], metric.get("goal")) for metric in experiment.metrics_secondary or []]
         assert guardrails == [("Bounces", "decrease"), ("Spam complaints", "decrease")]
+
+    @parameterized.expand(
+        [
+            ("an_event", {"events": [{"filters": {"events": [SIGNED_UP]}}]}, None),
+            ("all_events_with_a_property", {"events": [{"filters": {"events": [ALL_EVENTS_PAID]}}]}, None),
+            ("a_person_property", {"filters": [PAID_PERSON]}, None),
+            ("events_not_a_list", {"events": [{"filters": {"events": 1}}]}, "Expected a list"),
+            ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
+            ("filters_empty_list", {"events": [{"filters": []}]}, "needs a goal"),
+            ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
+            (
+                "a_selector_with_no_type",
+                {"events": [{"filters": {"events": [{"id": "signed_up"}]}}]},
+                "matches every event",
+            ),
+            (
+                "an_event_or_an_empty_selector",
+                {"events": [{"filters": {"events": [SIGNED_UP, {}]}}]},
+                "matches every event",
+            ),
+            (
+                "all_events_with_an_empty_property",
+                {"events": [{"filters": {"events": [{**ALL_EVENTS_PAID, "properties": [{}]}]}}]},
+                "matches every event",
+            ),
+            (
+                "person_updates",
+                {"events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP]}}]},
+                "matches every event",
+            ),
+        ]
+    )
+    def test_publishing_refuses_a_goal_that_is_malformed_or_matches_every_event(
+        self, _name: str, goal: dict, error: str | None
+    ):
+        flow_id, response = self._publish(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
+
+        if error is None:
+            assert response.status_code == 200, response.json()
+        else:
+            assert response.status_code == 400, response.json()
+            assert error in str(response.json()) and STEP_ID in str(response.json())
+            assert HogFlow.objects.get(id=flow_id).status == "draft"
 
     @parameterized.expand(
         [

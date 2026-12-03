@@ -37,6 +37,7 @@ from rest_framework.serializers import BaseSerializer
 
 from posthog.schema import ProductKey
 
+from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_expr
@@ -1495,6 +1496,54 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     # rule lives in one place (mirrors hasEventOrActionTarget in the matcher consumer).
     filters = event_config.get("filters") or {}
     return bool(filters.get("events") or filters.get("actions"))
+
+
+def _always_true(expr: ast.Expr) -> bool:
+    if isinstance(expr, ast.Constant):
+        # The property compiler writes a dropped filter as the constant 1.
+        return isinstance(expr.value, (bool, int)) and bool(expr.value)
+    if isinstance(expr, ast.Or):
+        return any(_always_true(part) for part in expr.exprs)
+    if isinstance(expr, ast.And):
+        return all(_always_true(part) for part in expr.exprs)
+    return False
+
+
+def _refuse_vague_ab_test_goals(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
+    """Refuse to launch a conversion A/B test whose goal is malformed or counts every event as a conversion."""
+    for step_action in actions:
+        config = step_action.get("config") or {}
+        if (
+            step_action.get("type") != AB_TEST_ACTION_TYPE
+            or "experiment_id" in config
+            or config.get("metric") != HogFlowABTestMetric.CONVERSION
+            or not config.get("goal")
+        ):
+            continue
+        step = str(step_action.get("id"))
+        compiled = deepcopy(config["goal"])
+        try:
+            _compile_conversion(compiled, context, strict=True)
+        except serializers.ValidationError as error:
+            raise serializers.ValidationError({"actions": {step: {"goal": error.detail}}})
+        if not (compiled["events"] or compiled.get("filters")):
+            raise serializers.ValidationError(
+                {"actions": {step: {"goal": "A conversion metric needs a goal with an event or a property."}}}
+            )
+        # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
+        parts = [entry["filters"] for entry in compiled["events"]]
+        if compiled.get("filters"):
+            parts.append({"properties": compiled["filters"]})
+        if any(_always_true(compile_filters_expr(part, team)) for part in parts):
+            raise serializers.ValidationError(
+                {
+                    "actions": {
+                        step: {
+                            "goal": "This goal matches every event. Pick an event or action, or a property to match on."
+                        }
+                    }
+                }
+            )
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
@@ -4769,6 +4818,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
                 _refuse_launch_without_experiment_access(self.context, get_team(), actions)
+                _refuse_vague_ab_test_goals(self.context, get_team(), actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
