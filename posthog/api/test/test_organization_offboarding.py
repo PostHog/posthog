@@ -10,7 +10,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
-from posthog.models import Organization, OrganizationMembership, SessionRecording, SharingConfiguration, Team, User
+from posthog.models import Organization, OrganizationMembership, SharingConfiguration, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.scoping import team_scope
 
@@ -22,6 +22,7 @@ from products.mcp_store.backend.agents import get_built_in_agent
 from products.mcp_store.backend.models import MCPGatewayServer, MCPServerInstallation, MCPServiceAccountServerAccess
 from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
+from products.session_replay.backend.models import SessionRecording
 
 
 class TestOrganizationOffboarding(APIBaseTest):

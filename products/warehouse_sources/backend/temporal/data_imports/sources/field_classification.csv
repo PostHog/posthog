@@ -300,7 +300,7 @@ Codemagic,api_token,,,,,codemagic
 Codescene,api_token base_url,,,,,codescene
 Cody,instance_url access_token,,,,,cody
 Cohere,api_key,,,,,cohere
-CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id start_date,,coin-api
+CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id exchange_id asset_id start_date,,coin-api
 CoinGecko,plan api_key,,,coin_ids exchange_ids start_date,,coin-gecko
 CoinMarketCap,api_key,,,,,coin-market-cap
 Collibra,,,,,,collibra
@@ -778,7 +778,7 @@ Mailtrap,api_token,,,,,mailtrap
 Mantle,,,,,,mantle
 Manychat,,,,,,manychat
 Marketo,munchkin_id client_id client_secret,,,start_date,,marketo
-Marketstack,access_key,,,symbols cik_codes,,marketstack
+Marketstack,access_key,,,symbols cik_codes commodity_names,,marketstack
 Mastodon,,,,,,mastodon
 Matomo,host site_id api_token,,,,,matomo
 Maxio,subdomain api_key region,,,,,maxio
@@ -1142,6 +1142,7 @@ Servicetrade,,,,,,servicetrade
 Sevalla,,,,,,sevalla
 Sevdesk,api_token,,,,,sevdesk
 SevenShifts,access_token company_id,,,,,seven-shifts
+ShapelessAI,api_key,,,,,shapelessai
 SharePoint,tenant_id client_id client_secret,,,site_urls import_files,,sharepoint
 Sharetribe,,,,,,sharetribe
 ShipStation,api_key api_secret,,,,,ship-station

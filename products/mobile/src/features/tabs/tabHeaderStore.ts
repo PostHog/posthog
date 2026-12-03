@@ -2,7 +2,7 @@ import { useLayoutEffect, useMemo, useRef } from 'react'
 import { create } from 'zustand'
 
 /** `live` is the Home tab. */
-export type TabKey = 'live' | 'inbox' | 'chats' | 'views' | 'errors' | 'replay' | 'web_analytics'
+export type TabKey = 'live' | 'inbox' | 'chats' | 'views' | 'errors' | 'replay' | 'web_analytics' | 'experiments'
 
 export interface TabHeaderSlot {
     scrollToTop?: () => void
@@ -27,7 +27,16 @@ interface TabHeaderState {
 // One slot per tab, so a screen that renders while another tab is focused never overwrites the focused tab's header.
 export const useTabHeaderStore = create<TabHeaderState>()((set) => ({
     focused: 'live',
-    slots: { live: null, inbox: null, chats: null, views: null, errors: null, replay: null, web_analytics: null },
+    slots: {
+        live: null,
+        inbox: null,
+        chats: null,
+        views: null,
+        errors: null,
+        replay: null,
+        web_analytics: null,
+        experiments: null,
+    },
     setFocused: (focused) => set({ focused }),
     setSlot: (tab, slot) => set((state) => ({ slots: { ...state.slots, [tab]: slot } })),
 }))
