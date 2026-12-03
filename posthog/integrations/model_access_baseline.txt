@@ -6,7 +6,7 @@ posthog/github/installations.py 2
 posthog/models/comment/slack_thread.py 1
 posthog/models/integration_repository_cache.py 2
 posthog/models/user_integration.py 1
-posthog/session_recordings/models/session_recording_external_reference.py 2
+products/session_replay/backend/models/session_recording_external_reference.py 2
 products/batch_exports/backend/models/batch_export.py 1
 products/customer_analytics/backend/models/event_stream.py 1
 products/customer_analytics/backend/models/feature_request.py 1

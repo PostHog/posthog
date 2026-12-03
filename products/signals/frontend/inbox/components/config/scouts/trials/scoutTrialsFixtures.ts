@@ -57,6 +57,7 @@ export const trialFixtureConfig: SignalScoutConfigApi = {
     spend_limit_window: null,
     spend_in_window_usd: null,
     spend_limit_reached: false,
+    spend_limit_resumes_at: null,
     allowed_mcp_tools: null,
     tool_preset: null,
     lifecycle_locked: false,
