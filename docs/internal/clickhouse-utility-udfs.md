@@ -145,7 +145,7 @@ Documents exceeding the shared depth limit produce `{}` in the temporary output;
 Native events retain `temporary_properties` for 60 days after insertion, including historical events; TTL merges clear the column asynchronously.
 On native events, HogQL reads a property in this allowlist from `temporary_properties`: property access such as `properties.$set.email`, filters, `JSONHas`, `JSONLength`, `JSONType`, the `JSONExtract*` functions with the property as their first key, and `JSON_VALUE` with the property as the first member of its path.
 These functions reject a first key computed per row, because such a key can name a moved property.
-A whole-document read of `properties`, such as `SELECT properties`, `toString(properties)`, a batch export or the events API, adds these properties back from `temporary_properties`, so the document matches what the SDK sent for 60 days after insertion. After that the properties are absent from every read.
+A whole-document read of `properties`, such as `SELECT properties`, a batch export or the events API, adds these properties back from `temporary_properties`, so the document matches what the SDK sent for 60 days after insertion. After that the properties are absent from every read.
 `is_temporary_event_property` in `posthog/clickhouse/events_json.py` mirrors the allowlist, so update both together.
 Fresh installations use the updated schema definitions. Existing tables require a manual schema rollout and feature-flag query compatibility before native reads are enabled.
 
@@ -158,8 +158,6 @@ A HogQL JSON function on `events_json` whose first key is `$feature/<key>`, `$ac
 The result is the same as reading the rebuilt document, because the value is serialized the way the SDK sent it: a boolean flag as JSON `true` or `false`, a variant as a JSON string, with the sentinels mapped back.
 The original function still determines the return type, the missing-value default and any deeper keys.
 Key listings of the whole document, `properties` selected through a subquery, and `JSON_VALUE` (whose second argument is a JSONPath, not a key) keep reading the rebuilt document.
-A `LIKE` or `ILIKE` search of a whole `events_json` document, such as `toString(properties) ILIKE '%text%'`, tests each stored name and value without rebuilding the document.
-It still searches the rebuilt document when the pattern can match across a name and a value, as `'%"plan":"free"%'` can, or when the document has a restricted property.
 A JSON function with a key computed per row fails the query when the key names `$feature/<key>` or `$active_feature_flags`, because no stored document holds those keys.
 The legacy table stores flags as sent, so HogQL reads every flag property there as stored, `$feature_flags` included.
 

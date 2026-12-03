@@ -36,9 +36,10 @@ from posthog.hogql.escape_sql import (
     escape_clickhouse_string,
     safe_identifier,
 )
-from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS, find_hogql_aggregation
+from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS
 from posthog.hogql.functions.clickhouse.json import (
     JSON_FUNCTIONS,
+    JSON_KEY_PATH_FUNCTIONS,
     JSON_TYPED_PATH_FUNCTIONS,
     looks_like_clickhouse_type_name,
 )
@@ -47,15 +48,7 @@ from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
-from posthog.hogql.printer.events_json_document import (
-    event_document_matches_sql,
-    event_document_sql,
-    json_document_sql,
-    matches_within_one_member,
-    person_document_matches_sql,
-    person_document_sql,
-    wildcard_needs_json_text,
-)
+from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
 from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
@@ -210,9 +203,23 @@ _JSON_KEY_PATH_FUNCTIONS = frozenset(
 _JSON_FUNCTIONS_WITH_TRAILING_TYPE = frozenset({"JSONExtract", "JSONExtractKeysAndValues"})
 
 
-WHOLE_DOCUMENT_SEARCH_ERROR = (
-    "Can't search the whole properties column. Use the properties you need, like properties.$current_url."
+WHOLE_DOCUMENT_USE_ERROR = (
+    "Can't filter, sort or calculate on the whole properties column. "
+    "Select it as a column, or use the properties you need, like properties.$current_url."
 )
+
+
+def _reads_one_key(reader: AST | None, document: AST) -> bool:
+    """Whether `reader` is a JSON function that reads from `document` the key that a constant argument names."""
+    if not isinstance(reader, ast.Call) or reader.name not in JSON_KEY_PATH_FUNCTIONS or not reader.args:
+        return False
+    first_arg = reader.args[0]
+    while isinstance(first_arg, ast.Alias) and first_arg.hidden:
+        first_arg = first_arg.expr
+    if first_arg is not document:
+        return False
+    path_args = reader.args[1:-1] if reader.name in JSON_TYPED_PATH_FUNCTIONS else reader.args[1:]
+    return bool(path_args) and isinstance(path_args[0], ast.Constant) and isinstance(path_args[0].value, str)
 
 
 # The channel dictionary has no row for an empty domain, so a NULL key always misses. The `if` skips the lookups
@@ -251,7 +258,6 @@ class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
-    _in_filter_condition: bool = False
 
     def __init__(
         self,
@@ -263,6 +269,8 @@ class ClickHousePrinter(BasePrinter):
         super().__init__(context, stack, settings, pretty)
         # One entry per node being printed: the printed length of its children so far.
         self._printed_children_lengths: list[int] = []
+        # The select-list column being printed, which is where a whole events document may be returned.
+        self._select_column: ast.Expr | None = None
         self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
@@ -629,22 +637,7 @@ class ClickHousePrinter(BasePrinter):
         if not self.context.team_id:
             raise InternalHogQLError("Full SELECT queries are disabled if context.team_id is not set")
 
-        # A subquery inside a filter starts outside any filter: its select list runs for the rows its own filter keeps.
-        with self._filter_condition(False):
-            return super().visit_select_query(node)
-
-    def _visit_filter_condition(self, node: ast.Expr) -> str:
-        with self._filter_condition(True):
-            return super()._visit_filter_condition(node)
-
-    @contextmanager
-    def _filter_condition(self, in_filter_condition: bool) -> Iterator[None]:
-        previous = self._in_filter_condition
-        self._in_filter_condition = in_filter_condition
-        try:
-            yield
-        finally:
-            self._in_filter_condition = previous
+        return super().visit_select_query(node)
 
     def _collect_table_top_level_settings(self, table: Table) -> None:
         super()._collect_table_top_level_settings(table)
@@ -814,11 +807,13 @@ class ClickHousePrinter(BasePrinter):
         if resolved_field is None:
             return None
         if not self._document_read_is_allowed():
-            raise QueryError(WHOLE_DOCUMENT_SEARCH_ERROR)
+            raise QueryError(WHOLE_DOCUMENT_USE_ERROR)
+        prefix = field_sql.removesuffix(self._print_identifier(resolved_field.name))
         if resolved_field.name == "properties":
+            temporary_properties_sql = f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
             serialized = event_document_sql(
                 field_sql,
-                self._temporary_properties_sql(field_sql),
+                temporary_properties_sql,
                 self._document_feature_flags_sql(type, field_sql),
             )
         elif resolved_field.name == "person_properties":
@@ -831,13 +826,13 @@ class ClickHousePrinter(BasePrinter):
         """Whether the document being printed may be rebuilt where the query reads it.
 
         The native events table has no stored document, so the printer rebuilds one for every row the expression runs
-        on. A filter and the arguments of an aggregate run on every row the query scans, so a search or a comparison
-        of the document text there is rejected. A key read that no subcolumn answers, such as a restricted key or a
-        JSON function with a computed key, still needs the rebuilt document and stays allowed. So does an aggregate
-        that takes the document itself, such as `argMax(properties, timestamp)`, because no key can replace it.
+        on. A document in a select list is the data the query returns. Anywhere else, such as a filter, a function
+        argument, an aggregate or a sort key, the query only calculates on the document, and a calculation on named
+        keys reads far less, so the query is rejected. A read of one key that no subcolumn answers, such as a
+        restricted key, still needs the rebuilt document and stays allowed.
         """
         index = len(self.stack) - 1
-        if index >= 0 and isinstance(self.stack[index], ast.FieldType):
+        if index >= 0 and isinstance(self.stack[index], (ast.FieldType, ast.FieldAliasType)):
             index -= 1
         if index < 0:
             return True
@@ -845,38 +840,23 @@ class ClickHousePrinter(BasePrinter):
             return True
         document = self.stack[index]
         reader, index = self._reader_of(index)
-        if isinstance(reader, ast.Call) and reader.name == "toString" and len(reader.args) == 1:
-            # On the legacy table `toString(properties)` is the stored document, so queries pass it to JSON functions.
-            document = reader
-            reader, index = self._reader_of(index)
         if isinstance(reader, ast.PropertyAccess):
             return True
-        if isinstance(reader, ast.Call) and reader.name.startswith("JSON") and reader.args:
-            first_arg = reader.args[0]
-            while isinstance(first_arg, ast.Alias) and first_arg.hidden:
-                first_arg = first_arg.expr
-            if first_arg is document:
-                return True
-        if self._in_filter_condition:
-            return False
-        aggregate = self._enclosing_aggregate()
-        if aggregate is None:
+        if _reads_one_key(reader, document):
             return True
-        # A tuple or an array only carries the document to the aggregate, as in `groupArray((uuid, properties))`.
-        while isinstance(reader, (ast.Tuple, ast.Array)) or (
-            isinstance(reader, ast.Call) and reader.name in ("tuple", "array")
-        ):
+        if isinstance(reader, ast.Call) and reader.name == "toString" and len(reader.args) == 1:
+            # On the legacy table `toString(properties)` is the stored document, so queries pass it to JSON functions.
+            if _reads_one_key(self._reader_of(index)[0], reader):
+                return True
+        # An alias or a tuple only carries the document to the select list, as in `tuple(uuid, properties)`.
+        while isinstance(reader, (ast.Alias, ast.Tuple)) or (isinstance(reader, ast.Call) and reader.name == "tuple"):
             reader, index = self._reader_of(index)
-        return reader is aggregate
-
-    def _enclosing_aggregate(self) -> ast.Call | None:
-        """The innermost aggregate whose arguments are being printed, within the query being printed."""
-        for node in reversed(self.stack):
-            if isinstance(node, ast.SelectQuery):
-                return None
-            if isinstance(node, ast.Call) and find_hogql_aggregation(node.name):
-                return node
-        return None
+        if reader is None:
+            return True
+        # DISTINCT compares the documents of every row the query scans.
+        return (
+            isinstance(reader, ast.SelectQuery) and not reader.distinct and self.stack[index + 1] is self._select_column
+        )
 
     def _reader_of(self, index: int) -> tuple[AST | None, int]:
         """The node that consumes `self.stack[index]`, and its index, past the hidden aliases in between."""
@@ -888,59 +868,19 @@ class ClickHousePrinter(BasePrinter):
             index -= 1
         return None, index
 
-    def _temporary_properties_sql(self, properties_sql: str) -> str:
-        prefix = properties_sql.removesuffix(self._print_identifier("properties"))
-        return f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
-
-    def _get_events_json_document_search(self, node: ast.CompareOperation) -> str | None:
-        """Print a LIKE search of a whole native events document as a search of its names and values.
-
-        Building the document text for every row costs several times more than the search itself.
-        """
-        function_name = {
-            ast.CompareOperationOp.Like: "like",
-            ast.CompareOperationOp.NotLike: "like",
-            ast.CompareOperationOp.ILike: "ilike",
-            ast.CompareOperationOp.NotILike: "ilike",
-        }.get(node.op)
-        if function_name is None or not isinstance(node.right, ast.Constant) or not isinstance(node.right.value, str):
-            return None
-        if not matches_within_one_member(node.right.value):
-            return None
-
-        document = node.left
-        if isinstance(document, ast.Call) and document.name == "toString" and len(document.args) == 1:
-            document = document.args[0]
-        while isinstance(document, ast.Alias) and document.hidden:
-            document = document.expr
-        if not isinstance(document, ast.Field) or not isinstance(document.type, ast.FieldType):
-            return None
-        resolved_field = self._events_json_document_field(document.type)
-        if resolved_field is None or self._restricted_blob_keys(document.type, resolved_field.name):
-            return None
-
-        pattern = self.visit(node.right)
-        in_json_text = wildcard_needs_json_text(node.right.value)
-
-        def matches(text_sql: str) -> str:
-            return f"{function_name}({text_sql}, {pattern})"
-
-        field_sql = super().visit_field_type(document.type)
-        if resolved_field.name == "properties":
-            feature_flags_sql = self._visible_feature_flags_sql(field_sql, restricted_flags=[])
-            search = event_document_matches_sql(
-                field_sql,
-                self._temporary_properties_sql(field_sql),
-                feature_flags_sql,
-                matches,
-                in_json_text=in_json_text,
-            )
-        elif resolved_field.name == "person_properties":
-            search = person_document_matches_sql(field_sql, matches, in_json_text=in_json_text)
-        else:
-            return None
-        is_negated = node.op in (ast.CompareOperationOp.NotLike, ast.CompareOperationOp.NotILike)
-        return f"not({search})" if is_negated else search
+    def visit_field_alias_type(self, type: ast.FieldAliasType):
+        # ClickHouse computes an aliased expression wherever the alias is read, so a reference to an alias of the
+        # document rebuilds the document there.
+        aliased: ast.Type = type.type
+        while isinstance(aliased, ast.FieldAliasType):
+            aliased = aliased.type
+        if (
+            isinstance(aliased, ast.FieldType)
+            and self._events_json_document_field(aliased) is not None
+            and not self._document_read_is_allowed()
+        ):
+            raise QueryError(WHOLE_DOCUMENT_USE_ERROR)
+        return super().visit_field_alias_type(type)
 
     def _document_feature_flags_sql(self, type: ast.FieldType, field_sql: str) -> str | None:
         """The `$feature_flags` map without restricted flags, or None when a restricted `$feature_flags` hides them all."""
@@ -1141,8 +1081,6 @@ class ClickHousePrinter(BasePrinter):
         # resolution, which emits the optimized form as AST before printing (see clickhouse_property_resolution.py).
         if optimized_session_id := self._get_optimized_session_id_compare_operation(node):
             return optimized_session_id
-        if document_search := self._get_events_json_document_search(node):
-            return document_search
 
         in_join_constraint = any(isinstance(item, ast.JoinConstraint) for item in self.stack)
         # indexHint() is purely an optimizer directive — its result is always true,
@@ -1680,7 +1618,15 @@ class ClickHousePrinter(BasePrinter):
         return prepared_columns
 
     def _print_select_columns(self, columns: Iterable[ast.Expr]) -> list[str]:
-        return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
+        printed: list[str] = []
+        for column, _ in self._prepare_select_columns(columns):
+            outer_select_column = self._select_column
+            self._select_column = column
+            try:
+                printed.append(self.visit(column))
+            finally:
+                self._select_column = outer_select_column
+        return printed
 
     def select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # The columns print one by one outside any node, so one frame makes the budget cover all of them together.

@@ -419,7 +419,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
             (
                 "json_path_function_reads_document",
-                "SELECT JSON_VALUE(properties, '$feature_flags') FROM events",
+                "SELECT JSON_VALUE(properties, '$feature_flags') FROM (SELECT properties FROM events)",
                 True,
                 None,
                 None,
@@ -490,7 +490,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
             (
                 "restricted_document_under_to_json_string",
-                "SELECT toJSONString(if(1, properties, properties)) FROM events",
+                "SELECT toJSONString(if(1, properties, properties)) FROM (SELECT properties FROM events)",
                 True,
                 {RestrictedProperty(name="$feature/secret", property_type=PropertyDefinition.Type.EVENT)},
                 None,
@@ -503,7 +503,7 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
             ),
             (
                 "whole_document_adds_temporary_keys",
-                "SELECT properties, toString(properties) FROM events",
+                "SELECT properties FROM events",
                 True,
                 None,
                 None,
@@ -608,7 +608,6 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 False,
             ),
             ("event_blob", "properties", PropertyDefinition.Type.EVENT, True),
-            ("event_serialized", "toJSONString(properties)", PropertyDefinition.Type.EVENT, True),
             ("person_direct", "poe.properties.$unparseable_properties", PropertyDefinition.Type.PERSON, False),
             (
                 "person_extract",
@@ -658,10 +657,23 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "SELECT countIf(match(toString(properties), 'pricing')) FROM events",
             ),
             ("aggregate_of_document_text", "SELECT max(length(toString(properties))) FROM events"),
+            ("selected_document_text", "SELECT toString(properties) FROM events"),
+            ("aggregated_document", "SELECT argMax(properties, timestamp) FROM events"),
+            ("aggregated_document_in_tuple", "SELECT groupArray((uuid, properties)) FROM events"),
+            ("document_keys", "SELECT count() FROM events WHERE has(JSONExtractKeys(properties), 'plan')"),
+            ("keys_and_values", "SELECT JSONExtractKeysAndValues(properties, 'String') FROM events"),
+            ("computed_key", "SELECT JSONExtractString(properties, event) FROM events"),
+            ("alias_reference", "SELECT properties AS p FROM events WHERE p ILIKE '%pricing%'"),
+            (
+                "document_in_filter_tuple",
+                "SELECT uuid FROM events WHERE (uuid, properties) IN (SELECT uuid, properties FROM events)",
+            ),
+            ("sort_key", "SELECT uuid FROM events ORDER BY properties"),
+            ("distinct", "SELECT DISTINCT properties FROM events"),
         ]
     )
-    def test_native_events_table_rejects_whole_document_searches(self, _name: str, select: str) -> None:
-        with pytest.raises(QueryError, match="Can't search the whole properties column"):
+    def test_native_events_table_rejects_whole_document_calculations(self, _name: str, select: str) -> None:
+        with pytest.raises(QueryError, match="Can't filter, sort or calculate on the whole properties column"):
             self._print_select(select, use_new_events_schema=True)
 
         legacy = self._print_select(select, use_new_events_schema=False)
@@ -670,16 +682,18 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
     @parameterized.expand(
         [
             ("select_list", "SELECT properties FROM events WHERE event = 'signup'"),
+            ("document_in_tuple", "SELECT tuple(uuid, properties) FROM events"),
+            ("subquery_document", "SELECT JSONExtractKeys(properties) FROM (SELECT properties FROM events LIMIT 10)"),
             ("key_read", "SELECT count() FROM events WHERE properties.plan = 'free'"),
             ("json_function", "SELECT count() FROM events WHERE JSONExtractString(properties, 'plan') = 'free'"),
-            ("document_keys", "SELECT count() FROM events WHERE has(JSONExtractKeys(properties), 'plan')"),
             (
-                "subquery_select_list",
-                "SELECT count() FROM events WHERE distinct_id IN (SELECT toString(properties) FROM events)",
+                "key_function_after_grouping",
+                "SELECT JSONHas(properties, 'plan') AS has_plan, count() FROM events GROUP BY has_plan",
             ),
-            ("aggregated_document", "SELECT argMax(properties, timestamp) FROM events"),
-            ("aggregated_document_text", "SELECT any(toString(properties)) FROM events"),
-            ("aggregated_document_in_tuple", "SELECT groupArray((uuid, properties)) FROM events"),
+            (
+                "key_function_of_document_text_after_grouping",
+                "SELECT JSONExtractString(toString(properties), '$feature/beta') AS beta, count() FROM events GROUP BY beta",
+            ),
             ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
         ]
     )
