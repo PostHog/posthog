@@ -128607,7 +128607,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -128657,7 +128657,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
