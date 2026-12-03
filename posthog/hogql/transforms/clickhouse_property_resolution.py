@@ -2003,7 +2003,7 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
     def _typed_native_null_test_in_property_group(self, operand: ast.Expr, *, present: bool) -> ast.Expr | None:
         """The NULL test of the native property inside the type cast `operand`, as a test of its stored path.
 
-        None unless the legacy table reads the property from a property group. Under OPTIMIZED the legacy table answers
+        None unless the legacy table keeps the property in a property group. Under OPTIMIZED the legacy table answers
         the NULL test of such a property with `has(map, key)`. That test is true for a stored value that the cast cannot
         convert, such as text in a Numeric property or a variant name in a Boolean flag property. The native table has
         no property-group maps, so it tests the stored path to return the same rows under the same modifiers.
@@ -2035,18 +2035,18 @@ class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
         return _json_property_presence_expr(field_type, key, source=source, present=present)
 
     def _legacy_table_reads_property_group(self, field_type: ast.FieldType, key: str) -> bool:
-        """Whether a query on the legacy table reads this property of the native events table from a property group.
+        """Whether the legacy table keeps this property of the native events table in a property group that it reads.
 
-        The legacy table reads a property-group key from its materialized or dmat column when it has one, and from the
-        JSON text when materialization is off. Its NULL test then depends on the conversion, as the native cast does.
-        The resolver runs on a copy of the context that reads the legacy table, so both tables make the same choice.
+        A materialized or dmat column on the legacy table does not count. The legacy table converts the value of such a
+        column, so its NULL test differs from the property-group answer for that one key. The native table gives the
+        property-group answer for every key of a group, and that key is a known difference between the tables.
         """
-        legacy_context = replace(self.context, use_new_events_schema=False)
-        # The group lookup reads no registry, so a key outside every group never loads the materialized columns.
-        if resolve_property_group_source(field_type, key, legacy_context) is None:
+        if self.context.modifiers.materializationMode == MaterializationMode.DISABLED:
+            # With materialization off the legacy table reads the JSON text and converts it, as the native cast does.
             return False
-        legacy_source = resolve_materialized_property_source(field_type, key, legacy_context)
-        return legacy_source is not None and legacy_source.kind == "property_group"
+        # The native table has no property groups, so the lookup runs on a copy of the context that reads the legacy one.
+        legacy_context = replace(self.context, use_new_events_schema=False)
+        return resolve_property_group_source(field_type, key, legacy_context) is not None
 
     def _optimize_native_json_null_compare(self, node: ast.CompareOperation) -> ast.Expr | None:
         """`properties.x IS [NOT] NULL` on the native table."""

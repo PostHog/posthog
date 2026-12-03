@@ -986,7 +986,6 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             ("boolean", "Boolean", "value", {}, [1, 1, 0, 1, 1]),
             ("datetime", "DateTime", "value", {}, [1, 1, 0, 1, 1]),
             ("key_outside_property_groups", "Numeric", "$screen_height", {}, [0, 1, 0, 0, 0]),
-            ("materialized_column", "Numeric", "materialized_value", {}, [0, 1, 0, 0, 0]),
             (
                 "property_groups_disabled",
                 "Numeric",
@@ -1020,6 +1019,18 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
 
         expected = [(is_set, 1 - is_set, is_set) for is_set in expected_is_set]
         assert rows_by_table == {"legacy": expected, "native": expected}
+
+    def test_typed_property_null_test_ignores_legacy_materialized_column(self) -> None:
+        documents = ['{"materialized_value":"text"}', '{"materialized_value":5}', "{}"]
+
+        rows_by_table = self._null_test_rows_by_table(
+            "properties.materialized_value", {"materialized_value": {"type": "Numeric"}}, {}, documents, documents
+        )
+
+        assert rows_by_table == {
+            "legacy": [(0, 1, 0), (1, 0, 1), (0, 1, 0)],
+            "native": [(1, 0, 1), (1, 0, 1), (0, 1, 0)],
+        }
 
     @parameterized.expand(
         [
