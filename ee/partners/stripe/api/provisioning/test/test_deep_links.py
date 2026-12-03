@@ -30,6 +30,16 @@ class TestDeepLinks(StripeProvisioningTestBase):
             res = self.client.get(f"{LOGIN_URL}?token={'a' * 129}")
         assert res["Location"] == "/?error=expired_or_invalid_token"
 
+    @parameterized.expand([("without_slash", LOGIN_URL), ("with_slash", f"{LOGIN_URL}/")])
+    def test_login_link_spends_the_token(self, _name: str, login_url: str) -> None:
+        self.user.is_email_verified = True
+        self.user.save(update_fields=["is_email_verified"])
+        self._cache_deep_link_token("stripe_login_token")
+        res = self.client.get(f"{login_url}?token=stripe_login_token")
+        assert res.status_code == 302
+        assert res["Location"].startswith(f"/project/{self.team.id}")
+        assert cache.get(f"{DEEP_LINK_CACHE_PREFIX}stripe_login_token") is None
+
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (
             patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()),
