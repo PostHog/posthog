@@ -30,7 +30,8 @@ const TRIGGER_TYPE_BY_TABLE_TYPE = {
 
 type WarehouseTableType = keyof typeof TRIGGER_TYPE_BY_TABLE_TYPE
 
-const WAREHOUSE_TRIGGER_TYPES = new Set<string>(Object.values(TRIGGER_TYPE_BY_TABLE_TYPE))
+const WAREHOUSE_HOG_FLOW_TRIGGER_TYPES = Object.values(TRIGGER_TYPE_BY_TABLE_TYPE)
+const WAREHOUSE_TRIGGER_TYPES = new Set<string>(WAREHOUSE_HOG_FLOW_TRIGGER_TYPES)
 
 export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
     protected name = 'CdpDatawarehouseEventsConsumer'
@@ -106,6 +107,7 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
             // trigger matches the row's kind and $source_table property. The executor then just
             // evaluates filter bytecode on the matched flows.
             this.hogFlowPipeline.buildInvocations(invocationGlobals, {
+                triggerTypes: WAREHOUSE_HOG_FLOW_TRIGGER_TYPES,
                 eligibilityFn: (flow, globals) =>
                     (flow.trigger.type === 'data-warehouse-table' || flow.trigger.type === 'data-warehouse-view') &&
                     flow.trigger.type === triggerTypeOf(globals) &&

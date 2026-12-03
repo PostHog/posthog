@@ -12,6 +12,7 @@ import { CDP_EVENTS_DLQ_OUTPUT } from '../outputs/outputs'
 import { CdpDeadLetterService } from '../services/dead-letter/cdp-dead-letter.service'
 import { HogFlowInvocationPipeline } from '../services/hog-flow-invocation-pipeline.service'
 import { HogFunctionInvocationPipeline } from '../services/hog-function-invocation-pipeline.service'
+import { HogFlowTriggerType } from '../services/hogflows/hogflow-manager.service'
 import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, HogFunctionInvocationGlobals, HogFunctionType, HogFunctionTypeType } from '../types'
 import { filteredMetric, rejectsEventName } from '../utils/hog-function-filtering'
@@ -38,6 +39,8 @@ const isEventObject = (value: unknown): value is RawClickHouseEvent =>
     typeof value === 'object' && value !== null && !Array.isArray(value)
 
 type TeamWithEventNameGate = { team: Team; gate: EventNameGate }
+
+const EVENT_HOG_FLOW_TRIGGER_TYPES: HogFlowTriggerType[] = ['event']
 
 // Runs outside the pipelines' per-event error handling, so a malformed stored filter admits the source here
 // and its filter run records the failure, as before.
@@ -143,6 +146,7 @@ export class CdpEventsConsumer<
             // flows only; other trigger types (data-warehouse-table, batch, schedule, webhook, manual)
             // are dispatched from their respective consumers and never reach the executor from here.
             this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
+                triggerTypes: EVENT_HOG_FLOW_TRIGGER_TYPES,
                 eligibilityFn: (flow, globals) => {
                     if (!triggersOnEvents(flow)) {
                         return false
@@ -226,20 +230,20 @@ export class CdpEventsConsumer<
         if (!opens.length) {
             return
         }
-        // Match each open's workflow id against the flows its own team owns, which the hog flow pipeline
-        // already loaded for this batch (warm by-team cache). Resolving against that bounded, team-owned
-        // set rather than looking up the client-supplied id directly keeps a spoofed id from hitting
-        // Postgres or polluting the shared by-id cache with negative entries. Best-effort: a lookup
-        // failure here must not abort the batch (that would stall all event processing and force a replay).
+        // Match each open's workflow id against the flow ids its own team owns (warm by-team cache).
+        // Resolving against that bounded, team-owned set rather than looking up the client-supplied id
+        // keeps a spoofed id from hitting Postgres or polluting the shared by-id cache with negative
+        // entries. Best-effort: a lookup failure here must not abort the batch (that would stall all
+        // event processing and force a replay).
         try {
             const teamIds = Array.from(new Set(opens.map((g) => g.project.id)))
-            const flowsByTeam = await this.hogFlowManager.getHogFlowsForTeams(teamIds)
+            const flowIdsByTeam = await this.hogFlowManager.getHogFlowIdsForTeams(teamIds)
             for (const g of opens) {
                 const workflowId = g.event.properties['$notification_workflow_id']
-                if (typeof workflowId !== 'string') {
-                    continue
-                }
-                const flow = (flowsByTeam[g.project.id] ?? []).find((f) => f.id === workflowId) ?? null
+                const flow =
+                    typeof workflowId === 'string' && flowIdsByTeam[g.project.id]?.includes(workflowId)
+                        ? { id: workflowId, team_id: g.project.id }
+                        : null
                 const metric = buildPushOpenedMetric(g.event.properties, g.project.id, flow)
                 if (metric) {
                     this.hogFunctionMonitoringService.queueAppMetric(metric, 'hog_flow')
@@ -354,7 +358,7 @@ export class CdpEventsConsumer<
         teamId: number,
         gates: Map<number, EventNameGate>
     ): Promise<TeamWithEventNameGate | null> {
-        const work = await this.loadTeamWork(teamId, this.hogTypes)
+        const work = await this.loadTeamWork(teamId, this.hogTypes, EVENT_HOG_FLOW_TRIGGER_TYPES)
         if (!work) {
             return null
         }
@@ -364,7 +368,7 @@ export class CdpEventsConsumer<
                 hogFunctions: work.hogFunctions,
                 hogFlows: work.hogFlows,
                 // Push open tracking reads these for any team with a flow, whatever the flows' filters.
-                alsoAdmitted: work.hogFlows.length ? [PUSH_NOTIFICATION_OPENED_EVENT] : [],
+                alsoAdmitted: work.hasHogFlows ? [PUSH_NOTIFICATION_OPENED_EVENT] : [],
             })
         gates.set(teamId, gate)
         return { team: work.team, gate }

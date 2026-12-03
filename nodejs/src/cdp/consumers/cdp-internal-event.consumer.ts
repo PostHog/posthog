@@ -103,6 +103,7 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
                 invocationFilterFn: (fn, globals) => hasMatchingInternalEventFilter(fn.filters, globals.event.event),
             }),
             this.hogFlowPipeline.buildInvocations(invocationGlobals, {
+                triggerTypes: ['internal-event'],
                 eligibilityFn: (flow, globals) =>
                     flow.trigger.type === 'internal-event' &&
                     hasMatchingInternalEventFilter(flow.trigger.filters, globals.event.event) &&

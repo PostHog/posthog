@@ -1285,7 +1285,9 @@ describe('hog flow processing', () => {
             hogFlow.trigger = {} as any
             await insertHogFlow(hogFlow)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
             expect(invocations).toHaveLength(0)
         })
 
@@ -1302,7 +1304,9 @@ describe('hog flow processing', () => {
                 .build()
             await insertHogFlow(hogFlow)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
             expect(invocations).toHaveLength(0)
         })
 
@@ -1319,19 +1323,24 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const noInvocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([
-                {
-                    ...globals,
-                    event: {
-                        ...globals.event,
-                        event: 'not-a-pageview',
+            const noInvocations = await (processor as any)['hogFlowPipeline']['buildInvocations'](
+                [
+                    {
+                        ...globals,
+                        event: {
+                            ...globals.event,
+                            event: 'not-a-pageview',
+                        },
                     },
-                },
-            ])
+                ],
+                { triggerTypes: ['event'] }
+            )
 
             expect(noInvocations).toHaveLength(0)
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
             expect(invocations).toHaveLength(1)
             expect(invocations[0]).toMatchObject({
                 functionId: hogFlow.id,
@@ -1362,7 +1371,7 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], { triggerTypes: ['event'] })
 
             const producedMetrics =
                 mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
@@ -1439,7 +1448,9 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
 
             // Should have no invocations returned due to quota limiting
             expect(invocations).toHaveLength(0)
@@ -1516,7 +1527,9 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
 
             expect(invocations).toHaveLength(0)
             expect((processor as any)['deps'].quotaLimiting.isTeamQuotaLimited).toHaveBeenCalledWith(
@@ -1563,7 +1576,9 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
 
             // Should process the workflow since it doesn't have email or destination actions
             expect(invocations).toHaveLength(1)
@@ -1613,7 +1628,9 @@ describe('hog flow processing', () => {
                     .build()
             )
 
-            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals])
+            const invocations = await (processor as any)['hogFlowPipeline']['buildInvocations']([globals], {
+                triggerTypes: ['event'],
+            })
 
             expect(invocations).toHaveLength(1)
             expect(invocations[0]).toMatchObject({
@@ -1828,7 +1845,13 @@ describe('hog flow processing', () => {
 
     describe('push open tracking', () => {
         it('emits a push_opened app-metric for a $push_notification_opened event, attributed to its workflow', async () => {
-            const flow = await _insertHogFlow(hub.postgres, new FixtureHogFlowBuilder().withTeamId(team.id).build())
+            const flow = await _insertHogFlow(
+                hub.postgres,
+                new FixtureHogFlowBuilder()
+                    .withTeamId(team.id)
+                    .withSimpleWorkflow({ trigger: { type: 'batch', filters: { properties: [] } } })
+                    .build()
+            )
 
             const globals = createHogExecutionGlobals({
                 project: { id: team.id } as any,

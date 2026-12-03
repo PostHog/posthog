@@ -272,6 +272,7 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
                 invocationFilterFn: (fn, globals) => allowsKind('hog_function', globals) && allows(fn.id, globals),
             }),
             this.hogFlowPipeline.buildInvocations(globalsList, {
+                triggerTypes: ['event'],
                 eligibilityFn: (flow, globals) =>
                     triggersOnEvents(flow) && allowsKind('hog_flow', globals) && allows(flow.id, globals),
             }),

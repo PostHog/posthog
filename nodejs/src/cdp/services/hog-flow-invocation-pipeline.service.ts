@@ -20,7 +20,7 @@ import {
 import { dualRead } from '../utils/dual-store'
 import { InvocationFailureSink } from './dead-letter/cdp-dead-letter.service'
 import { HogFlowExecutorService } from './hogflows/hogflow-executor.service'
-import { HogFlowManagerService } from './hogflows/hogflow-manager.service'
+import { HogFlowManagerService, HogFlowTriggerType } from './hogflows/hogflow-manager.service'
 import { shouldBlockHogFlowDueToQuota } from './hogflows/hogflow-quota-limiting'
 import { HogFunctionMonitoringService } from './monitoring/hog-function-monitoring.service'
 import { HogMaskerService } from './monitoring/hog-masker.service'
@@ -74,7 +74,10 @@ export class HogFlowInvocationPipeline {
 
     public async buildInvocations(
         invocationGlobals: HogFunctionInvocationGlobals[],
-        options?: { eligibilityFn?: (hogFlow: HogFlow, globals: HogFunctionInvocationGlobals) => boolean }
+        options: {
+            eligibilityFn?: (hogFlow: HogFlow, globals: HogFunctionInvocationGlobals) => boolean
+            triggerTypes: readonly HogFlowTriggerType[]
+        }
     ): Promise<CyclotronJobInvocation[]> {
         return (await this.buildInvocationsWithRelease(invocationGlobals, options)).invocations
     }
@@ -86,21 +89,22 @@ export class HogFlowInvocationPipeline {
     @instrumented('cdpConsumer.handleEachBatch.queueMatchingFlows')
     public async buildInvocationsWithRelease(
         invocationGlobals: HogFunctionInvocationGlobals[],
-        options?: {
+        options: {
             // Predicate evaluated per (flow, globals) before the executor runs filter bytecode.
             // The consumer is the natural layer to decide trigger-source compatibility because it
             // knows its own source (events consumer → event triggers; DWH consumer → matching
             // warehouse-table triggers). Flows that fail the predicate are skipped without
             // touching the executor.
             eligibilityFn?: (hogFlow: HogFlow, globals: HogFunctionInvocationGlobals) => boolean
+            triggerTypes: readonly HogFlowTriggerType[]
         }
     ): Promise<{
         invocations: CyclotronJobInvocation[]
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
-        const hogFlowsByTeam = await this.deps.hogFlowManager.getHogFlowsForTeams(teamsToLoad)
-        const eligibilityFn = options?.eligibilityFn
+        const hogFlowsByTeam = await this.deps.hogFlowManager.getHogFlowsForTeams(teamsToLoad, options.triggerTypes)
+        const eligibilityFn = options.eligibilityFn
 
         const possibleInvocations = (
             await Promise.all(

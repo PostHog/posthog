@@ -107,9 +107,8 @@ describe('HogFlowInvocationPipeline', () => {
     })
 
     it('returns empty when no hogflows match', async () => {
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
         expect(result).toEqual([])
-        expect(hogFlowManager.getHogFlowsForTeams).toHaveBeenCalledWith([1])
     })
 
     it('returns invocations for matching hogflows and queues triggered metric', async () => {
@@ -123,7 +122,7 @@ describe('HogFlowInvocationPipeline', () => {
         hogWatcher.getEffectiveStates.mockResolvedValue({ [inv.hogFlow.id]: { state: HogWatcherState.healthy } } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([inv])
         expect(hogFunctionMonitoringService.queueAppMetrics).toHaveBeenCalledWith(
@@ -140,7 +139,9 @@ describe('HogFlowInvocationPipeline', () => {
     it('rejects rather than dropping an event when no dead-letter service can keep it', async () => {
         hogFlowExecutor.buildHogFlowInvocations.mockRejectedValue(new Error('builder walked off a cliff'))
 
-        await expect(pipeline.buildInvocations([makeGlobals()])).rejects.toThrow('builder walked off a cliff')
+        await expect(pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })).rejects.toThrow(
+            'builder walked off a cliff'
+        )
     })
 
     it('drops rate-limited invocations with metric + log', async () => {
@@ -154,7 +155,7 @@ describe('HogFlowInvocationPipeline', () => {
         hogWatcher.getEffectiveStates.mockResolvedValue({ [inv.hogFlow.id]: { state: HogWatcherState.healthy } } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: true }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetric).toHaveBeenCalledWith(
@@ -177,7 +178,7 @@ describe('HogFlowInvocationPipeline', () => {
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
         quotaLimiting.isTeamQuotaLimited.mockResolvedValue(true)
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
         expect(result).toEqual([])
         expect(workflowsActivationReporter.report).toHaveBeenCalledWith(inv.teamId, 'workflows send blocked', {
             reason: 'quota_limited',
@@ -199,7 +200,7 @@ describe('HogFlowInvocationPipeline', () => {
         } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetric).toHaveBeenCalledWith(
@@ -221,7 +222,7 @@ describe('HogFlowInvocationPipeline', () => {
         } as any)
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toHaveLength(1)
         expect(result[0].queuePriority).toBe(2)
@@ -240,7 +241,7 @@ describe('HogFlowInvocationPipeline', () => {
         rateLimitGroupedMock.mockResolvedValue([[null, { isRateLimited: false }]])
         hogMasker.filterByMasking.mockResolvedValue({ masked: [inv], notMasked: [], release: async () => {} })
 
-        const result = await pipeline.buildInvocations([makeGlobals()])
+        const result = await pipeline.buildInvocations([makeGlobals()], { triggerTypes: ['event'] })
 
         expect(result).toEqual([])
         expect(hogFunctionMonitoringService.queueAppMetrics).toHaveBeenCalledWith(

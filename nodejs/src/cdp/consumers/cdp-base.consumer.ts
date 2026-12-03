@@ -19,7 +19,7 @@ import { HogExecutorAsyncService } from '../services/hog-executor-async.service'
 import { HogInputsService } from '../services/hog-inputs.service'
 import { HogFlowExecutorService } from '../services/hogflows/hogflow-executor.service'
 import { HogFlowFunctionsService } from '../services/hogflows/hogflow-functions.service'
-import { HogFlowManagerService } from '../services/hogflows/hogflow-manager.service'
+import { HogFlowManagerService, HogFlowTriggerType } from '../services/hogflows/hogflow-manager.service'
 import { shouldBlockHogFlowDueToQuota } from '../services/hogflows/hogflow-quota-limiting'
 import { InvocationResultsService } from '../services/invocation-results.service'
 import { LegacyPluginExecutorService } from '../services/legacy-plugin-executor.service'
@@ -40,7 +40,8 @@ import { SegmentDestinationExecutorService } from '../services/segment-destinati
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
 import { HogFunctionType, HogFunctionTypeType } from '../types'
 
-export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[] }
+/** `hogFlows` holds only the trigger types asked for; `hasHogFlows` counts a flow of any trigger type. */
+export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[]; hasHogFlows: boolean }
 
 export type CdpConsumerBaseConfig = CdpCoreServicesConfig &
     Pick<CommonConfig, 'KAFKA_CLIENT_RACK'> &
@@ -140,16 +141,33 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[]
     ): Promise<Team | null> {
-        return (await this.loadTeamWork(teamId, hogTypes))?.team ?? null
+        return (await this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes))?.team ?? null
     }
 
-    protected async loadTeamWork(teamId: TeamId, hogTypes: HogFunctionTypeType[]): Promise<TeamWork | null> {
-        const [hogFunctions, hogFlows, team] = await Promise.all([
+    protected async loadTeamWork(
+        teamId: TeamId,
+        hogTypes: HogFunctionTypeType[],
+        hogFlowTriggerTypes: readonly HogFlowTriggerType[]
+    ): Promise<TeamWork | null> {
+        const loaded = await this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes)
+        if (!loaded) {
+            return null
+        }
+        const hogFlows = await this.hogFlowManager.getHogFlowsForTeam(teamId, hogFlowTriggerTypes)
+        return { ...loaded, hogFlows }
+    }
+
+    private async loadTeamWithHogFunctionsAndFlowIds(
+        teamId: TeamId,
+        hogTypes: HogFunctionTypeType[]
+    ): Promise<Omit<TeamWork, 'hogFlows'> | null> {
+        const [hogFunctions, hogFlowIds, team] = await Promise.all([
             this.hogFunctionManager.getHogFunctionsForTeam(teamId, hogTypes),
-            this.hogFlowManager.getHogFlowsForTeam(teamId),
+            this.hogFlowManager.getHogFlowIdsForTeams([teamId]),
             this.deps.teamManager.getTeam(teamId),
         ])
-        return team && (hogFunctions.length || hogFlows.length) ? { team, hogFunctions, hogFlows } : null
+        const hasHogFlows = (hogFlowIds[teamId]?.length ?? 0) > 0
+        return team && (hogFunctions.length || hasHogFlows) ? { team, hogFunctions, hasHogFlows } : null
     }
 
     protected isHogFlowQuotaLimited(hogFlow: HogFlow): Promise<boolean> {
