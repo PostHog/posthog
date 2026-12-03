@@ -428,8 +428,15 @@ class LibraryFlagCalls:
     library: str
     version: str
     calls: int
-    # The calls that carry the experiment's rule ID. An SDK version adds it only when it reads flags with rules.
+    # The calls that carry a property that only an SDK version that reads flags with rules sends, whichever rule
+    # answered them.
+    calls_reading_rules: int
+    # The calls that the experiment's rule answered, by the rule ID that the call carries.
     rule_calls: int
+    # The calls that the experiment's rule answered while it was paused.
+    rule_paused_calls: int
+    # The calls that the experiment's rule answered with no variant: paused, in its holdout, or outside its rollout.
+    rule_calls_without_variant: int
 
 
 @frozen
@@ -456,7 +463,8 @@ class ExposureTotals:
     # them can report a finding with them. None when not loaded or when the query failed.
     segments: tuple[ExposureSegment, ...] | None = None
     exposed_without_test_account_filter: int | None = None
-    # The recent calls of the flag of a rule-linked experiment, by SDK version, most calls first.
+    # The recent calls of the flag of a rule-linked experiment, by SDK version. The SDK versions that read flags with
+    # rules come first, then the ones with the most calls.
     flag_calls_by_library: tuple[LibraryFlagCalls, ...] | None = None
     # Whether the totals come from precomputed exposures. These lag the events that the count without the test account
     # filter scans, so a burst of new users would read as users that the filter removes. Only the exposure query sets it.
