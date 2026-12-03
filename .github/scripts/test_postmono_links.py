@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import subprocess
 import importlib.util
@@ -86,24 +87,32 @@ def test_a_product_manifest_outside_the_root_is_not_read(tmp_path: Path) -> None
         postmono_links.LinkReader(root).evidence(["products/"])
 
 
-def test_evidence_is_stamped_with_the_checked_out_commit(tmp_path: Path) -> None:
-    make_repo(tmp_path)
+def test_the_cli_stamps_the_given_base_and_the_checked_out_head(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    make_repo(repo)
     git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
-    subprocess.run([*git, "commit", "--quiet", "-m", "base"], cwd=tmp_path, check=True)
-    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True)
-
-    evidence = postmono_links.LinkReader(tmp_path).evidence(["products/"])
-
-    assert evidence["head"] == head.stdout.strip()
-    assert "base" not in evidence
-
-
-def test_a_failed_write_keeps_the_previous_file(tmp_path: Path) -> None:
+    subprocess.run([*git, "commit", "--quiet", "-m", "base"], cwd=repo, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True)
+    base = "a" * 40
     out = tmp_path / "links.json"
-    out.write_text("previous")
 
-    with pytest.raises(UnicodeEncodeError):
-        postmono_links.write_atomically(out, "\ud800")
+    command = [sys.executable, str(SCRIPT_PATH), "--root", str(repo), "--base", base, "--under", "products/"]
+    subprocess.run([*command, "--out", str(out)], check=True)
 
-    assert out.read_text() == "previous"
-    assert [path.name for path in tmp_path.iterdir()] == ["links.json"]
+    evidence = json.loads(out.read_text())
+    assert (evidence["base"], evidence["head"]) == (base, head.stdout.strip())
+    assert evidence["links"] == postmono_links.LinkReader(repo).evidence(["products/"])["links"]
+
+
+def test_the_cli_writes_nothing_without_a_commit_to_stamp(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    make_repo(repo)
+    out = tmp_path / "links.json"
+
+    command = [sys.executable, str(SCRIPT_PATH), "--root", str(repo), "--base", "a" * 40, "--under", "products/"]
+    completed = subprocess.run([*command, "--out", str(out)])
+
+    assert completed.returncode != 0
+    assert not out.exists()

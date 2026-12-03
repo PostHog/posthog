@@ -245,7 +245,7 @@ GRAPH_OUTPUT = json.dumps({"status": "ok", "isolated": [], "watched": {}, "impor
         (lambda reproduction, evidence, files: reproduction.hoglint_answer(), "{}", True),
         (lambda reproduction, evidence, files: evidence.graph(files, files, [], {"links": []}), GRAPH_OUTPUT, True),
         (lambda reproduction, evidence, files: evidence.schema_reach("abc^1"), '{"kind": "fallback"}', True),
-        (lambda reproduction, evidence, files: evidence.links([]), '{"format": 1, "links": []}', False),
+        (lambda reproduction, evidence, files: evidence.links([], "a" * 40), '{"format": 1, "links": []}', False),
     ],
     ids=["hoglint-answer", "graph", "schema-reach", "links-reader"],
 )

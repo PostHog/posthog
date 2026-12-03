@@ -434,6 +434,9 @@ class Checkout:
                 raise RecordError(f"the revision commits {name} as a directory, where the recorder writes a file")
             path.unlink(missing_ok=True)
 
+    def resolve(self, revision: str) -> str:
+        return run([*GIT, "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=self.path).strip()
+
     def diff(self, base: str, head: str) -> list[str]:
         fields = run_z([*GIT, "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
         return [f"{status}\t{file}" for status, file in zip(fields[0::2], fields[1::2])]
@@ -660,10 +663,12 @@ class EvidenceBuilder:
         wrapper = SimpleNamespace(**runpy.run_path(str(SELECTOR_WRAPPER), run_name="postmono_record_selector"))
         return wrapper.postmono_selector_answer(selection, changed)
 
-    def links(self, changed: list[str]) -> dict[str, Any]:
-        """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches."""
+    def links(self, changed: list[str], base: str) -> dict[str, Any]:
+        """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches. `base` is the
+        full SHA of the diff's base, which the reader stamps."""
         out = self.checkout.path.parent / "links.json"
-        command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--out", str(out)]
+        command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--base", base]
+        command += ["--out", str(out)]
         arguments = [*command, *(f"--under={directory}" for directory in LINKED_DIRECTORIES)]
         # The reader is this repo's own script. `uv run` reads .python-version and .venv from its working directory,
         # so it starts here and not in the checkout.
@@ -784,7 +789,9 @@ class Recorder:
         diff = self.checkout.diff(facts.base(), facts.sha) if facts.is_pull_request() else []
         changed = [line.split("\t", 1)[1] for line in diff]
         hoglint = self.reproduction.hoglint_answer()
-        links = evidence.links(changed)
+        # A run that is no pull request has no diff, so its head stands in as the base of the empty diff.
+        base = self.checkout.resolve(facts.base()) if facts.is_pull_request() else facts.sha
+        links = evidence.links(changed, base)
         files: dict[str, Any] = {
             "hoglint-evidence.json": evidence.graph(hoglint.watched, hoglint.imports, changed, links)
         }

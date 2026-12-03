@@ -913,7 +913,7 @@ class CaseBuilder:
         changed = [line.split("\t", 1)[1] for line in diff]
         package_dirs = self.tree.package_dirs()
         evidence_builder = EvidenceBuilder(self.tree, package_dirs)
-        links = evidence_builder.links(changed)
+        links = evidence_builder.links(changed, self.tree.resolve(base))
         evidence: dict[str, Any] = {
             "hoglint-evidence.json": evidence_builder.graph(
                 hoglint / "watched.json", hoglint / "map.json", changed, links
