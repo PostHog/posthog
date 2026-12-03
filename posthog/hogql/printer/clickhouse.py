@@ -46,7 +46,7 @@ from posthog.hogql.functions.embed_text import resolve_embed_text
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
-from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
+from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type, table_filter_type
 from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
 from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
@@ -69,18 +69,12 @@ if TYPE_CHECKING:
     from posthog.hogql.database.postgres_table import PostgresTable
 
 
-def _table_filter_type(table_type: ast.TableOrSelectType) -> ast.TableOrSelectType:
-    if isinstance(table_type, ast.ColumnAliasedTableType):
-        return ast.TableAliasType(alias=table_type.alias, table_type=table_type.table_type)
-    return table_type
-
-
 def team_id_guard_for_table(table_type: ast.TableOrSelectType, context: HogQLContext) -> ast.Expr:
     """Add a mandatory "and(team_id, ...)" filter around the expression."""
     if not context.team_id:
         raise InternalHogQLError("context.team_id not found")
 
-    field_table_type = _table_filter_type(table_type)
+    field_table_type = table_filter_type(table_type)
     return ast.CompareOperation(
         op=ast.CompareOperationOp.Eq,
         left=ast.Field(chain=["team_id"], type=ast.FieldType(name="team_id", table_type=field_table_type)),
@@ -98,7 +92,7 @@ def retention_floor_for_table(
     events table, so the events-data-retention cap can't be bypassed by query-supplied date filters or modifiers.
     Uses a calendar-month interval so the boundary lands on the exact date (no leap-year / 365-day drift).
     """
-    field_table_type = _table_filter_type(table_type)
+    field_table_type = table_filter_type(table_type)
     return ast.CompareOperation(
         op=ast.CompareOperationOp.Gt,
         left=ast.Field(chain=[field_name], type=ast.FieldType(name=field_name, table_type=field_table_type)),
@@ -115,7 +109,7 @@ def floor_at_start(table_type: ast.TableOrSelectType, field_name: str, start: da
     return ast.CompareOperation(
         op=ast.CompareOperationOp.GtEq,
         left=ast.Field(
-            chain=[field_name], type=ast.FieldType(name=field_name, table_type=_table_filter_type(table_type))
+            chain=[field_name], type=ast.FieldType(name=field_name, table_type=table_filter_type(table_type))
         ),
         right=ast.Constant(value=start),
         type=ast.BooleanType(),
@@ -1303,7 +1297,7 @@ class ClickHousePrinter(BasePrinter):
         self,
         table_type: ast.TableType | ast.LazyTableType,
         node_type: ast.TableOrSelectType | None,
-    ):
+    ) -> ast.Expr | None:
         """Add access control guard for system tables"""
         from posthog.hogql.database.postgres_table import PostgresTable
         from posthog.hogql.printer.access_control import build_access_control_guard
@@ -1323,7 +1317,7 @@ class ClickHousePrinter(BasePrinter):
         if not table_type.table.primary_key:
             return None
 
-        return build_access_control_guard(table_type.table, _table_filter_type(node_type), self.context)
+        return build_access_control_guard(table_type.table, table_filter_type(node_type), self.context)
 
     def _events_retention_floor(
         self,
