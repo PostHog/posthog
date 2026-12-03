@@ -533,6 +533,9 @@
         "triaging-error-issues": {
             "audience": "customer"
         },
+        "triaging-health-issues": {
+            "audience": "customer"
+        },
         "triaging-visual-review-runs": {
             "audience": "customer",
             "feature_flag": "visual-review"
