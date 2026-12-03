@@ -1,18 +1,17 @@
 """Embeddings for semantic metric search.
 
 The vector lives on the metric row. A metric write that changes the search text clears the vector and
-schedules a refresh after commit, with no feature flag. A metric whose refresh fails every retry has no
-vector, so search finds it by its words only until its next text change.
+schedules a refresh after commit. A metric whose refresh fails every retry has no vector, so search finds
+it by its words only until its next text change.
 
-Embedding sends metric text to an outside model provider, so it runs only for organizations that
-approved AI data processing. The read path also needs the semantic search feature flag.
+Embedding sends metric text and search queries to an outside model provider, so it runs only for
+organizations that approved AI data processing.
 """
 
 import hashlib
 from enum import StrEnum
 
 import structlog
-import posthoganalytics
 
 from posthog.api.embedding_worker import generate_embedding
 from posthog.dataclasses import frozen
@@ -23,7 +22,6 @@ from ..models import Metric
 logger = structlog.get_logger(__name__)
 
 METRIC_EMBEDDING_MODEL = "text-embedding-3-small-1536"
-SEMANTIC_SEARCH_FEATURE_FLAG = "data-catalog-metric-semantic-search"
 
 # A query embedding sits in the request path, so a slow worker must fall back to lexical search fast.
 QUERY_EMBEDDING_TIMEOUT_SECONDS = 2.0
@@ -77,26 +75,6 @@ def embedding_is_current(metric: Metric) -> bool:
 
 def can_embed(team: Team) -> bool:
     return bool(team.organization.is_ai_data_processing_approved)
-
-
-def semantic_search_enabled(team: Team) -> bool:
-    """True when the read path may embed a query: AI data processing approved and the flag on."""
-    if not can_embed(team):
-        return False
-    try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                SEMANTIC_SEARCH_FEATURE_FLAG,
-                str(team.uuid),
-                groups={"organization": str(team.organization_id), "project": str(team.id)},
-                group_properties={"organization": {"id": str(team.organization_id)}},
-                only_evaluate_locally=False,
-                send_feature_flag_events=False,
-            )
-        )
-    except Exception:
-        logger.exception("metric_semantic_search_flag_check_failed", team_id=team.id)
-        return False
 
 
 def embed_search_query(team: Team, query: str) -> list[float] | None:

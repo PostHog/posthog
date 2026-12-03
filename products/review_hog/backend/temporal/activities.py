@@ -49,12 +49,7 @@ from products.review_hog.backend.pr_owner import PullRequestOwnerResolver
 from products.review_hog.backend.preferences import ReviewPreferences
 from products.review_hog.backend.pull_request_events import has_skip_agent_review_label
 from products.review_hog.backend.review_cadence import ReviewCadence
-from products.review_hog.backend.review_notes import (
-    comment_commands_enabled,
-    draft_review_notice,
-    first_review_note,
-    last_review_notice,
-)
+from products.review_hog.backend.review_notes import comment_commands_enabled, draft_review_notice, last_review_notice
 from products.review_hog.backend.review_request_rules import ResolutionGate, full_review_published
 from products.review_hog.backend.reviewer.artefact_content import ReviewIssueFinding, ValidationVerdict
 from products.review_hog.backend.reviewer.constants import (
@@ -2335,14 +2330,13 @@ async def build_body_activity(input: BuildBodyInput) -> None:
 
 def _publish(input: PublishInput) -> PublishResult:
     token, installation_id = _installation_auth(input.team_id, f"{input.owner}/{input.repo}")
-    commands_on = comment_commands_enabled(input.team_id)
     # Only an automatic turn ends with a note about the next automatic review: a comment or UI review runs for
     # authors without automatic reviews too. Only an automatic turn is held to the finding budget, too.
     draft_notice = ""
     ready_notice = ""
     comment_commands_on = False
     if input.trigger_source == TRIGGER_AUTOMATIC:
-        comment_commands_on = commands_on
+        comment_commands_on = comment_commands_enabled(input.team_id)
         draft_notice = draft_review_notice(comment_commands_on)
         cadence = ReviewCadence.load(
             input.team_id,
@@ -2352,10 +2346,6 @@ def _publish(input: PublishInput) -> PublishResult:
         )
         if cadence is not None and cadence.ends_after_ready_review():
             ready_notice = last_review_notice(comment_commands_on)
-    intro_note = first_review_note(
-        report_deep_link(input.team_id, input.report_id),
-        deep_command=commands_on and input.review_mode == REVIEW_MODE_FLASH,
-    )
     outcome = publish_persisted_review(
         team_id=input.team_id,
         report_id=input.report_id,
@@ -2371,7 +2361,6 @@ def _publish(input: PublishInput) -> PublishResult:
         capped_lens_parts=input.capped_lens_parts,
         draft_notice=draft_notice,
         ready_notice=ready_notice,
-        first_review_note=intro_note,
         answers_request=input.trigger_source in REQUESTED_TRIGGERS,
         comment_commands_on=comment_commands_on,
     )

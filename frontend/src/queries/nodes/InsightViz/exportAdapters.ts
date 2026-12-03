@@ -3,6 +3,7 @@ import Papa from 'papaparse'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { flattenCellsForPaste } from 'lib/utils/flattenCellsForPaste'
 import { ensureStringIsNotBlank } from 'lib/utils/strings'
 import { getResultSeries } from 'scenes/insights/utils/resultSeries'
 
@@ -26,7 +27,7 @@ export interface ExportAdapter {
 }
 
 export function csvFromTableData(tableData: string[][]): string {
-    return Papa.unparse(tableData, { escapeFormulae: true })
+    return Papa.unparse(tableData, { escapeFormulae: /^[=+\-@\t\r]/ })
 }
 
 export function copyTableData(tableData: string[][], format: ExporterFormat): void {
@@ -37,7 +38,7 @@ export function copyTableData(tableData: string[][], format: ExporterFormat): vo
     try {
         switch (format) {
             case ExporterFormat.CSV: {
-                const csv = csvFromTableData(tableData)
+                const csv = csvFromTableData(flattenCellsForPaste(tableData))
                 void copyToClipboard(csv, 'table')
                 break
             }
@@ -56,7 +57,10 @@ export function copyTableData(tableData: string[][], format: ExporterFormat): vo
                 break
             }
             case ExporterFormat.XLSX: {
-                const tsv = Papa.unparse(tableData, { delimiter: '\t', escapeFormulae: true })
+                const tsv = Papa.unparse(flattenCellsForPaste(tableData), {
+                    delimiter: '\t',
+                    escapeFormulae: /^[=+\-@\t\r]/,
+                })
                 void copyToClipboard(tsv, 'table')
                 break
             }

@@ -6,7 +6,7 @@ from products.warehouse_sources.sources.capsule_crm.capsule_crm import (
     capsule_crm_source,
     validate_credentials as validate_capsule_crm_credentials,
 )
-from products.warehouse_sources.sources.capsule_crm.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.capsule_crm.settings import ENDPOINTS, INCREMENTAL_FIELDS, SHOULD_SYNC_DEFAULT
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -93,7 +93,7 @@ The token inherits your user's permissions, so make sure your user can see the r
     ) -> list[SourceSchema]:
         # Only the `?since`-capable endpoints declare incremental fields in settings, so the
         # fields-driven default matches the old supports_since check exactly.
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT)
 
     def validate_credentials(
         self,

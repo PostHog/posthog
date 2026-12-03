@@ -30,6 +30,9 @@ DispatchOutcome = Literal[
     "no_write_access",
     "permission_lookup_failed",
     "rate_limited",
+    "posthog_app",
+    "app_not_accepted",
+    "app_argument_refused",
     "ambiguous",
     "help",
     "unknown_command",
@@ -124,6 +127,8 @@ class CommandRequest:
     slack_user_id: str = ""
     # Blank unless the command came from a pull request comment. The login GitHub reported for the commenter.
     github_login: str = ""
+    # A GitHub App posted the comment with the requester's token. The requester did not type it.
+    posted_by_app: bool = False
 
 
 @frozen

@@ -14,6 +14,7 @@ export type PanelHost = {
     /** A panel that loads data loads it again when this changes. */
     refresh: number
     timing: QueryTiming | null
+    timezone?: string
 }
 
 /** What the host passes down to every panel. A panel rendered on its own gets the defaults and works the same way. */

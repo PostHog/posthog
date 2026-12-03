@@ -1,3 +1,5 @@
+import os
+import re
 import hashlib
 from datetime import timedelta
 from typing import Any
@@ -9,6 +11,7 @@ from django.test import TestCase, override_settings
 from django.utils import timezone as django_timezone
 
 import requests
+import responses
 from parameterized import parameterized
 
 from posthog.models import Organization, Team
@@ -21,7 +24,6 @@ from products.tasks.backend.task_profiles import USER
 from products.tasks.backend.temporal.process_task.ai_gateway_token import mint_scoped_token
 
 GATEWAY_POST = "products.tasks.backend.temporal.process_task.ai_gateway_token.requests.post"
-FLAG_PAYLOAD = "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload"
 TOKEN_HASH = "a" * 64
 
 
@@ -124,10 +126,7 @@ class TestRunTokenFencing(TestCase):
         stored = tuple(f"{number:064d}" for number in range(150))
         run = self._run(token_hashes=stored)
 
-        with (
-            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
-            patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post,
-        ):
+        with patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post:
             rows = tasks_facade.fence_ended_task_runs()
 
         run.refresh_from_db()
@@ -135,47 +134,31 @@ class TestRunTokenFencing(TestCase):
         assert [len(hashes) for hashes in sent] == [100, 50]
         assert sorted(token_hash for hashes in sent for token_hash in hashes) == sorted(stored)
         assert TOKEN_HASHES_STATE_KEY not in run.state
-        assert rows == [FencedRunTokensRow(profile=USER.key, outcome="revoked", count=150)]
+        assert rows == [FencedRunTokensRow(profile=USER.key, count=150)]
 
     @parameterized.expand(
         [
-            ("completed_run", "enforce", {}, "revoked"),
-            ("failed_run", "enforce", {"status": TaskRun.Status.FAILED}, "revoked"),
-            ("cancelled_run", "enforce", {"status": TaskRun.Status.CANCELLED}, "revoked"),
-            ("shadow_mode", "shadow", {}, "would_revoke"),
-            ("mode_off", "off", {}, None),
-            ("live_run", "enforce", {"status": TaskRun.Status.IN_PROGRESS}, None),
-            ("resumed_run_back_in_the_queue", "enforce", {"status": TaskRun.Status.QUEUED}, None),
-            ("local_run", "enforce", {"environment": TaskRun.Environment.LOCAL}, None),
-            ("run_that_ended_over_an_hour_ago", "enforce", {"ended_ago": timedelta(hours=2)}, None),
-            (
-                "older_run_whose_revoke_failed_before",
-                "enforce",
-                {"ended_ago": timedelta(hours=2), "revoke_pending": True},
-                "revoked",
-            ),
-            (
-                "failed_revoke_older_than_any_token",
-                "enforce",
-                {"ended_ago": timedelta(hours=25), "revoke_pending": True},
-                None,
-            ),
+            ("completed_run", {}, True),
+            ("failed_run", {"status": TaskRun.Status.FAILED}, True),
+            ("cancelled_run", {"status": TaskRun.Status.CANCELLED}, True),
+            ("live_run", {"status": TaskRun.Status.IN_PROGRESS}, False),
+            ("resumed_run_back_in_the_queue", {"status": TaskRun.Status.QUEUED}, False),
+            ("local_run", {"environment": TaskRun.Environment.LOCAL}, False),
+            ("run_that_ended_over_an_hour_ago", {"ended_ago": timedelta(hours=2)}, False),
+            ("older_run_whose_revoke_failed_before", {"ended_ago": timedelta(hours=2), "revoke_pending": True}, True),
+            ("failed_revoke_older_than_any_token", {"ended_ago": timedelta(hours=25), "revoke_pending": True}, False),
         ]
     )
     def test_fencing_revokes_only_tokens_of_recently_ended_cloud_runs(
-        self, _name: str, mode: str, run_overrides: dict[str, Any], outcome: str | None
+        self, _name: str, run_overrides: dict[str, Any], revoked: bool
     ) -> None:
         run = self._run(**run_overrides)
 
-        with (
-            patch(FLAG_PAYLOAD, return_value={USER.key: mode}),
-            patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post,
-        ):
+        with patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post:
             rows = tasks_facade.fence_ended_task_runs()
 
         run.refresh_from_db()
-        revoked = outcome == "revoked"
-        assert rows == ([FencedRunTokensRow(profile=USER.key, outcome=outcome, count=1)] if outcome else [])
+        assert rows == ([FencedRunTokensRow(profile=USER.key, count=1)] if revoked else [])
         assert (TOKEN_HASHES_STATE_KEY in run.state) is not revoked
         assert not (revoked and REVOKE_PENDING_STATE_KEY in run.state)
         assert [call.kwargs["json"] for call in post.call_args_list] == (
@@ -197,10 +180,7 @@ class TestRunTokenFencing(TestCase):
         TaskRun.objects.filter(id=tampered.id).update(state={TOKEN_HASHES_STATE_KEY: stored})
         self._run()
 
-        with (
-            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
-            patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post,
-        ):
+        with patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post:
             tasks_facade.fence_ended_task_runs()
 
         sent = [token_hash for call in post.call_args_list for token_hash in call.kwargs["json"]["token_hashes"]]
@@ -215,10 +195,7 @@ class TestRunTokenFencing(TestCase):
     def test_a_failed_revoke_keeps_the_hashes_for_the_next_pass(self, _name: str, gateway: dict[str, Any]) -> None:
         run = self._run()
 
-        with (
-            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
-            patch(GATEWAY_POST, **gateway),
-        ):
+        with patch(GATEWAY_POST, **gateway):
             rows = tasks_facade.fence_ended_task_runs()
 
         run.refresh_from_db()
@@ -230,11 +207,46 @@ class TestRunTokenFencing(TestCase):
         for number in range(3):
             self._run(token_hashes=tuple(f"{number:02d}{position:062d}" for position in range(40)))
 
-        with (
-            patch(FLAG_PAYLOAD, return_value={USER.key: "enforce"}),
-            patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post,
-        ):
+        with patch(GATEWAY_POST, return_value=_answer(200, {"revoked": True})) as post:
             rows = tasks_facade.fence_ended_task_runs()
 
         assert sorted(len(call.kwargs["json"]["token_hashes"]) for call in post.call_args_list) == [20, 100]
-        assert rows == [FencedRunTokensRow(profile=USER.key, outcome="revoked", count=120)]
+        assert rows == [FencedRunTokensRow(profile=USER.key, count=120)]
+
+    @parameterized.expand(
+        [
+            (
+                "only_the_django_gateway_url",
+                {"SANDBOX_AI_GATEWAY_URL": "", "AI_GATEWAY_URL": "https://django-gateway.example.com/v1"},
+                [("https://django-gateway.example.com/v1/tokens/revoke", False)],
+            ),
+            (
+                "both_urls",
+                {
+                    "SANDBOX_AI_GATEWAY_URL": "https://sandbox-gateway.example.com",
+                    "AI_GATEWAY_URL": "https://django-gateway.example.com/v1",
+                },
+                [("https://sandbox-gateway.example.com/v1/tokens/revoke", True)],
+            ),
+            (
+                "only_a_plain_http_django_gateway_url",
+                {"SANDBOX_AI_GATEWAY_URL": "", "AI_GATEWAY_URL": "http://django-gateway.example.com/v1"},
+                [],
+            ),
+        ]
+    )
+    def test_fencing_reaches_the_gateway_through_the_address_and_route_the_pod_has(
+        self, _name: str, urls: dict[str, str], sent_through_egress_proxy: list[tuple[str, bool]]
+    ) -> None:
+        self._run()
+
+        with (
+            override_settings(AI_GATEWAY_API_KEY="phs_test_gateway", **urls),
+            patch.dict(os.environ, {"HTTPS_PROXY": "http://egress-proxy.example.com:4750"}),
+            responses.RequestsMock(assert_all_requests_are_fired=False) as gateway,
+        ):
+            gateway.post(re.compile(r".*/v1/tokens/revoke"), json={"revoked": True})
+            tasks_facade.fence_ended_task_runs()
+            sent = [(call.request.url, "https" in call.request.req_kwargs["proxies"]) for call in gateway.calls]
+
+        assert sent == sent_through_egress_proxy

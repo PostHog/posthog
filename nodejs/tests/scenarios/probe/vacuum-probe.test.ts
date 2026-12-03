@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { Client } from 'pg'
 
 import { defaultConfig } from '~/common/config/config'
 
@@ -88,6 +89,121 @@ describe('vacuum probe', () => {
         expect(before.deadTuples).toBeGreaterThan(0)
         expect(after.vacuums).toBe(before.vacuums + 1)
         expect(after.deadTuples).toBe(0)
+    })
+
+    it.each([
+        ['a snapshot', 'BEGIN ISOLATION LEVEL REPEATABLE READ', 'SELECT count(*) FROM pg_class'],
+        ['only a transaction id', 'BEGIN', 'SELECT pg_current_xact_id()'],
+    ])('reads the oldest hold and idle transaction of another session holding %s', async (_, begin, hold) => {
+        const probe = createVacuumProbe(PROBE_URL)
+        const holder = new Client({ connectionString: PROBE_URL })
+        await holder.connect()
+        try {
+            const unheld = await probe.sample()
+            await holder.query(begin)
+            await holder.query(hold)
+            for (let i = 0; i < 5; i++) {
+                await run('SELECT pg_current_xact_id()')
+            }
+
+            const held = await probe.sample()
+
+            expect(unheld).toMatchObject({ oldestXminAge: null, idleInTransactionSeconds: null })
+            expect(held.oldestXminAge).toBeGreaterThanOrEqual(5)
+            expect(held.idleInTransactionSeconds).toBeGreaterThan(0)
+        } finally {
+            await holder.end()
+        }
+    })
+
+    it('reads the idle age of a transaction that starts after the probe transaction began', async () => {
+        const holder = new Client({ connectionString: PROBE_URL })
+        await holder.connect()
+        const query = Client.prototype.query as (this: Client, ...args: unknown[]) => Promise<unknown>
+        const holdDuringProbe = jest.spyOn(Client.prototype, 'query').mockImplementation(async function (
+            this: Client,
+            ...args: unknown[]
+        ) {
+            if (this !== holder && String(args[0]).includes('"idleInTransactionSeconds"')) {
+                await query.call(this, 'BEGIN')
+                await query.call(this, 'SELECT 1')
+                await query.call(holder, 'BEGIN')
+                await query.call(holder, 'SELECT pg_current_xact_id()')
+            }
+            return query.apply(this, args)
+        } as never)
+        try {
+            const sample = await createVacuumProbe(PROBE_URL).sample()
+
+            expect(sample.idleInTransactionSeconds).toBeGreaterThanOrEqual(0)
+        } finally {
+            holdDuringProbe.mockRestore()
+            await holder.end()
+        }
+    })
+
+    it('reads the blocks and tuples each index of cyclotron_jobs served', async () => {
+        await insertJobs(20)
+        const id = randomUUID()
+        await run(
+            `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition)
+             VALUES ('${id}', 1, 'hogflow', 'available', 0, now(), now(), now())`
+        )
+        const scanPkey = (): Promise<unknown> =>
+            run(
+                `SET enable_seqscan = off;
+                 SELECT id FROM cyclotron_jobs WHERE id = '${id}'`
+            )
+        const probe = createVacuumProbe(PROBE_URL)
+        await scanPkey()
+        const before = await probe.sample()
+
+        await scanPkey()
+        const after = await probe.sample()
+
+        const [pkeyBefore, pkeyAfter] = [before, after].map(({ indexReads }) => indexReads.cyclotron_jobs_pkey)
+        expect({
+            tuplesRead: pkeyAfter.tuplesRead - pkeyBefore.tuplesRead,
+            blocksRead: pkeyAfter.blocksRead - pkeyBefore.blocksRead,
+        }).toEqual({ tuplesRead: 1, blocksRead: 0 })
+        expect(pkeyAfter.blocksHit).toBeGreaterThan(pkeyBefore.blocksHit)
+        expect(Object.keys(after.indexReads)).toEqual(Object.keys(after.indexBytes))
+    })
+
+    it.each([
+        ['a read', PROBE_URL, { at: 2_000, deadTuples: expect.any(Number) }],
+        [
+            'a read whose query fails',
+            Object.assign(new URL(PROBE_URL), { search: '?options=-c%20search_path%3Dnowhere' }).toString(),
+            { at: 2_000, error: expect.stringContaining('relation "cyclotron_jobs" does not exist') },
+        ],
+        [
+            'a read whose connection fails',
+            Object.assign(new URL(SERVER_URL), { pathname: `/${DATABASE}_missing` }).toString(),
+            { at: 1_000, error: expect.stringContaining('does not exist') },
+        ],
+    ])('stamps %s when its answer arrives, before the connection closes', async (_, url, read) => {
+        let clock = 1_000
+        const query = Client.prototype.query as (this: Client, ...args: unknown[]) => Promise<unknown>
+        const end: (this: Client) => Promise<void> = Client.prototype.end
+        const slowAnswer = jest.spyOn(Client.prototype, 'query').mockImplementation(function (
+            this: Client,
+            ...args: unknown[]
+        ) {
+            return query.apply(this, args).finally(() => {
+                clock += 1_000
+            })
+        } as never)
+        const slowClose = jest.spyOn(Client.prototype, 'end').mockImplementation(function (this: Client) {
+            clock += 5_000
+            return end.call(this)
+        } as Client['end'])
+        try {
+            expect(await createVacuumProbe(url, () => clock).read()).toMatchObject(read)
+        } finally {
+            slowAnswer.mockRestore()
+            slowClose.mockRestore()
+        }
     })
 
     it.each([

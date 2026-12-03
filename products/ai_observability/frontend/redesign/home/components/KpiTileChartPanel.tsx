@@ -11,6 +11,7 @@ export interface KpiTileChartPanelProps {
     tile: TraceMetricTileApi
     bucketStarts: string[]
     bucketSize: TraceMetricBucketSizeApi
+    lastBucketPartial: boolean
     dateFrom: string
     dateTo: string | null
     timezone: string
@@ -24,6 +25,7 @@ export function KpiTileChartPanel({
     tile,
     bucketStarts,
     bucketSize,
+    lastBucketPartial,
     dateFrom,
     dateTo,
     timezone,
@@ -72,6 +74,7 @@ export function KpiTileChartPanel({
                     series={tile.series}
                     bucketStarts={bucketStarts}
                     bucketSize={bucketSize}
+                    lastBucketPartial={lastBucketPartial}
                     timezone={timezone}
                 />
             </div>

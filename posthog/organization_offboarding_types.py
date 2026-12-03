@@ -16,3 +16,6 @@ class OffboardingResource:
     url: str | None = None
     destination_type: str | None = None
     destination: str | None = None
+    agent_name: str | None = None
+    server_url: str | None = None
+    icon_domain: str | None = None

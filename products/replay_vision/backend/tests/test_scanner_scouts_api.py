@@ -12,8 +12,7 @@ from posthog.models.team import Team
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.scout_source import SCOUT_SOURCE_PRODUCT
 from products.replay_vision.backend.scout_templates import ScoutTemplateKey, render_template_body
-from products.replay_vision.backend.tests.helpers import create_experiment
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase, create_experiment
 from products.replay_vision.backend.variant_analysis import (
     VARIANT_ANALYSIS_SCHEMA,
     VARIANT_ANALYSIS_TAG,

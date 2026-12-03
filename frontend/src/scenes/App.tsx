@@ -21,6 +21,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AppLoadError } from '~/layout/AppLoadError'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
 import { useThemedHtml } from '~/layout/useThemedHtml'
 
 import { AppToaster } from './AppToaster'
@@ -28,6 +29,7 @@ import { AuthenticatedShellFallback } from './AuthenticatedShellFallback'
 import { ChunkLoadErrorBoundary } from './ChunkLoadErrorBoundary'
 import { mountSupportRouter } from './mountSupportRouter'
 import { SceneContentFallback, SceneRenderedMarkContext } from './SceneContentFallback'
+import { SceneLoadingFallback } from './SceneLoadingFallback'
 import { useSceneContentReady } from './useSceneContentReady'
 
 const AuthenticatedShell = React.lazy(() => retryImport(() => import('./AuthenticatedShell')))
@@ -132,7 +134,7 @@ export function App(): JSX.Element | null {
                             {showingDevTools ? <KeaDevtoolsLoader /> : null}
                         </>
                     ) : (
-                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                        <TodayBootFallback fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />} />
                     )}
                 </BaseTooltip.Provider>
             </PostHogProvider>
@@ -184,7 +186,9 @@ function AppScene(): JSX.Element | null {
             <Suspense
                 fallback={
                     <SceneContentFallback>
-                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                        <SceneLoadingFallback
+                            fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />}
+                        />
                     </SceneContentFallback>
                 }
             >
@@ -198,7 +202,7 @@ function AppScene(): JSX.Element | null {
 
         sceneElement = <SceneAnimationRoot key={`scene-${activeSceneId}`}>{resolvedNode}</SceneAnimationRoot>
     } else {
-        sceneElement = <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+        sceneElement = <SceneLoadingFallback fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />} />
     }
 
     const sceneContent = activeExportedScene?.logic ? (

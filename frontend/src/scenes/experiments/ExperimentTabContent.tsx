@@ -6,9 +6,9 @@ import type { FeatureFlagType } from '~/types'
 
 import { CreateDraftExperimentCard } from 'products/experiments/frontend/components/ExperimentTabContent/CreateDraftExperimentCard'
 import { RelatedExperimentsTable } from 'products/experiments/frontend/components/ExperimentTabContent/RelatedExperimentsTable'
+import { featureFlagEligibleForExperiment, hasFreeExperimentRule } from 'products/experiments/frontend/utils'
 
 import { experimentTabLogic } from './experimentTabLogic'
-import { featureFlagEligibleForExperiment } from './utils'
 
 type ExperimentTabContentProps = {
     featureFlag: FeatureFlagType
@@ -61,7 +61,10 @@ export const ExperimentTabContent = ({
                     <LemonSkeleton className="h-9 w-32" />
                 </div>
             ) : (
-                relatedExperiments.length === 0 && <CreateDraftExperimentCard featureFlag={featureFlag} />
+                // A flag with rules runs one experiment per experiment rule
+                (relatedExperiments.length === 0 || hasFreeExperimentRule(featureFlag)) && (
+                    <CreateDraftExperimentCard featureFlag={featureFlag} />
+                )
             )}
             <RelatedExperimentsTable
                 relatedExperiments={relatedExperiments}

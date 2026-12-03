@@ -48,7 +48,8 @@ class RemoteConfigPanel(Panel):
         assert isinstance(obj, Team)
         return [
             Fact(
-                label="Cache", value="SDKs read the team's config from this cache. It rebuilds when the config changes."
+                label="Cache",
+                value="SDKs read the project's config from this cache. It rebuilds when the config changes.",
             ),
             Fact(label="Cache key", value=RemoteConfig.get_hypercache().get_cache_key(obj.api_token), mono=True),
             Fact(label="Cached config", value="View the JSON", href=RemoteConfigCacheTool.url_for(obj)),
@@ -60,7 +61,7 @@ class RemoteConfigPanel(Panel):
                 key="rebuild",
                 label="Rebuild cache",
                 handler=rebuild_remote_config_cache,
-                description="Recomputes the remote config for this team and writes it to Redis and S3.",
+                description="Recomputes the remote config for this project and writes it to Redis and S3.",
             )
         ]
 
@@ -73,7 +74,7 @@ class SetApiTokenForm(forms.Form):
 def rebuild_remote_config_cache(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
     assert isinstance(obj, Team)
     RemoteConfig.rebuild_cache_for_team(obj)
-    messages.success(request, f"Cache rebuilt for team '{obj.name}' (token: {obj.api_token}).")
+    messages.success(request, f"Cache rebuilt for project '{obj.name}' (token: {obj.api_token}).")
     return None
 
 
@@ -90,9 +91,9 @@ def set_api_token(request: HttpRequest, obj: Model, form: forms.Form | None) -> 
         messages.error(request, str(error))
         return HttpResponse(status=400)
     except IntegrityError:
-        messages.error(request, "Another team already owns this API token. Pick a different value.")
+        messages.error(request, "Another project already owns this API token. Pick a different value.")
         return HttpResponse(status=400)
-    messages.success(request, f"API token updated for team '{obj.name}'.")
+    messages.success(request, f"API token updated for project '{obj.name}'.")
     return None
 
 
@@ -117,7 +118,7 @@ class ApiTokenPanel(Panel):
                 label="Set API token",
                 handler=set_api_token,
                 danger=True,
-                description="SDKs that still send the old token stop reaching this team.",
+                description="SDKs that still send the old token stop reaching this project.",
                 form_class=SetApiTokenForm,
                 undo_hint="This cannot be undone automatically. To go back, set the old token again.",
             )

@@ -209,6 +209,7 @@ function isInboxPullRequest(value: unknown): boolean {
 const INBOX_REPORT_FIELDS = {
     id: (value) => typeof value === 'string' && value.trim() !== '',
     title: isOptionalString,
+    summary_lead: isOptionalString,
     status: (value) => typeof value === 'string',
     source_products: (value) => Array.isArray(value) && value.every((source) => typeof source === 'string'),
     created_at: isReportDate,
