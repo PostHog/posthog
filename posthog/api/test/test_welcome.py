@@ -153,8 +153,22 @@ class TestWelcomeEndpoint(APIBaseTest):
         self.assertEqual(len(data["recent_activity"]), 1)
         self.assertEqual(data["recent_activity"][0]["entity_name"], "My insight")
 
-    def test_recent_activity_excludes_v2_boards(self):
-        for item_id, detail in [("1", {"name": "Classic"}), ("b-1", {"name": "Board", "type": "dashboard_v2"})]:
+    def test_recent_activity_keeps_only_dashboards_the_viewer_can_open(self):
+        visible = Dashboard.objects.create(team=self.team, name="Visible")
+        blocked = Dashboard.objects.create(team=self.team, name="Blocked")
+        AccessControl.objects.create(
+            team=self.team, resource="dashboard", resource_id=str(blocked.id), access_level="none"
+        )
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        rows = [
+            (str(visible.id), {"name": "Visible"}),
+            (str(blocked.id), {"name": "Blocked"}),
+            ("b-1", {"name": "Board", "type": "dashboard_v2"}),
+        ]
+        for item_id, detail in rows:
             ActivityLog.objects.create(
                 team_id=self.team.id,
                 organization_id=self.organization.id,
@@ -166,10 +180,15 @@ class TestWelcomeEndpoint(APIBaseTest):
                 is_system=False,
                 was_impersonated=False,
             )
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
         response = self.client.get("/api/organizations/@current/welcome/current/")
-        self.assertEqual([a["entity_name"] for a in response.json()["recent_activity"]], ["Classic"])
+        activity = response.json()["recent_activity"]
+        self.assertEqual([a["entity_name"] for a in activity], ["Visible"])
+        self.assertNotIn("_dashboard", activity[0])
 
     def test_recent_activity_insight_url_uses_short_id(self):
+        dashboard = Dashboard.objects.create(team=self.team, name="My dashboard")
         ActivityLog.objects.create(
             team_id=self.team.id,
             organization_id=self.organization.id,
@@ -197,7 +216,7 @@ class TestWelcomeEndpoint(APIBaseTest):
             organization_id=self.organization.id,
             scope="Dashboard",
             activity="created",
-            item_id="42",
+            item_id=str(dashboard.id),
             detail={"name": "My dashboard"},
             user=self.user,
             is_system=False,
@@ -208,7 +227,7 @@ class TestWelcomeEndpoint(APIBaseTest):
         urls_by_name = {item["entity_name"]: item["entity_url"] for item in data["recent_activity"]}
         self.assertEqual(urls_by_name["My insight"], f"/project/{self.team.id}/insights/AaVQ8Ijw")
         self.assertIsNone(urls_by_name["Legacy insight"])
-        self.assertEqual(urls_by_name["My dashboard"], f"/project/{self.team.id}/dashboard/42")
+        self.assertEqual(urls_by_name["My dashboard"], f"/project/{self.team.id}/dashboard/{dashboard.id}")
 
     def test_recent_activity_truncates_long_entity_names(self):
         ActivityLog.objects.create(

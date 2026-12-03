@@ -22,7 +22,7 @@ from products.access_control.backend.facade.subject_access_control import restri
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.presentation.querysets import filter_projects
-from products.dashboards.backend.facade.api import dashboards_by_last_access
+from products.dashboards.backend.facade.api import can_access_dashboard, dashboards_by_last_access, get_dashboard
 
 logger = structlog.get_logger(__name__)
 
@@ -42,6 +42,8 @@ _PRODUCT_KEYS = [
 
 # Activity log scopes surfaced in the "what your team has been doing" card.
 _RECENT_ACTIVITY_SCOPES = ["Insight", "Dashboard", "Notebook", "Experiment", "FeatureFlag", "Survey"]
+
+_DASHBOARD_KEY = "_dashboard"
 
 _SCOPE_URL_BUILDERS = {
     "Insight": lambda team_id, item_id: f"/project/{team_id}/insights/{item_id}",
@@ -197,6 +199,7 @@ def _get_welcome_payload(organization: Organization, user: User) -> dict[str, An
     # Construct the user-specific response fresh each request — never mutate the cached dict.
     return {
         **cacheable,
+        "recent_activity": _filter_viewable_activity(cacheable["recent_activity"], access_control),
         "inviter": _get_inviter(user, organization),
         "team_members": _filter_self(_filter_visible(cacheable["team_members"], organization, user), user),
         "suggested_next_steps": _build_suggested_next_steps(user, cacheable["products_in_use"]),
@@ -494,12 +497,28 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
         timestamp = timezone.make_aware(timestamp, UTC)
 
     return {
+        _DASHBOARD_KEY: (row.team_id, int(row.item_id)) if row.scope == "Dashboard" and row.item_id else None,
         "type": f"{row.scope}.{row.activity}",
         "actor_name": actor_name,
         "entity_name": entity_name,
         "entity_url": entity_url,
         "timestamp": timestamp.isoformat(),
     }
+
+
+def _filter_viewable_activity(entries: list[dict[str, Any]], access_control: UserAccessControl) -> list[dict[str, Any]]:
+    """Drop dashboards the viewer is blocked from, since the cached list is shared by the whole org."""
+    viewable = []
+    for entry in entries:
+        entry = dict(entry)
+        dashboard_ref = entry.pop(_DASHBOARD_KEY, None)
+        if dashboard_ref is not None:
+            team_id, dashboard_id = dashboard_ref
+            dashboard = get_dashboard(team_id=team_id, dashboard_id=dashboard_id, include_deleted=True)
+            if dashboard is None or not can_access_dashboard(dashboard, user_access_control=access_control):
+                continue
+        viewable.append(entry)
+    return viewable
 
 
 def _get_popular_dashboards(team_ids: list[int], access_control: UserAccessControl) -> list[dict[str, Any]]:
