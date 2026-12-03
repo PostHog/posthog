@@ -4409,21 +4409,24 @@ jobs:
                           $COV_ARGS \
                           $PYTEST_ARGS
                   else
-                    full_targets="posthog ee/"
-                    full_ignores=()
+                    # tools/postmono-posthog reads the marked arrays (literals only) to learn what each Django
+                    # variant collects and which subtrees run in another job.
+                    # postmono: django.core
+                    CORE_TARGETS=(posthog ee/)
+                    # postmono: django.poe
+                    POE_TARGETS=(./posthog/clickhouse/ ee/clickhouse/ --ignore=posthog/hogql_queries --ignore=posthog/hogql)
+                    # postmono: django.ignores
+                    DJANGO_IGNORES=(--ignore=posthog/temporal --ignore=posthog/dags --ignore=common/hogvm/python/test --ignore=posthog/test/repo_invariants)
+                    full_args=("${CORE_TARGETS[@]}")
                     if [[ "${{ matrix.compat }}" == "true" ]]; then
-                        full_targets="$CLICKHOUSE_COMPAT_PYTEST_TARGETS"
+                        # compat takes its targets from the workflow env literal CLICKHOUSE_COMPAT_PYTEST_TARGETS.
+                        read -r -a full_args <<< "$CLICKHOUSE_COMPAT_PYTEST_TARGETS"
                     elif [[ "${{ matrix.person-on-events }}" == "true" ]]; then
-                        full_targets="./posthog/clickhouse/ ee/clickhouse/"
-                        full_ignores+=(--ignore=posthog/hogql_queries --ignore=posthog/hogql)
+                        full_args=("${POE_TARGETS[@]}")
                     fi
                     # shellcheck disable=SC2086
-                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call $full_targets \
-                        --ignore=posthog/temporal \
-                        --ignore=posthog/dags \
-                        --ignore=common/hogvm/python/test \
-                        --ignore=posthog/test/repo_invariants \
-                        "${full_ignores[@]}" \
+                    timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${full_args[@]}" \
+                        "${DJANGO_IGNORES[@]}" \
                         --splits ${{ matrix.concurrency }} --group ${{ matrix.group }} \
                         --durations=1000 --durations-min=1.0 --store-durations \
                         --pytest-durations=100 \
@@ -4524,7 +4527,9 @@ jobs:
                       # No per-test pytest --timeout; rely on TEST_RUN_TIMEOUT as the single
                       # safety net. The per-test timeout also terminates the whole process, so it adds
                       # no protection beyond that bound.
-                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call posthog/temporal products/signals/backend/emission \
+                      # postmono: django.temporal
+                      TEMPORAL_TARGETS=(posthog/temporal products/signals/backend/emission)
+                      timeout --signal=INT --kill-after=30s "$TEST_RUN_TIMEOUT" pytest -v --tb=short --reuse-db -o junit_duration_report=call "${TEMPORAL_TARGETS[@]}" \
                           --splits ${{ matrix.concurrency }} --group ${{ matrix.group }} \
                           --durations=100 --durations-min=1.0 --store-durations \
                           --pytest-durations=100 \

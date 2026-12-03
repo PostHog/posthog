@@ -9,10 +9,12 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from postmono_posthog.django_argv import DjangoArgvReader, RunElsewhere, RunElsewhereCheck
 from postmono_posthog.django_matrix import DjangoMatrixCheck
 from postmono_posthog.hoglint_config import HoglintConfigReader
 from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
 from postmono_posthog.pytest_config import PytestConfigReader
+from postmono_posthog.unit_tests import UnitTestFileCheck
 from postmono_posthog.unit_tree import UnitTreeReader
 from postmono_posthog.workflow import DiscoveryError, WorkflowText
 
@@ -21,6 +23,7 @@ WORKFLOW = ".depot/workflows/ci-backend.yml"
 FILTER_JOB = "changes"
 FILTER_STEP = "filter"
 MATRIX_JOB = "build_django_matrix"
+DJANGO_JOB = "django"
 BACKEND_FILTER = "backend"
 # Files the backend tests read at runtime, which the backend filter's Markdown excludes would veto.
 RUNTIME_FILTERS = ("product_prompts_read_at_runtime", "product_skills_read_at_runtime", "core_markdown_read_at_runtime")
@@ -33,6 +36,8 @@ SELF_PATHS = ("postmono.toml", "tools/postmono/**", "tools/postmono-posthog/**")
 ADAPTER_TABLES = {"model": ("builder",), "producers": ("paths",)}
 # Lists of path globs the builder places itself, adding any `!`, so the core sees them only after they moved.
 ADAPTER_LISTS = (("producers", "paths"), ("units", "extra_tests"), ("shared", "exclude"))
+# Keys of [suites.django] that only the builder reads.
+RUN_ELSEWHERE_KEYS = ("by", "job", "empty_ok")
 
 
 class GroupComposer:
@@ -109,6 +114,13 @@ class ModelBuilder:
         if django is None:
             raise DiscoveryError(f"{POLICY} has no [suites.{DJANGO_SUITE}]")
         DjangoMatrixCheck(workflow, MATRIX_JOB).check(django.get("variants", []))
+        run_elsewhere = self._run_elsewhere(django)
+        argv = DjangoArgvReader(workflow, DJANGO_JOB).read(django.get("variants", []))
+        RunElsewhereCheck(self.root).check(argv, run_elsewhere)
+        empty_ok_kinds = django.pop("empty_ok_kinds")
+        django["empty_ok"] = [
+            f"{entry.path}/{kind}" for entry in run_elsewhere if entry.empty_ok for kind in empty_ok_kinds
+        ]
 
         producers = self._pop_strings(model, "producers", "paths")
         del model["producers"]
@@ -126,6 +138,7 @@ class ModelBuilder:
 
         extra_tests = self._pop_strings(model, "units", "extra_tests")
         units["tests"] = [*pytest.test_globs(), *extra_tests]
+        units["testless"] = UnitTestFileCheck(self.root, pytest.python_files).testless(tree.parent)
         django["empty_ok_beside"] = [f"**/{pattern}" for pattern in inert]
 
         loose = [f"{tree.parent}/*", *(f"!{tree.parent}/{pattern}" for pattern in inert)]
@@ -172,6 +185,31 @@ class ModelBuilder:
                     raise DiscoveryError(
                         f"{POLICY} [{table}] {key} names {value!r}, which is no relative path inside the repo"
                     )
+
+    def _run_elsewhere(self, django: dict[str, Any]) -> list[RunElsewhere]:
+        """Reads and drops `run_elsewhere`: each subtree the Django job leaves to another workflow, the workflow file
+        and job that runs it, and whether an empty selection is right for a change there."""
+        table = django.pop("run_elsewhere", None)
+        kinds = django.get("empty_ok_kinds")
+        where = f"{POLICY} [suites.{DJANGO_SUITE}]"
+        if not isinstance(table, dict) or not table:
+            raise DiscoveryError(f"{where} run_elsewhere must be a table of subtrees")
+        if not isinstance(kinds, list) or not all(isinstance(kind, str) and is_repo_path(kind) for kind in kinds):
+            raise DiscoveryError(f"{where} empty_ok_kinds must be a list of relative globs")
+        if "empty_ok" in django:
+            raise DiscoveryError(f"{where} empty_ok is built from run_elsewhere; set empty_ok = true there")
+        entries: list[RunElsewhere] = []
+        for path, entry in sorted(table.items()):
+            if not is_repo_path(path) or not isinstance(entry, dict):
+                raise DiscoveryError(f"{where} run_elsewhere names {path!r}, which is no relative path with a table")
+            unknown = sorted(set(entry) - set(RUN_ELSEWHERE_KEYS))
+            workflow, job, empty_ok = entry.get("by"), entry.get("job"), entry.get("empty_ok", False)
+            if unknown or not isinstance(workflow, str) or not is_repo_path(workflow):
+                raise DiscoveryError(f"{where} run_elsewhere {path!r} needs `by` (a workflow path) and no other keys")
+            if job is not None and not (isinstance(job, str) and job) or not isinstance(empty_ok, bool):
+                raise DiscoveryError(f"{where} run_elsewhere {path!r} has a malformed job or empty_ok")
+            entries.append(RunElsewhere(path=path, workflow=workflow, job=job, empty_ok=empty_ok))
+        return entries
 
     def _pop_strings(self, model: dict[str, Any], table: str, key: str) -> list[str]:
         return model[table].pop(key)

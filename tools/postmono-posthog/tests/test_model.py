@@ -7,11 +7,13 @@ from pathlib import Path
 import pytest
 
 from postmono_posthog.cli import EXIT_NO_MODEL, Cli
+from postmono_posthog.django_argv import DjangoArgvReader, RunElsewhere, RunElsewhereCheck
 from postmono_posthog.django_matrix import DjangoMatrixCheck
 from postmono_posthog.hoglint_config import HoglintConfigReader
 from postmono_posthog.model import GroupComposer, glob_overlap
 from postmono_posthog.paths_filter import FilterGroup, PathsFilterReader
 from postmono_posthog.pytest_config import PytestConfigReader
+from postmono_posthog.unit_tests import UnitTestFileCheck
 from postmono_posthog.unit_tree import UnitTreeReader
 from postmono_posthog.workflow import DiscoveryError, WorkflowText
 
@@ -241,3 +243,70 @@ def test_model_refuses_a_decision_the_core_would_not_check(
     assert Cli().run(["model", "--root", str(tmp_path), "--out", str(out)]) == EXIT_NO_MODEL
     assert refusal in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_model_builds_empty_ok_and_testless_from_the_tree(built_model: Path) -> None:
+    model = json.loads(built_model.read_text())
+    assert model["suites"]["django"]["empty_ok"] == ["posthog/dags/**/*.py"]
+    assert "run_elsewhere" not in model["suites"]["django"]
+    assert {"links", "persons", "mobile"} <= set(model["units"]["testless"])
+    assert "batch_exports" not in model["units"]["testless"]
+
+
+DJANGO_JOB = """jobs:
+    django:
+        steps:
+            - run: |
+                  # postmono: django.core
+                  CORE_TARGETS=(posthog ee/)
+                  # postmono: django.temporal
+                  TEMPORAL_TARGETS=(posthog/temporal)
+                  # postmono: django.ignores
+                  DJANGO_IGNORES=(--ignore=posthog/temporal --ignore=posthog/dags)
+    dagster:
+        steps:
+            - run: |
+                  TEST_TARGETS=(posthog/dags products/*/dags)
+"""
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("                  # postmono: django.temporal\n", ""),
+        ("# postmono: django.temporal", "# postmono: django.core"),
+        ("CORE_TARGETS=(posthog ee/)", "CORE_TARGETS=($TARGETS)"),
+        ("--ignore=posthog/dags)", "--ignore=posthog/dags --ignore=posthog/api)"),
+        ("TEST_TARGETS=(posthog/dags products/*/dags)", "TEST_TARGETS=(products/*/dags)"),
+    ],
+    ids=["marker-missing", "marker-twice", "not-literal", "ignored-subtree-not-named", "named-workflow-never-runs-it"],
+)
+def test_django_argv_refuses_what_it_cannot_tie_to_a_runner(tmp_path: Path, old: str, new: str) -> None:
+    assert old in DJANGO_JOB
+    (tmp_path / "ci.yml").write_text(DJANGO_JOB.replace(old, new, 1))
+    elsewhere = [RunElsewhere(path="posthog/dags", workflow="ci.yml", job="dagster", empty_ok=True)]
+    with pytest.raises(DiscoveryError):
+        argv = DjangoArgvReader(WorkflowText(tmp_path / "ci.yml"), "django").read(["core", "temporal"])
+        RunElsewhereCheck(tmp_path).check(argv, elsewhere)
+
+
+def test_unit_test_check_names_units_whose_only_tests_run_elsewhere(tmp_path: Path) -> None:
+    conftest = '_SUBTREES_RUN_ELSEWHERE = ("gamma/vendors",)\n'
+    files = {
+        "products/conftest.py": conftest,
+        "products/alpha/backend/test/test_api.py": "",
+        "products/beta/dags/tests/test_job.py": "",
+        "products/beta/backend/api.py": "",
+        "products/gamma/vendors/test_stripe.py": "",
+    }
+    root = git_repo(tmp_path, files)
+    assert UnitTestFileCheck(root, ("test_*.py",)).testless("products") == ["beta", "gamma"]
+
+
+def test_unit_test_check_refuses_a_test_directory_without_a_test_module(tmp_path: Path) -> None:
+    files = {
+        "products/conftest.py": "_SUBTREES_RUN_ELSEWHERE = ()\n",
+        "products/alpha/backend/tests/check_api.py": "",
+    }
+    with pytest.raises(DiscoveryError, match="products/alpha"):
+        UnitTestFileCheck(git_repo(tmp_path, files), ("test_*.py",)).testless("products")

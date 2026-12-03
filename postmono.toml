@@ -69,9 +69,15 @@ subset_from = "selector"
 # needs its own decision.
 variants = ["core", "temporal", "poe", "compat"]
 subset_from = "selector"
-# Dagster Python: ci-dagster.yml runs its tests, and no module Django loads imports posthog.dags. Python files only,
-# as isDagsterOnlyLegacyEdit in turbo-discover.js.
-empty_ok = ["posthog/dags/**/*.py"]
+# Python files only, as isDagsterOnlyLegacyEdit in turbo-discover.js.
+empty_ok_kinds = ["**/*.py"]
+
+[suites.django.run_elsewhere]
+# The subtrees the Django job ignores (`# postmono: django.ignores`) and the workflow that runs each. Only Dagster is
+# empty_ok: no module Django loads imports posthog.dags.
+"posthog/dags" = { by = ".github/workflows/ci-dagster.yml", empty_ok = true }
+"common/hogvm/python/test" = { by = ".github/workflows/ci-hoglang.yml" }
+"posthog/test/repo_invariants" = { by = ".depot/workflows/ci-backend.yml", job = "repo-checks" }
 
 [shared]
 # Backend paths outside products/ that are no [shared] change. [run_all] covers the lock files, recipes and Hoglint;
