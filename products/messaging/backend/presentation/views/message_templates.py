@@ -62,6 +62,9 @@ from posthog.rate_limit import (
 )
 from posthog.token_bucket import BucketUnavailable, Budget, consume
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cdp.backend.presentation.hog_functions import build_html_wrap_design, html_wrap_design_needs_refresh
 from products.messaging.backend.facade.api import (
     UnlayerNotConfiguredError,
@@ -1465,7 +1468,9 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
         if is_authenticated_via_project_secret_api_key(self.request):
             return
         self._require_workflow_property_access()
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
+        ):
             raise exceptions.PermissionDenied("You need editor access to workflows to send under a new key.")
 
     def _report_first_code_send_after_commit(self, request: Any, addressed_by: str) -> None:
@@ -1829,7 +1834,9 @@ class MessageTemplatesViewSet(
         was_transactional = template.transactional_hog_flow_id is not None
         # Access to one workflow lets a member through the viewset's checks, but this can create a new one, also
         # when the linked workflow was deleted.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
+        ):
             raise exceptions.PermissionDenied("You need editor access to workflows to make a template transactional.")
         try:
             make_transactional(
