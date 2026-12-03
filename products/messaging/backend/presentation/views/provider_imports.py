@@ -293,7 +293,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             # Only the project's own limit gets the project message; a per-key limit keeps DRF's.
             if project_limit_hit:
                 raise DomainCheckThrottled(wait)
-            self.throttled(request, wait)
+            raise Throttled(wait)
 
     @extend_schema(
         responses={200: ProviderImportRunSerializer(many=True)}, summary="List the most recent provider imports"
