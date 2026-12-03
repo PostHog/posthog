@@ -705,12 +705,10 @@ describe('vercel-ai middleware', () => {
             'ai.model.id': 'text-embedding-3-small',
             'ai.model.provider': 'openai.embedding',
             'ai.usage.tokens': 14,
-            'ai.values': [JSON.stringify('first note'), JSON.stringify('second note')],
-            'ai.embeddings': [JSON.stringify([0.1, 0.2]), JSON.stringify([0.3, 0.4])],
             $ai_parent_id: 'embed-many-span',
         }
 
-        it('maps model, provider, tokens and input from an AI SDK v6 doEmbed span', () => {
+        it('maps model, provider and tokens from an AI SDK v6 doEmbed span', () => {
             const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN })
             convertOtelEvent(event)
 
@@ -718,19 +716,8 @@ describe('vercel-ai middleware', () => {
                 $ai_model: 'text-embedding-3-small',
                 $ai_provider: 'openai.embedding',
                 $ai_input_tokens: 14,
-                $ai_input: ['first note', 'second note'],
             })
             expect(Object.keys(event.properties!).filter((key) => key.startsWith('ai.'))).toEqual([])
-        })
-
-        it.each([
-            ['a single ai.value', { 'ai.values': undefined, 'ai.value': JSON.stringify('only note') }, ['only note']],
-            ['an unparseable value', { 'ai.values': ['not json {'] }, ['not json {']],
-        ])('maps %s to $ai_input', (_label, overrides, expectedInput) => {
-            const event = createEvent('$ai_embedding', { ...DO_EMBED_SPAN, ...overrides })
-            convertOtelEvent(event)
-
-            expect(event.properties!['$ai_input']).toEqual(expectedInput)
         })
 
         it.each([NaN, 'n/a', '', '  ', undefined])('leaves $ai_input_tokens unset for token count %p', (tokens) => {
@@ -756,12 +743,11 @@ describe('vercel-ai middleware', () => {
             })
         })
 
-        it('does not map embedding fields onto the parent embedMany span', () => {
+        it('does not map embedding tokens onto the parent embedMany span', () => {
             const event = createEvent('$ai_span', { ...DO_EMBED_SPAN, 'ai.operationId': 'ai.embedMany' })
             convertOtelEvent(event)
 
             expect(event.properties!['$ai_input_tokens']).toBeUndefined()
-            expect(event.properties!['$ai_input']).toBeUndefined()
         })
     })
 

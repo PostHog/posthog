@@ -1,18 +1,12 @@
-use std::collections::HashSet;
-
 use chrono::{DateTime, TimeZone, Utc};
 use common_types::HasEventName;
 use opentelemetry_proto::tonic::collector::trace::v1::ExportTraceServiceRequest;
 use opentelemetry_proto::tonic::common::v1::{any_value, KeyValue};
-use opentelemetry_proto::tonic::trace::v1::Span;
 use serde_json::{Map, Value};
 
 use super::error_status::apply_error_status_properties;
 use super::identity::{extract_distinct_id_for_span, span_fallback_distinct_id};
 use super::providers;
-
-const AI_EMBEDDING_EVENT: &str = "$ai_embedding";
-const AI_SPAN_EVENT: &str = "$ai_span";
 
 pub struct SpanEvent {
     pub event_name: String,
@@ -137,7 +131,6 @@ pub fn expand_into_events(
         .map(|ss| ss.spans.len())
         .sum();
     let mut events = Vec::with_capacity(total_spans.min(super::MAX_SPANS_PER_REQUEST));
-    let mut embedding_spans: Vec<(usize, &Span)> = Vec::new();
 
     for rs in &request.resource_spans {
         let resource_attrs = rs
@@ -208,9 +201,6 @@ pub fn expand_into_events(
 
                 let timestamp = nanos_to_datetime(span.start_time_unix_nano);
 
-                if event_name == AI_EMBEDDING_EVENT {
-                    embedding_spans.push((events.len(), span));
-                }
                 events.push(SpanEvent {
                     event_name: event_name.to_string(),
                     distinct_id,
@@ -221,30 +211,7 @@ pub fn expand_into_events(
         }
     }
 
-    demote_embedding_parents(&mut events, &embedding_spans);
     events
-}
-
-/// An embedding span whose child in the same request is also an embedding
-/// span only wraps that provider request, so counting both double counts
-/// it. AI SDK 7 emits its `embed`/`embedMany` operation span this way, with
-/// the same `gen_ai.operation.name` as the request span under it. A child
-/// exported in a different request is not seen here, so its parent keeps
-/// `$ai_embedding`.
-fn demote_embedding_parents(events: &mut [SpanEvent], embedding_spans: &[(usize, &Span)]) {
-    let embedding_parents: HashSet<(&[u8], &[u8])> = embedding_spans
-        .iter()
-        .filter(|(_, span)| !span.parent_span_id.is_empty())
-        .map(|(_, span)| (span.trace_id.as_slice(), span.parent_span_id.as_slice()))
-        .collect();
-    for (index, span) in embedding_spans {
-        if !embedding_parents.contains(&(span.trace_id.as_slice(), span.span_id.as_slice())) {
-            continue;
-        }
-        if let Some(event) = events.get_mut(*index) {
-            event.event_name = AI_SPAN_EVENT.to_string();
-        }
-    }
 }
 
 #[cfg(test)]
@@ -790,66 +757,5 @@ mod tests {
         assert_eq!(props["$geoip_disable"], Value::Bool(expected_geoip_disable));
         // Alias must always be consumed so it doesn't leak as a duplicate property.
         assert!(!props.contains_key("posthog.geoip_disable"));
-    }
-
-    // (trace, span, parent, gen_ai.operation.name, expected event)
-    type SpanCase = (u8, u8, Option<u8>, &'static str, &'static str);
-
-    #[rstest]
-    #[case::embedding_parent_of_embedding(vec![
-        (1, 1, None, "embeddings", "$ai_span"),
-        (1, 2, Some(1), "embeddings", "$ai_embedding"),
-    ])]
-    #[case::embed_many_parent_with_two_children(vec![
-        (1, 1, None, "embeddings", "$ai_span"),
-        (1, 2, Some(1), "embeddings", "$ai_embedding"),
-        (1, 3, Some(1), "embeddings", "$ai_embedding"),
-    ])]
-    #[case::lone_embedding(vec![(1, 1, None, "embeddings", "$ai_embedding")])]
-    #[case::child_without_parent_in_request(vec![
-        (1, 2, Some(1), "embeddings", "$ai_embedding"),
-    ])]
-    #[case::embedding_parent_of_chat(vec![
-        (1, 1, None, "embeddings", "$ai_embedding"),
-        (1, 2, Some(1), "chat", "$ai_generation"),
-    ])]
-    #[case::same_span_id_in_other_trace(vec![
-        (1, 1, None, "embeddings", "$ai_embedding"),
-        (2, 2, Some(1), "embeddings", "$ai_embedding"),
-    ])]
-    fn test_embedding_parent_demotion(#[case] cases: Vec<SpanCase>) {
-        let spans = cases
-            .iter()
-            .map(|&(trace, span, parent, operation, _)| {
-                make_span(
-                    vec![trace; 16],
-                    vec![span; 8],
-                    parent.map(|p| vec![p; 8]).unwrap_or_default(),
-                    0,
-                    0,
-                    "",
-                    vec![make_kv(
-                        "gen_ai.operation.name",
-                        any_value::Value::StringValue(operation.to_string()),
-                    )],
-                )
-            })
-            .collect();
-        let request = ExportTraceServiceRequest {
-            resource_spans: vec![ResourceSpans {
-                resource: None,
-                scope_spans: vec![ScopeSpans {
-                    scope: None,
-                    spans,
-                    schema_url: String::new(),
-                }],
-                schema_url: String::new(),
-            }],
-        };
-
-        let events = expand_into_events(&request, "user");
-        let event_names: Vec<&str> = events.iter().map(|e| e.event_name.as_str()).collect();
-        let expected: Vec<&str> = cases.iter().map(|case| case.4).collect();
-        assert_eq!(event_names, expected);
     }
 }
