@@ -6,8 +6,14 @@ import { FetchResponse } from '~/common/utils/request'
 import { ABTestAssignmentService } from './ab-test-assignment.service'
 
 describe('ABTestAssignmentService', () => {
-    const flagRow = { id: 7, team_id: 1, key: 'workflow-ab', api_token: 'phc_test', active: true }
-    const postgres = { query: jest.fn(() => Promise.resolve({ rows: [flagRow] })) } as unknown as PostgresRouter
+    const flagRow = { id: 7, team_id: 1, key: 'workflow-ab', api_token: 'phc_test' }
+    const postgres = { query: jest.fn() } as unknown as PostgresRouter
+    const flagIs = (cached: boolean, fresh: boolean) =>
+        (postgres.query as jest.Mock).mockImplementation((_use, _sql, _params, name) =>
+            Promise.resolve({
+                rows: name === 'fetchABTestExperimentFlags' ? [{ ...flagRow, active: cached }] : [{ active: fresh }],
+            })
+        )
 
     const answer = (body: unknown) =>
         mockInternalFetch.mockResolvedValueOnce({
@@ -21,16 +27,41 @@ describe('ABTestAssignmentService', () => {
     it.each([
         [
             'a failed evaluation',
+            true,
+            true,
             { flags: { 'workflow-ab': { variant: null, failed: true } } },
             'could not evaluate workflow-ab',
         ],
-        ['an error computing flags', { errorsWhileComputingFlags: true, flags: {} }, 'could not evaluate workflow-ab'],
+        [
+            'an error computing flags',
+            true,
+            true,
+            { errorsWhileComputingFlags: true, flags: {} },
+            'could not evaluate workflow-ab',
+        ],
         [
             'an active flag the answer leaves out',
+            true,
+            true,
             { errorsWhileComputingFlags: false, flags: {} },
             'left out workflow-ab',
         ],
-    ])('throws on %s so the step retries', async (_name, body, error) => {
+        [
+            'a missing flag that is active again after a stale inactive cache',
+            false,
+            true,
+            { flags: {} },
+            'left out workflow-ab',
+        ],
+        [
+            'a quota-limited answer',
+            false,
+            false,
+            { quotaLimited: ['feature_flags'], flags: {} },
+            'could not evaluate workflow-ab',
+        ],
+    ])('throws on %s so the step retries', async (_name, cached, fresh, body, error) => {
+        flagIs(cached, fresh)
         answer(body)
 
         await expect(new ABTestAssignmentService(postgres, 'http://flags').assign(1, 7, 'person')).rejects.toThrow(
@@ -39,22 +70,31 @@ describe('ABTestAssignmentService', () => {
     })
 
     it.each([
-        ['the variant the flags service evaluated', true, { flags: { 'workflow-ab': { variant: 'test' } } }, 'test'],
+        [
+            'the variant the flags service evaluated',
+            true,
+            true,
+            { flags: { 'workflow-ab': { variant: 'test' } } },
+            'test',
+        ],
         [
             'the variant when another flag in the project failed',
+            true,
             true,
             { errorsWhileComputingFlags: true, flags: { 'workflow-ab': { variant: 'test' } } },
             'test',
         ],
-        ['no variant for a paused experiment', false, { flags: {} }, null],
+        ['no variant for a paused experiment', false, false, { flags: {} }, null],
+        ['no variant for an experiment paused after the cache read', true, false, { flags: {} }, null],
         [
             'the evaluated variant when the cached flag is stale and inactive',
             false,
+            true,
             { flags: { 'workflow-ab': { variant: 'test' } } },
             'test',
         ],
-    ])('returns %s', async (_name, active, body, variant) => {
-        ;(postgres.query as jest.Mock).mockResolvedValueOnce({ rows: [{ ...flagRow, active }] })
+    ])('returns %s', async (_name, cached, fresh, body, variant) => {
+        flagIs(cached, fresh)
         answer(body)
 
         await expect(new ABTestAssignmentService(postgres, 'http://flags').assign(1, 7, 'person')).resolves.toEqual({
