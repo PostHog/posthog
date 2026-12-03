@@ -1,3 +1,4 @@
+import io
 import json
 import uuid
 import random
@@ -20,6 +21,9 @@ import pytest_asyncio
 import temporalio.testing
 import temporalio.activity
 import temporalio.workflow
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.resources import Resource
 from temporalio.common import RetryPolicy
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -33,6 +37,7 @@ from posthog.clickhouse.log_entries import (
 )
 from posthog.kafka_client.client import _AsyncKafkaProducer
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
+from posthog.otel_logs import otel_log_mirror_processor, reset_otel_logs_for_tests
 from posthog.temporal.common.logger import BACKGROUND_LOGGER_TASKS, Logger, configure_logger, resolve_log_source
 
 pytestmark = pytest.mark.asyncio
@@ -290,6 +295,80 @@ async def test_logger_formats_positional_args(log_capture):
     info_dict, error_dict = json.loads(info_entry), json.loads(error_entry)
     assert info_dict["msg"] == "Hi! This is an info log with positional arguments"
     assert error_dict["msg"] == "Hi! This is an error log with named positional arguments"
+
+
+async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
+    logger = structlog.get_logger("test_logger_scrubs_credential_urls")
+    url = "https://user:pw@example.com/a?api_key=abc"
+    scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+    routing = {
+        "team_id": 1,
+        "workflow_type": "external-data-job",
+        "workflow_id": "00000000-0000-0000-0000-000000000000-2026-12-01T00:00:00",
+        "workflow_run_id": "sk-ant-fake-run",
+    }
+
+    with structlog.contextvars.bound_contextvars(**routing):
+        try:
+            raise ValueError(f"404 for url: {url}")
+        except ValueError as error:
+            logger.exception(
+                "Fetching %s",
+                url,
+                request={"url": url, "headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
+                error=error,
+                resource_name=url,
+                password="fake-password-value",
+            )
+
+    (entry,) = log_capture.write_entries
+    entry_dict = json.loads(entry)
+    assert entry_dict["msg"] == f"Fetching {scrubbed}"
+    assert entry_dict["request"] == {"url": scrubbed, "headers": {"Authorization": "[REDACTED]"}}
+    assert entry_dict["password"] == "[REDACTED]"
+    assert entry_dict["error"] == f"404 for url: {scrubbed}"
+    assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
+    (produced_message,) = log_capture.produce_entries
+    produced = cast(bytes, produced_message).decode()
+    assert scrubbed in json.loads(produced)["message"]
+    assert json.loads(produced)["instance_id"] == "sk-ant-fake-run"
+    assert "api_key=abc" not in produced
+    assert "user:pw" not in produced
+
+
+def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
+    reset_otel_logs_for_tests()
+    exporter = InMemoryLogExporter()
+    provider = LoggerProvider(resource=Resource.create({"service.name": "scrub-test"}))
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    console = io.StringIO()
+    with patch("posthog.otel_logs._build_provider", return_value=provider), override_settings(TEST=True):
+        mirror = otel_log_mirror_processor("scrub-test", logger_prefix="", attribute_allowlist={"url", "error"})
+        configure_logger(otel_log_mirror=mirror, file=console, cache_logger_on_first_use=False)
+        url = "https://user:pw@example.com/a?api_key=abc"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+        error = ValueError(f"404 for url: {url}")
+        structlog.get_logger("test_logger_scrubs_before_the_otel_mirror").error(
+            "Fetching %s", url, url=url, error=error, exc_info=error
+        )
+    reset_otel_logs_for_tests()
+
+    (record,) = [item.log_record for item in exporter.get_finished_logs()]
+    assert record.body == f"Fetching {scrubbed}"
+    assert record.attributes is not None
+    assert dict(record.attributes) == {
+        "logger": "test_logger_scrubs_before_the_otel_mirror",
+        "url": scrubbed,
+        "exception_type": "ValueError",
+    }
+    output = console.getvalue()
+    assert "\x1b[" in output
+    assert f"ValueError: 404 for url: {scrubbed}" in output
+    assert scrubbed in output
+    assert "api_key=abc" not in output
+    assert "user:pw" not in output
 
 
 @dataclasses.dataclass

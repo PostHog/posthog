@@ -451,7 +451,13 @@ class TestDeltaHistogramLookup(ClickhouseTestMixin, APIBaseTest):
 
 @override_settings(IN_UNIT_TESTING=True)
 class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
-    def _run(self, snuffle: FakeSnuffle, user: User | SharedLinkUser | None = None, interval: str = "hour"):
+    def _run(
+        self,
+        snuffle: FakeSnuffle,
+        user: User | SharedLinkUser | None = None,
+        interval: str = "hour",
+        execution_mode: ExecutionMode = ExecutionMode.CALCULATE_BLOCKING_ALWAYS,
+    ):
         runner = MetricsQueryRunner(
             query=MetricsQuery(
                 language="promql",
@@ -474,7 +480,7 @@ class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
             patch("products.metrics.backend.facade.api.PRECOMPUTE_SHADOW_CHECK_RATE", 1.0),
             patch("posthog.hogql_queries.query_runner.report_user_or_team_action") as report,
         ):
-            response = runner.run(execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS, dashboard_id=1)
+            response = runner.run(execution_mode=execution_mode, dashboard_id=1)
         (properties,) = [call.args[1] for call in report.call_args_list if call.args[0] == "query executed"]
         return response, properties
 
@@ -498,15 +504,24 @@ class TestMetricsQueryRunnerPromQLPrecompute(APIBaseTest):
             ):
                 fill_precomputed_metrics(self.team.pk, now=NOW)
             response, properties = self._run(snuffle, interval=interval)
+            _, hit_properties = self._run(
+                snuffle, interval=interval, execution_mode=ExecutionMode.CACHE_ONLY_NEVER_CALCULATE
+            )
 
         assert first.provenance is not None and first.provenance.mode == "raw"
         assert first_properties["precompute_provenance"] == "raw"
         assert first_properties["precompute_shadow_checked"] is False
+        assert first_properties["precompute_reasons"] == ["precomputing started"]
         assert response.provenance is not None and response.provenance.mode == response_mode
         assert properties["precompute_provenance"] == event_provenance
         assert properties["precompute_shadow_checked"] is True
         assert properties["precompute_shadow_max_rel_diff"] == pytest.approx(0.0, abs=EXACT)
         assert properties["precompute_shadow_mismatched_points"] == 0
+        assert hit_properties["cache_hit"] is True
+        assert hit_properties["precompute_provenance"] == event_provenance
+        assert hit_properties["precompute_reasons"] == properties["precompute_reasons"]
+        assert hit_properties["computed_query_duration_ms"] == properties["query_duration_ms"]
+        assert "precompute_shadow_checked" not in hit_properties
 
     def test_a_shared_link_viewer_runs_raw_and_neither_creates_nor_keeps_a_metric_in_use(self):
         viewer = SharedLinkUser(SharingConfiguration(team=self.team, enabled=True))

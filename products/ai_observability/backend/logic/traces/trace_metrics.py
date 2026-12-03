@@ -1,5 +1,6 @@
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, tzinfo
 from enum import StrEnum
 
 from posthog.dataclasses import frozen
@@ -11,7 +12,7 @@ from products.ai_observability.backend.logic.instrumentation.signals import (
     answers_session,
     grade_signal,
 )
-from products.ai_observability.backend.logic.traces.trace_selection import TraceWindow, shift
+from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection, TraceWindow, shift
 
 HOURLY_BUCKET_MAX_SPAN = timedelta(days=2)
 # The bucket list is built in memory before ClickHouse runs, where no query timeout bounds it, so a range with more
@@ -154,6 +155,12 @@ def previous_window(window: TraceWindow) -> TraceWindow:
     return TraceWindow(start=shift(window.start, -length), end=window.start)
 
 
+def zoned_selection(selection: TraceSelection, zone: tzinfo) -> TraceSelection:
+    """The selection with its window in the project's `zone`, where buckets start at midnight."""
+    window = selection.window
+    return replace(selection, window=TraceWindow(start=window.start.astimezone(zone), end=window.end.astimezone(zone)))
+
+
 def bucket_size_for(window: TraceWindow) -> BucketSize:
     return (
         BucketSize.HOUR
@@ -183,24 +190,30 @@ def bucket_floor(moment: datetime, size: BucketSize) -> datetime:
     return moment.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def bucket_starts(window: TraceWindow, size: BucketSize) -> list[datetime]:
-    zone = window.start.tzinfo
-    first = bucket_floor(window.start, size)
+def _next_bucket_start(moment: datetime, size: BucketSize) -> datetime:
     if size == BucketSize.HOUR:
+        return shift(moment, timedelta(hours=1))
+    return datetime.combine(moment.date() + timedelta(days=1), moment.time(), tzinfo=moment.tzinfo)
 
-        def next_start(moment: datetime) -> datetime:
-            return (moment.astimezone(UTC) + timedelta(hours=1)).astimezone(zone)
-    else:
 
-        def next_start(moment: datetime) -> datetime:
-            return datetime.combine(moment.date() + timedelta(days=1), moment.time(), tzinfo=zone)
-
+def bucket_starts(window: TraceWindow, size: BucketSize) -> list[datetime]:
     starts = []
-    moment = first
+    moment = bucket_floor(window.start, size)
     while moment.astimezone(UTC) < window.end.astimezone(UTC):
         starts.append(moment)
-        moment = next_start(moment)
+        moment = _next_bucket_start(moment, size)
     return starts
+
+
+def last_bucket_partial(window: TraceWindow, size: BucketSize, starts: Sequence[datetime], now: datetime) -> bool:
+    if not starts:
+        return False
+    # The window's end is inclusive, so a range ending on the last microsecond of a bucket still covers all of it.
+    # A range that ends after `now`, such as one ending today, holds data only up to `now`.
+    # Both sides are compared in UTC because two datetimes in one zone compare by wall clock, which repeats in the
+    # hour the clocks go back.
+    covered_until = min(window.end.astimezone(UTC) + timedelta(microseconds=1), now.astimezone(UTC))
+    return covered_until < _next_bucket_start(starts[-1], size).astimezone(UTC)
 
 
 def metric_value(totals: PeriodTotals, key: MetricKey) -> float | None:
@@ -285,8 +298,11 @@ def _status(totals: PeriodTotals, key: MetricKey) -> TileStatus:
                 with_session=totals.traces_with_session, declining_session=totals.session_declines
             )
         case MetricKey.USERS:
+            # Users counted in the range show identification works, also where the SDK signal reads it as missing,
+            # such as when only OpenTelemetry events or spans name the user.
             missing = (
-                grade_signal(
+                totals.users == 0
+                and grade_signal(
                     events=totals.non_otel_generations,
                     floor=FIRST_EVENT_FLOOR,
                     has_signal=totals.identified_generations > 0,

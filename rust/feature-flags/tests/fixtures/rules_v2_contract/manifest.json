@@ -1,7 +1,7 @@
 {
   "contract": {
     "name": "feature_flag_rules_v2",
-    "version": "7.0.0",
+    "version": "12.0.0",
     "config_version": 2
   },
   "artifacts": [
@@ -385,6 +385,133 @@
       }
     },
     {
+      "path": "fixtures/config/valid/predicate_value_shapes.json",
+      "kind": "fixture",
+      "fixture_id": "config.valid.predicate_value_shapes",
+      "expected": "valid"
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_number_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_number_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_number_list_item.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_number_list_item",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value/1"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_number_without_operator.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_number_without_operator",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_object_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_object_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_nested_list_item.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_nested_list_item",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value/1"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/text_filter_empty_list.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.text_filter_empty_list",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "minItems",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/predicate_null_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.predicate_null_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/predicate_without_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.predicate_without_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "required",
+        "instance_path": "/rules/0/targeting/properties/0",
+        "message_contains": "value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/string_operator_boolean_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.string_operator_boolean_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/string_operator_number_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.string_operator_number_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/multi_operator_string_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.multi_operator_string_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
+      "path": "fixtures/config/invalid/numeric_operator_boolean_value.json",
+      "kind": "fixture",
+      "fixture_id": "config.invalid.numeric_operator_boolean_value",
+      "expected": "invalid",
+      "expected_failure": {
+        "keyword": "type",
+        "instance_path": "/rules/0/targeting/properties/0/value"
+      }
+    },
+    {
       "path": "fixtures/config/valid/experiment_rule_local_holdout.json",
       "kind": "fixture",
       "fixture_id": "config.valid.experiment_rule_local_holdout",
@@ -507,6 +634,30 @@
     {
       "path": "corpus/v2_experiment_evaluation.json",
       "kind": "experiment_evaluation_corpus"
+    },
+    {
+      "path": "schemas/local_outcomes.schema.json",
+      "kind": "schema"
+    },
+    {
+      "path": "rules/local_outcomes.json",
+      "kind": "local_outcomes"
+    },
+    {
+      "path": "schemas/v2_local_evaluation.schema.json",
+      "kind": "schema"
+    },
+    {
+      "path": "corpus/v2_local_evaluation.json",
+      "kind": "local_evaluation_corpus"
+    },
+    {
+      "path": "schemas/definitions_feed_fixture.schema.json",
+      "kind": "schema"
+    },
+    {
+      "path": "fixtures/wire/definitions_feed.json",
+      "kind": "definitions_feed_fixture"
     }
   ]
 }

@@ -1,35 +1,53 @@
-import { useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 
-import { TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@posthog/quill-charts'
-
-import { useChartConfig } from 'lib/charts/hooks'
+import { BarChart, TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@posthog/quill-charts'
 
 import type { DataFrame } from '../../../../query/queryTypes'
-import { timeSeriesFromFrames, yAxisFor } from '../../data/timeSeriesFrames'
-import { useSharedChartTheme } from '../../useSharedChartTheme'
+import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
+import { useSharedCategoryColors, useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { BarOptions } from './barSpec'
 
 export function BarViz({ frames, options }: { frames: DataFrame[]; options: BarOptions }): JSX.Element {
-    const theme = useSharedChartTheme()
-    const assignedColors = useRef(new Map<string, string>())
-    const { labels, series, axes } = useMemo(
-        () => timeSeriesFromFrames(frames, theme.colors, assignedColors.current),
-        [frames, theme.colors]
+    return options.orientation === 'horizontal' ? (
+        <HorizontalBars frames={frames} />
+    ) : (
+        <TimeSeriesBars frames={frames} stacked={!!options.stack} />
     )
-    const stacked = !!options.stack
-    const config = useChartConfig<TimeSeriesBarChartConfig>(
-        () => ({
-            barLayout: stacked ? 'stacked' : 'grouped',
-            xAxis: { allDays: labels },
-            yAxis: yAxisFor(axes),
-            legend: { show: series.length > 1, position: 'top' },
-            tooltip: { placement: 'cursor', sortedByValue: true },
-        }),
-        [labels, series.length, stacked, axes]
+}
+
+function TimeSeriesBars({ frames, stacked }: { frames: DataFrame[]; stacked: boolean }): JSX.Element {
+    const { labels, series, baseConfig, onDateRangeZoom, zoomClassName } = useTimeSeriesChart(frames)
+    const config = useMemo(
+        (): TimeSeriesBarChartConfig => ({ ...baseConfig, barLayout: stacked ? 'stacked' : 'grouped' }),
+        [baseConfig, stacked]
     )
     return (
-        <div className="relative flex min-h-0 w-full flex-1 flex-col">
-            <TimeSeriesBarChart series={series} labels={labels} theme={theme} config={config} />
+        <div className={zoomClassName}>
+            <TimeSeriesBarChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
         </div>
     )
+}
+
+const HORIZONTAL_CONFIG = { axisOrientation: 'horizontal', barLayout: 'stacked' } as const
+
+// Each category is its own series with a value only in its own row, so every bar keeps its own color, as v1 draws it.
+function HorizontalBars({ frames }: { frames: DataFrame[] }): JSX.Element {
+    const { labels, series } = useMemo(() => {
+        const categories = largestFirst(categoriesFromFrames(frames))
+        // The axis places bars by label, so a label two targets share gets a number to keep both rows.
+        const seen = new Map<string, number>()
+        return {
+            labels: categories.map((category) => {
+                const count = (seen.get(category.label) ?? 0) + 1
+                seen.set(category.label, count)
+                return count > 1 ? `${category.label} (${count})` : category.label
+            }),
+            series: categories.map((category, row) => ({
+                ...category,
+                data: categories.map((_, index) => (index === row ? category.data[0] : 0)),
+            })),
+        }
+    }, [frames])
+    const colored = useSharedCategoryColors(series)
+    return <BarChart series={colored} labels={labels} config={HORIZONTAL_CONFIG} />
 }

@@ -74,7 +74,8 @@ class NewRank:
 def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]) -> int:
     """Write a rank row for each ranked observation, in the caller's transaction. An observation that already has one
     under `anchor_version` keeps it, so a redelivered message changes nothing, and one ranked under other anchors is
-    ranked afresh, clusters included. Returns how many rows it wrote."""
+    ranked afresh. Its feed group and search theme stay, because the scanner centre and both clusters already count its
+    vector and nothing takes that contribution back. Returns how many rows it wrote."""
     row_team_id = resolve_effective_team_id(team_id)
     inserted = 0
     for chunk in batched(ranks.items(), _WRITE_CHUNK, strict=False):
@@ -95,8 +96,6 @@ def record_ranks(team_id: int, anchor_version: int, ranks: Mapping[str, NewRank]
                     anchor_version = EXCLUDED.anchor_version,
                     contrast = EXCLUDED.contrast,
                     category = EXCLUDED.category,
-                    feed_group_id = NULL,
-                    search_theme_id = NULL,
                     ranked_at = now()
                 WHERE replay_vision_replayobservationrank.anchor_version <> EXCLUDED.anchor_version
                 """,

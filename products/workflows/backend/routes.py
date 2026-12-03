@@ -12,7 +12,6 @@ from products.workflows.backend.presentation.views import (
     hog_flow_template,
     people_imports,
     push_token_imports,
-    workflow_advent_calendar,
     workflow_classifications,
     workflow_data_suggestions,
     workflow_email_sandbox,
@@ -21,6 +20,7 @@ from products.workflows.backend.presentation.views import (
     workflow_scout_runs,
     workflow_sending_rules,
     workflow_setup,
+    workflow_slack_team_member_messages,
     workflow_static_cohort_members,
     workflow_tasks,
     workflow_vision_requests,
@@ -111,6 +111,12 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(
+        r"workflow_slack_team_member_messages",
+        workflow_slack_team_member_messages.WorkflowSlackTeamMemberMessageViewSet,
+        "project_workflow_slack_team_member_messages",
+        ["team_id"],
+    )
+    routers.projects.register(
         r"workflow_static_cohort_members",
         workflow_static_cohort_members.WorkflowStaticCohortMemberViewSet,
         "project_workflow_static_cohort_members",
@@ -126,12 +132,6 @@ def register_routes(routers: RouterRegistry) -> None:
         r"hog_flow_templates",
         hog_flow_template.HogFlowTemplateViewSet,
         "project_hog_flow_templates",
-        ["team_id"],
-    )
-    routers.projects.register(
-        r"workflow_advent_calendar",
-        workflow_advent_calendar.WorkflowAdventCalendarViewSet,
-        "project_workflow_advent_calendar",
         ["team_id"],
     )
     routers.root.register(

@@ -83,6 +83,26 @@ describe('logsServicesLogic', () => {
         expect(logsServicesCreate).toHaveBeenCalledTimes(2)
     })
 
+    it('loads trends for every name it is given, past the per-request limit', async () => {
+        await expectLogic(logic).toFinishAllListeners()
+        jest.mocked(logsServicesCreate).mockImplementation(async (_, body) => ({
+            services: [],
+            sparkline: (body.query.serviceNames ?? []).map((name: string) => ({
+                time: '2026-08-12T00:00:00Z',
+                service_name: name,
+                count: 1,
+            })),
+            total_services: 0,
+        }))
+        const tallScreen = [...Array.from({ length: 38 }, (_, i) => `tall-${i + 1}`), 'toString', 'constructor']
+
+        await expectLogic(logic, () => {
+            logic.actions.ensureSparklines(tallScreen)
+        }).toFinishAllListeners()
+
+        expect(tallScreen.filter((name) => !logic.values.sparklineByService[name]?.values)).toEqual([])
+    })
+
     it('search reloads aggregates with the term and resets to page 1', async () => {
         await expectLogic(logic).toFinishAllListeners()
         logic.actions.setPage(2)

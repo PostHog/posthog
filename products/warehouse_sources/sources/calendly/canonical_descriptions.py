@@ -220,4 +220,27 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "meeting_recap": "URI of the meeting recap the transcript belongs to.",
         },
     },
+    "user_availability_schedules": {
+        "description": "An availability schedule of an organization member — the weekly and date-specific hours they can be booked.",
+        "docs_url": "https://developer.calendly.com/api-docs/8098de44af94c-list-user-availability-schedules",
+        "columns": {
+            "uri": "Canonical resource reference (URI) that uniquely identifies the availability schedule.",
+            "default": "Whether this is the user's default availability schedule.",
+            "name": "Name of the availability schedule.",
+            "user": "URI of the user the schedule belongs to.",
+            "timezone": "Timezone the schedule's intervals are local to.",
+            "rules": "Availability rules: one per weekday (`wday`) plus date overrides (`date`), each with the bookable `from`/`to` intervals in 24-hour time.",
+        },
+    },
+    "organization_invitations": {
+        "description": "An invitation sent to a person to join the Calendly organization, with its status.",
+        "docs_url": "https://developer.calendly.com/api-docs/3ad68ee2cc606-list-organization-invitations",
+        "columns": _columns(
+            organization="URI of the organization the invitation is for.",
+            email="Email address of the person who was invited.",
+            status="Status of the invitation: pending, accepted, or declined.",
+            last_sent_at="Time at which the invitation was last sent.",
+            user="URI of the user who accepted the invitation, once it is accepted.",
+        ),
+    },
 }
