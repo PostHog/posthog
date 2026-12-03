@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 from PIL import Image
+from structlog.testing import capture_logs
 
 from posthog.models.comment import Comment
 from posthog.models.organization import Organization, OrganizationMembership
@@ -2586,6 +2587,19 @@ class TestEmailInboundDmarcRewrite(MailgunWebhookTestMixin, BaseTest):
         assert comment.item_context is not None
         assert comment.item_context["email_from"] == "alex@strictdmarc.com"
         assert comment.item_context["email_from_name"] == "Alex Smith"
+
+    def test_dmarc_rewrite_logs_do_not_carry_the_sender_name(self):
+        data = self._base_data("<dmarc-log@test.com>")
+        data["from"] = "'Alex Smith' via Merch <merch@posthog.com>"
+        with capture_logs() as logs:
+            post_mailgun(self.client, "/api/conversations/v1/email/inbound", data)
+
+        dmarc_logs = [log for log in logs if log["event"].startswith("email_inbound_dmarc_rewrite")]
+        assert [log["event"] for log in dmarc_logs] == [
+            "email_inbound_dmarc_rewrite_detected",
+            "email_inbound_dmarc_rewrite_unrecoverable",
+        ]
+        assert not any("Alex Smith" in str(log) for log in dmarc_logs)
 
 
 class TestEmailInboundTrustedRelay(MailgunWebhookTestMixin, BaseTest):
