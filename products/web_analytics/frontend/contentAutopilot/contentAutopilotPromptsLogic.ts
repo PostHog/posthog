@@ -383,6 +383,11 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                         // Only the Prompts tab shows each row's brands, and they cost two reads over the window, so
                         // the other surfaces that mount this logic leave them out.
                         const withBrandCoverage = values.workspaceTab === 'prompts'
+                        if (!withBrandCoverage) {
+                            // The rows this read returns replace the ones with brands, so the Prompts tab must read
+                            // again if it opens before the response arrives.
+                            cache.brandCoverageLoaded = false
+                        }
                         // The window and the engine narrow which answers count for needs improvement, the coverage
                         // and brand filters, and each row's brands and relevancy.
                         const response = await aeoPromptsList(String(values.currentTeamIdStrict), {

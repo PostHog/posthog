@@ -255,6 +255,32 @@ describe('contentAutopilotPromptsLogic', () => {
         )
     })
 
+    it('reads the brands again when the Prompts tab opens during a read from another tab', async () => {
+        logic = contentAutopilotPromptsLogic()
+        logic.mount()
+        contentAutopilotLogic.actions.setWorkspaceTab('prompts')
+        await expectLogic(logic).toFinishAllListeners()
+        const settlers: (() => void)[] = []
+        mockPromptsList.mockImplementation(
+            () =>
+                new Promise((resolve) =>
+                    settlers.push(() => resolve({ count: 1, next: null, previous: null, results: EXAMPLE_PROMPTS }))
+                )
+        )
+        mockPromptsList.mockClear()
+
+        contentAutopilotLogic.actions.setWorkspaceTab('rankings')
+        contentAutopilotFiltersLogic.actions.setEngine('exa-answer', 'rankings')
+        contentAutopilotLogic.actions.setWorkspaceTab('prompts')
+        settlers.forEach((settle) => settle())
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockPromptsList).toHaveBeenLastCalledWith(
+            String(MOCK_DEFAULT_TEAM.id),
+            expect.objectContaining({ include_brand_coverage: true })
+        )
+    })
+
     it('reads the competitors and the rows again after a brand catalog change', async () => {
         aiVisibilityBrandsLogic.mount()
         logic = contentAutopilotPromptsLogic()
