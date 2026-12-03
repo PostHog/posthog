@@ -73,7 +73,7 @@ def _empty_clustering_results() -> dict[str, Any]:
     }
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=False)
 class TraceClusteringCoordinatorInputs:
     """Inputs for the coordinator workflow."""
 
