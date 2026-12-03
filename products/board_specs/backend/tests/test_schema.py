@@ -6,7 +6,8 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.board_specs.backend.facade.api import CURRENT_SCHEMA_VERSION, upgrade
+from products.board_specs.backend.facade.api import upgrade
+from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION
 
 _FIXTURES = Path(__file__).parent / "fixtures"
 

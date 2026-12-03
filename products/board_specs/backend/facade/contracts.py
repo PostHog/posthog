@@ -3,6 +3,7 @@
 # A board document is stored as the client sends it. Only its size and schema version are checked, so a malformed
 # tile still saves and the scene shows it as an error tile.
 MAX_BOARD_SPEC_BYTES = 1_000_000
+CURRENT_SCHEMA_VERSION = 2
 
 
 class BoardSpecInvalid(Exception):

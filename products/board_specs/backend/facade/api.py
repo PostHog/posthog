@@ -7,7 +7,14 @@ from pydantic import JsonValue
 
 from ..logic import schema
 
-CURRENT_SCHEMA_VERSION = schema.CURRENT_SCHEMA_VERSION
+
+def prepare(spec: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Check, upgrade and size-check a document before it is saved. Raises `BoardSpecInvalid`."""
+    # Storability first: it bounds nesting, and the size check serializes the document, which recurses per level.
+    check_storable(spec)
+    spec = upgrade(spec)
+    check_size(spec)
+    return spec
 
 
 def upgrade(spec: dict[str, JsonValue]) -> dict[str, JsonValue]:

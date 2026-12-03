@@ -13,14 +13,13 @@ import itertools
 from collections.abc import Callable, Iterator
 from typing import Any
 
-from ..facade.contracts import MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
+from ..facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES, BoardSpecInvalid
 
 # Version 1 is the classic dashboard, which is not stored as a document.
 FIRST_SCHEMA_VERSION = 2
-CURRENT_SCHEMA_VERSION = 2
 
 # Keyed by the schema version an upgrade starts from. Add `n: upgrade_n_to_n_plus_1` and raise
-# CURRENT_SCHEMA_VERSION together.
+# CURRENT_SCHEMA_VERSION in `facade/contracts.py` together.
 UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
 UNTITLED_BOARD = "Untitled board"

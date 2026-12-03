@@ -13,7 +13,7 @@ from django.db.models import Q
 
 from posthog.paging import Page, PageRequest
 
-from products.board_specs.backend.facade.api import check_size, check_storable, folder_of, tags_of, title_of, upgrade
+from products.board_specs.backend.facade.api import folder_of, prepare, tags_of, title_of, upgrade
 from products.board_specs.backend.facade.contracts import BoardSpecInvalid
 from products.dashboards.backend.facade.contracts import (
     BoardDetail,
@@ -65,14 +65,6 @@ def _detail(board: DashboardV2Board) -> BoardDetail:
         # Saved by a newer release that was rolled back. The client shows what it can of it.
         spec = board.spec
     return BoardDetail(**_summary_fields(board), spec=spec)
-
-
-def _prepare(spec: dict[str, Any]) -> dict[str, Any]:
-    # Before anything serializes the document, which recurses once per level of nesting.
-    check_storable(spec)
-    spec = upgrade(spec)
-    check_size(spec)
-    return spec
 
 
 def _row_ids(ids: frozenset[str]) -> list[UUID]:
@@ -133,7 +125,7 @@ def _record_version(board: DashboardV2Board, user_id: int | None, message: str) 
 
 
 def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetail:
-    spec = _prepare(spec)
+    spec = prepare(spec)
     with transaction.atomic():
         board = DashboardV2Board.objects.for_team(team_id).create(
             team_id=team_id,
@@ -151,7 +143,7 @@ def create_board(team_id: int, user_id: int, spec: dict[str, Any]) -> BoardDetai
 def update_board(
     team_id: int, uid: str, user_id: int, spec: dict[str, Any], base_version: int | None, message: str = ""
 ) -> BoardDetail:
-    spec = _prepare(spec)
+    spec = prepare(spec)
     with transaction.atomic():
         board = _locked_native(team_id, uid)
         _save(board, user_id, spec, base_version, message)
@@ -164,7 +156,7 @@ def restore_board(team_id: int, uid: str, user_id: int, version: int, base_versi
         old = DashboardV2BoardVersion.objects.for_team(team_id).filter(board=board, version=version).first()
         if old is None:
             raise BoardVersionNotFound(version)
-        _save(board, user_id, _prepare(old.spec), base_version, f"Restored version {version}")
+        _save(board, user_id, prepare(old.spec), base_version, f"Restored version {version}")
     return _detail(board)
 
 

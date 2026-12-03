@@ -13,8 +13,7 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.access_control.backend.models.access_control import AccessControl
-from products.board_specs.backend.facade.api import CURRENT_SCHEMA_VERSION
-from products.board_specs.backend.facade.contracts import MAX_BOARD_SPEC_BYTES
+from products.board_specs.backend.facade.contracts import CURRENT_SCHEMA_VERSION, MAX_BOARD_SPEC_BYTES
 from products.dashboards.backend.facade import api
 from products.dashboards.backend.facade.enums import BoardManagedBy
 from products.dashboards.backend.models.dashboard_v2_board import DashboardV2Board, DashboardV2BoardVersion
