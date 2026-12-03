@@ -8,7 +8,9 @@ from django.http import HttpResponseRedirect
 from drf_spectacular.utils import OpenApiResponse, PolymorphicProxySerializer, extend_schema
 from rest_framework import response, serializers, status, viewsets
 from rest_framework.exceptions import APIException, NotAuthenticated, NotFound, ValidationError
+from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
+from rest_framework.views import APIView
 
 from posthog.hogql.errors import ExposedHogQLError
 
@@ -348,9 +350,15 @@ def _to_file_download_request(validated_data: dict[str, Any]) -> contracts.FileD
     )
 
 
+class FileDownloadPropertyAccessPermission(CDPLogPropertyAccessPermission):
+    def has_permission(self, request: Request, view: APIView) -> bool:
+        # The count runs as the member, so their property rules already hide what they can't read.
+        return getattr(view, "action", None) == "count_rows" or super().has_permission(request, view)
+
+
 @extend_schema(tags=["batch_exports"])
 class FileDownloadBatchExportOnDemandViewSet(TeamAndOrgViewSetMixin, LogEntryMixin, viewsets.GenericViewSet):
-    permission_classes = [CDPLogPropertyAccessPermission]
+    permission_classes = [FileDownloadPropertyAccessPermission]
     path_parameters = {"pk": PathParameter(type=UUID, description="A UUID string identifying this batch export run.")}
     scope_object = "batch_export"
     # batch_export is not an access-control resource, so no rule names one run.
