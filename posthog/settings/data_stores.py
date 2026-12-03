@@ -935,7 +935,7 @@ CACHES["provisioning"] = {
     "LOCATION": REDIS_URL,
     "OPTIONS": {
         **CACHES["default"]["OPTIONS"],
-        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+        "SERIALIZER": "posthog.caching.pickle_to_json_serializer.PickleToJSONSerializer",
     },
 }
 
