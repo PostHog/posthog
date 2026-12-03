@@ -138,12 +138,6 @@ export interface projectSecretAPIKeysLogicActions {
     openPendingPreset: () => {
         value: true
     }
-    takePresetFromUrl: () => {
-        value: true
-    }
-    setPendingPreset: (preset: string | null) => {
-        preset: string | null
-    }
     resetEditingKey: (values?: EditingProjectKeyFormValues) => {
         values?: EditingProjectKeyFormValues
     }
@@ -187,6 +181,9 @@ export interface projectSecretAPIKeysLogicActions {
     setEditingKeyValues: (values: DeepPartial<EditingProjectKeyFormValues>) => {
         values: DeepPartial<EditingProjectKeyFormValues>
     }
+    setPendingPreset: (preset: string | null) => {
+        preset: string | null
+    }
     setScopeRadioValue: (
         key: string,
         action: string
@@ -219,6 +216,9 @@ export interface projectSecretAPIKeysLogicActions {
     submitEditingKeySuccess: (editingKey: EditingProjectKeyFormValues) => {
         editingKey: EditingProjectKeyFormValues
     }
+    takePresetFromUrl: () => {
+        value: true
+    }
     touchEditingKeyField: (key: string) => {
         key: string
     }
@@ -248,6 +248,12 @@ export type projectSecretAPIKeysLogicType = MakeLogicType<
     Record<string, any>,
     projectSecretAPIKeysLogicMeta
 >
+
+function isOnKeysPage(): boolean {
+    return (
+        pathFromWindowToRoutes(decodeURI(router.values.location.pathname)) === urls.settings('project-secret-api-keys')
+    )
+}
 
 function canOpenPresetIn(team: TeamType | TeamPublicType | null): boolean {
     return (
@@ -479,6 +485,11 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
 
     listeners(({ actions, values }) => ({
         loadKeysSuccess: () => actions.openPendingPreset(),
+        [router.actionTypes.locationChanged]: () => {
+            if (values.pendingPreset !== null && !isOnKeysPage()) {
+                actions.setPendingPreset(null)
+            }
+        },
         takePresetFromUrl: () => {
             const { preset, ...searchParams } = router.values.searchParams
             if (preset === undefined) {
@@ -495,11 +506,8 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             }
             const preset = values.availablePresets.find(({ value }) => value === values.pendingPreset)
             actions.setPendingPreset(null)
-            const onKeysPage =
-                pathFromWindowToRoutes(decodeURI(router.values.location.pathname)) ===
-                urls.settings('project-secret-api-keys')
             if (
-                !onKeysPage ||
+                !isOnKeysPage() ||
                 !preset ||
                 !canOpenPresetIn(values.currentTeam) ||
                 values.createKeyDisabledReason ||
