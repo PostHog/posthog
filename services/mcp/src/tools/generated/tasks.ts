@@ -807,6 +807,7 @@ const tasksRunsSessionLogsRetrieve = (): ToolBase<
                 exclude_types: params.exclude_types,
                 limit: params.limit,
                 output: params.output,
+                scope: params.scope,
                 start: params.start,
             },
         })
