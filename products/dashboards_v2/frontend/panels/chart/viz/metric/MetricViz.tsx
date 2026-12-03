@@ -11,7 +11,7 @@ import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
 import { latestValue } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
-import { METRIC_FORMATTERS, type MetricOptions } from './metricSpec'
+import { METRIC_FORMATTERS, type MetricOptions, thresholdColor } from './metricSpec'
 
 /** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
@@ -67,18 +67,4 @@ function formatTimeLabel(label: string, interval: string | null | undefined, tim
     // Trends buckets are midnight in the project's timezone, so they are read there to keep their date.
     const time = timezone ? dayjs.utc(label).tz(timezone) : dayjs.utc(label).local()
     return time.format(interval && DATE_INTERVALS.has(interval) ? 'MMM D, YYYY' : 'MMM D, YYYY HH:mm')
-}
-
-const THRESHOLD_COLORS = {
-    green: 'var(--success-foreground)',
-    yellow: 'var(--warning-foreground)',
-    red: 'var(--destructive-foreground)',
-} as const
-
-function thresholdColor(value: number, thresholds: NonNullable<MetricOptions['thresholds']>): string | undefined {
-    const reached = thresholds.filter((threshold) => value > threshold.above)
-    if (reached.length === 0) {
-        return undefined
-    }
-    return THRESHOLD_COLORS[reached.reduce((top, next) => (next.above > top.above ? next : top)).color]
 }

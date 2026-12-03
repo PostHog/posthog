@@ -30,14 +30,14 @@ metadata:
 - `scout`: the instructions that a scheduled scout run follows.
 - `internal`: any other PostHog job, or staff.
 
-The MCP `learn` command serves `customer` and `scout` skills. Two optional fields under `metadata` limit who gets a served skill:
+The MCP `learn` command serves `customer` skills. It serves no `scout` skill, because a scout run reads its skill through `skill-get`. Two optional fields under `metadata` limit who gets a served skill:
 
 - `feature_flag: <flag>`: only callers with that flag. Set it when the product's MCP tools need the flag.
 - `consumers: slack`: only the PostHog-run agents you name (`slack`, `posthog_ai`), separated by commas.
 
 To rename a skill, keep its old name under `metadata.aliases` (names separated by commas), so clients that ask for the old name still get it. See [Aliases](../../../docs/published/handbook/engineering/ai/writing-skills.md#aliases).
 
-When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit [`services/mcp/src/generated/served-skills.json`](../../../services/mcp/src/generated/served-skills.json). CODEOWNERS requires a review from `team-context-and-mcp` for that file.
+When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit [`services/mcp/src/generated/served-skills.json`](../../../services/mcp/src/generated/served-skills.json).
 
 ## Quick workflow
 

@@ -8,6 +8,8 @@ export const EMAIL_DOCUMENT_VERSION = 1
  */
 export const EMAIL_DOCUMENT_SECTION_VERSION = 2
 
+/** Written only for a document with social icons, for the same reason: an older editor drops the block it can't read. */
+export const EMAIL_DOCUMENT_SOCIAL_VERSION = 3
 /**
  * Written only for a document with a menu, for the same reason: an older editor drops the block it can't read. 3 is
  * taken by social icons.
@@ -359,10 +361,17 @@ function hasMenu(node: JSONContent): boolean {
     return node.type === 'emailMenu' || (node.content ?? []).some(hasMenu)
 }
 
+function hasSocialIcons(node: JSONContent): boolean {
+    return node.type === 'emailSocial' || (node.content ?? []).some(hasSocialIcons)
+}
+
 /** The oldest version that can hold everything in the document, so older editors open every other email as before. */
 export function emailDocumentVersion(doc: JSONContent): number {
     if (hasMenu(doc)) {
         return EMAIL_DOCUMENT_MENU_VERSION
+    }
+    if (hasSocialIcons(doc)) {
+        return EMAIL_DOCUMENT_SOCIAL_VERSION
     }
     return hasSection(doc) ? EMAIL_DOCUMENT_SECTION_VERSION : EMAIL_DOCUMENT_VERSION
 }
@@ -413,7 +422,12 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
     if (
         !candidate ||
         typeof candidate !== 'object' ||
-        ![EMAIL_DOCUMENT_VERSION, EMAIL_DOCUMENT_SECTION_VERSION, EMAIL_DOCUMENT_MENU_VERSION].includes(
+        ![
+            EMAIL_DOCUMENT_VERSION,
+            EMAIL_DOCUMENT_SECTION_VERSION,
+            EMAIL_DOCUMENT_SOCIAL_VERSION,
+            EMAIL_DOCUMENT_MENU_VERSION,
+        ].includes(
             candidate.version
         ) ||
         !candidate.doc

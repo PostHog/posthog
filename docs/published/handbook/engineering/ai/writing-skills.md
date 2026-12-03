@@ -63,15 +63,15 @@ Each product skill states its audience under `metadata` in its frontmatter, and 
 - `audience: scout`, for the instructions that a scheduled scout run follows.
 - `audience: internal`, for any other PostHog job or for staff.
 
-`learn` serves `customer` and `scout` skills.
+`learn` serves `customer` skills.
+It serves no `scout` skill, because a scout run reads its skill through `skill-get`.
 Add `feature_flag: <flag>` under `metadata` when the product's MCP tools need a feature flag, so that only callers with the flag get the skill.
 Add `consumers: slack` when only a PostHog-run agent can use the skill. The names are `slack` and `posthog_ai`, separated by commas.
 
 The MCP server reads the served product skills from `services/mcp/src/generated/served-skills.json`.
 When a header changes who gets a skill, run `hogli lint:skills -- --fix` and commit that file.
-CODEOWNERS requires a review from `team-context-and-mcp` for it.
 
-The `hog` CLI reads `audience` from each skill's header in the bundle it downloads, and serves `customer` and `scout` product skills.
+The `hog` CLI reads `audience` from each skill's header in the bundle it downloads, and serves `customer` product skills.
 It can't evaluate feature flags, so it leaves out skills that set `feature_flag` or `consumers`.
 
 `hogli init:skill` scaffolds published product skills.

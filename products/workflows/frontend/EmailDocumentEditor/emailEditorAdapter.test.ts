@@ -21,6 +21,11 @@ describe('emailEditorAdapter', () => {
             2,
         ],
         [
+            'with social icons is not read by an editor from before them, which would drop the block',
+            { type: 'emailSection', content: [{ type: 'emailSocial', attrs: { icons: [] } }] },
+            3,
+        ],
+        [
             'with a menu is not read by an editor from before menus, which would drop it',
             { type: 'emailMenu', attrs: { items: [{ text: 'Home', url: 'https://example.com' }] } },
             4,

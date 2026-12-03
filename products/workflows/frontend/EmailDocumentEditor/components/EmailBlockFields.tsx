@@ -12,6 +12,7 @@ import { EmailColumnsFields } from './EmailColumnsFields'
 import { EmailHtmlCodeField } from './EmailHtmlCodeField'
 import { EmailMenuFields } from './EmailMenuFields'
 import { EmailSectionFields } from './EmailSectionFields'
+import { EmailSocialFields } from './EmailSocialFields'
 import { EmailTextFields } from './EmailTextFields'
 import { EmailVisibilityFields } from './EmailVisibilityFields'
 import { EmailAlignField } from './fields/EmailAlignField'
@@ -36,8 +37,9 @@ const BLOCK_LABELS: Record<string, string> = {
     emailButton: 'Button',
     emailColumns: 'Columns',
     emailSpacer: 'Spacer',
-    emailHtml: 'Custom HTML',
     emailMenu: 'Menu',
+    emailHtml: 'Custom HTML',
+    emailSocial: 'Social icons',
 }
 
 export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | null {
@@ -340,6 +342,21 @@ export function EmailBlockFields({ editor }: { editor: Editor }): JSX.Element | 
                     onChange={(height) => setBlockAttribute(editor, pos, 'height', height ?? 24)}
                     attr="email-editor-spacer-height"
                 />
+            )
+            break
+        case 'emailSocial':
+            fields = (
+                <>
+                    <EmailSocialFields editor={editor} pos={pos} attrs={node.attrs} />
+                    <EmailAlignField value={style.textAlign ?? 'center'} onChange={(textAlign) => set({ textAlign })} />
+                    <EmailBoxFields
+                        key={`box-${pos}`}
+                        style={style}
+                        set={set}
+                        defaultPadding={DEFAULT_TEXT_PADDING}
+                        showBorder={false}
+                    />
+                </>
             )
             break
         case 'emailMenu':

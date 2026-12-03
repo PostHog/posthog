@@ -57,11 +57,6 @@ rust/persons_migrations/** @PostHog/team-ingestion
 # probe only verifies liveness, so PR review is the vendor-identity gate.
 products/mcp_store/backend/catalog.py @PostHog/team-context-and-mcp
 
-# This generated file is the list of skills that the MCP `learn` command gives to every customer's
-# agent. It changes when a skill header changes who the skill is for. No check can tell whether a
-# skill is written for a customer's agent, so PR review of this diff is the only gate.
-services/mcp/src/generated/served-skills.json @PostHog/team-context-and-mcp
-
 # Hoglint's policy decides which boundary findings block every PR and which products skip the
 # full Django suite. A loosening (a rule turned off, a new exception, a narrower watched set, a
 # changed pin) can let a boundary break or let a product skip tests it needs, and it reaches
