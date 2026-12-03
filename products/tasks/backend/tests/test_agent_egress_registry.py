@@ -3,7 +3,7 @@ from typing import ClassVar, TypedDict
 from uuid import UUID, uuid4
 
 import time_machine
-from unittest.mock import PropertyMock, patch
+from unittest.mock import patch
 
 from django.db import OperationalError, connection
 from django.test import TestCase, override_settings
@@ -16,8 +16,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from parameterized import parameterized
 
 from posthog.models import Organization, OrganizationMembership, Team, User
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
 from products.tasks.backend.logic.services.agent_egress import AGENT_EGRESS_LEASE_DURATION, AgentEgressRegistry
 from products.tasks.backend.logic.services.agent_egress_git import (
     AgentEgressGitGrants,
@@ -618,6 +618,6 @@ class TestAgentEgressRegistry(TestCase):
             self.register(actor_id=self.other_actor.id)
         else:
             self.register()
-        with patch.object(UserPermissions, "current_team", new_callable=PropertyMock, side_effect=OperationalError):
+        with patch.object(authorization, "check", side_effect=OperationalError):
             with self.assertRaises(OperationalError):
                 self.registry.lookup(team_id=self.team.id, run_id=self.task_run.id, execution_id=self.execution_id)
