@@ -14,12 +14,37 @@ const REDACTED: &str = "[REDACTED]";
 const MAX_DEPTH: usize = 6;
 const MIN_TOKEN_LENGTH: usize = 16;
 
-const EXPLICIT_NAMES: &str = "token api_key personal_api_key access_token refresh_token id_token \
-    client_secret secret password passwd signature x-amz-signature x-amz-credential \
-    x-amz-security-token x-goog-signature x-goog-credential apikey api-key authorization \
-    auth_token code_verifier client_assertion subject_token actor_token id_token_hint";
+const EXPLICIT_NAMES: &[&str] = &[
+    "token",
+    "api_key",
+    "personal_api_key",
+    "access_token",
+    "refresh_token",
+    "id_token",
+    "client_secret",
+    "secret",
+    "password",
+    "passwd",
+    "signature",
+    "x-amz-signature",
+    "x-amz-credential",
+    "x-amz-security-token",
+    "x-goog-signature",
+    "x-goog-credential",
+    "apikey",
+    "api-key",
+    "authorization",
+    "auth_token",
+    "code_verifier",
+    "client_assertion",
+    "subject_token",
+    "actor_token",
+    "id_token_hint",
+];
 
-const AMBIGUOUS_NAMES: &str = "code key sig auth appid";
+// These names are common words in log text, such as `code=200` or a cache `key`, so they count as
+// credentials only as URL parameters, where they carry OAuth codes, API keys and signatures.
+const AMBIGUOUS_NAMES: &[&str] = &["code", "key", "sig", "auth", "appid"];
 
 const QUOTE: &str = r#"\s*(?:\\?["']\s*)?"#;
 const VALUE_END: &[char] = &['&', '#', '"', '\'', '<', '>', '\\', ',', ';'];
@@ -100,7 +125,7 @@ pub fn is_credential_name(name: &str) -> bool {
 }
 
 fn is_decoded_credential_name(name: &str) -> bool {
-    is_listed(EXPLICIT_NAMES, name) || CREDENTIAL_NAME_SUFFIX.is_match(name)
+    EXPLICIT_NAMES.contains(&name) || CREDENTIAL_NAME_SUFFIX.is_match(name)
 }
 
 fn walk(key: &str, value: Value, depth: usize) -> Value {
@@ -158,7 +183,7 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
     let separator = found.name("separator").expect("the separator group is set");
     let lead = &found["lead"];
     let full = percent_decode(name.as_str()).to_ascii_lowercase();
-    let ambiguous = is_listed(AMBIGUOUS_NAMES, &full)
+    let ambiguous = AMBIGUOUS_NAMES.contains(&full.as_str())
         && (matches!(lead, "?" | "&" | "#" | ";") || lead.starts_with('%'))
         && (separator.as_str() == "=" || separator.as_str().eq_ignore_ascii_case("%3d"));
     let decoded = match ambiguous || is_decoded_credential_name(&full) {
@@ -166,6 +191,8 @@ fn assignment(text: &str, found: &Captures) -> Result<(usize, String), usize> {
         false => credential_suffix(name.as_str()).ok_or(name.end())?,
     };
     let (value_start, kept_end) = match found.name("scheme") {
+        // An `authorization` value keeps its scheme word, such as `Bearer`, so the log still shows
+        // which scheme a request used. The scheme is not secret.
         Some(scheme) if !ambiguous && decoded == "authorization" => (scheme.end(), scheme.end()),
         Some(scheme) if !ambiguous => (scheme.end(), scheme.start()),
         _ => (separator.end(), separator.end()),
@@ -241,10 +268,6 @@ fn looks_like_token(token: &str) -> bool {
             .skip(1)
             .any(|byte| byte.is_ascii_uppercase());
     has_digit || mixed_case
-}
-
-fn is_listed(names: &str, name: &str) -> bool {
-    names.split_whitespace().any(|listed| listed == name)
 }
 
 fn percent_decode(text: &str) -> Cow<'_, str> {
