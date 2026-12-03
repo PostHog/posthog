@@ -41,6 +41,7 @@ from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from ee.api.vercel.test.base import fake_vercel_token_endpoint
 from ee.api.vercel.types import VercelUserClaims
 from ee.models.license import License, LicenseManager
+from ee.settings import BILLING_SERVICE_URL
 from ee.vercel.integration import (
     RequiresExistingUserLogin,
     SSOParams,
@@ -49,6 +50,7 @@ from ee.vercel.integration import (
     get_or_create_connectable_resource,
 )
 
+BILLING_STATUS_URL = f"{BILLING_SERVICE_URL}/api/billing"
 SIX_PROJECTS_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": 6}
 UNLIMITED_PROJECTS_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": None}
 BILLING_NEXT = "%2Forganization%2Fbilling%2Foverview"
@@ -959,9 +961,9 @@ class TestVercelIntegration(TestCase):
 
     @parameterized.expand(
         [
-            ("billing_grants_more_projects", [], [SIX_PROJECTS_FEATURE], None, None),
-            ("billing_grants_no_more_projects", [], [], None, PLAN_PROJECT_LIMIT_MESSAGE),
-            ("at_organization_maximum", [UNLIMITED_PROJECTS_FEATURE], [], 1, ORGANIZATION_PROJECT_LIMIT_MESSAGE),
+            ("billing_grants_more_projects", [], [SIX_PROJECTS_FEATURE], None, None, [BILLING_STATUS_URL]),
+            ("billing_grants_no_more_projects", [], [], None, PLAN_PROJECT_LIMIT_MESSAGE, [BILLING_STATUS_URL]),
+            ("at_organization_maximum", [UNLIMITED_PROJECTS_FEATURE], [], 1, ORGANIZATION_PROJECT_LIMIT_MESSAGE, []),
         ]
     )
     def test_create_resource_checks_project_limit(
@@ -971,6 +973,7 @@ class TestVercelIntegration(TestCase):
         billing_features: list[dict],
         organization_maximum: int | None,
         refusal: str | None,
+        expected_billing_reads: list[str],
     ) -> None:
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123", plan="enterprise", valid_until=datetime(2038, 1, 19, 3, 14, 7, tzinfo=UTC)
@@ -991,7 +994,7 @@ class TestVercelIntegration(TestCase):
             patch("posthog.project_creation_limits.MAX_ALLOWED_PROJECTS_PER_ORG", organization_maximum or 2000),
         ):
             billing_get.return_value.status_code = 200
-            billing_get.return_value.json.return_value = {"available_product_features": billing_features}
+            billing_get.return_value.json.return_value = {"customer": {"available_product_features": billing_features}}
             if refusal is None:
                 VercelIntegration.create_resource(self.installation_id, resource_data)
             else:
@@ -999,6 +1002,7 @@ class TestVercelIntegration(TestCase):
                     VercelIntegration.create_resource(self.installation_id, resource_data)
                 assert refused.exception.detail == refusal
 
+        assert [call.args[0] for call in billing_get.call_args_list] == expected_billing_reads
         expected_project_count = 2 if refusal is None else 1
         assert Team.objects.filter(organization=self.organization).count() == expected_project_count
 
@@ -1021,12 +1025,12 @@ class TestVercelIntegration(TestCase):
             patch("ee.billing.billing_manager.http_session.get") as billing_get,
         ):
             billing_get.return_value.status_code = 200
-            billing_get.return_value.json.return_value = {"available_product_features": []}
+            billing_get.return_value.json.return_value = {"customer": {"available_product_features": []}}
             for _ in range(3):
                 with self.assertRaises(exceptions.PermissionDenied):
                     VercelIntegration.create_resource(self.installation_id, resource_data)
 
-        assert billing_get.call_count == 1
+        assert [call.args[0] for call in billing_get.call_args_list] == [BILLING_STATUS_URL]
         assert Team.objects.filter(organization=self.organization).count() == 1
 
     def test_get_resource(self):

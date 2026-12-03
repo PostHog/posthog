@@ -27,6 +27,7 @@ from rest_framework.exceptions import APIException, NotAuthenticated, NotFound, 
 
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
+from posthog.entitlements.changes import record_entitlement_change
 from posthog.entitlements.contracts import Entitlements
 from posthog.entitlements.dispatch import dispatch_entitlement_reactions
 from posthog.entitlements.flags import enabled_reactor_keys
@@ -37,7 +38,6 @@ from posthog.models import Organization
 from posthog.models.events_plan_deletion import apply_events_retention_change
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership, OrganizationUsageInfo
-from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
 from posthog.models.organization_provisioning import get_billing_lock_partner, record_partner_paid
 from posthog.models.team.event_retention import (
     billed_events_retention_months,
@@ -502,13 +502,6 @@ def _parse_funding_status(data: object) -> OrganizationFundingStatus:
     )
 
 
-_ORGANIZATION_FIELDS_BESIDES_FEATURES = [
-    field.attname
-    for field in Organization._meta.concrete_fields
-    if not field.primary_key and field.name != "available_product_features"
-]
-
-
 class BillingManager:
     license: License | None
     user: User | None
@@ -647,50 +640,20 @@ class BillingManager:
         )
         return res
 
-    def update_available_product_features(
-        self, organization: Organization, *, timeout: tuple[float, float] | None = None
-    ) -> list[dict[str, Any]]:
-        res = http_session.get(
-            f"{BILLING_SERVICE_URL}/api/billing/available_product_features",
-            headers=self.get_auth_headers(organization),
-            timeout=timeout,
+    def sync_billing_status(self, organization: Organization, *, timeout: tuple[float, float] | None = None) -> None:
+        billing_status = self._fetch_billing_status_with_customer(
+            organization, {"include_forecasting": "false"}, timeout=timeout
         )
-
-        # Every plan, free included, carries features. Saving an empty list from an error or a
-        # partial answer would remove every entitlement the organization has, including access control.
-        handle_billing_service_error(res, valid_codes=(200,))
-
-        available_product_features = res.json().get("available_product_features")
-        if not available_product_features:
+        if billing_status is None or not billing_status["customer"].get("available_product_features"):
             raise ValueError("Billing returned no available product features")
-        previous_feature_keys = {
-            feature.get("key") for feature in (organization.available_product_features or []) if feature
-        }
-        previous_retention_months = billed_events_retention_months(organization)
-        previous_standard_retention = has_standard_retention(organization)
-        # The caller's instance can be older than the billing request. The save hooks publish the
-        # organization's other fields, such as the session lifetime, so they must read current values.
-        organization.refresh_from_db(fields=_ORGANIZATION_FIELDS_BESIDES_FEATURES)
-        organization.available_product_features = available_product_features
-        # A full save could still overwrite a field another request changes after the reload.
-        organization.save(update_fields=["available_product_features", "updated_at"])
 
-        if (
-            available_product_features
-            and organization_events_retention_months(organization) != previous_retention_months
-        ):
-            apply_events_retention_change(organization, previous_retention_months, previous_standard_retention)
+        if billing_status.get("license"):
+            self.update_license_details(billing_status)
 
-        # Only reset on a non-empty list: the retention reset is not self-healing, so an
-        # empty error-path response must not permanently downgrade team settings.
-        if available_product_features:
-            revoked_feature_keys = previous_feature_keys - {
-                feature.get("key") for feature in available_product_features if feature
-            }
-            if revoked_feature_keys:
-                reset_revoked_logs_retention(organization, revoked_feature_keys)
-
-        return available_product_features
+        # update_org_details saves every field. Reload first, so it does not write back an older value
+        # over a change that another request made during the billing call.
+        organization.refresh_from_db()
+        self.update_org_details(organization, billing_status, timeout=timeout)
 
     def update_billing_organization_users(self, organization: Organization) -> None:
         """
@@ -1000,8 +963,7 @@ class BillingManager:
         # reports) and a partial or error-path billing response must not downgrade the org.
         # Genuine cancellations still send the (non-empty) free-tier feature list.
         if available_product_features and available_product_features != organization.available_product_features:
-            if enabled_reactors:
-                previous_entitlements = Entitlements.from_features(organization.available_product_features or [])
+            previous_entitlements = Entitlements.from_features(organization.available_product_features or [])
             previous_feature_keys = {
                 feature.get("key") for feature in (organization.available_product_features or []) if feature
             }
@@ -1062,30 +1024,18 @@ class BillingManager:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
 
-        checkpoints: list[OrganizationEntitlementAppliedState] = []
-        if previous_entitlements is not None:
-            current_entitlements = Entitlements.from_features(available_product_features or [])
-            applied_at = timezone.now()
-            for reactor in reactor_registry:
-                if reactor.key not in enabled_reactors:
-                    continue
-                previous = previous_entitlements.restricted_to(reactor.feature_keys)
-                if previous != current_entitlements.restricted_to(reactor.feature_keys):
-                    checkpoints.append(
-                        OrganizationEntitlementAppliedState(
-                            organization=organization,
-                            reactor_key=reactor.key,
-                            snapshot=previous.to_snapshot(),
-                            applied_at=applied_at,
-                        )
-                    )
-
+        watched_value_changed = False
         if org_modified:
             with transaction.atomic(using="default"):
                 organization.save(using="default")
-                if checkpoints:
-                    OrganizationEntitlementAppliedState.objects.using("default").bulk_create(
-                        checkpoints, ignore_conflicts=True
+                if previous_entitlements is not None and available_product_features:
+                    watched_value_changed = record_entitlement_change(
+                        str(organization.id),
+                        previous_entitlements,
+                        Entitlements.from_features(available_product_features),
+                        enabled_reactors=enabled_reactors,
+                        applied_inline=frozenset({LOGS_RETENTION_REACTOR_KEY}) - enabled_reactors,
+                        registry=reactor_registry,
                     )
 
         if events_retention_changed:
@@ -1101,7 +1051,7 @@ class BillingManager:
             dispatch_entitlement_reactions(
                 str(organization.id),
                 Entitlements.from_features(available_product_features),
-                watched_value_changed=bool(checkpoints),
+                watched_value_changed=watched_value_changed,
                 enabled_reactors=enabled_reactors,
             )
 

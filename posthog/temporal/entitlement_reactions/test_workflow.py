@@ -13,6 +13,7 @@ import pytest
 from unittest.mock import patch
 
 from django.db import connection
+from django.db.models.query import QuerySet
 
 import pytest_asyncio
 from temporalio import activity, common, workflow
@@ -207,10 +208,16 @@ async def test_checkpoint_failure_cannot_hide_product_drift(temporal_environment
         attempts.append((activity.info().attempt, backend_id()))
         fixture_reactor(change)
 
+    update = QuerySet.update
+
+    def fail_after_checkpoint_write(queryset: QuerySet, **kwargs: Any) -> int:
+        result = update(queryset, **kwargs)
+        if queryset.model is OrganizationEntitlementAppliedState:
+            raise RuntimeError("checkpoint fixture failure")
+        return result
+
     async with worker(temporal_environment, react) as queue:
-        with patch(
-            "django.db.models.query.QuerySet.update_or_create", side_effect=RuntimeError("checkpoint fixture failure")
-        ):
+        with patch.object(QuerySet, "update", fail_after_checkpoint_write):
             handle = await start(temporal_environment, queue, org)
             result = await handle.result()
         assert result.failed_reactor_keys == ["fixture"]
