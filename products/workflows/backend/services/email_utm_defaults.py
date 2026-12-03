@@ -48,7 +48,7 @@ def is_apply_eligible(flow: HogFlow, has_active_schedule: bool) -> bool:
         return True
     # A broadcast that already went out keeps the links it was sent with, also once it is moved back to draft.
     if flow.status != HogFlow.State.DRAFT:
-        return has_active_schedule
+        return has_active_schedule and not broadcast_is_locked(flow)
     return not broadcast_is_locked(flow)
 
 

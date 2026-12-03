@@ -208,6 +208,17 @@ class TestHogFlowUtmDefaults(APIBaseTest):
             starts_at="2030-01-01T00:00:00Z",
             next_run_at=None,
         )
+        sending_broadcast = self._flow("Recurring, mid-send", HogFlow.State.ACTIVE, origin_product="broadcasts")
+        HogFlowSchedule.objects.create(
+            team=self.team,
+            hog_flow=sending_broadcast,
+            rrule="FREQ=DAILY",
+            starts_at="2030-01-01T00:00:00Z",
+            next_run_at=None,
+        )
+        HogFlowBatchJob.objects.bulk_create(
+            [HogFlowBatchJob(team=self.team, hog_flow=sending_broadcast, status="active", filters={}, variables={})]
+        )
         archived = self._flow("Archived", HogFlow.State.ARCHIVED)
         legacy_version = legacy_draft.version
 
@@ -243,6 +254,7 @@ class TestHogFlowUtmDefaults(APIBaseTest):
         assert "utm_params" not in self._email_config(sent_broadcast)
         assert "utm_params" not in self._email_config(sent_broadcast_back_in_draft)
         assert self._email_config(scheduled_broadcast)["utm_params"] == {"utm_source": "newsletter"}
+        assert "utm_params" not in self._email_config(sending_broadcast)
         assert "utm_params" not in self._email_config(archived)
 
     def test_apply_reaches_a_live_email_whose_sender_became_unverified(self) -> None:
