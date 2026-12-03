@@ -5354,25 +5354,30 @@ describe('CDP API', () => {
             )
         })
 
-        it('logs a keyed retry refused by a disabled workflow apart from the send its key already holds', async () => {
-            const flow = await insertHogFlow(transactionalFlow('api', 'active'))
+        it('logs a keyed send refused by a disabled workflow apart from the send its key makes once the workflow is enabled', async () => {
+            const flow = await insertHogFlow(transactionalFlow('api', 'draft'))
             const auth = { Authorization: `Bearer ${mintToken(team.id, flow.id)}` }
             const keyed = { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
-            const accepted = await send(flow.id, auth, keyed)
+            const refused = await send(flow.id, auth, keyed)
             await hub.postgres.query(
                 PostgresUse.COMMON_WRITE,
-                `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
+                `UPDATE posthog_hogflow SET status = 'active' WHERE id = $1`,
                 [flow.id],
-                'disable-workflow'
+                'enable-workflow'
             )
+            api['hogFlowManager']['onHogFlowsReloaded'](team.id, [flow.id])
 
-            const retry = await send(flow.id, auth, keyed)
+            const accepted = await send(flow.id, auth, keyed)
 
+            expect(refused.body).toEqual({ error: 'not_sendable' })
             expect(accepted.status).toEqual(202)
-            expect(retry.body).toEqual({ error: 'not_sendable' })
             const rows = emailStatusRows()
-            expect(rows.filter((row) => row.message_id === accepted.body.invocation_id)).toEqual([])
-            expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
+            const underAcceptedId = (row: Record<string, unknown>): boolean =>
+                row.message_id === accepted.body.invocation_id
+            expect(rows.filter(underAcceptedId).map(({ status }) => status)).toEqual(['queued'])
+            expect(
+                rows.filter((row) => !underAcceptedId(row)).map(({ status, reason }) => ({ status, reason }))
+            ).toEqual([
                 { status: 'queued', reason: '' },
                 { status: 'failed', reason: 'transactional_email_paused' },
             ])
