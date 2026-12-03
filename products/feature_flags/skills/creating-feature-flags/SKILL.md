@@ -8,16 +8,13 @@ description: "Guides agents through creating a PostHog feature flag: reading whe
 
 # Creating feature flags
 
-This skill covers the PostHog side of a new flag: its type, who it targets, where it evaluates, checking it works, and what comes next.
-Adding the flag to the person's code is a separate job. `instrument-feature-flags` does it.
+This skill covers the PostHog side of a new flag. `instrument-feature-flags` adds it to the person's code.
 
 ## Flag or experiment?
 
-An experiment answers which version works better. A feature flag on its own controls who gets a change.
-Create an experiment when the person is unsure which version works better, or wants to see a change move a metric.
-When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, a feature flag fits. Say why in one line.
-This replaces the experiment question in the `create-feature-flag` description. Don't ask it when the person has already decided.
-Load `creating-experiments` for an experiment.
+Load `creating-experiments` when the person is unsure which version works better, or wants to see a change move a metric.
+Create a flag when they have decided what to ship and only want to control who gets it, such as a gradual release, a beta or a kill switch. Say why in one line.
+This replaces the experiment question in the `create-feature-flag` description, so don't ask it when the person has decided.
 
 ## Step 1: Read who you're working with
 
@@ -26,11 +23,8 @@ Find out whether the person has made flags before, without asking them.
 1. Call `user-get` with `@me` and take the integer `id`.
 2. Count their flags with `execute-sql`: `SELECT count() FROM system.feature_flags WHERE created_by_id = <id> AND deleted = 0`.
 
-No flags means they're new to feature flags in this project.
-What the person says overrides the count, for example "I've never used flags".
-
-For someone new, define each term in one short line the first time it comes up: an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
-Put each definition where the term first appears, not in a block up front.
+No flags means they're new to flags in this project. What they say overrides the count, for example "I've never used flags".
+For someone new, define each term in one short line where it first comes up, not in a block up front: an on/off flag, a variant, a rollout, a release condition, and where a flag evaluates.
 
 ## Questions before creating
 
@@ -65,42 +59,27 @@ Pick from where the code checks the flag, and say why in one line:
 - `client` when only the app or the browser does.
 - `all` when both do.
 
-When you can't see the code, read which of the project's SDKs send flag calls from `experiment-setup-context`.
-Use that tool only if it's in your tool list or `search setup-context` returns it. Don't `info` or `call` it to check.
-Don't mention the tool, or that it's missing, to the person.
-It counts multivariate flag calls only, so an empty `libs` list says nothing about where this flag gets checked.
-Without the tool, or with no SDKs in `libs`, pick `all`.
-Without the code, the runtime is a guess, so list it under "Best guess, please check".
+Without the code, pick with [references/runtime-without-code.md](references/runtime-without-code.md), and list your pick under "Best guess, please check".
 
 ## Step 4: Create the flag off
 
 Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
+Follow [references/best-practices.md](references/best-practices.md) for the key name and the conditions.
 Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
 It ignores the rollout percentage, so apply it to the count yourself, for example "1,200 people match, so about 120 get it at 10%".
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
-When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check".
-When they asked for everyone on a new release, set that and mention the 5 to 10% practice in the report.
-A flag that's off serves nobody, whatever its rollout, so turning it on is the launch and the person decides when.
+When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check". When they asked for everyone, set that and mention the 5 to 10% practice in the report.
+A flag that's off serves nobody, whatever its rollout, so turning it on is the launch, and the person decides when.
 
-The exception is a feature that's already live, such as a kill switch around existing code.
-Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
-
-Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/best-practices):
-
-- Name the key for what it does, add a suffix for its purpose like `-release` or `-experiment`, and word an on/off flag positively.
-- Start a new release at 5 to 10%, check it, then raise it.
-- Warn before targeting a "Latest" person property, like the latest current URL. Its value changes with every event, so people move in and out of the flag.
-- Persist a flag across login only when the person needs it. It's a stopgap for identity problems, not a default.
+The exception is a feature that's already live, such as a kill switch. Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
 
 ## Step 5: Check it works
 
-- For a flag that's off, the reach you showed in Step 4 is the check.
-- `feature-flags-test-evaluation-create` shows what one person gets, with the reason and the matched condition, but only on a flag that's on. On a flag that's off it returns `flag_not_found`. Use it right away for a flag that starts on, or once the person turns the flag on.
-- Test evaluation runs from PostHog's servers, so it also returns `flag_not_found` for a flag set to `client`. For one of those, rely on the reach from Step 4.
+For a flag that's off or set to `client`, the reach you showed in Step 4 is the check.
+`feature-flags-test-evaluation-create` shows what one person gets and why. Use it right away for a flag that starts on, or once the person turns the flag on. It returns `flag_not_found` for a flag that's off, and for a `client` flag, because it runs from PostHog's servers.
 
-Never call the live `/flags` API to check a flag.
-Those requests count toward the person's usage, and they add test traffic to the flag.
+Never call the live `/flags` API to check a flag. Those requests count toward the person's usage and add test traffic to the flag.
 
 ## Step 6: Report
 
@@ -110,22 +89,17 @@ Report in three groups, so the person can review it quickly:
 - **Best guess, please check**: the choice, the fact, and what would change it.
 - **Not decided**: what is missing and how to decide it.
 
-The one-line reasons from Steps 2 and 3 go in these groups, so the person reads each one once.
-Always show the flag's link. The `create-feature-flag` response includes it in `_posthogUrl`.
-For a flag you created off to release something, say it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
-Recommend turning it on as the next step, and wait for the person to confirm before you do.
-For a flag you created on, say who it serves now, and that turning it off is how they pull the feature back.
-For a `disable-` kill switch, say the feature stays as it is while the flag is off, and that turning the flag on hides it. Never recommend turning it on.
+Put the one-line reasons from Steps 2 and 3 in these groups, so the person reads each one once.
+Always show the flag's link, from `_posthogUrl` in the `create-feature-flag` response. Then say what the flag does now:
+
+- Created off to release something: it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships". Recommend turning it on as the next step, and wait for the person to confirm before you do.
+- Created on: who it serves now, and that turning it off pulls the feature back.
+- A `disable-` kill switch: the feature stays as it is while the flag is off, and turning the flag on hides it. Never recommend turning it on.
+
 If you also changed the app's PostHog SDK setup so it requests flags, say this adds one flag request per page load or app launch.
 
 ## After creation
 
-- When someone asks how to do something the MCP can do, offer to do it instead of listing steps for the PostHog app.
+- When someone asks how to do something the MCP can do, offer to do it instead of listing steps in the PostHog app.
 - When someone asks whether a flag is live, read its `active` field with `feature-flag-get-definition-by-key` first. `feature-flags-status-retrieve` reports `status: "active"` for a flag that's off, so use its `reason` only to see whether a flag that's on has been called. Right after creation, no calls prove nothing, because the code may not have shipped.
 - A release flag at 100% with no targeting has usually done its job. A kill switch, or a flag for a feature that was already live, has not. `cleaning-up-stale-feature-flags` removes a finished flag's checks from the code.
-
-## Related skills
-
-- **`instrument-feature-flags`**: adds the flag to the person's code.
-- **`creating-experiments`**: when the person wants to know which version works better.
-- **`cleaning-up-stale-feature-flags`**: removes the code for a release flag that has done its job.
