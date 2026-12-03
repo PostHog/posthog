@@ -1,11 +1,12 @@
 import { JSONContent } from '@tiptap/core'
 import { useRef, useState } from 'react'
 
-import { Button, Kbd, KbdGroup, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { ToolbarButton } from '@posthog/quill'
 
 import { RichContentEditorType } from 'lib/components/RichContentEditor/types'
 
-import { SupportEditor, serializeToMarkdown } from '../Editor'
+import { serializeToMarkdown } from '../Editor'
+import { QuillSupportEditor } from '../Editor/QuillSupportEditor'
 
 interface QuillTicketComposerProps {
     /** Sends the message as Markdown. Call `onSuccess` once it lands so the composer clears. */
@@ -20,8 +21,8 @@ interface QuillTicketComposerProps {
 }
 
 /**
- * The customer's composer for a support ticket. The rich editor stays, so people can still paste screenshots and
- * format code, and the frame and send controls are quill.
+ * The customer's composer for a support ticket: the quill support editor, with the send button at the end of
+ * its actions row. People can still paste screenshots and format code.
  */
 export function QuillTicketComposer({
     onSend,
@@ -50,46 +51,30 @@ export function QuillTicketComposer({
     }
 
     return (
-        <div className="flex flex-col gap-2">
-            <SupportEditor
-                initialContent={typeof draftContent === 'string' ? null : draftContent}
-                placeholder={placeholder}
-                autoFocus={autoFocus}
-                onCreate={(editor) => {
-                    editorRef.current = editor
-                    if (draftContent) {
-                        editor.setContent(draftContent)
-                        setIsEmpty(false)
-                    }
-                }}
-                onUpdate={setIsEmpty}
-                onPressCmdEnter={submit}
-                onUploadingChange={setIsUploading}
-                disabled={sending}
-                minRows={minRows}
-            />
-            <div className="flex items-center justify-end gap-2">
-                <KbdGroup className="text-muted-foreground">
-                    <Kbd>⌘</Kbd>
-                    <Kbd>Enter</Kbd>
-                </KbdGroup>
-                <Tooltip>
-                    <TooltipTrigger
-                        render={
-                            <Button
-                                variant="primary"
-                                loading={sending}
-                                disabled={!!blockedReason}
-                                onClick={submit}
-                                data-attr="support-ticket-send"
-                            />
-                        }
-                    >
-                        {buttonText}
-                    </TooltipTrigger>
-                    {blockedReason && <TooltipContent>{blockedReason}</TooltipContent>}
-                </Tooltip>
-            </div>
-        </div>
+        <QuillSupportEditor
+            initialContent={draftContent}
+            placeholder={placeholder}
+            autoFocus={autoFocus}
+            onCreate={(editor) => {
+                editorRef.current = editor
+            }}
+            onUpdate={setIsEmpty}
+            onPressCmdEnter={submit}
+            onUploadingChange={setIsUploading}
+            disabled={sending}
+            minRows={minRows}
+            toolbarEnd={
+                <ToolbarButton
+                    variant="primary"
+                    loading={sending}
+                    disabledReason={blockedReason}
+                    tooltip="Cmd+Enter"
+                    onClick={submit}
+                    data-attr="support-ticket-send"
+                >
+                    {buttonText}
+                </ToolbarButton>
+            }
+        />
     )
 }

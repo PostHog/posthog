@@ -61,6 +61,7 @@ FROZEN_KIND_DEFAULTS: dict[str, str] = {
     "linkedin-ads": "oauth",
     "meta-ads": "oauth",
     "motherduck": "credentials",
+    "notion": "credentials",
     "pardot": "oauth",
     "pinterest-ads": "oauth",
     "postgresql": "credentials",

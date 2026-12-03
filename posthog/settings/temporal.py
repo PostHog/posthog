@@ -44,6 +44,7 @@ TEMPORAL_WORKER_ZOMBIE_EXIT_ENABLED: bool = get_from_env(
 TEMPORAL_WORKER_ZOMBIE_EXIT_GRACE_SECONDS: float = get_from_env(
     "TEMPORAL_WORKER_ZOMBIE_EXIT_GRACE_SECONDS", 180.0, type_cast=float
 )
+TEMPORAL_ORGANIZATION_ADMISSION_MODE: str = get_from_env("TEMPORAL_ORGANIZATION_ADMISSION_MODE", "off")
 MAX_CONCURRENT_WORKFLOW_TASKS: int | None = get_from_env(
     "MAX_CONCURRENT_WORKFLOW_TASKS", None, optional=True, type_cast=int
 )
@@ -466,6 +467,8 @@ ALERTS_PLATFORM_SHARED_ORCHESTRATION_TASK_QUEUE = _set_isolated_temporal_task_qu
 )
 ALERTS_PLATFORM_EVALUATION_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-evaluation-task-queue")
 ALERTS_PLATFORM_DELIVERY_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-delivery-task-queue")
+# The registrar reads source feeds from ClickHouse on a worker of its own, so a slow read never takes an evaluation slot.
+ALERTS_PLATFORM_REGISTRAR_TASK_QUEUE = _set_isolated_temporal_task_queue("alerts-platform-registrar-task-queue")
 # The platform's insight queries allowed to run in ClickHouse at once, across every team. A pool of
 # its own, so the parallel run never takes a slot from `ALERTS_MAX_INFLIGHT_EVALUATIONS`.
 ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS: int = get_from_env(
@@ -548,6 +551,13 @@ if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
     )
+# The due metrics checks one batch key aims to hold. A team with more in one minute gets several keys,
+# each with its own start offset and its own query budget.
+ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY: int = get_from_env("ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY", 250, type_cast=int)
+if ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY must be a positive integer, or discovery cannot split a metrics key"
+    )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.
 ALERTS_PLATFORM_TRACES_MAX_INFLIGHT_BATCHES: int = get_from_env(
@@ -593,6 +603,7 @@ ERROR_TRACKING_TASK_QUEUE = _set_temporal_task_queue("error-tracking-task-queue"
 ERROR_TRACKING_LIFECYCLE_TASK_QUEUE = _set_temporal_task_queue("error-tracking-lifecycle-task-queue")
 EVENT_SCREENSHOTS_TASK_QUEUE = _set_temporal_task_queue("event-screenshots-task-queue")
 WEB_ANALYTICS_TASK_QUEUE = _set_temporal_task_queue("web-analytics-task-queue")
+WEB_ANALYTICS_WARMING_TASK_QUEUE = _set_temporal_task_queue("web-analytics-warming-task-queue")
 # Polled by the temporal-worker-self-driving fleet. The default matches it, so a deploy without the
 # env var still registers the autoresearch coordinator schedule on the queue that fleet polls.
 AUTORESEARCH_TASK_QUEUE = _set_temporal_task_queue(os.getenv("AUTORESEARCH_TASK_QUEUE", "self-driving-task-queue"))

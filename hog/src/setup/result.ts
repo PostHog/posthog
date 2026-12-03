@@ -27,6 +27,10 @@ export type NextAction =
           url: string
           code: string | null
           expiresAt: string
+          waitSeconds: number
+          maxRunSeconds: number
+          pollAfterSeconds: number
+          maxRuns: number
           message: string
           instructions: string
       }
@@ -38,12 +42,12 @@ export interface DoneStep {
     summary: string
 }
 
-export interface EventsContext {
-    since: string
-    // Null when hog didn't count, as `hog setup` doesn't at the verify step.
-    count: number | null
-    query: string
-}
+// `failed` says nothing about whether events arrived.
+export type EventsContext = { since: string; query: string } & (
+    | { count: number; status: 'found' | 'none' }
+    | { count: null; status: 'failed'; error: string }
+    | { count: null; status: 'not_checked' }
+)
 
 export interface SkillInfo {
     id: string

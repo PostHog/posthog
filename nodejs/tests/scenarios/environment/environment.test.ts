@@ -1624,7 +1624,7 @@ describe('scenario environment', () => {
                     ? JSON.parse(fs.readFileSync(process.env.HOGLI_MPROCS_PATH, 'utf8'))._posthog
                     : { intents: ['product_analytics'], exclude_units: [] }
                 const excluded = [...saved.exclude_units, ...flags.without]
-                const units = ['backend', 'frontend', 'nodejs', 'ingestion', 'ngrok', ...saved.intents, ...flags.with].filter(
+                const units = ['backend', 'frontend', 'nodejs', 'ingestion-analytics-processor', 'ingestion-analytics-main-consumer', 'ngrok', ...saved.intents, ...flags.with].filter(
                     (unit) => !excluded.includes(unit)
                 )
                 const compose = 'docker compose -p posthog -f docker-compose.dev.yml -f docker-compose.profiles.yml'
@@ -1644,7 +1644,7 @@ describe('scenario environment', () => {
                 if (!fs.existsSync(flags.custom)) {
                     fail('No mprocs config at ' + flags.custom)
                 }
-                const started = /^  (nodejs|frontend|ingestion|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
+                const started = /^  (nodejs|frontend|ingestion-[a-z-]+|ngrok):/m.exec(fs.readFileSync(flags.custom, 'utf8'))
                 if (started) {
                     fail('The config at ' + flags.custom + ' starts ' + started[1])
                 }
