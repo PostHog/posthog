@@ -99,6 +99,7 @@ STOP_WORDS = frozenset(
         "your",
     }
 )
+# Kept apart from STOP_WORDS, which also hold words that change the intent of a search, such as "how" or "what".
 FUNCTION_WORDS = frozenset(
     {"a", "an", "and", "as", "at", "by", "for", "from", "in", "into", "of", "on", "or", "the", "to", "with"}
 )
