@@ -138,8 +138,7 @@ class AIGatewayPanel(Panel):
         facts = [access]
         if obj.llm_gateway_enabled_at:
             facts.append(Fact(label="Enrolled since", value=obj.llm_gateway_enabled_at.strftime("%b %-d, %Y")))
-        # The balance is a blocking call to the gateway, so the team page links to the organization's wallet, which
-        # all its projects share, and shows the local top-up log instead.
+        # The balance is a blocking gateway call, so the page links to the wallet and shows the local top-up log.
         facts.append(
             Fact(
                 label="Wallet",
@@ -209,7 +208,7 @@ def _organization_wallet_url(organization_id: object) -> str:
 
 @console.register_tool
 class AIGatewayWalletTool(ConsoleTool):
-    """Links to a project's wallet keep working. The wallet is now the wallet of the project's organization."""
+    """Redirects a project's wallet links to the wallet of its organization, which holds the balance."""
 
     key = WALLET_TOOL_KEY
     title = "AI gateway wallet"
@@ -318,7 +317,7 @@ def _ledger_row(entry: OrganizationLedgerEntry) -> Row:
             Cell(text="Organization", muted=True)
             if entry.team_id is None
             else Cell(text=str(entry.team_id), href=reverse("admin_console_team", kwargs={"pk": entry.team_id})),
-            # Only a debit is paid from a pool. Every other kind moves the balance itself.
+            # Only a debit is paid from a pool.
             Cell(text=_LEDGER_POOLS.get(entry.pool_type, entry.pool_type)) if is_debit and entry.pool_type else _NONE,
             Cell(text=_ledger_usd(entry.amount_usd)),
             _NONE if entry.list_cost_usd is None else Cell(text=_ledger_usd(entry.list_cost_usd)),
@@ -427,8 +426,7 @@ class AIGatewayOrganizationWalletTool(ConsoleTool):
         return Page(blocks=tuple(blocks))
 
     def _ledger_blocks(self, request: HttpRequest, organization_id: str, period: str) -> list[Block]:
-        """The ledger pages by the gateway's cursor, which gives no total and no way back, so the links under the
-        table open the next older page and the newest one."""
+        """The gateway's cursor gives no total and no way back, so the links open the next older page and the newest."""
         cursor = request.GET.get(LEDGER_CURSOR_PARAM, "").strip() or None
 
         def page_url(older_than: str | None) -> str:

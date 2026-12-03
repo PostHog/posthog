@@ -165,7 +165,7 @@ class OrganizationWallet:
 @dataclass(frozen=True)
 class OrganizationLedgerEntry:
     when: datetime
-    # The gateway's transaction type: debit, topup, adjustment, refund or reversal.
+    # The gateway's transaction type.
     kind: str
     # None on an organization credit.
     team_id: int | None
@@ -187,8 +187,7 @@ class OrganizationLedgerPage:
 
 
 class OrganizationWalletUnavailable(Exception):
-    """The wallet or its ledger entries could not be read: the gateway's internal API is not set up in this region,
-    or a call failed."""
+    """The wallet or its ledger could not be read: the gateway's internal API is not set up here, or a call failed."""
 
     def __init__(self, detail: str) -> None:
         super().__init__(detail)

@@ -96,6 +96,5 @@ def organization_wallet(org_id: str, start: date, end: date) -> contracts.Organi
 
 
 def organization_ledger(org_id: str, limit: int, cursor: str | None) -> contracts.OrganizationLedgerPage:
-    """Reads one page of the organization's ledger entries of every kind, newest first. `cursor` is the
-    `next_cursor` of the page before. Raises `contracts.OrganizationWalletUnavailable`."""
+    """One page of the organization's ledger entries, newest first. Raises `contracts.OrganizationWalletUnavailable`."""
     return logic.organization_ledger(org_id, limit, cursor)

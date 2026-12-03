@@ -217,8 +217,7 @@ def _org_ledger_row(row: Any) -> OrgLedgerRow:
 
 
 def get_org_ledger(org_id: str, limit: int, cursor: str | None) -> OrgLedgerPage:
-    """One page of an organization's ledger entries of every kind, newest first. `cursor` is the `next_cursor` of
-    the page before, and None reads the newest page."""
+    """One page of an organization's ledger entries, newest first. `cursor` is the previous page's `next_cursor`."""
     url, token = _config()
     params = {"limit": str(limit)}
     if cursor:
