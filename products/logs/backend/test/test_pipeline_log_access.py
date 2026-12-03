@@ -432,6 +432,55 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("logs_unsnooze_restricted", "logs", "restricted", None, 403),
+            ("logs_shorten_restricted", "logs", "restricted", 10, 403),
+            ("logs_extend_restricted", "logs", "restricted", 25, 200),
+            ("logs_unsnooze_granted", "logs", "granted", None, 200),
+            ("platform_unsnooze_restricted", "platform", "restricted", None, 403),
+            ("platform_shorten_restricted", "platform", "restricted", 10, 403),
+            ("platform_extend_restricted", "platform", "restricted", 25, 200),
+            ("platform_unsnooze_granted", "platform", "granted", None, 200),
+        ]
+    )
+    def test_ending_a_pipeline_log_alert_snooze_early_follows_property_access(
+        self, _name: str, api: str, access: PropertyAccess, days: int | None, expected: int
+    ) -> None:
+        condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
+        filters = {"serviceNames": [_PIPELINE]}
+        snooze_until = None if days is None else (timezone.now() + dt.timedelta(days=days)).isoformat()
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True),
+        ):
+            if api == "logs":
+                base = f"/api/projects/{self.team.pk}/logs/alerts/"
+                alert_id = self.client.post(
+                    base, {"name": "Pipeline alert", "filters": filters, **condition}, format="json"
+                ).json()["id"]
+
+                def snooze(until: str | None) -> Any:
+                    return self.client.patch(f"{base}{alert_id}/", {"snooze_until": until}, format="json")
+            else:
+                base = f"/api/projects/{self.team.pk}/platform_alerts/"
+                alert_id = self.client.post(
+                    base,
+                    {"source_kind": "logs", "source_config": {"filters": filters, "condition": condition}},
+                    format="json",
+                ).json()["id"]
+
+                def snooze(until: str | None) -> Any:
+                    return self.client.post(f"{base}{alert_id}/snooze/", {"snooze_until": until}, format="json")
+
+            first = snooze((timezone.now() + dt.timedelta(days=20)).isoformat())
+            assert first.status_code == 200, first.json()
+            set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
+
+            response = snooze(snooze_until)
+
+        assert response.status_code == expected, response.json()
+
+    @parameterized.expand(
+        [
             ("not_an_object", []),
             ("services_not_a_list", {"filters": {"serviceNames": 1}}),
             ("services_not_names", {"filters": {"serviceNames": [{}]}}),
