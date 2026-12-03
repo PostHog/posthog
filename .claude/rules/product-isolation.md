@@ -1,6 +1,6 @@
 ---
 paths:
-  - 'products/*/backend/**'
+  - "products/*/backend/**"
 ---
 
 **Creating a new product? Run `hogli product:bootstrap <name>` — do not hand-roll the directory.**
@@ -29,13 +29,19 @@ level for every product, and a product that passes it is isolated.
   and its old ones are debt in `hoglint.ledger`. Prefer existing facades when they exist
   rather than importing internals.
 
-An import past another product's facade (`public-surface`), a disallowed use of its model
-(`model-crossings`) and an `apps.get_model` reference to it (`get-model`) only report: CI
-lists them for that product's team and the ledger keeps no line for them. Every other rule
-blocks.
+Only an import past another product's facade from another product (`public-surface`) reports:
+CI lists it for that product's team and the ledger keeps no line for it. It still blocks a
+crossing the ledger marked `removed:` coming back, and a package's first crossing. Core
+importing a product's internals (`core-internals`) and an import that goes around a facade
+export of the same object (`facade-bypass`) block, as do `model-crossings`, `get-model` and
+every other rule. Existing violations are debt in `hoglint.ledger`; new ones fail the hook
+and CI. The fix is to import from the facade, adding a facade function in the same change
+when needed.
 
 If you need to extend what's reachable across a boundary, add a function to the relevant
 facade module (or a re-export to its wiring submodule). Do not edit `hoglint.ledger` or
 add an exception to `hoglint.exceptions.toml` to make a check pass: a person decides those.
 Run `hoglint check` to verify the boundaries. Hoglint judges tests like production code,
-so a test may import any product's facade but should not import its internals.
+so a test may import any product's facade but should not import its internals. A test's
+`patch()` target is judged like an import: patch the name in the module of the test's own
+package that looks it up instead.
