@@ -827,10 +827,16 @@ function WithConversionGoals({ goals }: { goals: ConversionGoalFilter[] }): JSX.
 
 async function openConversionSource(canvasElement: HTMLElement): Promise<ReturnType<typeof within>> {
     await openRecommendations(canvasElement)
-    const source = canvasElement.ownerDocument.querySelector<HTMLElement>(
-        '[data-attr="marketing-recommendations-conversion-source"]'
-    )
-    await userEvent.click(source as HTMLElement)
+    // The button stays disabled while recommendations load, and a click on it then never opens the picker.
+    const selector = '[data-attr="marketing-recommendations-conversion-source"]:not([aria-disabled="true"])'
+    const source = await waitFor(() => {
+        const element = canvasElement.ownerDocument.querySelector<HTMLElement>(selector)
+        if (!element) {
+            throw new Error(`Missing ${selector}`)
+        }
+        return element
+    })
+    await userEvent.click(source)
     return within(canvasElement.ownerDocument.body)
 }
 
