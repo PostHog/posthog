@@ -7,7 +7,7 @@ import { UUID, UUIDT } from '~/common/utils/utils'
 import { Team } from '~/types'
 
 import { PublishSettlement } from '../../intake/intake-producer'
-import { Claim, Produced, Run, RunIntake, keyedRunId } from '../../intake/run-intake'
+import { Claim, Produced, Recalled, Run, RunIntake, keyedRunId } from '../../intake/run-intake'
 import { HogFlow } from '../../schema/hogflow'
 import {
     CyclotronJobInvocation,
@@ -134,14 +134,23 @@ const writeStatus = (
     void emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, update.messageId))
 }
 
-const LOGGED_REFUSALS: Partial<Record<TransactionalSendRefusal, RefusedSendReason>> = {
+const LOGGED_REFUSALS: Record<TransactionalSendRefusal, RefusedSendReason | null> = {
     sending_suspended: 'sending_suspended',
     sending_paused: 'sending_paused',
     recipient_suppressed: 'recipient_suppressed',
     recipient_unreachable: 'recipient_unreachable',
     not_sendable: 'transactional_email_paused',
     sandbox_recipient_not_member: 'sandbox_recipient_not_member',
+    idempotency_key_reused: null,
+    intake_unavailable: null,
+    invalid_request: null,
+    quota_limited: null,
+    invalid_scheduled_at: null,
+    sandbox_fields_unsupported: null,
+    sandbox_sender_unavailable: null,
 }
+
+const confirmedAbsent = (recalled: Recalled): boolean => recalled.status === 'absent' && !recalled.unconfirmed
 
 // The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
@@ -358,7 +367,7 @@ export class TransactionalSends {
             : await this.refusalWithinBudget(team.id, hogFlow, recipients, senderKind)
         if (refusal) {
             const reason = LOGGED_REFUSALS[refusal]
-            if (reason) {
+            if (reason && (!claim || (await this.unclaimed(claim)))) {
                 this.deps.emailStatus.queueRefusedSend({
                     teamId: team.id,
                     messageId: invocation.id,
@@ -476,7 +485,12 @@ export class TransactionalSends {
         if (produced === 'deadline_exceeded') {
             return { refused: 'deadline_exceeded' }
         }
-        this.recordRefusedRecipients(hogFlow, requests, runs, results)
+        this.recordRefusedRecipients(
+            hogFlow,
+            requests,
+            runs,
+            results.map((result, i) => (confirmedAbsent(recalled[i]) ? result : null))
+        )
         let published = 0
         return {
             results: results.map(
@@ -507,6 +521,10 @@ export class TransactionalSends {
         })
     }
 
+    private async unclaimed(claim: Claim): Promise<boolean> {
+        return confirmedAbsent(await this.deps.runIntake.recallWithin(claim, 'transactional-email'))
+    }
+
     private async recordRefusedBatch(
         team: Team,
         hogFlow: HogFlow,
@@ -526,7 +544,7 @@ export class TransactionalSends {
             hogFlow,
             requests,
             runs,
-            recalled.map((found) => (found.status === 'absent' ? { outcome: refusal } : null))
+            recalled.map((found) => (confirmedAbsent(found) ? { outcome: refusal } : null))
         )
     }
 

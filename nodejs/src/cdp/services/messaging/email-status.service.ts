@@ -46,8 +46,7 @@ export type EmailStatusReason =
     | 'provider_error'
     // The provider refused the email after it accepted the send, for example because it found a virus.
     | 'provider_rejected'
-    // A send that was skipped. The first four are also the codes the transactional email API
-    // returns when it refuses a send before it queues the run.
+    // A send that was skipped.
     | RefusedSendReason
     // A sent email that went out with open and click tracking off, so it never records an open or a click. It and
     // `clicks_untracked` are the only reasons a `sent` row carries, so a reader must not show them as a failure.

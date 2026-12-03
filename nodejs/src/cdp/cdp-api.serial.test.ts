@@ -5228,6 +5228,30 @@ describe('CDP API', () => {
         })
 
         it.each([
+            ['answers', ['queued', 'failed']],
+            ['fails', []],
+        ] as const)(
+            'logs a keyed send to a workflow that is not active only when its claim lookup %s',
+            async (lookup, loggedStatuses) => {
+                const other = await insertHogFlow(transactionalFlow('api', 'draft'))
+                if (lookup === 'fails') {
+                    jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
+                        new Error('connection refused')
+                    )
+                }
+
+                const res = await send(
+                    other.id,
+                    { Authorization: `Bearer ${mintToken(team.id, other.id)}` },
+                    { ...body, idempotency_key: `key-${new UUIDT().toString()}` }
+                )
+
+                expect(res.body).toEqual({ error: 'not_sendable' })
+                expect(emailStatusRows().map(({ status }) => status)).toEqual(loggedStatuses)
+            }
+        )
+
+        it.each([
             ['transactional_email', body],
             ['transactional_email/send', { ...body, send: codeSend }],
         ])(
@@ -5567,6 +5591,23 @@ describe('CDP API', () => {
                             `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
                             [hogFlow.id],
                             'disable-workflow'
+                        )
+                    },
+                ],
+                [
+                    'the workflow is disabled and its claim lookup fails',
+                    400,
+                    'not_sendable',
+                    null,
+                    async () => {
+                        await hub.postgres.query(
+                            PostgresUse.COMMON_WRITE,
+                            `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
+                            [hogFlow.id],
+                            'disable-workflow'
+                        )
+                        jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
+                            new Error('connection refused')
                         )
                     },
                 ],
