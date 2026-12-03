@@ -6283,6 +6283,14 @@ export type TasksRunsLogEntriesRetrieveParams = {
      */
     output?: TasksRunsLogEntriesRetrieveOutput
     /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogEntriesRetrieveScope
+    /**
      * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
      * @minimum 0
      */
@@ -6308,6 +6316,14 @@ export type TasksRunsLogEntriesRetrieveOutput =
 export const TasksRunsLogEntriesRetrieveOutput = {
     Jsonl: 'jsonl',
     Json: 'json',
+} as const
+
+export type TasksRunsLogEntriesRetrieveScope =
+    (typeof TasksRunsLogEntriesRetrieveScope)[keyof typeof TasksRunsLogEntriesRetrieveScope]
+
+export const TasksRunsLogEntriesRetrieveScope = {
+    Chain: 'chain',
+    Run: 'run',
 } as const
 
 export type TasksRunsLogEntriesRetrieveView =
