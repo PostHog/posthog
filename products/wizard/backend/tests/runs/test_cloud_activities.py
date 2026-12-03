@@ -1,6 +1,8 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -34,6 +36,7 @@ from products.wizard.backend.facade.contracts import (
 from products.wizard.backend.facade.enums import (
     WizardRunArtifactType,
     WizardRunEnvironment,
+    WizardRunStage,
     WizardRunStatus,
     WizardWorkspaceType,
 )
@@ -55,13 +58,14 @@ from products.wizard.backend.temporal.activities.errors import (
     WIZARD_WORKER_EXECUTION_ERROR_TYPE,
     WIZARD_WORKER_TIMEOUT_ERROR_TYPE,
 )
-from products.wizard.backend.temporal.activities.execution import execute_wizard
+from products.wizard.backend.temporal.activities.execution import discover_apps, execute_wizard, settle_app_selection
 from products.wizard.backend.temporal.activities.handoff import create_run_artifacts
 from products.wizard.backend.temporal.activities.local_package import prepare_local_wizard
 from products.wizard.backend.temporal.activities.workspace import clone_repository, provision_worker
 from products.wizard.backend.temporal.contracts import (
     PreparedGitRepositoryWorkspace,
     ProvisionedWizardWorker,
+    WizardAppSelectionStep,
     WizardRunActivityInput,
 )
 
@@ -140,6 +144,10 @@ async def _run_clone_repository(input: ProvisionedWizardWorker) -> PreparedGitRe
 
 async def _run_prepare_local_wizard(input: ProvisionedWizardWorker) -> None:
     await ActivityEnvironment().run(prepare_local_wizard, input)
+
+
+async def _run_activity(activity: Callable[[Any], Any], input: object) -> Any:
+    return await ActivityEnvironment().run(activity, input)
 
 
 async def _run_execute_wizard(input: PreparedGitRepositoryWorkspace) -> None:
@@ -354,6 +362,7 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
         get_run.return_value.program.command = ()
         get_run.return_value.program.wizard_version = "2.60.0"
         get_run.return_value.program.context_mill_version = None
+        get_run.return_value.app_selection = None
         async_to_sync(_run_traced_execute_wizard)(workspace)
 
     provider.shutdown()
@@ -395,6 +404,97 @@ def test_execute_wizard_maps_worker_error(worker_error: Exception, error_type: s
         assert span.status.status_code == StatusCode.ERROR
     assert span.events
     assert "fake-wizard-api-key-for-test" not in span.to_json()
+
+
+DISCOVERY_RESULT: dict[str, Any] = {
+    "program_id": "posthog-integration",
+    "selection": {
+        "apps": [
+            {
+                "path": ".",
+                "framework": None,
+                "framework_name": None,
+                "eligible": False,
+                "exclusion_reason": "workspace-root",
+                "exclusion_label": "The workspace root",
+                "is_main_app": False,
+                "pickable": False,
+                "is_run_app": True,
+            },
+            {
+                "path": "apps/web",
+                "framework": "nextjs",
+                "framework_name": "Next.js",
+                "eligible": True,
+                "exclusion_reason": None,
+                "exclusion_label": None,
+                "is_main_app": True,
+                "pickable": False,
+                "is_run_app": False,
+            },
+        ],
+        "default_app": "apps/web",
+        "has_choice": True,
+    },
+    "nothing_to_set_up": None,
+}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_discover_apps_skips_a_wizard_release_without_the_step(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+
+    with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps") as discover:
+        step = async_to_sync(_run_activity)(discover_apps, _workspace(run))
+
+    assert step == WizardAppSelectionStep()
+    discover.assert_not_called()
+    assert wizard_facade.get_run(team.id, run.id).app_selection is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_run_works_in_the_app_its_creator_picked(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+    workspace = replace(_workspace(run), use_local_wizard_source=True)
+
+    with patch(
+        "products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps",
+        return_value=DISCOVERY_RESULT,
+    ):
+        asked = async_to_sync(_run_activity)(discover_apps, workspace)
+    waiting = wizard_facade.get_run(team.id, run.id)
+    with patch("products.wizard.backend.temporal.client.signal_app_picked"):
+        wizard_facade.answer_app_selection(team.id, run.id, ".")
+    settled = async_to_sync(_run_activity)(settle_app_selection, WizardRunActivityInput(team_id=team.id, run_id=run.id))
+    with patch("products.wizard.backend.temporal.activities.execution.cloud_worker.execute_wizard") as execute:
+        async_to_sync(_run_execute_wizard)(workspace)
+
+    assert asked == WizardAppSelectionStep(waits=True)
+    assert waiting.stage == WizardRunStage.SELECTING_APP
+    assert waiting.app_selection is not None and waiting.app_selection.expires_at is not None
+    assert settled == WizardAppSelectionStep()
+    assert execute.call_args.args[0].app == "."
+    assert execute.call_args.args[0].reuse_install is True
+
+
+@pytest.mark.django_db(transaction=True)
+def test_discover_apps_fails_the_step_for_a_result_it_cannot_read(team, user) -> None:
+    run = _create_cloud_run(team.id, user.id)
+    workspace = replace(_workspace(run), use_local_wizard_source=True)
+    result = {**DISCOVERY_RESULT, "selection": {**DISCOVERY_RESULT["selection"], "default_app": "../outside"}}
+
+    with (
+        patch(
+            "products.wizard.backend.temporal.activities.execution.cloud_worker.discover_apps",
+            return_value=result,
+        ),
+        pytest.raises(ApplicationError) as error,
+    ):
+        async_to_sync(_run_activity)(discover_apps, workspace)
+
+    assert error.value.type == WIZARD_WORKER_EXECUTION_ERROR_TYPE
+    assert error.value.non_retryable is True
+    assert wizard_facade.get_run(team.id, run.id).app_selection is None
 
 
 def test_execute_wizard_preserves_cancellation() -> None:
