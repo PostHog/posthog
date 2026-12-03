@@ -99,6 +99,12 @@ class TestMessagingFailureDigest(BaseTest):
             "utm_content": ["workflow_failing"],
         }
 
+        self.clock.move_to("2026-12-04T15:07:00Z")
+        send_due_digests(timezone.now())
+        [_, next_day] = self.emails_to_admin()
+        assert "Reported after the cutoff" in next_day
+        assert "Workflow 'Welcome' is failing" not in next_day
+
     @parameterized.expand(
         [
             "muted the project",
