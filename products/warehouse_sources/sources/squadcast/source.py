@@ -2,6 +2,7 @@ from typing import Optional, cast
 
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
+    CursorSource,
     DataWarehouseSourceCategory,
     ExternalDataSourceType,
     FieldType,
@@ -22,6 +23,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.squadcast._config import SquadcastSourceConfig
 from products.warehouse_sources.sources.squadcast.settings import ENDPOINTS, SQUADCAST_ENDPOINTS
 from products.warehouse_sources.sources.squadcast.squadcast import (
+    SquadcastIncidentChildrenCursor,
     SquadcastResumeConfig,
     squadcast_source,
     validate_credentials as validate_squadcast_credentials,
@@ -29,7 +31,10 @@ from products.warehouse_sources.sources.squadcast.squadcast import (
 
 
 @SourceRegistry.register
-class SquadcastSource(ResumableSource[SquadcastSourceConfig, SquadcastResumeConfig]):
+class SquadcastSource(
+    ResumableSource[SquadcastSourceConfig, SquadcastResumeConfig],
+    CursorSource[SquadcastIncidentChildrenCursor],
+):
     codebase_detection = detect(env=("^SQUADCAST_",))
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
@@ -100,6 +105,7 @@ The token inherits your user role, so the connecting user needs read access to t
                 supports_incremental=bool(SQUADCAST_ENDPOINTS[endpoint].incremental_fields),
                 supports_append=False,
                 incremental_fields=SQUADCAST_ENDPOINTS[endpoint].incremental_fields,
+                should_sync_default=SQUADCAST_ENDPOINTS[endpoint].sync_by_default,
             )
             for endpoint in ENDPOINTS
         ]
@@ -136,6 +142,14 @@ The token inherits your user role, so the connecting user needs read access to t
             "403 Client Error: Forbidden for url: https://api.eu.squadcast.com": "Your Squadcast account does not have the permissions needed to sync this data. The token inherits your user role, so reconnect with an account that can read these resources.",
         }
 
+    def cursor_class(self) -> type[SquadcastIncidentChildrenCursor]:
+        return SquadcastIncidentChildrenCursor
+
+    def merge_cursors(
+        self, current: SquadcastIncidentChildrenCursor, candidate: SquadcastIncidentChildrenCursor
+    ) -> SquadcastIncidentChildrenCursor:
+        return max(current, candidate, key=lambda cursor: cursor.read_until)
+
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[SquadcastResumeConfig]:
         return ResumableSourceManager[SquadcastResumeConfig](inputs, SquadcastResumeConfig)
 
@@ -154,5 +168,10 @@ The token inherits your user role, so the connecting user needs read access to t
             should_use_incremental_field=inputs.should_use_incremental_field,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
+            else None,
+            # A full refresh rebuilds the table, so it reads all incidents and keeps no cursor.
+            cursor_manager=self.get_cursor_manager(inputs)
+            if SQUADCAST_ENDPOINTS[inputs.schema_name].pagination == "incident_children"
+            and inputs.should_use_incremental_field
             else None,
         )

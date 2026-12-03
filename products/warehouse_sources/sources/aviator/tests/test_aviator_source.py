@@ -47,6 +47,7 @@ class TestAviatorSource:
             ("queued_pull_requests", False, []),
             ("queue_stats", False, []),
             ("config_history", False, []),
+            ("repository_configs", False, []),
             ("branches", False, []),
             ("bot_pull_requests", False, []),
             ("user_actions", False, []),

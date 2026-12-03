@@ -4,7 +4,12 @@ The kept lines are those near a failure marker, plus a short tail. Every other s
 to a ``... N lines omitted ...`` marker.
 """
 
+import re
 import dataclasses
+
+from products.engineering_analytics.backend.logic.job_logs.constants import PYTEST_FAILED_TEST_PATTERN
+
+_PYTEST_FAILED_LINE = re.compile(PYTEST_FAILED_TEST_PATTERN, re.ASCII)
 
 # Exact, case-sensitive substrings. Bare ``error`` and ``failed`` are not markers, because logs
 # are full of them (``errortracking`` migrations, ``0 failed`` summaries) and nothing would be thinned.
@@ -62,11 +67,20 @@ def thin_log_lines(text: str, config: ThinningConfig = FAILURE_THINNING) -> list
     keep.update(range(max(0, total - config.tail_lines), total))
 
     selected = sorted(keep)
-    if len(selected) > config.max_lines:
-        # Keep the end, because the final summary matters more than the first of many failures.
-        selected = selected[-config.max_lines :]
-
     out: list[ThinnedLine] = []
+    if len(selected) > config.max_lines:
+        failed: list[int] = []
+        context: list[int] = []
+        for index in selected:
+            (failed if _PYTEST_FAILED_LINE.search(lines[index]) else context).append(index)
+        # Keep the end, because the final summary matters more than the first of many failures.
+        kept_failed = failed[-(config.max_lines - config.tail_lines) :]
+        context_budget = config.max_lines - len(kept_failed)
+        selected = sorted(kept_failed + context[max(0, len(context) - context_budget) :])
+        omitted_failed = len(failed) - len(kept_failed)
+        if omitted_failed:
+            out.append(ThinnedLine(f"... {omitted_failed} of the omitted lines are pytest FAILED lines ...", None))
+
     if selected and selected[0] > 0:
         out.append(ThinnedLine(f"... {selected[0]} lines omitted ...", None))
     previous: int | None = None

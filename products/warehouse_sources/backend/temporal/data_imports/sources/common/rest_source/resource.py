@@ -83,6 +83,7 @@ class Resource:
         self._kwargs = kwargs or {}
         self._data_from = data_from
         self._page_checkpoints = page_checkpoints
+        self._error_handlers: list[Callable[[Exception], None]] = []
 
     @property
     def last_page_advanced_cursor(self) -> bool:
@@ -113,6 +114,15 @@ class Resource:
 
     def add_filter(self, fn: Callable[[dict[str, Any]], bool]) -> "Resource":
         self._filters.append(fn)
+        return self
+
+    def add_error_handler(self, fn: Callable[[Exception], None]) -> "Resource":
+        """Call `fn` with an exception the resource raises, before it propagates. `fn` may raise another.
+
+        A source that reacts to a failure uses this rather than a generator around the resource, so the
+        pipeline still reads the resource itself and sees its page checkpoints.
+        """
+        self._error_handlers.append(fn)
         return self
 
     def _apply_transforms(self, page: Any) -> list[dict[str, Any]]:
@@ -173,6 +183,14 @@ class Resource:
             checkpoints.apply(page_is_handed_on=True)
 
     def __iter__(self) -> Iterator[list[dict[str, Any]]]:
+        try:
+            yield from self._iter_pages()
+        except Exception as exc:
+            for handler in self._error_handlers:
+                handler(exc)
+            raise
+
+    def _iter_pages(self) -> Iterator[list[dict[str, Any]]]:
         if self._data_from is None:
             yield from self._iter_generator(self._kwargs)
             return

@@ -203,7 +203,7 @@ def _observe_cdp_call(seconds: float) -> None:
 
 SANDBOX_FIELDS_UNSUPPORTED = (
     "This project has no verified sending domain, so this email would go out from the PostHog test sender, which "
-    "can't send `cc`, `bcc`, `attachments` or reply headers. Remove those fields, or verify a sending domain at "
+    "can't send `cc`, `bcc`, `attachments`, `headers`, `tags` or reply headers. Remove those fields, or verify a sending domain at "
     "{setup_url}."
 )
 
@@ -426,6 +426,7 @@ def _content(template: MessageTemplate) -> TransactionalEmailContent:
         from_integration_id=sender.get("integrationId"),
         message_category_id=template.message_category_id,
         sensitive=template.sensitive,
+        click_tracking_enabled=template.click_tracking_enabled,
         from_email=sender.get("email") or "",
         from_name=sender.get("name") or "",
         reply_to=email.get("replyTo") or "",
@@ -884,6 +885,10 @@ def _accepted_send(team: Team, email: CodeEmail) -> tuple[dict[str, Any], SendWa
             "inReplyTo": email.reply_headers.in_reply_to,
             "references": list(email.reply_headers.references),
         }
+    if email.headers:
+        accepted["headers"] = dict(email.headers)
+    if email.tags:
+        accepted["tags"] = dict(email.tags)
     return accepted, sandbox_warning
 
 
@@ -939,7 +944,14 @@ def _code_send_sender(team: Team, email: CodeEmail) -> tuple[dict[str, Any], Sen
 
 
 def _field_the_sandbox_sender_cannot_send(email: CodeEmail) -> str | None:
-    fields = {"cc": email.cc, "bcc": email.bcc, "attachments": email.attachments, "reply_headers": email.reply_headers}
+    fields = {
+        "cc": email.cc,
+        "bcc": email.bcc,
+        "attachments": email.attachments,
+        "reply_headers": email.reply_headers,
+        "headers": email.headers,
+        "tags": email.tags,
+    }
     return next((field for field, value in fields.items() if value), None)
 
 

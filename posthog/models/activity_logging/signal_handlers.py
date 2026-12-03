@@ -3,7 +3,7 @@ import time
 import dataclasses
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Literal, Optional
+from typing import Literal, Optional, Unpack
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -19,6 +19,7 @@ from prometheus_client import Counter
 
 from posthog.caching.login_device_cache import check_and_cache_login_device
 from posthog.constants import AUTH_BACKEND_DISPLAY_NAMES
+from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import (
     get_original_user_from_session,
@@ -37,7 +38,12 @@ from posthog.models.activity_logging.activity_log import (
     field_name_overrides,
     log_activity,
 )
-from posthog.models.activity_logging.model_activity import get_current_trigger, get_current_user, get_was_impersonated
+from posthog.models.activity_logging.model_activity import (
+    get_current_trigger,
+    get_current_user,
+    get_was_impersonated,
+    is_owner_logging_tag_changes,
+)
 from posthog.models.activity_logging.personal_api_key_utils import (
     log_personal_api_key_activity,
     log_personal_api_key_scope_change,
@@ -60,6 +66,8 @@ from posthog.session.models import Session
 from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
+OIDC_LOGIN_CONFIG_ATTR = "oidc_login_config"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -68,6 +76,12 @@ class UserLoginContext(ActivityContextBase):
     ip_address: str
     user_agent: str
     reauth: bool
+
+
+@frozen(slots=False)
+class OIDCUserLoginContext(UserLoginContext):
+    identity_provider_config_id: str
+    issuer_url: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -156,13 +170,13 @@ def _record_current_session_credential(request: HttpRequest, *, impersonated_by_
 
 
 def log_login_activity(
-    user,
+    user: User,
     request: HttpRequest,
     *,
     login_method: str,
     reauth: bool,
     was_impersonated: bool = False,
-    log_user=None,
+    log_user: User | None = None,
     item_id: str | None = None,
 ) -> None:
     """Write the `logged_in` audit entry.
@@ -170,16 +184,41 @@ def log_login_activity(
     Also called directly for an SSO step-up re-auth, which keeps its session and so never fires
     `user_logged_in` (see `posthog.api.authentication.social_reauth`).
     """
+    # `login_as` fires `user_logged_in` before it stores the staff user in the session, so on the
+    # row that starts an impersonation only the detected staff user can name the impersonator.
+    impersonated_by_id = log_user.pk if was_impersonated and log_user is not None and log_user.pk != user.pk else None
+    _record_current_session_credential(request, impersonated_by_id=impersonated_by_id)
+
     organization_id = user.current_organization_id
+
+    if login_method == "OIDC":
+        oidc_logger.info(
+            "oidc_sign_in_succeeded",
+            user_id=user.id,
+            identity_provider_config_id=request.session.get("oidc_config_id"),
+            organization_id=request.session.get("oidc_organization_id"),
+            reauth=reauth,
+        )
 
     if organization_id is None:
         logger.info("Skipping login activity log - user has no organization", user_id=user.id)
         return
 
-    # `login_as` fires `user_logged_in` before it stores the staff user in the session, so on the
-    # row that starts an impersonation only the detected staff user can name the impersonator.
-    impersonated_by_id = log_user.pk if was_impersonated and log_user is not None and log_user.pk != user.pk else None
-    _record_current_session_credential(request, impersonated_by_id=impersonated_by_id)
+    context = UserLoginContext(
+        login_method=login_method,
+        ip_address=get_ip_address(request),
+        user_agent=get_short_user_agent(request),
+        reauth=reauth,
+    )
+    oidc_config = getattr(request, OIDC_LOGIN_CONFIG_ATTR, None)
+    if login_method == "OIDC" and isinstance(oidc_config, IdentityProviderConfig):
+        # Login rows belong to the user's current organization, which can differ from the provider's.
+        if oidc_config.organization_id == organization_id:
+            context = OIDCUserLoginContext(
+                **dataclasses.asdict(context),
+                identity_provider_config_id=str(oidc_config.id),
+                issuer_url=oidc_config.oidc_issuer_url,
+            )
 
     log_activity(
         organization_id=organization_id,
@@ -191,12 +230,7 @@ def log_login_activity(
         detail=Detail(
             name=user.email,
             changes=[],
-            context=UserLoginContext(
-                login_method=login_method,
-                ip_address=get_ip_address(request),
-                user_agent=get_short_user_agent(request),
-                reauth=reauth,
-            ),
+            context=context,
         ),
         was_impersonated=was_impersonated,
     )
@@ -671,8 +705,22 @@ RELATED_OBJECT_ACTIVITY_LOGGERS: dict[str, RelatedObjectActivityLogger] = {
 
 @mutable_receiver(model_activity_signal, sender=TaggedItem)
 def handle_tagged_item_change(
-    sender, scope, before_update, after_update, activity, user, was_impersonated=False, **kwargs
-):
+    sender: type[TaggedItem],
+    scope: ActivityScope,
+    before_update: TaggedItem | None,
+    after_update: TaggedItem | None,
+    activity: str,
+    user: User | None,
+    was_impersonated: bool = False,
+    log_entries: list[LogActivityEntry] | None = None,
+    **kwargs: object,
+) -> None:
+    def record_activity(**entry: Unpack[LogActivityEntry]) -> None:
+        if log_entries is not None:
+            log_entries.append(entry)
+        else:
+            log_activity(**entry)
+
     # Use after_update for create/update, before_update for delete
     tagged_item = after_update or before_update
 
@@ -696,7 +744,20 @@ def handle_tagged_item_change(
     # Set by ActivityTriggerContext when the change comes from an automated source (e.g. a workflow)
     trigger = get_current_trigger()
 
-    log_activity(
+    changes = changes_between(scope, previous=before_update, current=after_update)
+    if (
+        before_update is not None
+        and after_update is not None
+        and before_update.tag_id == after_update.tag_id
+        and before_update.tag.name != after_update.tag.name
+    ):
+        changes.append(
+            Change(
+                type=scope, field="tag", action="changed", before=before_update.tag.name, after=after_update.tag.name
+            )
+        )
+
+    record_activity(
         organization_id=organization_id,
         team_id=team_id,
         user=user,
@@ -705,7 +766,7 @@ def handle_tagged_item_change(
         scope=scope,
         activity=activity,
         detail=Detail(
-            changes=changes_between(scope, previous=before_update, current=after_update),
+            changes=changes,
             name=tagged_item.tag.name,
             context=context,
             trigger=trigger,
@@ -715,9 +776,11 @@ def handle_tagged_item_change(
     # Mirror the tag change onto the related object's own activity stream
     # (e.g. so a tag added to a Ticket shows up on that ticket's timeline).
     related_logger = RELATED_OBJECT_ACTIVITY_LOGGERS.get(related_object.type or "")
-    if related_logger and related_object.id:
-        tag_action: Literal["created", "deleted"] = "created" if activity == "created" else "deleted"
-        log_activity(
+    if related_logger and related_object.id and not is_owner_logging_tag_changes():
+        tag_action: Literal["created", "deleted", "changed"] = (
+            "created" if activity == "created" else "changed" if activity == "updated" else "deleted"
+        )
+        record_activity(
             organization_id=organization_id,
             team_id=team_id,
             user=user,
@@ -732,8 +795,8 @@ def handle_tagged_item_change(
                         type=related_logger.scope,
                         field="tag",
                         action=tag_action,
-                        after=tagged_item.tag.name if activity == "created" else None,
-                        before=tagged_item.tag.name if activity == "deleted" else None,
+                        after=after_update.tag.name if after_update is not None else None,
+                        before=before_update.tag.name if before_update is not None else None,
                     )
                 ],
                 trigger=trigger,

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Mapping, Sequence
 from uuid import UUID
 
+from posthog.constants import UserType
 from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 from posthog.models.user import User
@@ -180,6 +181,7 @@ def _user_ref(user: User | None) -> ReviewUserRef | None:
     if user is None:
         return None
     return ReviewUserRef(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

@@ -225,6 +225,27 @@ describe("inboxSignalsFilterStore", () => {
     ).toBe(false);
   });
 
+  it.each([
+    ["the old default", "created_at", "desc", "recommended", "asc"],
+    ["another chosen sort", "created_at", "asc", "created_at", "asc"],
+  ] as const)(
+    "migrates a v3 store on %s",
+    (_label, storedField, storedDirection, field, direction) => {
+      localStorage.setItem(
+        "inbox-signals-filter-storage",
+        JSON.stringify({
+          version: 3,
+          state: { sortField: storedField, sortDirection: storedDirection },
+        }),
+      );
+
+      useInboxSignalsFilterStore.persist.rehydrate();
+      const state = useInboxSignalsFilterStore.getState();
+      expect(state.sortField).toBe(field);
+      expect(state.sortDirection).toBe(direction);
+    },
+  );
+
   it("migrates old localStorage by dropping dead slots and adding report states", () => {
     localStorage.setItem(
       "inbox-signals-filter-storage",

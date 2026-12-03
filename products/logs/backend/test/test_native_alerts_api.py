@@ -12,8 +12,10 @@ from rest_framework import status
 
 from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -25,6 +27,7 @@ from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
 from products.logs.backend.platform_ownership import NATIVE_CREATE_FLAG
 from products.logs.backend.platform_source_config import logs_source_config
+from products.logs.backend.presentation.views.alerts_api import LogsAlertViewSet
 from products.logs.backend.test.platform_handover import hand_over_team
 
 _NOW = datetime(2026, 11, 6, 12, 0, tzinfo=UTC)
@@ -86,6 +89,13 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
                 "status": "stable",
             },
         )
+
+    def _api_key(self, scopes: list[str]) -> str:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Terraform", user=self.user, secure_value=hash_key_value(key_value), scopes=scopes
+        )
+        return key_value
 
     def _create_with_logs_row(self) -> str:
         response = self.client.post(
@@ -335,7 +345,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         read = self._read(created.json()["id"])
         assert (read["snooze_until"], read["state"]) == ("2026-11-06T13:00:00Z", "snoozed")
 
-    def test_an_alert_with_no_logs_row_keeps_its_labels_and_annotations(self, *_: object) -> None:
+    def test_an_alert_with_no_logs_row_keeps_its_platform_only_settings(self, *_: object) -> None:
         self.native_create = True
 
         created = self.client.post(
@@ -346,6 +356,7 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
                 "filters": _FILTERS,
                 "labels": {"team": "checkout"},
                 "annotations": {"summary": "Checkout errors"},
+                "send_resolved": False,
             },
             format="json",
         )
@@ -354,12 +365,131 @@ class TestLogsAlertWithNoLogsRow(APIBaseTest):
         unrelated = self.client.patch(url, {"threshold_count": 20}, format="json")
         relabelled = self.client.patch(url, {"labels": {"team": "billing"}}, format="json")
 
+        assert (created.json()["send_resolved"], unrelated.json()["send_resolved"]) == (False, False)
+
         assert (created.json()["labels"], unrelated.json()["labels"], relabelled.json()["labels"]) == (
             {"team": "checkout"},
             {"team": "checkout"},
             {"team": "billing"},
         )
         assert relabelled.json()["annotations"] == {"summary": "Checkout errors"}
+
+    @parameterized.expand(
+        [("viewer_only", False, {}), ("editor_on_this_alert", True, {"terraform": "2026-11-06T12:00:00Z"})]
+    )
+    def test_a_terraform_read_stamps_only_for_a_member_who_can_edit_the_alert(
+        # The class's `patch` mocks come before the parameters.
+        self,
+        _cdp_reload: object,
+        _destinations_reload: object,
+        _name: str,
+        editor_on_alert: bool,
+        expected: dict[str, str],
+    ) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        alert_id = self._create_without_logs_row()
+        url = f"{self.base_url}{alert_id}/"
+        member = self._create_user("viewer@example.com", level=OrganizationMembership.Level.MEMBER)
+        membership = member.organization_memberships.get(organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team, resource="logs", access_level="viewer", organization_member=membership
+        )
+        if editor_on_alert:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="logs",
+                resource_id=alert_id,
+                access_level="editor",
+                organization_member=membership,
+            )
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Terraform", user=member, secure_value=hash_key_value(key_value), scopes=["logs:write"]
+        )
+
+        read = self.client.get(
+            url,
+            headers={
+                "User-Agent": "posthog/terraform-provider; version: 1.0.40",
+                "Authorization": f"Bearer {key_value}",
+            },
+        )
+
+        assert read.status_code == status.HTTP_200_OK, read.json()
+        assert self.client.get(url).json()["managed_via"] == expected
+
+    def test_a_failed_access_lookup_never_fails_a_terraform_request(self, *_: object) -> None:
+        url = f"{self.base_url}{self._create_without_logs_row()}/"
+        terraform = {
+            "User-Agent": "posthog/terraform-provider; version: 1.0.40",
+            "Authorization": f"Bearer {self._api_key(['logs:write'])}",
+        }
+
+        with patch.object(LogsAlertViewSet, "_token_can_write", side_effect=RuntimeError("statement timeout")):
+            read = self.client.get(url, headers=terraform)
+            stamp_after_read = self.client.get(url).json()["managed_via"]
+            edited = self.client.patch(url, {"threshold_count": 20}, format="json", headers=terraform)
+
+        assert (read.status_code, stamp_after_read, edited.status_code) == (status.HTTP_200_OK, {}, status.HTTP_200_OK)
+        assert self.client.get(url).json()["managed_via"] == {"terraform": "2026-11-06T12:00:00Z"}
+
+    def test_an_anonymous_request_for_the_current_project_is_refused_not_failed(self, *_: object) -> None:
+        self.client.logout()
+
+        response = self.client.get("/api/projects/@current/logs/alerts/")
+
+        assert response.status_code == status.HTTP_401_UNAUTHORIZED, response.content
+
+    @parameterized.expand(
+        [("with_logs_row", "_create_with_logs_row"), ("without_logs_row", "_create_without_logs_row")]
+    )
+    def test_terraform_requests_stamp_when_terraform_last_reached_the_alert(
+        # The class's `patch` mocks come before the parameters.
+        self,
+        _cdp_reload: object,
+        _destinations_reload: object,
+        _name: str,
+        create: str,
+    ) -> None:
+        url = f"{self.base_url}{getattr(self, create)()}/"
+        user_agent = {"User-Agent": "posthog/terraform-provider; version: 1.0.40"}
+        terraform = {**user_agent, "Authorization": f"Bearer {self._api_key(['logs:write'])}"}
+        read_only = {**user_agent, "Authorization": f"Bearer {self._api_key(['logs:read'])}"}
+
+        def stamp() -> Any:
+            return self.client.get(url).json()["managed_via"]
+
+        seen = [stamp()]
+        self.client.get(url, headers={**terraform, "X-PostHog-Managed-Read": "skip"})
+        seen.append(stamp())
+        self.client.get(url, headers=read_only)
+        seen.append(stamp())
+        read = self.client.get(url, headers=terraform)
+        seen.append(read.json()["managed_via"])
+        seen.append(stamp())
+        with time_machine.travel(_NOW + timedelta(hours=1), tick=False):
+            self.client.get(url, headers=terraform)
+            seen.append(stamp())
+            self.client.patch(url, {"threshold_count": 20}, format="json", headers=terraform)
+            seen.append(stamp())
+        with time_machine.travel(_NOW + timedelta(days=1, hours=2), tick=False):
+            self.client.get(url, headers=terraform)
+            seen.append(stamp())
+
+        assert seen == [
+            {},
+            {},
+            {},
+            # The response was built before the stamp, so it shows the alert as it was read.
+            {},
+            {"terraform": "2026-11-06T12:00:00Z"},
+            {"terraform": "2026-11-06T12:00:00Z"},
+            {"terraform": "2026-11-06T13:00:00Z"},
+            {"terraform": "2026-11-07T14:00:00Z"},
+        ]
 
     @parameterized.expand([("native", True), ("copy_whose_logs_row_is_gone", False)])
     def test_an_alert_with_no_logs_row_takes_a_slot_under_the_cap(

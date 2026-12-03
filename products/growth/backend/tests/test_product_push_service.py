@@ -9,9 +9,10 @@ from django.utils import timezone
 
 from posthog.models.organization import Organization
 from posthog.models.product_intent.product_intent import ProductIntent
+from posthog.models.user import User
 
 from products.growth.backend.models import ProductPushCampaign
-from products.growth.backend.product_push.cadence import CAMPAIGN_DURATION_DAYS
+from products.growth.backend.product_push.cadence import CAMPAIGN_DURATION_DAYS, LOGIN_RECENCY_DAYS
 from products.growth.backend.product_push.service import (
     cancel_campaigns,
     evaluate_and_close_campaign_batch,
@@ -25,10 +26,19 @@ class TestProductPushService(BaseTest):
         super().setUp()
         self.now = timezone.now()
         self._age_organization(self.organization, days=40)
+        User.objects.filter(id=self.user.id).update(last_login=self.now)
 
     def _age_organization(self, organization: Organization, days: int) -> None:
         Organization.objects.filter(id=organization.id).update(created_at=self.now - timedelta(days=days))
         organization.refresh_from_db()
+
+    def _organization(self, name: str, days: int, last_login_days_ago: int = 1) -> Organization:
+        organization = Organization.objects.create(name=name)
+        self._age_organization(organization, days=days)
+        User.objects.create_and_join(
+            organization, f"{name}@example.com", None, last_login=self.now - timedelta(days=last_login_days_ago)
+        )
+        return organization
 
     def _active_campaign(self, product_key: str, started_days_ago: int = 5) -> ProductPushCampaign:
         started_at = self.now - timedelta(days=started_days_ago)
@@ -62,6 +72,26 @@ class TestProductPushService(BaseTest):
         assert rerun.started == 0
         assert rerun.not_eligible == 1
         assert ProductPushCampaign.objects.filter(organization=self.organization).count() == 1
+
+    def test_batches_larger_than_a_chunk_start_and_close_every_org(self) -> None:
+        other = Organization.objects.create(name="other")
+        self._age_organization(other, days=40)
+        organization_ids = [str(self.organization.id), str(other.id)]
+
+        with (
+            patch("products.growth.backend.product_push.service.SWEEP_CHUNK_SIZE", 1),
+            patch("products.growth.backend.product_push.service.ph_scoped_capture"),
+        ):
+            start_result = start_campaigns_for_org_batch(organization_ids, self.now)
+            campaign_ids = [
+                str(campaign_id) for campaign_id in ProductPushCampaign.objects.values_list("id", flat=True)
+            ]
+            after_window = self.now + timedelta(days=CAMPAIGN_DURATION_DAYS)
+            close_result = evaluate_and_close_campaign_batch(campaign_ids, after_window)
+
+        assert start_result.started == 2
+        assert close_result.skipped == 2
+        assert ProductPushCampaign.objects.filter(status=ProductPushCampaign.Status.SKIPPED).count() == 2
 
     def test_start_promotes_due_tam_row_instead_of_creating(self) -> None:
         scheduled = ProductPushCampaign.objects.create(
@@ -219,12 +249,10 @@ class TestProductPushService(BaseTest):
 
     # --- eligibility query ----------------------------------------------------
 
-    def test_eligible_organization_queryset_applies_grace_cooldown_and_pin_rules(self) -> None:
-        young = Organization.objects.create(name="young")
-        self._age_organization(young, days=5)
+    def test_eligible_organization_queryset_applies_login_grace_cooldown_and_pin_rules(self) -> None:
+        young = self._organization("young", days=5)
 
-        with_active = Organization.objects.create(name="active")
-        self._age_organization(with_active, days=40)
+        with_active = self._organization("active", days=40)
         ProductPushCampaign.objects.create(
             organization=with_active,
             product_key="surveys",
@@ -232,8 +260,7 @@ class TestProductPushService(BaseTest):
             started_at=self.now,
         )
 
-        cooling = Organization.objects.create(name="cooling")
-        self._age_organization(cooling, days=40)
+        cooling = self._organization("cooling", days=40)
         ProductPushCampaign.objects.create(
             organization=cooling,
             product_key="surveys",
@@ -241,8 +268,7 @@ class TestProductPushService(BaseTest):
             ended_at=self.now - timedelta(days=2),
         )
 
-        cooling_with_pin = Organization.objects.create(name="cooling-with-pin")
-        self._age_organization(cooling_with_pin, days=40)
+        cooling_with_pin = self._organization("cooling-with-pin", days=40)
         ProductPushCampaign.objects.create(
             organization=cooling_with_pin,
             product_key="surveys",
@@ -256,8 +282,10 @@ class TestProductPushService(BaseTest):
             scheduled_for=self.now.date(),
         )
 
-        internal = Organization.objects.create(name="internal", for_internal_metrics=True)
-        self._age_organization(internal, days=40)
+        dormant = self._organization("dormant", days=40, last_login_days_ago=LOGIN_RECENCY_DAYS + 1)
+
+        internal = self._organization("internal", days=40)
+        Organization.objects.filter(id=internal.id).update(for_internal_metrics=True)
 
         eligible_ids = set(get_eligible_organization_queryset(self.now).values_list("id", flat=True))
 
@@ -267,6 +295,7 @@ class TestProductPushService(BaseTest):
         assert with_active.id not in eligible_ids
         assert cooling.id not in eligible_ids
         assert internal.id not in eligible_ids
+        assert dormant.id not in eligible_ids
 
     # --- cancelling -----------------------------------------------------------
 

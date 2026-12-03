@@ -63,7 +63,9 @@ const InputGroupAddon = React.forwardRef<
             data-align={align}
             className={cn(inputGroupAddonVariants({ align }), className)}
             onClick={(e) => {
-                if ((e.target as HTMLElement).closest('button')) {
+                // React bubbles clicks from a portaled popup opened here, such as an emoji picker, so ignore anything
+                // outside the addon's own DOM or the click would pull focus out of that popup.
+                if (!e.currentTarget.contains(e.target as Node) || (e.target as HTMLElement).closest('button')) {
                     return
                 }
                 // A rich text editor is a contenteditable, not an input, but it is the group's control all the same.

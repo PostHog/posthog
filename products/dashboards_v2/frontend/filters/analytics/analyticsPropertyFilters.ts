@@ -1,5 +1,13 @@
+import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
+import type { BreakdownType } from '~/types'
 import { type EventPropertyFilter, type PersonPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
+import {
+    BREAKDOWN_FILTER_TYPE,
+    type BreakdownFilterConfig,
+    type BreakdownFilterValue,
+    breakdownPicks,
+} from '../breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../filtersContext'
 import {
     PROPERTY_FILTER_TYPE,
@@ -46,4 +54,25 @@ export function analyticsPropertyFilters(filters: AppliedFilter[]): AnalyticsPro
         }
         return []
     })
+}
+
+function isBreakdownFilter(
+    filter: AppliedFilter
+): filter is AppliedFilter<BreakdownFilterConfig, BreakdownFilterValue> {
+    return filter.type === BREAKDOWN_FILTER_TYPE && typeof filter.value === 'object' && filter.value !== null
+}
+
+// The query kinds whose `breakdownFilter` a dashboard breakdown replaces, as in v1's `apply_dashboard_filters`.
+const KINDS_WITH_BREAKDOWN = new Set(['TrendsQuery', 'FunnelsQuery', 'RetentionQuery'])
+
+export function analyticsBreakdownFilter(filters: AppliedFilter[], kind: string): BreakdownFilter | undefined {
+    const picks = breakdownPicks(filters.find(isBreakdownFilter)?.value)
+    if (picks.length === 0 || !KINDS_WITH_BREAKDOWN.has(kind)) {
+        return undefined
+    }
+    // Funnels and Retention split by one property, so they take the first.
+    if (picks.length === 1 || kind !== 'TrendsQuery') {
+        return { breakdown: picks[0].key, breakdown_type: picks[0].type as BreakdownType }
+    }
+    return { breakdowns: picks.map(({ key, type }) => ({ property: key, type: type as MultipleBreakdownType })) }
 }
