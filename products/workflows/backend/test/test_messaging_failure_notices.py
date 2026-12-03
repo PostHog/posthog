@@ -248,6 +248,10 @@ class TestMessagingFailureNotices(BaseTest):
         report_messaging_recovered(self.team.id, MessagingFailureKind.WORKFLOW_FAILING, str(self.workflow.id))
 
         assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.FLAG_OFF)
+        assert (
+            report_messaging_failure(replace(self.failure(), resource_id="not-a-uuid")).reason
+            == NoticeSkipReason.FLAG_OFF
+        )
         assert len(stored_notifications_for_team(self.team.id)) == 1
         self.flag_on = True
         assert report_messaging_failure(self.failure()).notified
