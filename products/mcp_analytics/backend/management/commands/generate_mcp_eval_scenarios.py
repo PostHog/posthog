@@ -98,8 +98,12 @@ class Command(BaseCommand):
         )
         host = _host(cast(str, options["host"]))
         out = _writable(cast(Path, options["out"]))
+        # Without trust_env a proxy named by the environment would receive the key, in clear for a loopback host.
         with httpx.Client(
-            base_url=host, headers={"Authorization": f"Bearer {key}"}, timeout=REQUEST_TIMEOUT_SECONDS
+            base_url=host,
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            trust_env=False,
         ) as client:
             try:
                 calls = fetch_calls(client, cast(int, options["project_id"]), sample)

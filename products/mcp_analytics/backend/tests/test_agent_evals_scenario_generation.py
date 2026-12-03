@@ -390,9 +390,14 @@ class TestGenerateCommand(SimpleTestCase):
             return drafter
 
         client = _client(handler)
+
+        def query_client(**options: object) -> httpx.Client:
+            self.query_client_options = options
+            return client
+
         with (
             mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
-            mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", lambda **kwargs: client),
+            mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", query_client),
             mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", make_drafter),
         ):
             return self._run(**options)
@@ -402,6 +407,12 @@ class TestGenerateCommand(SimpleTestCase):
         self._run_with(_fixed(DRAFT), host="http://localhost:8010")
 
         assert self.drafting_client.default_headers["X-PostHog-Privacy-Mode"] == "true"
+
+    @override_settings(**GATEWAY)
+    def test_the_posthog_key_never_goes_to_a_proxy_named_by_the_environment(self) -> None:
+        self._run_with(_fixed(DRAFT), host="http://localhost:8010")
+
+        assert self.query_client_options["trust_env"] is False
 
     @override_settings(**GATEWAY)
     def test_a_run_writes_private_scenarios_the_runner_loads_once_reviewed(self) -> None:
