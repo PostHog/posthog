@@ -3600,7 +3600,7 @@ Note: The source targets the PMS API v1.2 (base https://api.cloudbeds.com/api/v1
 
 ## Cloudinary — gaps
 
-Today (9): `folders`, `images`, `last_access_report_resources`, `raw_files`, `subfolders`, `transformations`, `upload_presets`, `usage`, `videos`
+Today (13): `folders`, `images`, `last_access_report_resources`, `metadata_fields`, `metadata_rules`, `people`, `raw_files`, `subfolders`, `tags`, `transformations`, `upload_presets`, `usage`, `videos`
 
 Diffed against: <https://cloudinary.com/documentation/admin_api.md>
 
@@ -3613,13 +3613,13 @@ Note: The official Admin API index, linked reference pages, and Python SDK GET m
 
 Re-audited 2026-11-19 against: <https://cloudinary.com/documentation/admin_api.md>
 
-- [ ] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium)
-- [ ] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium)
-- [ ] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low)
+- [x] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium). Added as `tags`, one row per tag and resource type (image, video, raw), full refresh.
+- [x] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium). Added as `metadata_fields`, full refresh.
+- [x] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low). Added as `people` (`name_status=all`), full refresh; needs the People Search add-on.
 - [ ] `Collections (GET /v2/asset_management/{cloud_name}/collections)` — Asset collections in the Collections API, for organizing and sharing analysis (low)
 - [ ] `Streaming profiles (GET /v1_1/{cloud_name}/streaming_profiles)` — Built-in and custom adaptive streaming profiles used for video delivery (low)
 - [ ] `Upload mappings (GET /v1_1/{cloud_name}/upload_mappings)` — Folder to remote URL mappings for auto-upload (low)
-- [ ] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low)
+- [x] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low). Added as `metadata_rules`, full refresh.
 
 Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, metadata_fields, metadata_rules, people, streaming_profiles, upload_mappings, triggers, config) and the Collections API spec. Excluded triggers (notification config), config, ping, folder role operations, resource search and by-tag, by-folder or by-context filtered views of resources we already sync, and all write routes. Collections is an Assets Enterprise feature on a different base path (api.cloudinary.com/v2/asset_management). The existing appendix items are not repeated.
 
