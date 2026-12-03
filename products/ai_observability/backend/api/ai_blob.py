@@ -37,6 +37,8 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     # Deliberately no scope_object_read_actions: the custom action then rejects API keys,
     # keeping this endpoint session-only for v1.
     scope_object = "llm_analytics"
+    # A blob can belong to any AI event, so a grant on one llm_analytics object must not open them all.
+    requires_resource_level_access = True
 
     def _content_is_restricted(self, request: Request) -> bool:
         # A blob is content-addressed and shared across events and properties, so the endpoint
