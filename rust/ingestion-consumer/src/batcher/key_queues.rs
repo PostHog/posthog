@@ -1,6 +1,7 @@
 //! Per-key message queues that keep per-key order: a key has at most one run
 //! out, and its later messages wait until that run settles.
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -134,6 +135,9 @@ struct Segment {
     /// When each push or requeue arrived and how many of `messages` it
     /// brought, in the order of `messages`.
     arrivals: VecDeque<(Instant, usize)>,
+    /// The head for the last `max` asked, because `ready_size` asks on every
+    /// push and take. An append keeps it; any other change clears it.
+    head: Cell<Option<(usize, ReadySize)>>,
 }
 
 impl Segment {
@@ -143,6 +147,7 @@ impl Segment {
             bytes: 0,
             messages: VecDeque::new(),
             arrivals: VecDeque::new(),
+            head: Cell::new(None),
         }
     }
 
@@ -176,7 +181,17 @@ impl Segment {
         if whole {
             return self.size();
         }
-        self.scan_head(max, cap_bytes)
+        match self.head.get() {
+            Some((cached, head)) if cached == max => {
+                debug_assert_eq!(head, self.scan_head(max, cap_bytes));
+                head
+            }
+            _ => {
+                let head = self.scan_head(max, cap_bytes);
+                self.head.set(Some((max, head)));
+                head
+            }
+        }
     }
 
     fn scan_head(&self, max: usize, cap_bytes: Option<NonZeroUsize>) -> ReadySize {
@@ -211,6 +226,7 @@ impl Segment {
                 left = 0;
             }
         }
+        self.head.set(None);
         (messages, first_arrival)
     }
 
@@ -232,6 +248,7 @@ impl Segment {
         }
         self.arrivals.retain(|(_, count)| *count > 0);
         self.bytes -= dropped_bytes;
+        self.head.set(None);
         ReadySize {
             messages: before - self.messages.len(),
             bytes: dropped_bytes,
