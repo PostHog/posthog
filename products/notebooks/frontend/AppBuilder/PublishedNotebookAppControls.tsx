@@ -1,4 +1,5 @@
 import { useActions, useValues } from 'kea'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
 import { Suspense, useState } from 'react'
 
@@ -11,6 +12,7 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
+import { NotebookAppViewerSourceInspector } from './NotebookAppSourceInspector'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { notebookAppViewPath } from './notebookAppViewLink'
 
@@ -74,6 +76,7 @@ export function PublishedNotebookAppControls({
     activeTab: string
     mode?: 'navigation' | 'refresh'
 }): JSX.Element {
+    const [sourcesOpen, setSourcesOpen] = useState(false)
     const { shortId } = viewer
     const { layout } = release
     const { canEditNotebook, isTemplate } = useValues(notebookLogic({ shortId }))
@@ -91,6 +94,26 @@ export function PublishedNotebookAppControls({
 
     return (
         <div className={mode ? 'flex flex-wrap items-center gap-3' : 'flex flex-wrap items-center gap-3 mb-4'}>
+            {mode !== 'refresh' && (
+                <>
+                    <LemonButton
+                        size="small"
+                        onClick={() => {
+                            setSourcesOpen(true)
+                            posthog.capture('notebook app sources inspected', { short_id: shortId, surface: 'viewer' })
+                        }}
+                    >
+                        Inspect data sources
+                    </LemonButton>
+                    {sourcesOpen && (
+                        <NotebookAppViewerSourceInspector
+                            viewer={viewer}
+                            onSource={(nodeId) => router.actions.push(urls.notebook(shortId), {}, { node: nodeId })}
+                            onClose={() => setSourcesOpen(false)}
+                        />
+                    )}
+                </>
+            )}
             {mode !== 'refresh' &&
                 (viewer.draft ? (
                     <span className="text-secondary">Preview filters apply only to this session.</span>
