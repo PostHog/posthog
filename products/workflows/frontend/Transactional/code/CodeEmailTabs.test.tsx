@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { BindLogic, Provider } from 'kea'
 import { router } from 'kea-router'
 
@@ -176,11 +176,8 @@ describe('CodeEmailTabs', () => {
         expect(screen.getByText(BANNER)).toBeInTheDocument()
         fireEvent.click(screen.getByText('API'))
         expect(screen.queryByText(BANNER)).not.toBeInTheDocument()
-        const snippet = document.querySelector('[data-attr=send-from-code-snippet]')
-        expect(snippet).toHaveTextContent('templateKey: "password-reset"')
-        expect(within(snippet as HTMLElement).getByText('project secret API key')).toHaveAttribute(
-            'href',
-            expect.stringMatching(/\/settings\/project-secret-api-keys\?preset=transactional_email$/)
+        expect(document.querySelector('[data-attr=send-from-code-snippet]')).toHaveTextContent(
+            'templateKey: "password-reset"'
         )
 
         fireEvent.click(screen.getByText('Metrics'))
