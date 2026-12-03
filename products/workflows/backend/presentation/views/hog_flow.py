@@ -2587,7 +2587,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                 enabled=_ab_tests_enabled_once,
                 team_id=get_team().id if get_team else None,
                 check_copy_access=lambda experiment_id, created_by_id: _refuse_copy_without_experiment_access(
-                    self.context, get_team(), experiment_id, created_by_id
+                    self.context, self.context["get_team"](), experiment_id, created_by_id
                 ),
             )
             # Only a conversion test reads a goal, so any other test stores none.
@@ -4255,10 +4255,13 @@ def _refuse_copy_without_experiment_access(
     user = getattr(request, "user", None)
     if user is None or not user.is_authenticated or isinstance(user, SyntheticUser):
         return
-    denied = UserAccessControl(user=user, team=team).denied_object_ids(
-        "experiment", [(str(experiment_id), team.id, created_by_id)], "viewer"
-    )
-    if denied:
+    if not authorization.check(
+        resource=Resource(
+            type=ResourceType.EXPERIMENT, id=str(experiment_id), project_id=team.pk, created_by_id=created_by_id
+        ),
+        action=Action.VIEW,
+        subject=Subject(user_id=user.pk),
+    ):
         raise serializers.ValidationError(
             {"config": {"experiment_id": "You don't have access to this test's experiment. Ask for access to copy it."}}
         )

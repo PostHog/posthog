@@ -111,11 +111,9 @@ def _draft_from_experiment(
             }
         )
     # A ship moves the flag to 100/0, which no draft takes, so a copy starts from the split as tested.
+    tested = tested_arms if tested_arms and len(tested_arms) == 2 else None
     arms = [
-        {
-            "key": key,
-            **(tested_arms[index] if len(tested_arms or []) == 2 else {"weight": definition.variant_rollouts[key]}),
-        }
+        {"key": key, **(tested[index] if tested else {"weight": definition.variant_rollouts[key]})}
         for index, key in enumerate((AB_TEST_CONTROL_KEY, "test"))
     ]
     metric = definition.primary_metric or {}
