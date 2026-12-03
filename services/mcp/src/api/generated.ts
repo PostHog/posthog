@@ -111268,44 +111268,6 @@ export namespace Schemas {
       version?: number | null;
     }
 
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
-    }
-
-    export interface ProposedMetric {
-      /** Proposed metric name. */
-      name: string;
-      /** What the proposed metric counts. */
-      description: string;
-      /** Proposed HogQL definition. */
-      definition: string;
-      /** Recurring measures that this proposal merges. */
-      measures: number;
-      /** Distinct people across the measures, without scouts. */
-      people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the most-built measure in the proposal, as on a measure. */
-      built: number;
-      /** The saved charts with the most people. */
-      charts: ChartSource[];
-      /** Saved charts that are not listed in charts. */
-      other_charts: number;
-      /** Web app areas that ran it outside a saved chart. */
-      surfaces: SurfaceSource[];
-      /** Agent use, or null when no agent ran it. */
-      agents: AgentSource | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
-    }
-
     /**
      * The settings the run started with, by setting key.
      */
@@ -130721,6 +130683,15 @@ export namespace Schemas {
       delivery_config?: DeliveryConfig;
     }
 
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
     export interface SuggestedMetric {
       /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
       key: string;
@@ -136737,51 +136708,6 @@ export namespace Schemas {
       passkeys_enabled_for_2fa: boolean;
     }
 
-    export interface UncoveredGroup {
-      /** Stable ID of the measure the queries compute. */
-      fingerprint_digest: string;
-      /** Readable description of the measure. */
-      measure: string;
-      /** covered: a catalog metric computes it. slice: a catalog metric computes it without the extra filters. uncovered: no catalog metric computes it.
-       *
-       * * `covered` - Covered
-       * * `slice` - Slice
-       * * `uncovered` - Uncovered */
-      outcome: ShapeOutcomeEnum;
-      /**
-         * The matching catalog metric, for covered and slice.
-         * @nullable
-         */
-      matched_metric_id: string | null;
-      /** People who wrote the measure or created a chart of it, directly or through an agent. Without scouts. */
-      distinct_people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the measure, plus one per chart, notebook query or canvas query. */
-      built: number;
-      /** One query that computes the measure. */
-      sample_sql: string;
-      /**
-         * Proposed metric name, when one was drafted.
-         * @nullable
-         */
-      draft_name: string | null;
-      /**
-         * Proposed metric description, when one was drafted.
-         * @nullable
-         */
-      draft_description: string | null;
-      /**
-         * Proposed HogQL definition, when one was drafted.
-         * @nullable
-         */
-      draft_definition: string | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity and the people who built or viewed the measure. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
-    }
-
     export interface UnquarantineQuery {
       /**
          * Snapshot identifier to unquarantine
@@ -137110,11 +137036,6 @@ export namespace Schemas {
          */
       metric_runs: MetricRunCounts[] | null;
       /**
-         * Agent queries that re-derived a metric. Null until judged.
-         * @nullable
-         */
-      adjusted_runs: AdjustedRun[] | null;
-      /**
          * Agent session topics. Null until grouped.
          * @nullable
          */
@@ -137126,16 +137047,6 @@ export namespace Schemas {
          * @nullable
          */
       table_sources: TableSource[] | null;
-      /**
-         * Recurring query shapes and their catalog outcome. Null until grouped.
-         * @nullable
-         */
-      uncovered: UncoveredGroup[] | null;
-      /**
-         * Proposed metrics with their sources. Null until drafted.
-         * @nullable
-         */
-      proposed_metrics: ProposedMetric[] | null;
       /** Sections whose scan step failed. Each one stays null, and the others keep their results. */
       failed_sections: SectionFailure[];
     }
@@ -137164,7 +137075,7 @@ export namespace Schemas {
       computed_at: string | null;
       /** When the scan started. */
       created_at: string;
-      /** The scan result, one key per section. */
+      /** The scan result, one key per section. The suggested metrics and the usage of each metric have their own endpoints. */
       payload: UsageSnapshotPayload;
       /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
       hidden_topics: number;

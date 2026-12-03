@@ -586,43 +586,6 @@ class TopicSessionCountsSerializer(serializers.Serializer):
     )
 
 
-class UncoveredGroupSerializer(serializers.Serializer):
-    fingerprint_digest = serializers.CharField(help_text="Stable ID of the measure the queries compute.")
-    measure = serializers.CharField(help_text="Readable description of the measure.")
-    outcome = serializers.ChoiceField(
-        choices=ShapeOutcome.choices,
-        help_text="covered: a catalog metric computes it. slice: a catalog metric computes it without the "
-        "extra filters. uncovered: no catalog metric computes it.",
-    )
-    matched_metric_id = serializers.UUIDField(
-        allow_null=True, help_text="The matching catalog metric, for covered and slice."
-    )
-    distinct_people = serializers.IntegerField(
-        help_text="People who wrote the measure or created a chart of it, directly or through an agent. Without scouts."
-    )
-    views = serializers.IntegerField(
-        help_text="Runs of the measure that a person saw, in the web app or an agent session. At least the built count."
-    )
-    built = serializers.IntegerField(
-        help_text="Times a person or an agent wrote the measure, plus one per chart, notebook query or canvas query."
-    )
-    sample_sql = serializers.CharField(help_text="One query that computes the measure.")
-    draft_name = serializers.CharField(allow_null=True, help_text="Proposed metric name, when one was drafted.")
-    draft_description = serializers.CharField(
-        allow_null=True, help_text="Proposed metric description, when one was drafted."
-    )
-    draft_definition = serializers.CharField(
-        allow_null=True, help_text="Proposed HogQL definition, when one was drafted."
-    )
-    complexity = serializers.IntegerField(
-        help_text="How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse."
-    )
-    priority = serializers.FloatField(
-        help_text="Rank score from complexity and the people who built or viewed the measure. A higher score ranks "
-        "first. 0 on scans before the score existed."
-    )
-
-
 class ChartSourceSerializer(serializers.Serializer):
     insight_short_id = serializers.CharField(help_text="Short ID of the saved chart, for a link to it.")
     insight_name = serializers.CharField(help_text="Name of the saved chart.")
@@ -641,31 +604,6 @@ class AgentSourceSerializer(serializers.Serializer):
     people = serializers.IntegerField(help_text="Distinct people whose agents ran the query, without scouts.")
     sessions = serializers.IntegerField(help_text="Agent sessions that ran the query, without scouts.")
     runs = serializers.IntegerField(help_text="Query runs by agents, without scouts.")
-
-
-class ProposedMetricSerializer(serializers.Serializer):
-    name = serializers.CharField(help_text="Proposed metric name.")
-    description = serializers.CharField(help_text="What the proposed metric counts.")
-    definition = serializers.CharField(allow_blank=True, help_text="Proposed HogQL definition.")
-    measures = serializers.IntegerField(help_text="Recurring measures that this proposal merges.")
-    people = serializers.IntegerField(help_text="Distinct people across the measures, without scouts.")
-    views = serializers.IntegerField(
-        help_text="Runs of the measure that a person saw, in the web app or an agent session. At least the built count."
-    )
-    built = serializers.IntegerField(
-        help_text="Times a person or an agent wrote the most-built measure in the proposal, as on a measure."
-    )
-    charts = ChartSourceSerializer(many=True, help_text="The saved charts with the most people.")
-    other_charts = serializers.IntegerField(help_text="Saved charts that are not listed in charts.")
-    surfaces = SurfaceSourceSerializer(many=True, help_text="Web app areas that ran it outside a saved chart.")
-    agents = AgentSourceSerializer(allow_null=True, help_text="Agent use, or null when no agent ran it.")
-    complexity = serializers.IntegerField(
-        help_text="How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse."
-    )
-    priority = serializers.FloatField(
-        help_text="Rank score from complexity, the people who built or viewed the measures, and how many measures "
-        "the proposal merges. A higher score ranks first. 0 on scans before the score existed."
-    )
 
 
 class SuggestedMetricSerializer(serializers.Serializer):
@@ -762,9 +700,6 @@ class UsageSnapshotPayloadSerializer(serializers.Serializer):
     metric_runs = MetricRunCountsSerializer(
         many=True, allow_null=True, help_text="Run counts per metric. Null until the scan counts runs."
     )
-    adjusted_runs = AdjustedRunSerializer(
-        many=True, allow_null=True, help_text="Agent queries that re-derived a metric. Null until judged."
-    )
     topics = TopicClusterSerializer(many=True, allow_null=True, help_text="Agent session topics. Null until grouped.")
     topic_sessions = TopicSessionCountsSerializer(
         allow_null=True, help_text="What the sampled sessions were about, by kind. Null until grouped."
@@ -773,12 +708,6 @@ class UsageSnapshotPayloadSerializer(serializers.Serializer):
         many=True,
         allow_null=True,
         help_text="Tables and views that agents found by description and then queried. Null until counted.",
-    )
-    uncovered = UncoveredGroupSerializer(
-        many=True, allow_null=True, help_text="Recurring query shapes and their catalog outcome. Null until grouped."
-    )
-    proposed_metrics = ProposedMetricSerializer(
-        many=True, allow_null=True, help_text="Proposed metrics with their sources. Null until drafted."
     )
     failed_sections = SectionFailureSerializer(
         many=True, help_text="Sections whose scan step failed. Each one stays null, and the others keep their results."
@@ -799,7 +728,10 @@ class UsageSnapshotSummarySerializer(serializers.Serializer):
 
 
 class UsageSnapshotSerializer(UsageSnapshotSummarySerializer):
-    payload = UsageSnapshotPayloadSerializer(help_text="The scan result, one key per section.")
+    payload = UsageSnapshotPayloadSerializer(
+        help_text="The scan result, one key per section. The suggested metrics and the usage of each metric have "
+        "their own endpoints."
+    )
     hidden_topics = serializers.IntegerField(
         help_text="How many of the scan's topics the payload leaves out for this reader. A topic is left out when "
         "its sessions read a table or view the reader is denied, or read data the scan could not trace to tables."

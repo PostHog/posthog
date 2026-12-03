@@ -172,11 +172,11 @@ STORED_SQL_CHARS = 5000
 STORED_SAMPLE_SQL_CHARS = 2000
 
 
-def stored_sql_hidden(sql: str, denied_tables: frozenset[str], *, cut_at: int = STORED_SQL_CHARS) -> bool:
+def stored_sql_hidden(sql: str, denied_tables: frozenset[str]) -> bool:
     """Whether a reader with denied tables must not see this stored query. A cut query counts as denied."""
     if not denied_tables:
         return False
-    return len(sql) >= cut_at or sql_reads_denied_table(sql, denied_tables)
+    return len(sql) >= STORED_SQL_CHARS or sql_reads_denied_table(sql, denied_tables)
 
 
 def sql_reads_denied_table(sql: str, denied_tables: frozenset[str]) -> bool:
@@ -195,28 +195,6 @@ def tables_named(sql: str) -> frozenset[str] | None:
         return frozenset(table_names_as_written({"query": sql}, keep_table_functions=True))
     except ValidationError:
         return None
-
-
-def _group_visible(group: UncoveredGroup, reader: UsageReader) -> bool:
-    return (
-        (group.matched_metric_id is None or group.matched_metric_id in reader.visible_metric_ids)
-        and not stored_sql_hidden(group.sample_sql, reader.denied_tables, cut_at=STORED_SAMPLE_SQL_CHARS)
-        and not (group.draft_definition and sql_reads_denied_table(group.draft_definition, reader.denied_tables))
-    )
-
-
-def _proposal_visible(
-    proposal: ProposedMetric, shown_measures: set[str], hidden_measures: set[str], reader: UsageReader
-) -> bool:
-    """A drafted definition need not name the tables its measures read, so a hidden measure hides its proposal.
-
-    For a reader with denied tables the check fails closed: a proposal shows only when it lists measures and
-    the reader sees each of them.
-    """
-    digests = set(proposal.fingerprint_digests)
-    if reader.denied_tables and not (digests and digests <= shown_measures):
-        return False
-    return hidden_measures.isdisjoint(digests) and not sql_reads_denied_table(proposal.definition, reader.denied_tables)
 
 
 def _topic_visible(topic: TopicCluster, denied_tables: set[str]) -> bool:
@@ -241,11 +219,6 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
     The scan runs as the system, so it stores what every member of the team computed. Each read
     filters that down to what the reader may see.
     """
-    uncovered = (
-        None if payload.uncovered is None else [group for group in payload.uncovered if _group_visible(group, reader)]
-    )
-    shown_measures = {group.fingerprint_digest for group in uncovered or []}
-    hidden_measures = {group.fingerprint_digest for group in payload.uncovered or []} - shown_measures
     topics = _visible_topics(payload, reader)
     return dataclasses.replace(
         payload,
@@ -260,14 +233,6 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
             for source in payload.table_sources
             if not references_denied_table([source.name], set(reader.denied_tables))
         ],
-        uncovered=uncovered,
-        proposed_metrics=None
-        if payload.proposed_metrics is None
-        else [
-            proposal
-            for proposal in payload.proposed_metrics
-            if _proposal_visible(proposal, shown_measures, hidden_measures, reader)
-        ],
         adjusted_runs=None
         if payload.adjusted_runs is None
         else [
@@ -275,15 +240,29 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
             for run in payload.adjusted_runs
             if run.metric_id in reader.visible_metric_ids and not stored_sql_hidden(run.sql, reader.denied_tables)
         ],
+        # No filter here checks the SQL of these sections, so no caller may get them from this function.
+        uncovered=None,
+        proposed_metrics=None,
     )
+
+
+# The Suggested list has its own read, and only a metric's usage shows the adjusted runs. The reads drop the
+# sections that they do not show before they decode the payload, because these sections are the largest.
+_UNSHOWN_SECTIONS = frozenset({"uncovered", "proposed_metrics", "conversations"})
+
+
+def _payload_without(row: UsageSnapshot, sections: frozenset[str]) -> UsageSnapshotPayload:
+    return payload_from_json({key: value for key, value in row.payload.items() if key not in sections})
 
 
 def latest_usage_snapshot(team_id: int, reader: UsageReader) -> UsageSnapshotDetail | None:
     row = _latest_done(team_id)
     if row is None:
         return None
-    detail = _detail(row)
-    payload = _viewable_charts(visible_payload(detail.payload, reader), reader)
+    detail = UsageSnapshotDetail(
+        **dataclasses.asdict(summary_of(row)), payload=_payload_without(row, _UNSHOWN_SECTIONS | {"adjusted_runs"})
+    )
+    payload = visible_payload(detail.payload, reader)
     # `visible_payload` drops hidden topics without a trace, so the read reports how many it dropped.
     hidden_topics = len(detail.payload.topics or []) - len(payload.topics or [])
     return dataclasses.replace(detail, payload=payload, hidden_topics=hidden_topics)
@@ -347,22 +326,6 @@ def shown_charts(rows: list[ShownCharts], reader: UsageReader) -> list[ShownChar
     ]
 
 
-def _viewable_charts(payload: UsageSnapshotPayload, reader: UsageReader) -> UsageSnapshotPayload:
-    if not payload.proposed_metrics:
-        return payload
-    proposals = payload.proposed_metrics
-    shown = shown_charts(
-        [ShownCharts(charts=proposal.charts, other_charts=proposal.other_charts) for proposal in proposals], reader
-    )
-    return dataclasses.replace(
-        payload,
-        proposed_metrics=[
-            dataclasses.replace(proposal, charts=row.charts, other_charts=row.other_charts)
-            for proposal, row in zip(proposals, shown, strict=True)
-        ],
-    )
-
-
 def metric_usage(team_id: int, metric_id: UUID, reader: UsageReader) -> MetricUsage | None:
     """The metric's slice of the latest finished scan, or None when no scan has finished.
 
@@ -371,7 +334,7 @@ def metric_usage(team_id: int, metric_id: UUID, reader: UsageReader) -> MetricUs
     row = _latest_done(team_id)
     if row is None:
         return None
-    stored = payload_from_json(row.payload)
+    stored = _payload_without(row, _UNSHOWN_SECTIONS)
     # Select the metric's rows first, so the visibility check parses only this metric's SQL.
     payload = visible_payload(
         dataclasses.replace(
@@ -473,7 +436,3 @@ def summary_of(row: UsageSnapshot) -> UsageSnapshotSummary:
         computed_at=row.computed_at,
         created_at=row.created_at,
     )
-
-
-def _detail(row: UsageSnapshot) -> UsageSnapshotDetail:
-    return UsageSnapshotDetail(**dataclasses.asdict(summary_of(row)), payload=payload_from_json(row.payload))

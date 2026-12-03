@@ -45,11 +45,12 @@ from products.data_catalog.backend.logic.usage_scan import (
 from products.data_catalog.backend.logic.usage_snapshots import (
     SCAN_STOPPED_MESSAGE,
     STALE_COMPUTING,
+    ShownCharts,
     UsageReader,
     _denied_tables_and_views,
-    _viewable_charts,
     latest_usage_snapshot,
     payload_to_json,
+    shown_charts,
     visible_payload,
 )
 from products.data_catalog.backend.logic.usage_suggested_metrics import (
@@ -85,12 +86,12 @@ _VISIBLE = UUID("00000000-0000-0000-0000-000000000001")
 _HIDDEN = UUID("00000000-0000-0000-0000-000000000002")
 
 
-def _group(sql: str, matched: UUID | None = None) -> UncoveredGroup:
+def _group(sql: str) -> UncoveredGroup:
     return UncoveredGroup(
         fingerprint_digest=sql,
         measure=sql,
-        outcome=ShapeOutcome.SLICE if matched else ShapeOutcome.UNCOVERED,
-        matched_metric_id=matched,
+        outcome=ShapeOutcome.UNCOVERED,
+        matched_metric_id=None,
         distinct_people=2,
         built=1,
         sample_sql=sql,
@@ -99,13 +100,7 @@ def _group(sql: str, matched: UUID | None = None) -> UncoveredGroup:
     )
 
 
-def _proposal(
-    definition: str,
-    charts: list[ChartSource] | None = None,
-    *,
-    digests: list[str] | None = None,
-    other_charts: int = 0,
-) -> ProposedMetric:
+def _proposal(definition: str, charts: list[ChartSource], *, digests: list[str]) -> ProposedMetric:
     return ProposedMetric(
         name="revenue",
         description="Revenue.",
@@ -113,11 +108,11 @@ def _proposal(
         measures=1,
         people=2,
         built=1,
-        charts=charts or [],
-        other_charts=other_charts,
+        charts=charts,
+        other_charts=0,
         surfaces=[],
         agents=None,
-        fingerprint_digests=digests or [],
+        fingerprint_digests=digests,
     )
 
 
@@ -179,6 +174,16 @@ class TestVisiblePayload(SimpleTestCase):
 
         assert [source.name for source in visible.table_sources or []] == ["revenue_daily"]
 
+    def test_drops_the_sections_whose_sql_it_does_not_check(self) -> None:
+        sql = "select sum(amount) from billing"
+        payload = UsageSnapshotPayload(uncovered=[_group(sql)], proposed_metrics=[_proposal(sql, [], digests=[sql])])
+
+        visible = visible_payload(
+            payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+        )
+
+        assert (visible.uncovered, visible.proposed_metrics) == (None, None)
+
     @parameterized.expand(
         [
             ("open_reader", frozenset(), ["Payroll", "Signups", "Untraced", OTHER_TOPIC]),
@@ -206,32 +211,6 @@ class TestVisiblePayload(SimpleTestCase):
         visible = visible_payload(payload, reader)
 
         assert [shown.title for shown in visible.topics or []] == topics
-
-    def test_reader_does_not_see_measures_or_proposals_over_denied_tables_or_hidden_metrics(self) -> None:
-        payload = UsageSnapshotPayload(
-            uncovered=[
-                _group("select sum(amount) from billing"),
-                _group("select count() from events", matched=_HIDDEN),
-                _group("select count() from events", matched=_VISIBLE),
-                _group("select count() from events where " + "x = 1 and " * 200 + "1", matched=_VISIBLE),
-            ],
-            proposed_metrics=[
-                _proposal("select sum(amount) from billing", digests=["select sum(amount) from billing"]),
-                _proposal("select count() from events", digests=["select count() from events"]),
-                # The draft names no denied table, but the measure it drafts from reads one.
-                _proposal("select count() from invoices", digests=["select sum(amount) from billing"]),
-                # A proposal with no measures, or a measure the payload does not hold, cannot be checked.
-                _proposal("select count() from events", digests=[]),
-                _proposal("select count() from events", digests=["select avg(amount) from events"]),
-            ],
-        )
-
-        visible = visible_payload(
-            payload, UsageReader(visible_metric_ids=frozenset({_VISIBLE}), denied_tables=frozenset({"billing"}))
-        )
-
-        assert [group.matched_metric_id for group in visible.uncovered or []] == [_VISIBLE]
-        assert [proposal.definition for proposal in visible.proposed_metrics or []] == ["select count() from events"]
 
 
 class TestViewableCharts(SimpleTestCase):
@@ -265,13 +244,11 @@ class TestViewableCharts(SimpleTestCase):
             patch(_VIEWABLE, return_value={"allowed": MagicMock()}),
             patch(f"{_SNAPSHOTS}.viewable_dashboard_ids", return_value=viewable_dashboards),
         ):
-            visible = _viewable_charts(
-                UsageSnapshotPayload(proposed_metrics=[_proposal("select count() from events", charts)]), reader
-            )
+            [shown] = shown_charts([ShownCharts(charts=charts, other_charts=0)], reader)
 
-        assert [
-            (chart.insight_short_id, chart.dashboard_name) for chart in (visible.proposed_metrics or [])[0].charts
-        ] == [("allowed", dashboard_name)]
+        assert [(chart.insight_short_id, chart.dashboard_name) for chart in shown.charts] == [
+            ("allowed", dashboard_name)
+        ]
 
     def test_charts_the_reader_may_not_open_leave_their_places_to_the_next_ones(self) -> None:
         access = MagicMock()
@@ -294,17 +271,11 @@ class TestViewableCharts(SimpleTestCase):
             patch(_VIEWABLE, return_value={f"allowed{index}": MagicMock() for index in range(7)}),
             patch(f"{_SNAPSHOTS}.viewable_dashboard_ids", return_value=set()),
         ):
-            visible = _viewable_charts(
-                UsageSnapshotPayload(
-                    proposed_metrics=[_proposal("select count() from events", charts, other_charts=3)]
-                ),
-                reader,
-            )
+            [shown] = shown_charts([ShownCharts(charts=charts, other_charts=3)], reader)
 
-        [proposal] = visible.proposed_metrics or []
-        assert [chart.insight_short_id for chart in proposal.charts] == [f"allowed{index}" for index in range(5)]
+        assert [chart.insight_short_id for chart in shown.charts] == [f"allowed{index}" for index in range(5)]
         # Two allowed charts past the shown ones, and the three the scan did not store.
-        assert proposal.other_charts == 5
+        assert shown.other_charts == 5
 
 
 class TestDeniedViews(SimpleTestCase):
@@ -383,6 +354,7 @@ class TestUsageSnapshotAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["id"] == str(newest.id)
         assert response.json()["payload"]["metric_runs"] is None
+        assert {"uncovered", "proposed_metrics", "adjusted_runs"}.isdisjoint(response.json()["payload"])
         assert response.json()["hidden_topics"] == 0
 
     def test_suggested_metrics_returns_one_page_with_only_the_charts_the_reader_may_open(self) -> None:
