@@ -11,8 +11,8 @@ from pydantic import BaseModel
 from temporalio import activity
 from temporalio.worker import ActivityInboundInterceptor, ExecuteActivityInput, Interceptor
 
-from posthog.models import organization_admission
-from posthog.models.organization_admission import Admission, AdmissionUnavailable
+from posthog.organization_admission import admission as organization_admission
+from posthog.organization_admission.admission import Admission, AdmissionUnavailable
 from posthog.temporal.common.interceptor import ALL_TASK_QUEUES
 
 
