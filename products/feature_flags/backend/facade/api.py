@@ -30,7 +30,7 @@ caller cannot surface a 409/change request), so ``ApprovalRequired`` is never ra
 from datetime import datetime
 from typing import Any, Literal
 
-from django.db import OperationalError
+from django.db import OperationalError, router
 from django.db.models import F
 
 import structlog
@@ -206,7 +206,10 @@ def lock_and_check_flag_activation(flag_id: int, *, team: Team, user: User) -> N
     in the order every serializer write uses, and holds the locks until the caller's transaction ends,
     so call it inside one and save the flag before leaving it.
     """
-    flag = FeatureFlag.objects_including_soft_deleted.get(pk=flag_id, team__project_id=team.project_id)
+    # The primary, because the flag can be a row this transaction inserted and a replica cannot see it.
+    flag = FeatureFlag.objects_including_soft_deleted.using(router.db_for_write(FeatureFlag)).get(
+        pk=flag_id, team__project_id=team.project_id
+    )
     context = _serializer_context(team, user, None, method="PATCH")
     serializer = FeatureFlagSerializer(flag, data={"active": True}, partial=True, context=context)
     try:
@@ -264,16 +267,29 @@ def unarchive_flag(flag: FeatureFlag, *, team: Team, user: Any, request: Any | N
     return update_flag(flag, {"archived": False}, team=team, user=user, request=request)
 
 
-def validate_flag_restorable(flag_id: int, *, team_id: int) -> None:
-    """Raise ``ValidationError`` when a release condition targets a missing or deleted cohort.
+def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = None) -> None:
+    """Raise ``ValidationError`` when a restored flag could not evaluate its conditions.
 
-    A restored flag with such a condition fails every evaluation that reaches it. ``update_flag`` runs this
-    check on a restore. A caller that restores a flag another way must run it first. A
-    hard-deleted id or another team's flag has nothing to check.
+    A restored flag fails every evaluation that reaches a release condition on a missing or deleted cohort. An
+    active flag also fails where a dependency evaluates in a runtime the flag does not, and the error code is
+    ``dependency_runtime_mismatch``. ``update_flag`` runs these checks on a restore. A caller that restores a
+    flag another way must run them first, and the flag dependency check holds its row locks only until the
+    caller's transaction ends. A hard-deleted id or another team's flag has nothing to check.
     """
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
         _validate_stored_cohort_references(flag)
+        serializer = FeatureFlagSerializer(
+            flag,
+            data={"deleted": False},
+            partial=True,
+            context=_serializer_context(flag.team, user, None, method="PATCH"),
+        )
+        try:
+            serializer.lock_and_check_activation({"deleted": False})
+        except OperationalError as error:
+            serializer._reraise_deadlock(error)
+            raise
 
 
 def clear_feature_enrollment(flag_id: int, *, team: Team) -> None:

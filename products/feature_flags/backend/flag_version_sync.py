@@ -328,9 +328,9 @@ def _dependent_flags(sources: list[FeatureFlag], project_id: int) -> list[tuple[
     return dependents
 
 
-def dependent_flag_ids(flag: FeatureFlag, project_id: int) -> set[int]:
-    """Ids of the flags whose version a definition change to `flag` bumps."""
-    return {dependent.pk for dependent, _ in _dependent_flags([flag], project_id)}
+def dependent_flag_ids(flag_id: int, project_id: int) -> set[int]:
+    """Ids of the flags whose version a definition change to the flag bumps."""
+    return {dependent.pk for dependent, _ in _dependent_flags([FeatureFlag(pk=flag_id)], project_id)}
 
 
 def _flags_referencing_cohort(cohort: Cohort) -> list[FeatureFlag]:

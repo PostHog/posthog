@@ -2310,6 +2310,44 @@ class TestOrganizationFeatureFlagCopy(APIBaseTest, QueryMatchingTest):
         copied_dependency_keys = [prop["key"] for prop in copied_a.filters["groups"][0]["properties"]]
         self.assertEqual(copied_dependency_keys, [str(target_b.id), str(copied_c.id)])
 
+    def test_dependency_requirements_refuse_a_reused_target_whose_runtime_the_copy_cannot_use(self):
+        source_dependency = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="all",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+        source_flag = FeatureFlag.objects.create(
+            team=self.team_1,
+            created_by=self.user,
+            key="runtime-dependent",
+            active=True,
+            evaluation_runtime="server",
+            filters={
+                "groups": [
+                    {"rollout_percentage": 100, "properties": [self._flag_dependency_property(source_dependency)]}
+                ]
+            },
+        )
+        FeatureFlag.objects.create(
+            team=self.team_2,
+            created_by=self.user,
+            key="runtime-dependency",
+            active=True,
+            evaluation_runtime="client",
+            filters={"groups": [{"rollout_percentage": 100}]},
+        )
+
+        response = self._post_dependency_requirements(source_flag)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        requirements = response.json()
+        self.assertFalse(requirements["can_copy_dependencies"])
+        self.assertEqual(requirements["reused_dependency_keys"], [])
+        self.assertIn("evaluates client-side only", requirements["warnings"][0])
+
     def test_copy_feature_flag_with_dependencies_ignores_restricted_transitive_dependency_under_reused_target(self):
         from products.access_control.backend.models.access_control import AccessControl
 

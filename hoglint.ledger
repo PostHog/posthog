@@ -5133,7 +5133,6 @@ model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	p
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	posthog.tasks.update_survey_iteration	write(update)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.approvals.backend.actions.feature_flags	instance-single	4
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.approvals.backend.actions.feature_flags	isinstance	1
-model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.approvals.backend.actions.feature_flags	lock	2
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.approvals.backend.management.commands.approval_coverage	instance-many(filter)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.demo.backend.logic.matrix.matrix	write(create)	1
 model-crossings	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.demo.backend.logic.products.hedgebox.matrix	instance-single	8

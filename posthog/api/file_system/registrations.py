@@ -336,7 +336,7 @@ def _feature_flag_pre_restore(context: RestoreContext, feature_flag: Any) -> Non
     )
 
     # The endpoint shows a ValidationError's message. It replaces a ValueError with its generic refusal.
-    validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id)
+    validate_flag_restorable(feature_flag.id, team_id=feature_flag.team_id, user=context.user)
 
 
 def _feature_flag_post_restore(context: RestoreContext, feature_flag: Any) -> None:

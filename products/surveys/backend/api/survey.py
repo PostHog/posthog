@@ -503,15 +503,23 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
     return bool(survey.start_date) and not survey.end_date and not survey.archived
 
 
+def lock_survey_flags(survey: "Survey", user: User) -> None:
+    """Lock the survey's flags with their dependencies and dependents in id order, as the flag serializer does.
+
+    Call it inside the transaction before any write to the survey row. A flag edit that holds a flag lock can
+    wait for the survey row, so a writer that holds the survey row first and then waits for a flag can deadlock with it.
+    """
+    flag_ids = [flag_id for flag_id in (survey.targeting_flag_id, survey.internal_targeting_flag_id) if flag_id]
+    if flag_ids:
+        lock_flags_with_dependencies(flag_ids, team=survey.team, user=user)
+
+
 def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
     flag_ids = {
         flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
     }
     with transaction.atomic():
-        # Lock the flags with their dependencies and dependents in id order, as the flag serializer does.
-        lock_flags_with_dependencies(
-            [flag_id for flag_id in flag_ids.values() if flag_id is not None], team=survey.team, user=user
-        )
+        lock_survey_flags(survey, user)
         # Lock the flags before reading the survey's lifecycle fields. The sync that takes the locks last then sees
         # every start, end or archive write committed before it, so racing lifecycle changes converge on the
         # survey's latest state. Fresh rows also keep the activity log, which diffs against the stored row, from
@@ -2205,6 +2213,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # its internal flags join the block, so a gate refusing an internal flag cannot leave
         # the edits saved behind a 400.
         with gated_atomic():
+            lock_survey_flags(instance, user)
             if validated_data.get("remove_targeting_flag"):
                 if instance.targeting_flag:
                     assert_feature_flag_write_scope(
@@ -2731,6 +2740,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         previous_start = survey.start_date
         survey.start_date = now
         with transaction.atomic():
+            lock_survey_flags(survey, cast(User, request.user))
             survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
             sync_survey_flags_active_state(survey, cast(User, request.user))
 

@@ -1,3 +1,4 @@
+import time
 import threading
 from collections.abc import Callable
 from types import SimpleNamespace
@@ -257,17 +258,67 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert reason.endswith("other flags you don't have access to")
         assert "more" not in reason
 
-    def test_enabling_does_not_name_an_unreadable_disabled_dependency(self) -> None:
-        hidden = self._hidden_flag_as_member("secret_disabled_key", "all", active=False)
+    @parameterized.expand([("hidden_flag_disabled", False), ("hidden_flag_active", True)])
+    def test_enabling_a_flag_does_not_depend_on_the_state_of_an_unreadable_dependency(
+        self, _name: str, hidden_active: bool
+    ) -> None:
+        hidden = self._hidden_flag_as_member("secret_state_key", "all", active=hidden_active)
         dependent = self._flag("readable_dependent", "all", filters=_depends_on(hidden.id), active=False)
 
         response = self._patch(dependent, {"active": True})
 
-        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert "secret_disabled_key" not in str(response.json())
-        assert f"ID: {hidden.id}" not in str(response.json())
+        assert response.status_code == status.HTTP_200_OK, response.json()
         dependent.refresh_from_db()
-        assert not dependent.active
+        assert dependent.active
+
+    def test_enabling_checks_the_disabled_dependencies_the_write_leaves_in_place(self) -> None:
+        self._enable_object_access_controls()
+        readable_disabled = self._flag("readable_disabled", "all", active=False)
+        removed_disabled = self._flag("removed_disabled", "all", active=False)
+        dependent = self._flag(
+            "dependent", "all", filters=_depends_on(readable_disabled.id, removed_disabled.id), active=False
+        )
+
+        refused = self._patch(dependent, {"active": True, "filters": _depends_on(readable_disabled.id)})
+        removed = self._patch(
+            dependent, {"active": True, "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]}}
+        )
+
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.json()
+        assert "readable_disabled" in refused.json()["detail"]
+        assert "removed_disabled" not in refused.json()["detail"]
+        assert removed.status_code == status.HTTP_200_OK, removed.json()
+
+    def test_enabling_without_filters_skips_the_formats_behind_an_unreadable_dependency(self) -> None:
+        hidden = self._hidden_flag_as_member("secret_v2_key", "all", filters={"version": 2})
+        readable = self._flag("readable_middle", "all", filters=_depends_on(hidden.id))
+        dependent = self._flag("dependent", "all", filters=_depends_on(readable.id), active=False)
+
+        response = self._patch(dependent, {"active": True})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    def test_adding_a_dependency_with_a_missing_dependency_behind_it_is_rejected(self) -> None:
+        gone = self._flag("gone", "all")
+        middle = self._flag("middle", "all", filters=_depends_on(gone.id))
+        FeatureFlag.objects.filter(pk=gone.pk).delete()
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"key": "new_dependent", "filters": _depends_on(middle.id)},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert str(gone.id) in response.json()["detail"]
+
+    def test_malformed_filters_on_an_unreadable_flag_do_not_break_an_unrelated_edit(self) -> None:
+        hidden = self._hidden_flag_as_member("secret_malformed_key", "all", filters=[1])
+        readable = self._flag("readable_dependent", "all", filters=_depends_on(hidden.id))
+
+        response = self._patch(readable, {"filters": _depends_on(hidden.id, rollout_percentage=50)})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
 
     def test_dependent_flags_endpoint_omits_unreadable_dependents(self) -> None:
         target = self._flag("readable_target", "all")
@@ -344,7 +395,7 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
 
-    @parameterized.expand([("plus_sign", "+{id}"), ("space", " {id}"), ("underscore", "{id}_0"), ("arabic_digit", "٧")])
+    @parameterized.expand([("space", " {id}"), ("underscore", "{id}_0"), ("arabic_digit", "٧")])
     def test_adding_a_non_canonical_flag_reference_is_rejected(self, _name: str, template: str) -> None:
         target = self._flag("target", "all")
         dependent = self._flag("dependent", "all")
@@ -402,13 +453,16 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.json()["detail"].startswith("Circular dependency detected")
         assert "hidden_cycle_flag" not in str(response.json())
 
-    def test_runtime_change_finds_a_dependent_with_a_zero_padded_reference(self) -> None:
+    @parameterized.expand([("zero_padded", "0{id}"), ("plus_sign", "+{id}")])
+    def test_runtime_change_finds_a_dependent_with_a_padded_or_signed_reference(
+        self, _name: str, template: str
+    ) -> None:
         target = self._flag("target", "all")
-        dependent = self._flag("zero_padded_dependent", "server")
+        dependent = self._flag("padded_dependent", "server")
         dependent.filters = {
             "groups": [
                 {
-                    "properties": [{"key": f"0{target.id}", "type": "flag", "value": "true"}],
+                    "properties": [{"key": template.format(id=target.id), "type": "flag", "value": "true"}],
                     "rollout_percentage": 100,
                 }
             ]
@@ -554,27 +608,57 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
 
         padded = self._flag("padded", "all", filters=depends_on_key(f"00{first.id}"))
         plain = self._flag("plain", "all", filters=depends_on_key(str(second.id)))
-        self._flag("signed", "all", filters=depends_on_key(f"+{first.id}"))
+        signed = self._flag("signed", "all", filters=depends_on_key(f"+{first.id}"))
+        self._flag("misspelled", "all", filters=depends_on_key(f"{unreferenced.id}_0"))
+        # One row naming two flags, one of them spelled the way the flags service does not read.
+        both = self._flag(
+            "both",
+            "all",
+            filters={
+                "groups": [
+                    {
+                        "properties": [
+                            {"key": str(second.id), "type": "flag", "value": "true"},
+                            {"key": f"{unreferenced.id}_0", "type": "flag", "value": "true"},
+                        ],
+                        "rollout_percentage": 100,
+                    }
+                ]
+            },
+        )
         self._flag("prefix", "all", filters=depends_on_key(f"{unreferenced.id}0"))
 
         result = find_dependent_flags_batch([first, second, unreferenced])
 
         assert {fid: [f.id for f in flags] for fid, flags in result.items()} == {
-            first.id: [padded.id],
-            second.id: [plain.id],
+            first.id: [padded.id, signed.id],
+            second.id: [both.id, plain.id],
             unreferenced.id: [],
         }
 
-    def test_changing_a_stored_reference_to_a_non_canonical_spelling_is_rejected(self) -> None:
-        target = self._flag("target", "all")
-        dependent = self._flag("dependent", "server", filters=_depends_on(target.id))
-        respelled = _depends_on(target.id)
-        respelled["groups"][0]["properties"][0]["key"] = f"+{target.id}"
+    def test_correcting_an_unresolvable_stored_reference_checks_the_runtime(self) -> None:
+        target = self._flag("target", "client")
+        unresolvable = _depends_on(target.id)
+        unresolvable["groups"][0]["properties"][0]["key"] = f"{target.id}_0"
+        dependent = self._flag("dependent", "server", filters=unresolvable)
 
-        response = self._patch(dependent, {"filters": respelled})
+        response = self._patch(dependent, {"filters": _depends_on(target.id)})
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
-        assert "must reference flag IDs" in response.json()["detail"]
+        assert response.json()["code"] == "dependency_runtime_mismatch"
+
+    def test_restoring_a_flag_checks_the_runtime_of_its_stored_dependencies(self) -> None:
+        from products.feature_flags.backend.facade.api import validate_flag_restorable
+
+        dependency = self._flag("dependency", "all")
+        dependent = self._flag("dependent", "server", filters=_depends_on(dependency.id))
+        FeatureFlag.objects.filter(pk=dependent.pk).update(deleted=True)
+        FeatureFlag.objects.filter(pk=dependency.pk).update(evaluation_runtime="client")
+
+        with self.assertRaises(ValidationError) as raised:
+            validate_flag_restorable(dependent.id, team_id=self.team.id, user=self.user)
+
+        assert "client-side only" in str(raised.exception.detail)
 
     def test_turning_a_flag_off_while_changing_its_runtime_does_not_check_stored_dependencies(self) -> None:
         dependency = self._flag("dependency", "client")
@@ -673,6 +757,20 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
         if not Team.objects.filter(pk=self.team.pk).exists():
             type(self).setUpTestData()
 
+    def _waits_on_a_lock(self, thread: threading.Thread, timeout: float = 10) -> bool:
+        """Poll until a database backend waits on a row lock. False when the thread ends first or the wait times out."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and thread.is_alive():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND wait_event_type = 'Lock' AND pid <> pg_backend_pid()"
+                )
+                if cursor.fetchone():
+                    return True
+            time.sleep(0.05)
+        return False
+
     def _flag(self, key: str, runtime: str) -> FeatureFlag:
         return FeatureFlag.objects.create(
             team=self.team,
@@ -727,8 +825,7 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
         holder.start()
         assert holding.wait(timeout=30)
         writer.start()
-        writer.join(timeout=2)
-        blocked = writer.is_alive()
+        blocked = self._waits_on_a_lock(writer)
         try:
             # The writer waits on the dependent, so it must not hold the dependency's row meanwhile.
             with transaction.atomic():
@@ -740,6 +837,38 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
 
         assert blocked, "the write did not wait for the dependent's row"
         assert outcome == {"saved": True}
+
+    def test_lock_flag_for_write_locks_the_dependency_and_the_dependent_with_the_flag(self) -> None:
+        from django.db import OperationalError
+
+        from products.feature_flags.backend.api.feature_flag import lock_flag_for_write
+
+        dependency = self._flag("dependency", "all")
+        middle = self._flag("middle", "all")
+        dependent = self._flag("dependent", "all")
+        FeatureFlag.objects.filter(pk=middle.pk).update(filters=_depends_on(dependency.id))
+        FeatureFlag.objects.filter(pk=dependent.pk).update(filters=_depends_on(middle.id))
+        holding, release = threading.Event(), threading.Event()
+
+        def hold_the_locks() -> None:
+            try:
+                with transaction.atomic():
+                    lock_flag_for_write(middle.pk)
+                    holding.set()
+                    release.wait(timeout=30)
+            finally:
+                connection.close()
+
+        holder = threading.Thread(target=hold_the_locks)
+        holder.start()
+        assert holding.wait(timeout=30)
+        try:
+            for flag in (dependency, middle, dependent):
+                with self.assertRaises(OperationalError), transaction.atomic():
+                    FeatureFlag.objects.select_for_update(nowait=True).get(pk=flag.pk)
+        finally:
+            release.set()
+            holder.join(timeout=30)
 
     def test_adding_a_dependency_waits_for_a_concurrent_runtime_change_to_it(self) -> None:
         from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer
@@ -788,8 +917,7 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
         changer.start()
         assert holding.wait(timeout=30)
         writer.start()
-        writer.join(timeout=2)
-        blocked = writer.is_alive()
+        blocked = self._waits_on_a_lock(writer)
         release.set()
         changer.join(timeout=30)
         writer.join(timeout=30)
@@ -850,8 +978,7 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
         adder.start()
         assert holding.wait(timeout=30)
         changer.start()
-        changer.join(timeout=2)
-        blocked = changer.is_alive()
+        blocked = self._waits_on_a_lock(changer)
         release.set()
         adder.join(timeout=30)
         changer.join(timeout=30)
@@ -907,8 +1034,7 @@ class TestFeatureFlagDependencyRuntimeLocking(NonAtomicBaseTest):
         holder.start()
         assert holding.wait(timeout=30)
         writer.start()
-        writer.join(timeout=2)
-        blocked = writer.is_alive()
+        blocked = self._waits_on_a_lock(writer)
         release.set()
         holder.join(timeout=30)
         writer.join(timeout=30)

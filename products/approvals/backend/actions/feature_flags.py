@@ -17,7 +17,11 @@ from products.approvals.backend.actions.base import BaseAction
 from products.approvals.backend.exceptions import ApplyFailed, PreconditionFailed
 from products.approvals.backend.flag_payloads import ENCRYPTED_PAYLOADS_KEY, withhold_encrypted_payloads
 from products.approvals.backend.ownership import OWNER_KIND_UNOWNED, owner_in_scope, owner_kind_changed
-from products.feature_flags.backend.api.feature_flag import FeatureFlagSerializer, flag_version_conflict_message
+from products.feature_flags.backend.api.feature_flag import (
+    FeatureFlagSerializer,
+    flag_version_conflict_message,
+    lock_flag_for_write,
+)
 from products.feature_flags.backend.api.filters_schema import FEATURE_FLAG_OPERATOR_ALIASES
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.ownership import MINTED_OWNER_CONTEXT_KEY, flag_owner_kind
@@ -552,8 +556,9 @@ class FeatureFlagActionBase(BaseAction):
             return _apply_create(validated_intent, context)
 
         with transaction.atomic():
-            # nosemgrep: idor-lookup-without-team (flag_id from validated change request intent, originally team-scoped)
-            flag = FeatureFlag.objects.select_for_update().get(id=validated_intent["flag_id"])
+            flag = lock_flag_for_write(validated_intent["flag_id"])
+            if flag.deleted:
+                raise FeatureFlag.DoesNotExist
 
             if flag.version != validated_intent["preconditions"]["version"]:
                 raise PreconditionFailed(
@@ -905,8 +910,9 @@ class UpdateFeatureFlagAction(BaseAction):
             return _apply_create(validated_intent, context)
 
         with transaction.atomic():
-            # nosemgrep: idor-lookup-without-team (flag_id from validated change request intent, originally team-scoped)
-            flag = FeatureFlag.objects.select_for_update().get(id=validated_intent["flag_id"])
+            flag = lock_flag_for_write(validated_intent["flag_id"])
+            if flag.deleted:
+                raise FeatureFlag.DoesNotExist
 
             if flag.version != validated_intent["preconditions"]["version"]:
                 raise PreconditionFailed(

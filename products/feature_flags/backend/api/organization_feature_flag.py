@@ -53,7 +53,11 @@ from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
 from products.cohorts.backend.models.util import get_all_cohort_dependencies, sort_cohorts_topologically
-from products.feature_flags.backend.api.feature_flag import FlagLifecycleWriteRequest
+from products.feature_flags.backend.api.feature_flag import (
+    FlagLifecycleWriteRequest,
+    _describe_runtime,
+    _runtime_supports_dependency,
+)
 from products.feature_flags.backend.encrypted_flag_payloads import (
     get_decrypted_flag_payloads,
     get_decrypted_flag_payloads_protected,
@@ -86,6 +90,7 @@ class DependencyCopyGraph:
     dependency_flags: list[FeatureFlag]
     root_dependency_flag_ids: list[int]
     dependency_edges: dict[int, set[int]]
+    source_runtime: str | None = None
 
 
 @dataclass(frozen=True)
@@ -921,6 +926,7 @@ class OrganizationFeatureFlagView(
             for root_dependency_flag_id in root_dependency_flag_ids:
                 decision = self._collect_dependency_copy_requirements(
                     root_dependency_flag_id,
+                    dependency_graph.source_runtime,
                     dependency_flags_by_id,
                     dependency_ids_by_flag_id,
                     dependency_order_by_id,
@@ -975,6 +981,7 @@ class OrganizationFeatureFlagView(
     def _collect_dependency_copy_requirements(
         self,
         dependency_flag_id: int,
+        dependent_runtime: str | None,
         dependency_flags_by_id: dict[int, FeatureFlag],
         dependency_ids_by_flag_id: dict[int, set[int]],
         dependency_order_by_id: dict[int, int],
@@ -1001,6 +1008,15 @@ class OrganizationFeatureFlagView(
 
         target_flag = target_flags_by_key.get(source_dependency.key)
         if target_flag and target_flag.active:
+            if not _runtime_supports_dependency(dependent_runtime, target_flag.evaluation_runtime):
+                return self._deny_dependency_copy(
+                    dependency_flag_id,
+                    dependency_copy_requirements_by_id,
+                    warnings,
+                    f"Dependency copying isn't available because flag '{source_dependency.key}' evaluates "
+                    f"{_describe_runtime(target_flag.evaluation_runtime)} in the target project, and a flag that depends "
+                    "on it evaluates elsewhere. Change that flag's runtime or copy without dependencies.",
+                )
             decision = _DependencyCopyDecision(True, set(), {source_dependency.key})
             dependency_copy_requirements_by_id[dependency_flag_id] = decision
             return decision
@@ -1035,6 +1051,7 @@ class OrganizationFeatureFlagView(
         ):
             child_decision = self._collect_dependency_copy_requirements(
                 child_dependency_id,
+                source_dependency.evaluation_runtime,
                 dependency_flags_by_id,
                 dependency_ids_by_flag_id,
                 dependency_order_by_id,
@@ -1128,6 +1145,7 @@ class OrganizationFeatureFlagView(
             dependency_flags=dependency_flags,
             root_dependency_flag_ids=root_dependency_flag_ids,
             dependency_edges=dependency_edges,
+            source_runtime=source_flag.evaluation_runtime,
         )
 
     def _extract_direct_flag_dependency_references_from_filters(self, filters: dict[str, Any]) -> list[str]:

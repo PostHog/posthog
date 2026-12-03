@@ -306,9 +306,9 @@ class TestFeatureFlagDependencyFormats(APIBaseTest):
         assert source.filters == filters
 
     @parameterized.expand(
-        # The person case allows one membership lookup for the read check on dependencies. The HTTP path reuses
+        # Every case allows one membership lookup for the read check on dependencies. The HTTP path reuses
         # the view's cached membership, so the request-level cost is unchanged.
-        [("person", False, 2, 9), ("group", True, 2, 2), ("wide_group", True, DEPENDENCY_BATCH_SIZE + 1, 3)]
+        [("person", False, 2, 9), ("group", True, 2, 3), ("wide_group", True, DEPENDENCY_BATCH_SIZE + 1, 4)]
     )
     @override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set())
     def test_diamond_preserves_dependency_query_bound(
