@@ -1,11 +1,22 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { isFeatureFlagEnabled, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import createFeatureFlagHooks, {
     AUTO_RELEASE_NOTE,
+    FULL_ROLLOUT_NOTE,
+    NEXT_STEP_TAIL,
+    OFF_FLAG_NOTE,
+    PARTIAL_ROLLOUT_NOTE,
     RELEASE_SUGGESTIONS_NOTE,
     RELEASE_SUGGESTIONS_TIMEOUT_MS,
 } from '@/tools/featureFlags/createFeatureFlagHooks'
+import { FEATURE_FLAGS_LAUNCH_FLAG } from '@/tools/featureFlags/launchFlag'
 import type { Context } from '@/tools/types'
+
+vi.mock('@/lib/posthog/flags', () => ({
+    isFeatureFlagEnabled: vi.fn(async () => false),
+    resolveFeatureFlagOverrides: vi.fn(() => ({})),
+}))
 
 const FLAG = { id: 42, key: 'checkout-redesign', filters: { groups: [{ properties: [], rollout_percentage: 100 }] } }
 const SUGGESTION = { id: 'release-1', name: 'Checkout redesign', matched_terms: ['checkout', 'redesign'] }
@@ -101,5 +112,74 @@ describe('createFeatureFlagHooks.afterResponse', () => {
 
         await expect(pending).resolves.not.toHaveProperty('release_suggestions')
         expect(aborted).toBe(true)
+    })
+})
+
+describe('createFeatureFlagHooks next-step note', () => {
+    function launchContext(): Context {
+        return {
+            stateManager: {
+                getProjectId: async () => '7',
+                getAnalyticsContext: async () => ({ organizationId: 'org-1', projectUuid: 'project-1' }),
+            },
+            getDistinctId: async () => 'user-1',
+            api: { request: async () => ({ feature_flag_id: 42, auto_release: false, current: [], suggestions: [] }) },
+        } as unknown as Context
+    }
+
+    afterEach(() => {
+        vi.mocked(isFeatureFlagEnabled).mockReset().mockResolvedValue(false)
+        vi.mocked(resolveFeatureFlagOverrides).mockReset().mockReturnValue({})
+    })
+
+    it.each([
+        { name: 'off', flag: { ...FLAG, active: false }, note: OFF_FLAG_NOTE },
+        {
+            name: 'on for part of its audience',
+            flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: 25 }] } },
+            note: PARTIAL_ROLLOUT_NOTE,
+        },
+        { name: 'on for everyone it matches', flag: { ...FLAG, active: true }, note: FULL_ROLLOUT_NOTE },
+        {
+            name: 'on with a condition that has no rollout',
+            flag: { ...FLAG, active: true, filters: { groups: [{ properties: [], rollout_percentage: null }] } },
+            note: FULL_ROLLOUT_NOTE,
+        },
+    ])('adds the next step for a flag that is $name when the launch flag is on', async ({ flag, note }) => {
+        vi.mocked(isFeatureFlagEnabled).mockResolvedValue(true)
+
+        const result = (await createFeatureFlagHooks.afterResponse(launchContext(), {}, flag)) as Record<
+            string,
+            unknown
+        >
+
+        expect(result._agentNote).toBe(note + NEXT_STEP_TAIL)
+        expect(isFeatureFlagEnabled).toHaveBeenCalledWith(FEATURE_FLAGS_LAUNCH_FLAG, 'user-1', {
+            organization: 'org-1',
+            project: 'project-1',
+        })
+    })
+
+    it('adds no note when the launch flag is off', async () => {
+        const result = (await createFeatureFlagHooks.afterResponse(
+            launchContext(),
+            {},
+            { ...FLAG, active: false }
+        )) as Record<string, unknown>
+
+        expect(result).not.toHaveProperty('_agentNote')
+    })
+
+    it('follows a flag override without evaluating the flag', async () => {
+        vi.mocked(resolveFeatureFlagOverrides).mockReturnValue({ [FEATURE_FLAGS_LAUNCH_FLAG]: true })
+
+        const result = (await createFeatureFlagHooks.afterResponse(
+            launchContext(),
+            {},
+            { ...FLAG, active: false }
+        )) as Record<string, unknown>
+
+        expect(result._agentNote).toBe(OFF_FLAG_NOTE + NEXT_STEP_TAIL)
+        expect(isFeatureFlagEnabled).not.toHaveBeenCalled()
     })
 })
