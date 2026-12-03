@@ -69,3 +69,32 @@ backfills with `limit`.
 - Per-shard heartbeat every ~2 minutes: progress, rate, ETA, outcome breakdown.
 - Prometheus: `posthog_web_analytics_warming_queries_total{outcome=...}`,
   `posthog_web_analytics_warming_shapes_selected`.
+
+## Temporal workflow (migration in progress)
+
+The same warming runs as the `web-analytics-cache-warming` Temporal workflow on
+`web-analytics-warming-task-queue`, served by the `temporal-worker-web-analytics-warming`
+fleet. Its schedule (`web-analytics-cache-warming-schedule`, hourly at :03) is created
+paused. Unpause it in the Temporal UI only after stopping the Dagster schedule, so the
+two warmers never run the same hour. Deploys keep the pause.
+
+Each run publishes the volume floor and writes the selection to object storage, one file
+per shard, under `web_analytics/warming_runs/<start hour>/<run id>/<shard>.json.gz`. It
+then warms one activity per shard (each in its own spawned process) and deletes the
+files, along with any files a run older than the execution timeout left behind. Every run,
+manual starts included, starts no shard attempt more than 6 hours after it began, so that
+sweep never deletes files a live run still reads. Queries run as the `web_analytics`
+ClickHouse user.
+
+Start a targeted run with the same inputs the Launchpad config takes, plus `dry_run`:
+
+```sh
+temporal workflow start --type web-analytics-cache-warming \
+  --task-queue web-analytics-warming-task-queue --workflow-id web-analytics-cache-warming-manual \
+  --input '{"mode": "refresh", "team_ids": [2], "limit": 500, "release_window_seconds": 0, "dry_run": false}'
+```
+
+Invalid inputs fail the run before it does any work. A run scoped by `team_ids` or
+`limit` skips the fleet-wide volume floor and reuses the last published one. A manual
+run is not blocked by the scheduled run, so keep `limit` small and start it outside the
+:03 to :25 window. Pause the schedule before a manual run with no scope.

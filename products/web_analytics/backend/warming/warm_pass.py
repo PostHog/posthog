@@ -15,6 +15,7 @@ from django.utils.dateparse import parse_datetime
 import structlog
 from prometheus_client import Counter
 
+from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.query_tagging import Feature, reset_query_tags, tag_queries
 from posthog.event_usage import EventSource
 from posthog.exceptions import ClickHouseAtCapacity
@@ -325,7 +326,12 @@ def warm_queries(
             # threads are reused, and tags a previous shape's runner added
             # (client_query_id, cache key, …) would otherwise leak into this one.
             reset_query_tags()
-            tag_queries(team_id=team.pk, trigger="webAnalyticsQueryWarming", feature=Feature.CACHE_WARMUP)
+            tag_queries(
+                team_id=team.pk,
+                trigger="webAnalyticsQueryWarming",
+                feature=Feature.CACHE_WARMUP,
+                ch_user=ClickHouseUser.WEB_ANALYTICS,
+            )
 
             query_json = replay_runner.maybe_opt_into_lazy_precompute(query_json)
 
