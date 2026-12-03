@@ -59,6 +59,7 @@ import { GENERATED_TOOLS as replay_vision } from './replay_vision'
 import { GENERATED_TOOLS as review_hog } from './review_hog'
 import { GENERATED_TOOLS as signals } from './signals'
 import { GENERATED_TOOLS as skills } from './skills'
+import { GENERATED_TOOLS as slack_app } from './slack_app'
 import { GENERATED_TOOLS as stamphog } from './stamphog'
 import { GENERATED_TOOLS as streamlit_apps } from './streamlit_apps'
 import { GENERATED_TOOLS as subscriptions } from './subscriptions'
@@ -137,6 +138,7 @@ export const GENERATED_TOOL_MAP: Record<string, () => ToolBase<ZodObjectAny>> = 
     ...review_hog,
     ...signals,
     ...skills,
+    ...slack_app,
     ...stamphog,
     ...streamlit_apps,
     ...subscriptions,

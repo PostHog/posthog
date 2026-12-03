@@ -49269,6 +49269,97 @@
             "validators": []
         }
     },
+    "slack-user-search": {
+        "name": "slack-user-search",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/slack/user/search/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "after",
+                    "key": "after",
+                    "csv": false
+                },
+                {
+                    "param": "cursor",
+                    "key": "cursor",
+                    "csv": false
+                },
+                {
+                    "param": "query",
+                    "key": "query",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "slack-user-thread": {
+        "name": "slack-user-thread",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/slack/user/thread/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "channel_id",
+                    "key": "channel_id",
+                    "csv": false
+                },
+                {
+                    "param": "ts",
+                    "key": "ts",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "sql-variables-create": {
         "name": "sql-variables-create",
         "kind": "http",

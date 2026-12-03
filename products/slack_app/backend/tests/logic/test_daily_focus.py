@@ -168,25 +168,45 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 
 
 @pytest.mark.parametrize(
-    "linked, slack_mcp, link_connects, daily_flag, expected",
+    "linked, slack_mcp, link_connects, daily_flag, light, user_scopes, expected",
     [
-        (True, True, True, True, DailyFocusAccess.READY),
-        (True, False, True, True, DailyFocusAccess.RELINK),
+        (True, True, True, True, False, "users:read", DailyFocusAccess.READY),
+        (True, False, True, True, False, "users:read", DailyFocusAccess.RELINK),
         # A new link would not connect a Slack MCP, so there is nothing to prompt.
-        (True, False, False, True, DailyFocusAccess.NONE),
-        (True, True, True, False, DailyFocusAccess.NONE),
-        (False, True, True, True, DailyFocusAccess.NONE),
+        (True, False, False, True, False, "users:read", DailyFocusAccess.NONE),
+        (True, True, True, False, False, "users:read", DailyFocusAccess.NONE),
+        (False, True, True, True, False, "users:read", DailyFocusAccess.NONE),
+        # The light run reads with the link's own token, so a working Slack MCP neither helps nor is needed.
+        (True, False, False, True, True, "search:read.public", DailyFocusAccess.READY),
+        (True, True, False, True, True, "users:read", DailyFocusAccess.RELINK),
     ],
-    ids=["slack mcp works", "needs relink", "relink would not help", "flag off", "not linked"],
+    ids=[
+        "slack mcp works",
+        "needs relink",
+        "relink would not help",
+        "flag off",
+        "not linked",
+        "light reads with the link",
+        "light link lacks search",
+    ],
 )
 @pytest.mark.django_db
 def test_daily_focus_access_tells_a_relink_from_no_access(
-    org_team_user, workspace_integration, link_user, linked, slack_mcp, link_connects, daily_flag, expected
+    org_team_user,
+    workspace_integration,
+    link_user,
+    linked,
+    slack_mcp,
+    link_connects,
+    daily_flag,
+    light,
+    user_scopes,
+    expected,
 ) -> None:
     _, _, user = org_team_user
     if linked:
-        link_user(user, user_scopes="users:read")
-    flags = {"slack-app-daily-focus-agent": daily_flag}
+        link_user(user, user_scopes=user_scopes)
+    flags = {"slack-app-daily-focus-agent": daily_flag, "slack-daily-focus-agent-light": light}
 
     with (
         patch("posthoganalytics.feature_enabled", side_effect=lambda key, *a, **k: flags[key]),

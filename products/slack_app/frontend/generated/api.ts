@@ -22,7 +22,73 @@ import type {
     SlackAppSettingsApi,
     SlackAppWorkspaceSetupApi,
     SlackAppWorkspaceSetupRetrieveParams,
+    SlackUserSearchPageApi,
+    SlackUserSearchParams,
+    SlackUserThreadApi,
+    SlackUserThreadParams,
 } from './api.schemas'
+
+export const getSlackUserSearchUrl = (projectId: string, params: SlackUserSearchParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/slack/user/search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack/user/search/`
+}
+
+/**
+ * Search the public channels, and the private channels the person allowed, of the person this run is for. Direct messages are never searched. Each page has at most 20 messages.
+ * @summary Search Slack as the person this run is for
+ */
+export const slackUserSearch = async (
+    projectId: string,
+    params: SlackUserSearchParams,
+    options?: RequestInit
+): Promise<SlackUserSearchPageApi> => {
+    return apiMutator<SlackUserSearchPageApi>(getSlackUserSearchUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSlackUserThreadUrl = (projectId: string, params: SlackUserThreadParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/slack/user/thread/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack/user/thread/`
+}
+
+/**
+ * Read a whole thread with its reactions, as the person this run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
+ * @summary Read a Slack thread as the person this run is for
+ */
+export const slackUserThread = async (
+    projectId: string,
+    params: SlackUserThreadParams,
+    options?: RequestInit
+): Promise<SlackUserThreadApi> => {
+    return apiMutator<SlackUserThreadApi>(getSlackUserThreadUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
 
 export const getSlackAppSettingsRetrieveUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/slack_app_settings/${id}/`

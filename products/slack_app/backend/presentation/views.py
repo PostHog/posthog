@@ -1,19 +1,23 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, cast
+from uuid import UUID
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
-from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, ValidationError
+from rest_framework.exceptions import APIException, NotFound, PermissionDenied, Throttled, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.api.mixins import validated_request
+from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import OAuthAccessTokenAuthentication
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 from posthog.models import User
 from posthog.models.user_integration import ReauthorizationRequired
-from posthog.oauth_provenance import is_sandbox_origin_request
+from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_origin_request
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.slack_app.backend.facade.api import (
@@ -23,6 +27,8 @@ from products.slack_app.backend.facade.api import (
     list_slack_channel_settings,
     list_slack_repository_options,
     list_slack_setup_channels,
+    read_daily_focus_slack_thread,
+    search_daily_focus_slack,
     set_slack_workspace_default_project,
     update_slack_channel_settings,
     update_slack_personal_settings,
@@ -43,6 +49,10 @@ from products.slack_app.backend.facade.types import (
     MAX_CHANNEL_TASK_INSTRUCTIONS_LENGTH,
     MAX_CHANNELS_TO_JOIN,
     ChannelCatalogBusy,
+    DailyFocusSlackBudgetSpent,
+    DailyFocusSlackDenied,
+    DailyFocusSlackScopeMissing,
+    DailyFocusSlackUnavailable,
     SlackPersonalSettingsChange,
     SlackReactionChoice,
     SlackSettingsInvalid,
@@ -689,3 +699,174 @@ class SlackAppSettingsViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         except SlackSettingsInvalid as error:
             raise ValidationError(str(error)) from error
         return Response(SlackAppChannelSettingsSerializer(channel).data)
+
+
+class SlackUserSearchQuerySerializer(serializers.Serializer):
+    query = serializers.CharField(
+        max_length=500,
+        help_text=(
+            "What to search for in Slack. A `<@U…>` mention finds messages that mention that person. "
+            "Words find messages about them, by meaning and by keyword."
+        ),
+    )
+    after = serializers.IntegerField(
+        required=False,
+        min_value=0,
+        help_text="Unix timestamp in seconds. Only messages posted after this time are returned.",
+    )
+    cursor = serializers.CharField(
+        required=False,
+        max_length=500,
+        help_text="The next_cursor value of the previous page. Leave it out for the first page.",
+    )
+
+
+class SlackUserContextMessageSerializer(serializers.Serializer):
+    user_id = serializers.CharField(allow_null=True, help_text="Slack ID of the person who posted the message.")
+    ts = serializers.CharField(help_text="Slack timestamp of the message.")
+    text = serializers.CharField(allow_blank=True, help_text="Message text, cut at 2,000 characters.")
+
+
+class SlackUserMessageSerializer(serializers.Serializer):
+    channel_id = serializers.CharField(help_text="Slack ID of the channel the message is in.")
+    channel_name = serializers.CharField(allow_null=True, help_text="Channel name, without the leading #.")
+    author_user_id = serializers.CharField(allow_null=True, help_text="Slack ID of the person who posted the message.")
+    author_is_bot = serializers.BooleanField(help_text="Whether an app or a bot posted the message.")
+    ts = serializers.CharField(
+        help_text="Slack timestamp of the message. Give it to slack-user-thread with the channel ID."
+    )
+    text = serializers.CharField(allow_blank=True, help_text="Message text, cut at 2,000 characters.")
+    permalink = serializers.CharField(allow_null=True, help_text="Slack link to the message.")
+    context_before = SlackUserContextMessageSerializer(
+        many=True,
+        help_text="Messages just before this one. In a thread, only messages of that thread. Only top results have them.",
+    )
+    context_after = SlackUserContextMessageSerializer(
+        many=True,
+        help_text="Messages just after this one. In a thread, only messages of that thread. Only top results have them.",
+    )
+
+
+class SlackUserSearchPageSerializer(serializers.Serializer):
+    messages = SlackUserMessageSerializer(many=True, help_text="Matching messages, newest first.")
+    next_cursor = serializers.CharField(
+        allow_null=True, help_text="Cursor for the next page, or null when there are no more results."
+    )
+
+
+class SlackUserThreadQuerySerializer(serializers.Serializer):
+    channel_id = serializers.RegexField(
+        r"^[CG][A-Z0-9]+$", max_length=40, help_text="Slack ID of the channel, as a search result gives it."
+    )
+    ts = serializers.RegexField(
+        r"^\d+\.\d+$",
+        max_length=32,
+        help_text="Slack timestamp of any message in the thread, as a search result gives it.",
+    )
+
+
+class SlackUserReactionSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Emoji name of the reaction, without colons.")
+    user_ids = serializers.ListField(
+        child=serializers.CharField(), help_text="Slack IDs of people who reacted. Slack can list fewer than count."
+    )
+    count = serializers.IntegerField(help_text="How many people reacted with this emoji.")
+
+
+class SlackUserThreadMessageSerializer(serializers.Serializer):
+    user_id = serializers.CharField(allow_null=True, help_text="Slack ID of the person who posted the message.")
+    is_bot = serializers.BooleanField(help_text="Whether an app or a bot posted the message.")
+    ts = serializers.CharField(help_text="Slack timestamp of the message.")
+    text = serializers.CharField(allow_blank=True, help_text="Message text, cut at 2,000 characters.")
+    reactions = SlackUserReactionSerializer(many=True, help_text="Emoji reactions on the message.")
+
+
+class SlackUserThreadSerializer(serializers.Serializer):
+    channel_id = serializers.CharField(help_text="Slack ID of the channel.")
+    messages = SlackUserThreadMessageSerializer(
+        many=True, help_text="The thread's root message and its replies, oldest first."
+    )
+    has_more = serializers.BooleanField(help_text="Whether the thread has more replies than the 100 returned.")
+
+
+class SlackUnavailable(APIException):
+    status_code = 503
+    default_detail = "Slack did not answer. Try again later."
+    default_code = "slack_unavailable"
+
+
+@contextmanager
+def _daily_focus_slack_errors() -> Iterator[None]:
+    try:
+        yield
+    except DailyFocusSlackDenied as error:
+        raise PermissionDenied("Only a daily focus run can read Slack here.") from error
+    except DailyFocusSlackBudgetSpent as error:
+        raise Throttled(detail="This run used all of its Slack reads.") from error
+    except DailyFocusSlackScopeMissing as error:
+        raise PermissionDenied("The person's Slack account link does not allow this read.") from error
+    except DailyFocusSlackUnavailable as error:
+        if error.retry_after is not None:
+            raise Throttled(wait=error.retry_after, detail="Slack is limiting reads for this person.") from error
+        raise SlackUnavailable() from error
+
+
+class SlackUserViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
+    """Slack reads as one person, with the user token of their Slack account link.
+
+    `slack_user` is an internal scope that only the daily focus run's sandbox token carries, so session auth,
+    personal API keys and user-granted OAuth tokens are refused.
+    """
+
+    scope_object = "slack_user"
+    authentication_classes = [OAuthAccessTokenAuthentication]
+
+    def _sandbox_task_id(self, request: Request) -> UUID | None:
+        return getattr(get_oauth_access_token(request), "sandbox_task_id", None)
+
+    @validated_request(
+        query_serializer=SlackUserSearchQuerySerializer,
+        responses={200: OpenApiResponse(response=SlackUserSearchPageSerializer)},
+        summary="Search Slack as the person this run is for",
+        description=(
+            "Search the public channels, and the private channels the person allowed, of the person this run is for. "
+            "Direct messages are never searched. Each page has at most 20 messages."
+        ),
+        operation_id="slack_user_search",
+    )
+    @action(detail=False, methods=["get"], url_path="search", required_scopes=["slack_user:read"])
+    def search(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        with _daily_focus_slack_errors():
+            page = search_daily_focus_slack(
+                self.team_id,
+                cast(User, request.user),
+                self._sandbox_task_id(request),
+                query=query["query"],
+                after=query.get("after"),
+                cursor=query.get("cursor"),
+            )
+        return Response(SlackUserSearchPageSerializer(page).data)
+
+    @validated_request(
+        query_serializer=SlackUserThreadQuerySerializer,
+        responses={200: OpenApiResponse(response=SlackUserThreadSerializer)},
+        summary="Read a Slack thread as the person this run is for",
+        description=(
+            "Read a whole thread with its reactions, as the person this run is for can see it. "
+            "Returns 403 when the person's Slack account link does not allow channel history."
+        ),
+        operation_id="slack_user_thread",
+    )
+    @action(detail=False, methods=["get"], url_path="thread", required_scopes=["slack_user:read"])
+    def thread(self, request: ValidatedRequest, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        with _daily_focus_slack_errors():
+            thread = read_daily_focus_slack_thread(
+                self.team_id,
+                cast(User, request.user),
+                self._sandbox_task_id(request),
+                channel_id=query["channel_id"],
+                ts=query["ts"],
+            )
+        return Response(SlackUserThreadSerializer(thread).data)

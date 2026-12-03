@@ -1,5 +1,8 @@
 from dataclasses import replace
 
+from posthog.scopes.catalog import SLACK_USER_SCOPE
+from posthog.temporal.oauth import MCP_READ_SCOPES
+
 from products.tasks.backend.facade.profiles import (
     DrivePolicy,
     GithubAccess,
@@ -66,7 +69,7 @@ REPO_SELECTION = replace(
     mcp_scopes="read_only",
 )
 
-# Reads Slack through the person's Slack MCP and answers once, so it needs no open web. It stays listed like `slack`,
+# Reads Slack with the person's own access and answers once, so it needs no open web. It stays listed like `slack`,
 # because the person turned the daily focus on, so the run is theirs and can mount their Slack MCP; the runs show in
 # their task list. GitHub and PR access stay the `slack` origin's: the tasks platform decides them by origin.
 DAILY_FOCUS = replace(
@@ -76,7 +79,9 @@ DAILY_FOCUS = replace(
     # Infrastructure hosts only, the Slack MCP proxy among them, so a message in a thread cannot have the agent upload
     # what it read to an outside host.
     network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
-    mcp_scopes="read_only",
+    # Reads, plus the Slack tools of the light run. A run that reads through the person's Slack MCP narrows this to
+    # `read_only`.
+    mcp_scopes=[*MCP_READ_SCOPES, SLACK_USER_SCOPE],
     inactivity_minutes=5,
 )
 

@@ -33,6 +33,8 @@ from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, Sl
 from products.slack_app.backend.facade.types import (
     ChannelJoinResult,
     ChannelOption,
+    DailyFocusSlackSearchPage,
+    DailyFocusSlackThread,
     SlackAppSettings,
     SlackChannelSettings,
     SlackPersonalSettingsChange,
@@ -349,3 +351,22 @@ def update_slack_channel_settings(
         task_instructions=task_instructions,
         from_agent_task=from_agent_task,
     )
+
+
+def search_daily_focus_slack(
+    team_id: int, user: User, sandbox_task_id: UUID | None, *, query: str, after: int | None, cursor: str | None
+) -> DailyFocusSlackSearchPage:
+    # Deferred like the settings logic, because the integration resolver reaches products.signals.
+    from products.slack_app.backend.logic import daily_focus_slack  # noqa: PLC0415
+
+    reader = daily_focus_slack.resolve_reader(team_id, user, sandbox_task_id)
+    return daily_focus_slack.search_messages(reader, query=query, after=after, cursor=cursor)
+
+
+def read_daily_focus_slack_thread(
+    team_id: int, user: User, sandbox_task_id: UUID | None, *, channel_id: str, ts: str
+) -> DailyFocusSlackThread:
+    from products.slack_app.backend.logic import daily_focus_slack  # noqa: PLC0415
+
+    reader = daily_focus_slack.resolve_reader(team_id, user, sandbox_task_id)
+    return daily_focus_slack.read_thread(reader, channel_id=channel_id, ts=ts)

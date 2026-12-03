@@ -45,6 +45,9 @@ INTERNAL_API_SCOPE_OBJECTS: frozenset[catalog.APIScopeObject] = frozenset(
         # pipeline's research and implementation runs need durable memory, and granting it
         # through the scout object would hand them `emit_signal` and `record_output` too.
         "signal_scratchpad_internal",
+        # Reads a person's Slack with the user token of their Slack account link. Only the daily focus run gets it,
+        # so no personal API key, OAuth app or other sandbox run can read a person's Slack through PostHog.
+        "slack_user",
         # Marks tokens minted for Slack tasks so spend policy does not depend on the
         # caller-selected LLM gateway product route.
         "slack_run",
