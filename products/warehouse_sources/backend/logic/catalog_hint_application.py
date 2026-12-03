@@ -110,6 +110,28 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
     return result
 
 
+def apply_hints_to_synced_tables(team_id: int, source_id: UUID) -> AppliedHints:
+    """Apply the source's new hints to the tables that synced before the hints arrived.
+
+    A small table can finish its first sync while the agent still reads the code, and its next sync is hours away.
+    """
+    named = WarehouseCatalogHint.objects.for_team(team_id).filter(
+        source_id=source_id, status=WarehouseCatalogHintStatus.PENDING
+    )
+    schema_ids = ExternalDataSchema.objects.filter(
+        team_id=team_id,
+        source_id=source_id,
+        deleted=False,
+        initial_sync_complete=True,
+        table__isnull=False,
+        name__in=set(named.values_list("table_name", flat=True)),
+    ).values_list("id", flat=True)
+    results = [apply_hints(team_id, schema_id) for schema_id in schema_ids]
+    return AppliedHints(
+        applied=sum(result.applied for result in results), dropped=sum(result.dropped for result in results)
+    )
+
+
 def _settle(
     team_id: int,
     table: DataWarehouseTable,
