@@ -16,7 +16,7 @@ This skill covers how to read the active issues, bundle them by root cause, and 
 
 ## Start with the summary
 
-Call `health-issues-summary` first — it returns total active non-dismissed issues plus breakdowns `by_severity` and `by_kind` in one cheap read. If `total` is 0, the project's setup is healthy right now.
+Call `health-issues-summary` first — it returns total active non-dismissed issues plus breakdowns `by_severity` and `by_kind` in one cheap read. The summary nests `total` / `by_kind` / `by_severity` under `unsnoozed` and `snoozed`, with nothing at the top level. If `unsnoozed.total` is 0, the project's setup is healthy right now.
 
 ## Profile shape — read the summary
 
