@@ -34,6 +34,7 @@ const run: WizardRunApi = {
     started_at: null,
     finished_at: null,
     deadline_at: null,
+    app_selection: null,
 }
 
 describe('WizardRunTable', () => {
