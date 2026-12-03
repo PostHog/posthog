@@ -1,0 +1,51 @@
+rules:
+    - id: pushgateway-job-name-must-be-constant
+      message: |
+          This Pushgateway call builds its job name at runtime.
+
+          Each distinct job name is one group on the shared Pushgateway. A job name per value, for
+          example per kind, once created over a thousand groups. That slowed every client of the
+          gateway, not only this code.
+
+          - Use a constant job name: a string literal or an UPPER_CASE module constant.
+          - Put the variable part in a metric label, for example `Gauge("...", "...", ["kind"], registry=registry)`.
+          - Or use a process counter that Prometheus scrapes. Celery, web, Temporal and Node processes already expose one.
+            Shadow-read code must never push to the Pushgateway.
+
+          If the set of job names is small, fixed and reviewed, add
+          `# nosemgrep: pushgateway-job-name-must-be-constant -- <reason>`.
+          The rule treats an UPPER_CASE name as a constant without checking its value.
+      languages: [python]
+      severity: WARNING
+      paths:
+          exclude:
+              - posthog/metrics.py
+              - '**/test/**'
+              - '**/tests/**'
+              - '**/test_*.py'
+              - '**/*_test.py'
+              - '**/conftest*.py'
+      patterns:
+          - pattern-either:
+                # PostHog helpers in posthog/metrics.py: the job name is the first argument.
+                - patterns:
+                      - pattern-either:
+                            - pattern: $F($JOB, ...)
+                            - pattern: $F(..., job_name=$JOB, ...)
+                      - metavariable-regex:
+                            metavariable: $F
+                            regex: ^(.*\.)?(push_registry|pushed_metrics_registry)$
+                # prometheus_client functions: the gateway address is first and the job name is second.
+                - patterns:
+                      - pattern-either:
+                            - pattern: $F($GATEWAY, $JOB, ...)
+                            - pattern: $F(..., job=$JOB, ...)
+                      - metavariable-regex:
+                            metavariable: $F
+                            regex: ^(.*\.)?(push_to_gateway|pushadd_to_gateway|delete_from_gateway)$
+          # A string literal is a constant. An UPPER_CASE name, bare or dotted, is a constant by convention.
+          - metavariable-pattern:
+                metavariable: $JOB
+                patterns:
+                    - pattern-not: '"..."'
+                    - pattern-not-regex: ^([A-Za-z_]\w*\.)*[A-Z][A-Z0-9_]*$
