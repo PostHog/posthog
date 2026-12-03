@@ -217,6 +217,7 @@ The app never sends `set_repository_as_team_default` (needs `project:write` and 
 A 403 for a missing `experiment:*` scope goes to `reportScopeError(error, 'experiments')`.
 A missing `task:write` shows as an error in the sheet.
 The writes for one experiment run one at a time, so a late response cannot overwrite a later action.
+The app skips queued writes if their session ends before they start.
 
 The Ship preset ranks variants like the variant picker, so it prefers an improvement over a significant regression.
 A rule-linked experiment can end on the phone. Ship, pause, resume and rollout changes stay on the flag's web page.

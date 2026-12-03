@@ -99,6 +99,18 @@ describe('experiment actions', () => {
         client.clear()
     })
 
+    it('discards a queued action when its session ends', async () => {
+        const { result, client, unmount } = setup()
+        await act(async () => {
+            const pending = result.current.launch.run(jest.fn())
+            setSessionTokens(null)
+            await pending
+        })
+        expect(mockSource.launchExperiment).not.toHaveBeenCalled()
+        unmount()
+        client.clear()
+    })
+
     it.each(['ship', 'end'] as const)(
         'keeps the completed experiment when an older read finishes after %s',
         async (kind) => {

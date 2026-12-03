@@ -224,7 +224,10 @@ function changeRequestOf(error: unknown): ChangeRequestPendingError | null {
 const writeQueues = new Map<string, Promise<void>>()
 
 function queueWrite(key: string, write: () => Promise<void>): Promise<void> {
-    const run = (writeQueues.get(key) ?? Promise.resolve()).then(write)
+    const session = sessionGeneration()
+    const run = (writeQueues.get(key) ?? Promise.resolve()).then(() => {
+        if (sessionGeneration() === session) return write()
+    })
     const settled = run.then(
         () => undefined,
         () => undefined
