@@ -208,7 +208,11 @@ export function WorkflowsTable(): JSX.Element {
             sorter: (a, b) => (a.name || '').localeCompare(b.name || ''),
             render: (_, item) => {
                 const stepMatches = findMatchingWorkflowSteps(item, filters.search)
-                const abTestConfig = item.actions.find((action) => action.type === 'ab_test')?.config
+                // A disabled workflow's test reaches no one, so only live workflows show the pill.
+                const abTestConfig =
+                    item.status === 'active'
+                        ? item.actions.find((action) => action.type === 'ab_test')?.config
+                        : undefined
                 const abTestExperimentId =
                     abTestConfig && 'experiment_id' in abTestConfig ? abTestConfig.experiment_id : undefined
                 return (
