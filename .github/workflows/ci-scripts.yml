@@ -50,6 +50,15 @@ on:
             # Hoglint pin and the locked Django, and a bump of either moves them.
             - pyproject.toml
             - uv.lock
+            # PostMono's planner, its PostHog adapter and the replay gate. The adapter's tests build the
+            # model from this repo, so the policy and the sources its readers parse start them too.
+            - postmono.toml
+            - tools/postmono/**
+            - tools/postmono-posthog/**
+            - tools/postmono-replay/**
+            - products/conftest.py
+            - pytest.ini
+            - hoglint.toml
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
@@ -111,6 +120,8 @@ jobs:
                       /pnpm-workspace.yaml
                       /uv.lock
                       /pyproject.toml
+                      /postmono.toml
+                      /products/conftest.py
                       package.json
                   sparse-checkout-cone-mode: false
 
@@ -175,3 +186,23 @@ jobs:
             # standard library only.
             - name: Story selection tests
               run: node --test bin/find-affected-stories.test.mjs
+
+    # PostMono picks the backend tests, so its tests gate CI decisions too. Each project is a standalone uv
+    # project with its own lock and pytest settings. The adapter builds the model from the whole tree, so this
+    # job takes a plain depth-1 checkout rather than the sparse one above.
+    postmono-tests:
+        name: PostMono tests
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - name: Install uv
+              uses: ./.github/actions/setup-uv
+              with:
+                  enable-cache: false
+            - name: Planner tests
+              run: uv run --frozen --project tools/postmono --group test python -m pytest tools/postmono
+            - name: Adapter tests
+              run: uv run --frozen --project tools/postmono-posthog --group test python -m pytest tools/postmono-posthog
+            - name: Replay gate tests
+              run: uv run --frozen --project tools/postmono-replay --group test python -m pytest tools/postmono-replay

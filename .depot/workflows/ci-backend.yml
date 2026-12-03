@@ -111,16 +111,9 @@ on:
         # Eligible source PRs run the snob-selected Django subset (one shard per active segment),
         # draft or ready; turbo-tests still skip drafts. When selection can't be
         # trusted, a ready source PR runs the full matrices and a draft skips them.
-        # A ready PR whose Django suite runs only because of a product cascade runs the
-        # selected subset and the products the diff reached in place of the full matrices,
-        # because the merge queue gates that cascade. A missing or failed selection, a
-        # selector full-run request, and a model or migration change still run full. Once a
-        # full run passed on the PR, a selector full-run request runs the subset too. The
-        # DISABLE_QUEUE_GATED_PRODUCT_CASCADES variable turns off only the cascade deferral.
-        # A failed merge queue attempt re-arms full runs for both while Trunk still reports
-        # the failure (.github/scripts/backend-full-run-state.js). Enqueueing again clears
-        # that state, so a re-enqueue, or a push that skips turbo-discover, can miss the
-        # re-arm and leave the failure to the queue.
+        # Once a full run passed on the PR, a selector full-run request or a product cascade
+        # with a selection runs the subset instead, until a failed merge queue attempt
+        # re-arms full runs (.github/scripts/backend-full-run-state.js).
         # Add the `run-ci-backend` label to force the full matrices on a PR's next run;
         # that run removes it right after `changes`, so later pushes select again. The
         # `no-ci` label silences the workflow on a draft entirely. No
@@ -262,10 +255,6 @@ jobs:
             migration_replay: ${{ steps.filter.outputs.migration_replay || 'true' }}
             tasks_temporal: ${{ steps.filter.outputs.tasks_temporal || 'true' }}
             openapi_types: ${{ steps.filter.outputs.openapi_types || 'true' }}
-            # The label has to reach discovery as well: `backend` alone only starts the
-            # discover job, which then sees no legacy change and no affected product and
-            # emits an empty matrix. A forced legacy change makes it test everything.
-            legacy: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.legacy || 'true') == 'true' || steps.filter.outputs.core_markdown_read_at_runtime == 'true') && 'true' || 'false' }}
             schema: ${{ steps.filter.outputs.schema || 'true' }}
             product_yamls: ${{ steps.filter.outputs.product_yamls || 'false' }}
             repo_invariants: ${{ steps.filter.outputs.repo_invariants || 'false' }}
@@ -315,7 +304,6 @@ jobs:
                       product_skills_read_at_runtime
                       product_prompts_read_at_runtime
                       core_markdown_read_at_runtime
-                      legacy
                       schema
                       timing_scripts
                       tasks_temporal
@@ -368,11 +356,9 @@ jobs:
                         # match 'products/**/*.py' above, so a vendor-only diff would start this
                         # suite too. The product code the vendors build on stays under backend/.
                         - '!products/warehouse_sources/sources/**'
-                        # Each product's package.json declares the per-product
-                        # backend:test script that turbo-discover reads to
-                        # compose the Product matrix. Without this entry,
-                        # widening or fixing the script doesn't trigger
-                        # tests it controls.
+                        # A product's manifest counts as a product input, as it did when it held the
+                        # product's backend:test script. Dropping the line would stop starting this suite
+                        # for a manifest-only change, which needs its own decision.
                         - 'products/*/package.json'
                         # Django reads this file at startup to route each product app to its database,
                         # so a routing change reaches every test while no Python file changes.
@@ -398,8 +384,8 @@ jobs:
                         - pytest.ini
                         - conftest.py # Root conftest loads for every pytest run
                         - .test_quarantine.json # Un-quarantining must re-run the affected tests
-                        # turbo-discover reads Hoglint's watched sets and import map for isolation
-                        # and the dependent cascade, and repo-checks runs `hoglint compare`, which
+                        # PostMono reads Hoglint's watched answer for isolation and the dependent
+                        # cascade, and repo-checks runs `hoglint compare`, which
                         # judges the policy, the ledger and the exceptions, so a policy-only PR
                         # must still dispatch both.
                         - hoglint.toml
@@ -428,16 +414,36 @@ jobs:
                         - 'tools/hogli-commands/hogli_commands/product_structure.yaml'
                         # owners_yaml is a runtime dependency of product code (stamphog reads
                         # owners.yaml through it), so a resolver change has to re-run its
-                        # dependents; turbo-discover finds the products that import it.
-                        # Deliberately not in `legacy`, because a leaf-package change should
-                        # run its dependents rather than the whole Django suite.
+                        # dependents; .github/scripts/lib_importers.py finds the products that import it.
                         - 'packages/owners-yaml/**'
                         # Transitional: branches that predate the move still carry the
                         # resolver at tools/owners.
                         - 'tools/owners/**'
-                        # A product's turbo.json overrides its backend:test task, which
-                        # turbo-discover reads.
-                        - 'products/*/turbo.json'
+                        # PostMono itself: its policy, planner and adapter. A change to one runs every test,
+                        # so a broken policy never judges its own pull request.
+                        - postmono.toml
+                        - 'tools/postmono/**'
+                        - 'tools/postmono-posthog/**'
+                        # The plan job's producers, the inputs they declare, and the scheduler. A change
+                        # to one runs every test, since the evidence it writes would judge its own change.
+                        # tools/postmono-posthog refuses a marked producer this filter does not start.
+                        - .github/scripts/backend-full-run-state.js
+                        - .github/scripts/quarantine-skips.js
+                        - .github/scripts/quarantine-lifts.js
+                        - .github/scripts/postmono-evidence.js
+                        - .github/scripts/schema-impact.js
+                        - .github/scripts/schema_usage_scan.py
+                        - .github/scripts/lib_importers.py
+                        - .github/scripts/postmono_links.py
+                        - .github/scripts/hoglint_run.py
+                        - .github/scripts/hoglint_fact_cache.py
+                        - .github/scripts/turbo-discover.js
+                        - tools/snob_backend_test_selection_shadow.py
+                        - tools/testmon_high_fanout_files.txt
+                        # pytest.ini loads it for every run with `-p pytest_boot_gc`.
+                        - pytest_boot_gc.py
+                        # posthog/conftest.py loads the quarantine plugin for every run.
+                        - 'tools/hogli-commands/hogli_commands/quarantine/**'
                         # Make sure we run if someone is explicitly changing the workflow
                         - .depot/workflows/ci-backend.yml
                         - .github/new-events-schema-targets.txt
@@ -467,109 +473,32 @@ jobs:
                       reuse_only_inputs:
                         - manage.py
                         - .nvmrc
-                        - turbo.json
                         - bin/download-mmdb
                         - bin/hogli
                       # Skills that backend code reads at runtime. tasks hashes every product's
                       # skills tree, so every skills file counts, and the backend filter's
-                      # '!**/*.md' exclude would veto its Markdown. CROSS_PRODUCT_SKILLS_READERS in
-                      # turbo-discover.js names the products each skills file reaches.
+                      # '!**/*.md' exclude would veto its Markdown. postmono.toml's [[inputs]] rows
+                      # name the products that read another product's skills.
                       product_skills_read_at_runtime:
                         - 'products/*/skills/**'
                       # Prompts that product code sends to a model, or that its tests read. The
                       # backend filter's '!**/*.md' exclude vetoes them, and no include can undo an
                       # exclude, so they need a filter of their own. Any Markdown in a prompts/
                       # directory counts, so a new prompt file needs no entry here.
-                      # isProductPromptMarkdown in turbo-discover.js matches the same files.
+                      # tools/postmono-posthog admits these files from here.
                       product_prompts_read_at_runtime:
                         - 'products/**/prompts/**/*.md'
                         - '!products/*/frontend/**'
                         - '!products/desktop/**'
-                      # Core Markdown that Django reads at runtime, which the backend and legacy
-                      # filters' Markdown excludes veto. It sets `legacy` as well as `backend`,
-                      # because only a legacy edit runs Django for a file outside products/.
-                      # CORE_MARKDOWN_READ_AT_RUNTIME in turbo-discover.js lists the same files.
+                      # Core Markdown that Django reads at runtime, which the backend filter's
+                      # Markdown excludes veto. tools/postmono-posthog admits these files from here.
                       core_markdown_read_at_runtime:
                         - posthog/templates/llms_txt.md
-                      legacy:
-                        # Non-product backend code — when only products/ change,
-                        # turbo-discover uses Turbo query affectedness to detect changed
-                        # products and decide whether Django runs.
-                        # Everything from backend: EXCEPT products/**/backend/**/*
-                        - 'ee/**/*'
-                        - '!ee/frontend/**' # frontend code under ee/ must not trigger backend
-                        - 'common/__init__.py'
-                        - 'common/hogql_parser/**'
-                        - 'rust/hogql/parser/**'
-                        - 'common/hogvm/**'
-                        - 'common/ingestion/**'
-                        - 'common/log-scrubbing/**'
-                        - 'common/migration_utils/**'
-                        - 'common/plugin_transpiler/**'
-                        # The personhog gRPC stubs that posthog/personhog_client imports
-                        - 'packages/personhog-proto/**'
-                        - 'posthog/**/*'
-                        - bin/check_uv_python_compatibility.py
-                        - bin/find_python_dependencies.py
-                        - pyproject.toml
-                        - uv.lock
-                        - requirements.txt
-                        - requirements-dev.txt
-                        - mypy.ini
-                        - pytest.ini
-                        - conftest.py
-                        - .test_quarantine.json
-                        # Every product's tests load these, but no product package owns them, so Turbo
-                        # marks no product affected and discovery would test nothing. Listing them
-                        # here sends them down the same path as a posthog/ edit.
-                        - products/__init__.py
-                        - products/conftest.py
-                        - products/db_routing.yaml
-                        # Python reads only the generated products.json, and ci-frontend fails a
-                        # manifest.tsx edit that leaves it stale, so manifest.tsx is not listed here.
-                        - frontend/src/products.json
-                        - rust/feature-flags/src/properties/property_models.rs
-                        - .depot/workflows/ci-backend.yml
-                        - .github/new-events-schema-targets.txt
-                        - .depot/actions/setup-uv/**
-                        - .github/clickhouse-versions.json
-                        - docker-compose.dev.yml
-                        - docker-compose.profiles.yml
-                        - docker-compose.base.yml
-                        - bin/wait-for-docker
-                        - bin/ci-wait-for-docker
-                        - frontend/public/email/*
-                        - 'docker/clickhouse/**'
-                        # Same rationale as the backend filter's excludes above: docs-only
-                        # changes match the broad globs but exercise no legacy backend code,
-                        # so they shouldn't trigger the Django/turbo-discover path either.
-                        - '!**/*.md'
-                        - '!**/*.mdx'
-                        # Ownership data, which no Django test reads from the checkout.
-                        - '!**/owners.yaml'
-                        # Only the guards in posthog/test/repo_invariants/ read these files, and
-                        # repo-checks runs those guards on every backend diff.
-                        - '!posthog/test/repo_invariants/**'
-                        - '!posthog/temporal/workflow_catalog.json'
-                        # Generated from frontend/src/queries/schema.json (see the `schema`
-                        # filter below). Excluding them here routes schema-only PRs into
-                        # turbo-discover's schema-impact narrowing instead of the
-                        # all-products legacy path. This cannot skip Django: the
-                        # schemaChanged branch hard-sets run_legacy=true. It also cannot
-                        # hide a hand-edit to the generated files — ci-python.yml
-                        # regenerates schema.py and fails on any diff, and both files stay
-                        # in the `schema` (and `backend`) filters so turbo-discover still
-                        # takes the schema path for them.
-                        - '!posthog/schema.py'
-                        - '!posthog/schema_enums.py'
                       schema:
-                        # Tracked separately from `legacy` so turbo-discover can
-                        # diff schema.json and narrow the product matrix to
-                        # products that import the changed types.
+                        # PostMono's `schema` reach triggers (tools/postmono-posthog reads this group):
+                        # schema-impact.js names the products that import the changed types, and every
+                        # schema change runs Django in full, a stray hand-edit to a generated file too.
                         - frontend/src/queries/schema.json
-                        # The generated outputs are excluded from `legacy` above; listing
-                        # them here keeps run_legacy=true (full Django) for any schema
-                        # change, including a stray hand-edit to a generated file.
                         - posthog/schema.py
                         - posthog/schema_enums.py
                       migrations:
@@ -840,16 +769,18 @@ jobs:
                     fi
                   fi
 
-    # Fast pre-job: determines which products need testing and if Django should run
-    # Only needs pnpm + node — no Python, Docker, or services
-    # Runs on depot for turbo remote cache access (cache status drives Django gating)
+    # Plans the backend tests: PostMono's `pick` decides what this change needs, turbo-discover.js places it.
+    # Only needs pnpm, node and uv: no Python project sync, Docker or services.
+    # The job id stays turbo-discover for the jobs, gate and tests that read it; PR C renames it.
     turbo-discover:
         needs: [changes]
         # Not on master push: master only primes the schema cache; this cascades the matrices off.
         if: needs.changes.outputs.backend == 'true' && github.event_name != 'push'
         runs-on: depot-ubuntu-24.04
-        timeout-minutes: 20
-        name: Discover product tests
+        # The sum of every step's timeout up to Emit, plus 2. tools/workflow-plan pins it, so a step
+        # without a budget fails that test and a hung producer can never eat the fallback.
+        timeout-minutes: 76
+        name: Plan backend tests
         # checks: read lets the full-run lookup read the gate check on earlier PR heads.
         permissions:
             contents: read
@@ -857,14 +788,9 @@ jobs:
             pull-requests: read
             checks: read
         env:
-            # Whether this run selects backend tests at all: a PR, off the merge queue's
-            # trunk-merge/** run (that run is the merge gate and stays full), and without
-            # the run-ci-backend label. turbo-discover.js reads it too, so a run that never
-            # selects reports an empty mode rather than a selector error.
-            SELECTION_APPLIES: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && !contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && needs.changes.outputs.backend == 'true' }}
             # GitHub tests PRs as synthetic merges. The first parent pins the exact integrated
-            # base for ordinary, stacked, and merge-queue PRs.
-            TURBO_SCM_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || '' }}
+            # base for ordinary, stacked, and merge-queue PRs. pick and every producer diff from it.
+            DIFF_BASE: ${{ github.event_name == 'pull_request' && format('{0}^1', github.sha) || '' }}
         outputs:
             run_legacy: ${{ steps.discover.outputs.run_legacy }}
             run_legacy_reason: ${{ steps.discover.outputs.run_legacy_reason }}
@@ -875,19 +801,29 @@ jobs:
             schema_base_timestamp: ${{ steps.schema-key.outputs.base_timestamp }}
             schema_ancestor_keys: ${{ steps.schema-key.outputs.ancestor_keys }}
             django_shards: ${{ steps.discover.outputs.django_shards }}
-            # Which Django tests this PR runs. Empty mode = this run does not select.
+            # Which Django tests this PR runs. Empty mode = this run does not narrow.
             mode: ${{ steps.discover.outputs.mode }}
             # The rest of that decision (segment file lists, run_poe, run_temporal,
             # segment_shards) as one JSON object; consumers read it with fromJSON.
             selection: ${{ steps.discover.outputs.selection }}
             # The posthog-ci-test-selection event properties, as one JSON object.
             telemetry: ${{ steps.discover.outputs.telemetry }}
+            # postmono, or full when the fallback planned the run.
+            planner: ${{ steps.discover.outputs.planner }}
+            stage: ${{ steps.discover.outputs.stage }}
+            # full only when the run records a full pass for later pushes (backend-full-run-state.js).
+            matrix_scope: ${{ steps.discover.outputs.matrix_scope }}
+            # Whether the gate requires the product and Django matrices to succeed rather than skip.
+            expect_products: ${{ steps.discover.outputs.expect_products }}
+            expect_django: ${{ steps.discover.outputs.expect_django }}
         steps:
             # A deep checkout is slow with or without blob:none: the blobless one fetches every file of
             # the tree in a second request. Check out at depth 1, then add the history the merge-base
             # steps read, without file contents.
             - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+              timeout-minutes: 3
             - name: Fetch history without file contents
+              timeout-minutes: 3
               # --depth, not --deepen: --deepen adds no history once GitHub has replaced the PR's
               # merge ref, because no ref then points at GITHUB_SHA.
               run: |
@@ -899,6 +835,7 @@ jobs:
             - name: Verify PR merge for test selection
               id: verify-merge
               if: github.event_name == 'pull_request'
+              timeout-minutes: 1
               env:
                   PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
               run: |
@@ -907,11 +844,12 @@ jobs:
                   test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
                   test "$(git rev-list --parents -n 1 HEAD | wc -w)" -eq 3
                   test "$(git rev-parse HEAD^2)" = "$PR_HEAD_SHA"
-                  git rev-parse --verify "$TURBO_SCM_BASE^{commit}"
+                  git rev-parse --verify "$DIFF_BASE^{commit}"
 
             - name: Compute schema cache key from PR base
               id: schema-key
               if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+              timeout-minutes: 2
               env:
                   PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
               run: |
@@ -987,62 +925,107 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
+              timeout-minutes: 2
               uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_DEVEX_GENERAL_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_DEVEX_GENERAL_PRIVATE_KEY }}
                   skip-token-revoke: true
             - name: Set up pnpm and Node
+              timeout-minutes: 5
               uses: ./.depot/actions/setup-pnpm
               with:
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
+            # One fresh, runner-owned directory for every file the plan reads. Depot's step retry
+            # reuses the sandbox, so a retried job would otherwise see the first attempt's evidence.
+            # It sits outside the checkout, which pick never reads evidence from. tmp/ is on the same
+            # filesystem as evidence/, so a producer's final mv is a rename.
+            - name: Set up the PostMono run directory
+              id: pm
+              timeout-minutes: 1
+              run: |
+                  set -euo pipefail
+                  PM="$RUNNER_TEMP/postmono"
+                  rm -rf "$PM"
+                  mkdir -p "$PM/evidence" "$PM/tmp"
+                  {
+                      echo "PM=$PM"
+                      # Full SHAs: every producer stamps them, and pick compares the stamps with the
+                      # revisions it diffs.
+                      echo "BASE_SHA=$(git rev-parse "${DIFF_BASE:-HEAD}")"
+                      echo "HEAD_SHA=$(git rev-parse HEAD)"
+                  } >> "$GITHUB_ENV"
+            - name: Diff scope
+              id: scope
+              timeout-minutes: 1
+              run: |
+                  set -euo pipefail
+                  if [[ -z "$DIFF_BASE" ]]; then
+                      {
+                          echo "touches_products=true"
+                          echo "leaves_products=true"
+                          echo "touches_libs=true"
+                          echo "touches_quarantine=true"
+                      } >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  changed=$(git diff --name-only --no-renames "$DIFF_BASE" HEAD)
+                  any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
+                  {
+                      echo "touches_products=$(any '^products/')"
+                      echo "leaves_products=$(grep -qvE '^products/' <<< "$changed" && echo true || echo false)"
+                      # The `libs` evidence triggers in postmono.toml.
+                      echo "touches_libs=$(any '^packages/owners-yaml/')"
+                      echo "touches_quarantine=$(any '^\.test_quarantine\.json$')"
+                  } >> "$GITHUB_OUTPUT"
+            # backend-full-run-state.js and every producer below run under node or
+            # `uv run --no-project` with their dependencies pinned in their own script headers, so no
+            # Python project sync is needed. A missing uv leaves evidence missing, which widens the
+            # plan, and a missing model falls back to the full run.
+            - uses: ./.depot/actions/setup-uv
+              timeout-minutes: 3
+              with:
+                  enable-cache: false
+              continue-on-error: true
             # With the Depot-issued github.token the lookup read the pull request without an error but found
             # no full pass that an app token with checks: read finds, so it reads with the paths-filter app.
             - name: Mint full-run lookup token
               id: full-run-token
-              if: env.SELECTION_APPLIES == 'true' && github.event.pull_request.draft != true && vars.DISABLE_BACKEND_TEST_SELECTION != 'true' && github.event.pull_request.head.repo.full_name == github.repository
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
+              timeout-minutes: 2
               uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_PATHS_FILTER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_PATHS_FILTER_PRIVATE_KEY }}
-            - name: Look up an earlier full backend pass on this PR
-              id: full-run-state
-              # A ready PR runs the full matrices at most once: after a full run passes, a selector
-              # full-run request runs the selected subset. A failed merge queue attempt re-arms the
-              # full run, for a product cascade too. A failed read leaves `passed` empty, so a
-              # full-run request stays full, and leaves the re-arm unknown, so a product cascade
-              # stays full too.
-              if: env.SELECTION_APPLIES == 'true' && github.event.pull_request.draft != true && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
+            # The stage this run plans for, the full-run history (read only for a ready PR), the
+            # operator skips and the head. No facts means no plan, so the full fallback runs.
+            - name: Resolve the backend test stage
+              id: facts
+              # postmono: facts --facts
               continue-on-error: true
-              timeout-minutes: 2
+              timeout-minutes: 3
               env:
                   GH_TOKEN: ${{ steps.full-run-token.outputs.token || github.token }}
                   TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
                   PR_NUMBER: ${{ github.event.pull_request.number }}
                   BASE_REF: ${{ github.event.pull_request.base.ref }}
-              run: node .github/scripts/backend-full-run-state.js >> "$GITHUB_OUTPUT"
-            - name: Install turbo
-              uses: ./.depot/actions/setup-turbo
-            # turbo-discover.js runs .github/scripts/hoglint_run.py under `uv run
-            # --no-project` for `hoglint watched --map`: which products are isolated, their
-            # watched files and the dependent cascade. The script pins Hoglint and Django, so
-            # no Python project sync is needed. A missing uv makes no product isolated and
-            # widens the cascade to every product rather than failing the job.
-            - uses: ./.depot/actions/setup-uv
-              with:
-                  enable-cache: false
-              continue-on-error: true
-            # Hoglint's fact database from a recent master push, so `hoglint watched --map` extracts
-            # only the files that changed since. turbo-discover.js runs Hoglint only on a diff without
-            # a legacy change. Only .github/workflows/ci-backend-hoglint-facts-mirror.yml writes the
-            # GitHub artifact read here: it runs only on master and takes facts only from repo-checks
-            # of a master push run, so no pull request can write or pre-create what this job installs.
-            # .github/scripts/hoglint_fact_cache.py checks the zip before anything reaches Hoglint's
-            # root. Pull requests only: the merge queue run stays cold. Any failure starts Hoglint cold.
+                  DISABLE_BACKEND_TEST_SELECTION: ${{ vars.DISABLE_BACKEND_TEST_SELECTION || 'false' }}
+                  SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
+              run: |
+                  set -euo pipefail
+                  node .github/scripts/backend-full-run-state.js --facts "$PM/facts.json"
+                  echo "stage=$(jq -r .stage "$PM/facts.json")" >> "$GITHUB_OUTPUT"
+            # Hoglint's fact database from a recent master push, so `hoglint watched` extracts only
+            # the files that changed since. Only .github/workflows/ci-backend-hoglint-facts-mirror.yml
+            # writes the GitHub artifact read here: it runs only on master and takes facts only from
+            # repo-checks of a master push run, so no pull request can write or pre-create what this
+            # job installs. .github/scripts/hoglint_fact_cache.py checks the zip before anything
+            # reaches Hoglint's root. Pull requests only: the merge queue run stays cold. Any failure
+            # starts Hoglint cold.
             - name: Install the Hoglint fact database
               id: hoglint-facts
-              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && needs.changes.outputs.legacy != 'true'
+              if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && steps.scope.outputs.touches_products == 'true'
               timeout-minutes: 4
               continue-on-error: true
               env:
@@ -1050,6 +1033,18 @@ jobs:
               run: |
                   python3 .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
                   python3 .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
+            # Which products are isolated, their closures and the product graph. A missing or
+            # incomplete answer widens the plan. Not on the stages that run everything anyway.
+            - name: Read the product graph
+              id: graph
+              # postmono: producer graph --out
+              if: steps.facts.outputs.stage != 'master' && steps.facts.outputs.stage != 'forced'
+              continue-on-error: true
+              timeout-minutes: 6
+              run: |
+                  set -euo pipefail
+                  uv run --no-project .github/scripts/hoglint_run.py watched --level isolated --out "$PM/tmp/hoglint-evidence.json"
+                  mv "$PM/tmp/hoglint-evidence.json" "$PM/evidence/hoglint-evidence.json"
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
@@ -1068,6 +1063,7 @@ jobs:
               # until the next timing run.
               if: ${{ hashFiles('.test_durations') == '' }}
               continue-on-error: true
+              timeout-minutes: 3
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
@@ -1102,26 +1098,6 @@ jobs:
                   key: posthog-events-schema-prune-${{ github.run_id }}
                   restore-keys: |
                       posthog-events-schema-prune-
-            # The backend test selector picks the Django tests this PR needs, and on a legacy
-            # diff its product list narrows the product matrix too: turbo-discover.js cannot
-            # see which products a posthog/ or ee/ edit reaches, and the selector can, because
-            # it follows the import graph into products/. Both matrices read one verdict, so
-            # they can never disagree about whether the selection is trustworthy.
-            # On a legacy diff, and on a ready PR's product-only diff: turbo-discover.js uses a
-            # product cascade's selection while the merge queue gates it, and after a failed
-            # queue attempt trusts it by phase. A product-only draft skips the matrices whatever
-            # the selector picks. The
-            # DISABLE_BACKEND_TEST_SELECTION kill switch skips the run too; the script still
-            # reports the `disabled` reason from its own env.
-            - name: Install uv
-              # Optional setup: a failure here must fall back to the full matrices like a
-              # selector failure does, not fail the job that gates every test job.
-              continue-on-error: true
-              if: env.SELECTION_APPLIES == 'true' && (needs.changes.outputs.legacy == 'true' || github.event.pull_request.draft != true) && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
-              uses: ./.depot/actions/setup-uv
-              with:
-                  enable-cache: false
-
             - name: Snapshot the sharding plan for this run
               # The timing caches float to their newest entry, so a re-run can shard
               # differently from attempt 1 and, under "re-run failed jobs", a failing
@@ -1130,6 +1106,7 @@ jobs:
               # identically. Best-effort (consumers fall back to the floating caches);
               # overwrite lets a "re-run all jobs" attempt re-snapshot.
               continue-on-error: true
+              timeout-minutes: 2
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: test-durations-plan
@@ -1144,69 +1121,175 @@ jobs:
                   if-no-files-found: warn
                   # GitHub allows re-runs for 30 days.
                   retention-days: 30
-
+            # The backend test selector names the Django tests this change needs. Only the stages
+            # whose rows use a subset run it, and a draft only when the diff leaves products/, as
+            # today. The wrapper writes its PostMono answer atomically, a deliberate `failed` answer
+            # included, so a killed run leaves no file and the plan widens.
             - name: Run the backend test selector
               id: select
-              # A selector failure or hang must not fail this job, which gates every test job
-              # in the workflow — turbo-discover.js falls back to the full matrices instead.
-              # The step timeout bounds a hang well inside the job's, so the fallback still
-              # reaches the matrices rather than taking the whole job down with it.
+              # postmono: producer selector --postmono-out
               continue-on-error: true
               timeout-minutes: 8
-              if: env.SELECTION_APPLIES == 'true' && (needs.changes.outputs.legacy == 'true' || github.event.pull_request.draft != true) && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
+              if: >-
+                  steps.facts.outputs.stage == 'ready' || steps.facts.outputs.stage == 'recovery' ||
+                  (steps.facts.outputs.stage == 'draft' && steps.scope.outputs.leaves_products == 'true')
               shell: bash
               run: |
                   set -euo pipefail
                   uv run tools/snob_backend_test_selection_shadow.py \
-                      --base-ref "$TURBO_SCM_BASE" \
+                      --base-ref "$DIFF_BASE" \
+                      --postmono-out "$PM/evidence/selection.postmono.json" \
+                      --postmono-base "$BASE_SHA" --postmono-head "$HEAD_SHA" \
                       > /tmp/selection.json
-
-            - name: Discover products to test
-              id: discover
-              env:
-                  # On pushes to master, always run everything.
-                  # On PRs, use the path filter to detect legacy changes.
-                  LEGACY_CHANGED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.legacy }}
-                  # Empty when the selector did not run or failed, which falls back to the
-                  # full matrices on a ready PR and skips them on a draft.
-                  SELECTION_JSON: ${{ steps.select.outcome == 'success' && '/tmp/selection.json' || '' }}
-                  # Kill switch — set the DISABLE_BACKEND_TEST_SELECTION repo variable to put
-                  # every PR back on the full matrices without a code change.
-                  SELECTION_DISABLED: ${{ vars.DISABLE_BACKEND_TEST_SELECTION || 'false' }}
-                  # A draft has a later ready run to defer to, so an untrusted selection skips
-                  # the heavy matrices there instead of running all of them.
-                  PR_DRAFT: ${{ github.event.pull_request.draft }}
-                  FULL_RUN_ALREADY_PASSED: ${{ steps.full-run-state.outputs.passed == 'true' }}
-                  QUEUE_KICK_REARMED: ${{ steps.full-run-state.outputs.rearmed_by_queue_kick == 'true' }}
-                  QUEUE_KICK_STATE_READ: ${{ steps.full-run-state.outcome == 'success' && steps.full-run-state.outputs.rearmed_by_queue_kick != '' }}
-                  # Kill switch for the merge queue deferral only: ready product cascades go back
-                  # to the full fallback, and the rest of selection keeps running.
-                  QUEUE_GATED_CASCADES_DISABLED: ${{ vars.DISABLE_QUEUE_GATED_PRODUCT_CASCADES || 'false' }}
-                  RUN_NEW_EVENTS_SCHEMA: ${{ contains(github.event.pull_request.labels.*.name, 'test-new-events-schema') }}
-                  SCHEMA_CHANGED: ${{ github.event_name != 'pull_request' || needs.changes.outputs.schema }}
-                  TURBO_SCM_HEAD: ${{ github.sha }}
-                  # Kill switch — drop comma-separated products from the matrix; empty = run all.
-                  SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
+            - name: Read the schema reach
+              # postmono: producer schema --out
+              if: github.event_name == 'pull_request' && needs.changes.outputs.schema == 'true'
+              continue-on-error: true
+              timeout-minutes: 2
+              run: node .github/scripts/schema-impact.js --base "$BASE_SHA" --head "$HEAD_SHA" --out "$PM/evidence/schema-impact.json"
+            # After the graph step: it walks the importers' dependents in that answer.
+            - name: Read the lib package reach
+              # postmono: producer libs --out
+              if: steps.scope.outputs.touches_libs == 'true'
+              continue-on-error: true
+              timeout-minutes: 2
+              run: >-
+                  uv run --no-project .github/scripts/lib_importers.py --root . --base "$BASE_SHA" --head "$HEAD_SHA"
+                  --graph "$PM/evidence/hoglint-evidence.json" --out "$PM/evidence/lib-importers.json"
+            - name: Read the quarantine lifts
+              # postmono: producer quarantine --out
+              if: steps.scope.outputs.touches_quarantine == 'true'
+              continue-on-error: true
+              timeout-minutes: 1
+              run: node .github/scripts/quarantine-lifts.js --base "$BASE_SHA" --head "$HEAD_SHA" --out "$PM/evidence/quarantine-lifts.json"
+            - name: Read the product symlinks
+              # postmono: producer links --out
+              continue-on-error: true
+              timeout-minutes: 1
+              run: uv run --no-project .github/scripts/postmono_links.py --root . --base "$BASE_SHA" --under products/ --out "$PM/evidence/links.json"
+            # The full policy: postmono.toml's decisions plus every list the repo states. A source
+            # its readers refuse writes no model, and the job goes on to the full fallback.
+            - name: Build the PostMono model
+              id: model
+              continue-on-error: true
+              timeout-minutes: 2
+              run: uv run --no-project tools/postmono-posthog/run.py model --root . --out "$PM/model.json"
+            # The DISABLE_BACKEND_TEST_SELECTION kill switch skips pick, so every PR runs the full
+            # fallback while it is on: the incident lever for a bug in the plan itself.
+            - name: Pick the backend tests
+              id: pick
+              if: steps.model.outcome == 'success' && vars.DISABLE_BACKEND_TEST_SELECTION != 'true'
+              continue-on-error: true
+              timeout-minutes: 3
               run: |
-                  # turbo-discover.js uses Turbo's Git affectedness to detect
-                  # changed products. A change to a product that is not isolated, or
-                  # to a watched file of one that is, triggers Django.
-                  RESULT=$(node .github/scripts/turbo-discover.js)
-                  echo "Result: $RESULT"
-                  echo "matrix=$(echo "$RESULT" | jq -c '.matrix')" >> $GITHUB_OUTPUT
-                  echo "run_legacy=$(echo "$RESULT" | jq -r '.run_legacy')" >> $GITHUB_OUTPUT
-                  echo "run_legacy_reason=$(echo "$RESULT" | jq -r '.run_legacy_reason // empty')" >> "$GITHUB_OUTPUT"
-                  echo "django_shards=$(echo "$RESULT" | jq -c '.django_shards // empty')" >> $GITHUB_OUTPUT
-                  echo "$RESULT" | jq -r '"mode=\(.selection.mode)", "selection=\(.selection | tojson)", "telemetry=\(.telemetry | tojson)"' >> "$GITHUB_OUTPUT"
-                  if [[ "$(echo "$RESULT" | jq -r '.telemetry.waived_full_run_reason // empty')" == "product_cascade" ]]; then
-                      echo "::notice title=Full Django run left to the merge queue::This product change runs only the selected Django tests here. The merge queue runs the full Django matrices before it lands."
+                  set -euo pipefail
+                  uv run --no-project tools/postmono/run.py pick --model "$PM/model.json" \
+                      --base "${DIFF_BASE:-HEAD}" --head HEAD --facts "$PM/facts.json" \
+                      --evidence-dir "$PM/evidence" --require-stamps --out "$PM/plan.json" --explain
+                  jq -e '.format == 1' "$PM/plan.json" > /dev/null
+                  echo "planned=true" >> "$GITHUB_OUTPUT"
+            # A second source for the stages that keep the queue and the label full: the plan's
+            # stage must match what the workflow itself knows. A mismatch skips the schedule, so
+            # the full fallback runs.
+            - name: Check the plan's stage against the run
+              id: guard
+              if: steps.pick.outputs.planned == 'true'
+              continue-on-error: true
+              timeout-minutes: 1
+              env:
+                  EVENT_NAME: ${{ github.event_name }}
+                  HEAD_REF: ${{ github.head_ref }}
+                  FORCED: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
+              run: |
+                  set -euo pipefail
+                  stage=$(jq -r .stage "$PM/plan.json")
+                  expected=""
+                  if [[ "$EVENT_NAME" != "pull_request" ]]; then
+                      expected="master"
+                  elif [[ "$FORCED" == "true" ]]; then
+                      expected="forced"
+                  elif [[ "$HEAD_REF" == trunk-merge/* ]]; then
+                      expected="queue"
                   fi
-
+                  if [[ -n "$expected" && "$stage" != "$expected" ]]; then
+                      echo "::error::The plan is for stage $stage, but this run is a $expected run"
+                      exit 1
+                  fi
+                  if [[ -z "$expected" && ( "$stage" == "master" || "$stage" == "forced" || "$stage" == "queue" ) ]]; then
+                      echo "::error::The plan is for stage $stage, which this pull request run is not"
+                      exit 1
+                  fi
+            - name: Schedule from the plan
+              id: schedule
+              if: steps.guard.outcome == 'success'
+              continue-on-error: true
+              timeout-minutes: 3
+              env:
+                  SELECTION_JSON: ${{ steps.select.outcome == 'success' && '/tmp/selection.json' || '' }}
+                  RUN_NEW_EVENTS_SCHEMA: ${{ contains(github.event.pull_request.labels.*.name, 'test-new-events-schema') }}
+                  PR_DRAFT: ${{ github.event.pull_request.draft }}
+                  FORCE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
+              run: node .github/scripts/turbo-discover.js --plan "$PM/plan.json" > "$PM/result.json"
+            # Runs when pick wrote no plan, or the plan could not be scheduled. The status function
+            # is needed: without it GitHub adds success(), and a failed earlier step would skip the
+            # fallback. A failure here fails the job, and the gate goes red.
+            - name: Plan the full run
+              id: full
+              if: ${{ !cancelled() && steps.schedule.outcome != 'success' }}
+              timeout-minutes: 3
+              env:
+                  RUN_NEW_EVENTS_SCHEMA: ${{ contains(github.event.pull_request.labels.*.name, 'test-new-events-schema') }}
+                  PR_DRAFT: ${{ github.event.pull_request.draft }}
+                  FORCE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') }}
+                  SKIP_PRODUCT_TESTS: ${{ vars.SKIP_PRODUCT_TESTS || '' }}
+                  FALLBACK_REASON: >-
+                      ${{ vars.DISABLE_BACKEND_TEST_SELECTION == 'true' && 'the DISABLE_BACKEND_TEST_SELECTION kill switch is on' ||
+                      steps.model.outcome != 'success' && 'the model build failed' ||
+                      steps.pick.outputs.planned != 'true' && 'pick wrote no plan' ||
+                      steps.guard.outcome != 'success' && 'the plan stage does not match the run' ||
+                      'the plan could not be scheduled' }}
+              run: |
+                  set -euo pipefail
+                  FACTS_JSON="$PM/facts.json" node .github/scripts/turbo-discover.js --full > "$PM/result.json"
+                  echo "Backend tests ran in full without a PostMono plan: $FALLBACK_REASON" >> "$GITHUB_STEP_SUMMARY"
+            # Chooses by step outcome, never by which files exist.
+            - name: Emit the plan outputs
+              id: discover
+              if: ${{ !cancelled() && (steps.full.outcome == 'success' || steps.schedule.outcome == 'success') }}
+              timeout-minutes: 1
+              run: |
+                  set -euo pipefail
+                  RESULT=$(cat "$PM/result.json")
+                  echo "Result: $RESULT"
+                  {
+                      echo "matrix=$(jq -c '.matrix' <<< "$RESULT")"
+                      echo "run_legacy=$(jq -r '.run_legacy' <<< "$RESULT")"
+                      echo "run_legacy_reason=$(jq -r '.run_legacy_reason // empty' <<< "$RESULT")"
+                      echo "django_shards=$(jq -c '.django_shards // empty' <<< "$RESULT")"
+                      jq -r '"mode=\(.selection.mode)", "selection=\(.selection | tojson)", "telemetry=\(.telemetry | tojson)"' <<< "$RESULT"
+                      jq -r '"planner=\(.planner)", "stage=\(.stage)", "matrix_scope=\(.matrix_scope)"' <<< "$RESULT"
+                      jq -r '"expect_products=\(.expect_products)", "expect_django=\(.expect_django)"' <<< "$RESULT"
+                  } >> "$GITHUB_OUTPUT"
+            # What made the plan, kept for the replay. The directory was made fresh at the start of
+            # the job, so a retried attempt uploads only its own files.
+            - name: Upload the PostMono run
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              timeout-minutes: 2
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: postmono-run
+                  path: ${{ runner.temp }}/postmono
+                  include-hidden-files: true
+                  overwrite: true
+                  if-no-files-found: warn
+                  retention-days: 30
             - name: Upload selection artifact
               # test-selection-verdict reads it instead of running the selector again. An
               # upload failure must not fail this job; the verdict regenerates the selection.
               continue-on-error: true
-              if: ${{ always() && steps.select.outcome == 'success' }}
+              timeout-minutes: 2
+              if: ${{ !cancelled() && steps.select.outcome == 'success' }}
               uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: select-tests-output
@@ -2220,6 +2303,14 @@ jobs:
                         fi
                   - name: Lint owners.yaml files
                     run: ./bin/hogli owners:lint
+                  # The plan job falls back to the full run when the model cannot be built or checked,
+                  # which keeps the pull request that broke the policy green. This makes it red:
+                  # a renamed filter step, a removed Django argv marker or an unchecked policy edit.
+                  - name: Check the PostMono policy
+                    run: |
+                        model="$RUNNER_TEMP/postmono-model.json"
+                        uv run --no-project tools/postmono-posthog/run.py model --root . --out "$model"
+                        uv run --no-project tools/postmono/run.py check --root . --model "$model"
                   - name: Check version specifiers
                     run: python .github/scripts/check-version-specifiers.py
                   - name: Check IDOR model coverage
@@ -3491,11 +3582,11 @@ jobs:
                   # that takes the whole list.
                   JSON_TARGETS_FILES: ${{ fromJSON(needs.turbo-discover.outputs.selection || '{}').json_targets_files }}
                   JSON_TARGETS_SHARDS: ${{ fromJSON(needs.turbo-discover.outputs.selection || '{}').json_targets_shards }}
-                  # Same rule as the django job's condition: the suite runs for a legacy
-                  # edit, for a product change that reaches legacy code, and when discovery
-                  # failed, which leaves run_legacy empty. Without it only the events_json
-                  # rows for the product matrix run.
-                  DJANGO_SUITE: ${{ needs.changes.outputs.legacy == 'true' || needs.turbo-discover.outputs.run_legacy != 'false' }}
+                  # Same rule as the django job's condition: the suite runs on every run that is
+                  # not a pull request, when the plan runs a Django variant, and when planning
+                  # failed, which leaves run_legacy empty. Without it only the events_json rows
+                  # for the product matrix run.
+                  DJANGO_SUITE: ${{ github.event_name != 'pull_request' || needs.turbo-discover.outputs.run_legacy != 'false' }}
               run: |
                   # :NOTE: Keep shard counts/group ranges in sync with historical Django matrix tuning.
                   # Consult #team-devex before changing.
@@ -3855,9 +3946,9 @@ jobs:
                 build-hogql-parser-rs,
             ]
         # Run legacy pytest if:
-        # 1. Legacy code directly changed (ee/, posthog/)
-        # 2. OR product changes affect legacy code (turbo-discover outputs run_legacy=true)
-        # 3. OR turbo-discover itself failed (conservative: run Django on detection failure)
+        # 1. The run is not a pull request (schedule, dispatch)
+        # 2. OR the plan runs a Django variant (run_legacy=true)
+        # 3. OR planning itself failed (conservative: run Django on a planning failure)
         # 4. OR a product-only change has events_json paths to run. build_django_matrix
         #    then builds only the events_json rows, because the Django suite does not run.
         # The non-empty include guard covers drafts in skip mode and selected runs
@@ -3870,7 +3961,7 @@ jobs:
             needs.build_django_matrix.result == 'success' &&
             needs.build_django_matrix.outputs.include != '[]' &&
             needs.build-hogql-parser-rs.result == 'success' &&
-            (needs.changes.outputs.legacy == 'true' ||
+            (github.event_name != 'pull_request' ||
              needs.turbo-discover.outputs.run_legacy == 'true' ||
              (needs.turbo-discover.result != 'success' && needs.turbo-discover.result != 'skipped') ||
              fromJSON(needs.turbo-discover.outputs.selection || '{}').json_targets_files != '')
@@ -5218,11 +5309,24 @@ jobs:
                   check_required_result "OpenAPI type checks" "${{ needs.check-openapi-types.result }}"
                   check_required_result "Repo checks" "${{ needs.repo-checks.result }}"
                   check_required_result "SDK major guard" "${{ needs.sdk-major-guard.result }}"
-                  check_required_result "Turbo discover" "${{ needs.turbo-discover.result }}"
+                  check_required_result "Plan backend tests" "${{ needs.turbo-discover.result }}"
                   check_required_result "Product test matrix build" "${{ needs.build-product-test-matrix.result }}"
                   check_required_result "Product/Turbo tests" "${{ needs.turbo-tests.result }}"
                   check_required_result "Snapshot mode detection" "${{ needs.detect-snapshot-mode.result }}"
                   check_required_result "Snapshot commit job" "${{ needs.handle-snapshots.result }}"
+
+                  # The plan job says which matrices this run must build. A skip passes above, so an
+                  # expected matrix that skipped would leave the gate green with its tests never run.
+                  if [[ "${{ needs.turbo-discover.outputs.expect_products }}" == "true" && "${{ needs.turbo-tests.result }}" != "success" ]]; then
+                    echo "::error::The plan expected product tests, but they did not succeed (result: '${{ needs.turbo-tests.result }}')."
+                    echo "Expected product tests did not run on Depot" >> "$GATE_TITLE"
+                    exit 1
+                  fi
+                  if [[ "${{ needs.turbo-discover.outputs.expect_django }}" == "true" && "${{ needs.django.result }}" != "success" ]]; then
+                    echo "::error::The plan expected Django tests, but they did not succeed (result: '${{ needs.django.result }}')."
+                    echo "Expected Django tests did not run on Depot" >> "$GATE_TITLE"
+                    exit 1
+                  fi
 
                   echo "All backend and product checks passed."
 
@@ -5246,9 +5350,10 @@ jobs:
                   REPO: ${{ github.repository }}
                   SHA: ${{ github.event.pull_request.head.sha }}
                   GATE_CHECK: Backend CI on Depot / Test results
-                  # backend-full-run-state.js reads this on later pushes. Full means the whole Django
-                  # suite ran: the label, an untrusted selection, or a run that does not select.
-                  MATRIX_SCOPE: ${{ needs.turbo-discover.outputs.run_legacy == 'true' && needs.turbo-discover.outputs.mode != 'selected' && needs.turbo-discover.outputs.mode != 'skip' && 'full' || 'partial' }}
+                  # backend-full-run-state.js reads this on later pushes. The plan says full only when
+                  # every Django variant ran in full and no unit was deferred; a failed plan job leaves
+                  # it empty, which records partial.
+                  MATRIX_SCOPE: ${{ needs.turbo-discover.outputs.matrix_scope == 'full' && 'full' || 'partial' }}
                   # A `no-ci` draft skips change detection and every check.
                   CONCLUSION: ${{ job.status == 'cancelled' && 'cancelled' || needs.changes.result == 'skipped' && 'skipped' || (steps.verdict.outcome == 'success' && 'success' || 'failure') }}
                   # A completed check stays on the commit, so a draft's passing verdict would satisfy
@@ -5568,7 +5673,8 @@ jobs:
         needs: [turbo-discover]
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
-        # An empty mode means this run never selected, so there is no decision to report.
+        # An empty mode means this run never narrowed, so there is no decision to report, unless
+        # the full fallback planned it: those runs are what tells a crashing planner apart.
         # DevEx project only, mirroring monitor-github-rate-limit; continue-on-error so
         # telemetry never reds CI. Skipped on forks/Dependabot, which never have the secret.
         if: |
@@ -5576,7 +5682,8 @@ jobs:
             && github.actor != 'dependabot[bot]'
             && github.event.pull_request.head.repo.full_name == 'PostHog/posthog'
             && needs.turbo-discover.result == 'success'
-            && needs.turbo-discover.outputs.mode != ''
+            && (needs.turbo-discover.outputs.mode != '' || needs.turbo-discover.outputs.planner == 'full'
+                || needs.turbo-discover.outputs.stage == 'unnarrowed')
         steps:
             - name: Capture test selection to DevEx PostHog
               # Depot CI evaluates github.run_attempt as an empty string in a job-level if,

@@ -1073,44 +1073,99 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
-    // The backend test selector runs on a legacy diff, and on a ready PR's product-only diff,
-    // where turbo-discover.js trusts a product cascade's selection by phase.
+    // The backend test selector runs on the stages whose plan can use a subset, and on a draft only
+    // when the diff leaves products/. The facts producer names the stage; nothing else decides.
     ...[
-        { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: true },
-        { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
-        { name: 'draft legacy PR', legacy: true, github: pullRequest({ draft: true }), runs: true },
-        { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: false },
-        {
-            name: 'product-only PR labeled run-ci-backend',
-            legacy: false,
-            github: pullRequest({ labels: ['run-ci-backend'] }),
-            runs: false,
-        },
-        { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
-    ].map(({ name, legacy, github, runs }) => ({
+        { name: 'ready PR', stage: 'ready', leaves: 'true', runs: true },
+        { name: 'ready product-only PR', stage: 'ready', leaves: 'false', runs: true },
+        { name: 'recovery PR', stage: 'recovery', leaves: 'true', runs: true },
+        { name: 'draft PR outside products', stage: 'draft', leaves: 'true', runs: true },
+        { name: 'draft product-only PR', stage: 'draft', leaves: 'false', runs: false },
+        { name: 'forced PR', stage: 'forced', leaves: 'true', runs: false },
+        { name: 'merge queue', stage: 'queue', leaves: 'true', runs: false },
+        { name: 'kill switch', stage: 'unnarrowed', leaves: 'true', runs: false },
+        { name: 'facts failed', stage: '', leaves: 'true', runs: false },
+    ].map(({ name, stage, leaves, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'turbo-discover',
         step: 'select',
         scenario: {
             name,
-            github,
-            steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } },
+            github: pullRequest(),
+            steps: {
+                changes: { filter: pathsFilter({ backend: true }) },
+                'turbo-discover': {
+                    facts: { outputs: { stage } },
+                    scope: { outputs: { leaves_products: leaves } },
+                },
+            },
         },
         runs,
     })),
     // The merge queue stays cold, so nothing a pull request influences can change what lands.
     ...[
-        { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
-        { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
-        { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: false },
-        { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
-        { name: 'hourly schedule', legacy: false, github: schedule(), runs: false },
-        { name: 'manual dispatch', legacy: false, github: workflowDispatch(), runs: false },
-    ].map(({ name, legacy, github, runs }) => ({
+        { name: 'ready product PR', touches: 'true', github: pullRequest(), runs: true },
+        { name: 'draft product PR', touches: 'true', github: pullRequest({ draft: true }), runs: true },
+        { name: 'ready core-only PR', touches: 'false', github: pullRequest(), runs: false },
+        { name: 'merge queue product PR', touches: 'true', github: mergeQueue(), runs: false },
+        { name: 'hourly schedule', touches: 'true', github: schedule(), runs: false },
+        { name: 'manual dispatch', touches: 'true', github: workflowDispatch(), runs: false },
+    ].map(({ name, touches, github, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'turbo-discover',
         step: 'hoglint-facts',
-        scenario: { name, github, steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } } },
+        scenario: {
+            name,
+            github,
+            steps: {
+                changes: { filter: pathsFilter({ backend: true }) },
+                'turbo-discover': { scope: { outputs: { touches_products: touches } } },
+            },
+        },
+        runs,
+    })),
+    // pick runs once the model is built, unless the kill switch sends every run to the full fallback.
+    ...[
+        { name: 'model built', model: 'success', vars: {}, runs: true },
+        { name: 'model refused', model: 'failure', vars: {}, runs: false },
+        { name: 'kill switch on', model: 'success', vars: { DISABLE_BACKEND_TEST_SELECTION: 'true' }, runs: false },
+    ].map(({ name, model, vars, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'turbo-discover',
+        step: 'pick',
+        scenario: {
+            name,
+            github: pullRequest(),
+            vars,
+            steps: {
+                changes: { filter: pathsFilter({ backend: true }) },
+                'turbo-discover': { model: { outcome: model } },
+            },
+        },
+        runs,
+    })),
+    // The full fallback runs whenever the schedule did not succeed, a failed earlier step included.
+    ...[
+        { name: 'scheduled', schedule: 'success', runs: false },
+        { name: 'schedule failed', schedule: 'failure', runs: true },
+        { name: 'schedule skipped', schedule: 'skipped', runs: true },
+    ].map(({ name, schedule: outcome, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'turbo-discover',
+        step: 'full',
+        scenario: {
+            name,
+            github: pullRequest(),
+            steps: {
+                changes: { filter: pathsFilter({ backend: true }) },
+                'turbo-discover': {
+                    model: { outcome: 'success' },
+                    pick: { outcome: 'success', outputs: { planned: 'true' } },
+                    guard: { outcome: 'success' },
+                    schedule: { outcome },
+                },
+            },
+        },
         runs,
     })),
     ...[
