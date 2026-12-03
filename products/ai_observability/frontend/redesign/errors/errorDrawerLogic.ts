@@ -68,8 +68,10 @@ export interface errorDrawerLogicValues {
     firstSeen: ReadonlyMap<string, TraceCellLoad<FirstSeen>> // errorFirstSeenLogic
     errorItem: ErrorListItemApi | null
     isNew: boolean
+    lastTracesRequest: ErrorTracesRequest | null
     openMessage: string | null
     openRecentTraces: TraceListItemApi[] | null
+    openTracesFailed: boolean
     previews: CellLoads<TracePreviewApi>
     recentTraceRows: TraceListRow[]
     recentTraces: ReadFor<TraceListItemApi[]> | null
@@ -140,9 +142,14 @@ export interface errorDrawerLogicMeta {
             recentTraces: ReadFor<TraceListItemApi[]> | null,
             tracesRequest: ErrorTracesRequest | null
         ) => TraceListItemApi[] | null
+        openTracesFailed: (
+            recentTracesFailed: boolean,
+            lastTracesRequest: any,
+            tracesRequest: ErrorTracesRequest | null
+        ) => boolean
         recentTracesLoad: (
             openRecentTraces: TraceListItemApi[] | null,
-            recentTracesFailed: boolean,
+            openTracesFailed: any,
             openMessage: string | null,
             detailFailure: LoadFailure | null
         ) => TraceCellLoad<TraceListItemApi[]>
@@ -210,13 +217,17 @@ export const errorDrawerLogic = kea<errorDrawerLogicType>([
         ],
     })),
     reducers({
-        // Another error's detail read clears the failure too, since its traces wait for its message.
         recentTracesFailed: [
             false,
             {
-                loadEntityDetail: () => false,
                 loadErrorRecentTraces: () => false,
                 loadErrorRecentTracesFailure: (state, { errorObject }) => (isAbortError(errorObject) ? state : true),
+            },
+        ],
+        lastTracesRequest: [
+            null as ErrorTracesRequest | null,
+            {
+                loadErrorRecentTraces: (_, request) => request,
             },
         ],
         previews: [
@@ -266,15 +277,25 @@ export const errorDrawerLogic = kea<errorDrawerLogicType>([
                 tracesRequest: ErrorTracesRequest | null
             ): TraceListItemApi[] | null => valueFor(recentTraces, tracesRequest),
         ],
+        // A failure belongs to the request that failed, so another error waiting for its message never shows it.
+        openTracesFailed: [
+            (s) => [s.recentTracesFailed, s.lastTracesRequest, s.tracesRequest],
+            (
+                recentTracesFailed: boolean,
+                lastTracesRequest: ErrorTracesRequest | null,
+                tracesRequest: ErrorTracesRequest | null
+            ): boolean =>
+                recentTracesFailed && tracesRequest !== null && objectsEqual(lastTracesRequest, tracesRequest),
+        ],
         recentTracesLoad: [
-            (s) => [s.openRecentTraces, s.recentTracesFailed, s.openMessage, s.detailFailure],
+            (s) => [s.openRecentTraces, s.openTracesFailed, s.openMessage, s.detailFailure],
             (
                 openRecentTraces: TraceListItemApi[] | null,
-                recentTracesFailed: boolean,
+                openTracesFailed: boolean,
                 openMessage: string | null,
                 detailFailure: LoadFailure | null
             ): TraceCellLoad<TraceListItemApi[]> =>
-                recentTracesLoadOf(openRecentTraces, recentTracesFailed, openMessage !== null, detailFailure),
+                recentTracesLoadOf(openRecentTraces, openTracesFailed, openMessage !== null, detailFailure),
         ],
         recentTraceRows: [
             (s) => [s.openRecentTraces],
@@ -295,8 +316,8 @@ export const errorDrawerLogic = kea<errorDrawerLogicType>([
         return {
             openError: ({ item }) => actions.open(item),
             retry: async () => {
-                const { tracesRequest, recentTracesFailed, openRecentTraces, previews } = values
-                if (tracesRequest && recentTracesFailed) {
+                const { tracesRequest, openTracesFailed, openRecentTraces, previews } = values
+                if (tracesRequest && openTracesFailed) {
                     actions.loadErrorRecentTraces(tracesRequest)
                 }
                 if (openRecentTraces) {
