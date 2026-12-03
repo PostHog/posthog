@@ -60,6 +60,10 @@ class AlertBatchKey:
     team_id: int
     slot: str
     alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD
+    # The count travels with the key because a batch cannot recount it: a chunk that finished first
+    # has already moved its checks out of the slot, so a recount assigns the rest differently.
+    chunk: int = 0
+    chunks: int = 1
 
 
 @frozen
@@ -105,6 +109,7 @@ class SourceEvaluationInputs:
     source: SourceKind
     cutoff: str
     batch_key: AlertBatchKey
+    start_offset_seconds: float = 0.0
 
 
 # Where a source keeps its bound inside `source_config`. Each source gives it its own shape and

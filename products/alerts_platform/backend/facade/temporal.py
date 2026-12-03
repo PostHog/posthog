@@ -35,6 +35,7 @@ from products.alerts_platform.backend.temporal.workflows import (
     SHARED_ORCHESTRATION_WORKFLOWS,
     record_and_start_deliveries,
     start_deliveries,
+    wait_for_start_offset,
 )
 
 __all__ = [
@@ -67,6 +68,7 @@ __all__ = [
     "source_evaluation_timeout",
     "record_and_start_deliveries",
     "start_deliveries",
+    "wait_for_start_offset",
 ]
 
 TEMPORAL = TemporalRegistration(
