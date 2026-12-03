@@ -4052,6 +4052,16 @@ def test_keeps_direct_trino_outer_join_columns_unwrapped() -> None:
     assert "coalesce" not in sql
 
 
+def test_keeps_outer_join_datetime_columns_unwrapped() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT r.t FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, now() AS t) AS r ON l.k = r.k"),
+        _context_with_trino_table(),
+        "trino",
+    )
+
+    assert "TIMESTAMP '1970-01-01 00:00:00'" not in sql
+
+
 def test_left_any_join_against_an_unaliased_cte_keeps_one_match() -> None:
     context = _context_with_trino_table()
     sql, _ = prepare_and_print_ast(

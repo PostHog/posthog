@@ -1592,6 +1592,7 @@ class TrinoPrinter(PostgresPrinter):
         if (
             outer_join is None
             or field_type is None
+            or isinstance(field_type, ast.DateTimeType)
             or self._reads_direct_sql_column(node.type)
             or self._filter_rejects_default(node, field_type)
         ):
