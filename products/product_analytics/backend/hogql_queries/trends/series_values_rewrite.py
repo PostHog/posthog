@@ -136,16 +136,19 @@ class _ConditionReads(TraversingVisitor):
 
     def visit_field(self, node: ast.Field) -> None:
         self.roots.add(str(node.chain[0]))
-        if node.chain[0] == "properties" and len(node.chain) > 1:
+        if node.chain[0] != "properties":
+            return
+        if len(node.chain) > 1:
             self.properties.add(str(node.chain[1]))
+        else:
+            self.has_unnamed_property = True
 
     def visit_array_access(self, node: ast.ArrayAccess) -> None:
-        if _is_field(node.array, "properties"):
-            key = node.property.value if isinstance(node.property, ast.Constant) else None
-            if isinstance(key, str | int):
-                self.properties.add(str(key))
-            else:
-                self.has_unnamed_property = True
+        key = node.property.value if isinstance(node.property, ast.Constant) else None
+        if _is_field(node.array, "properties") and isinstance(key, str | int):
+            self.roots.add("properties")
+            self.properties.add(str(key))
+            return
         super().visit_array_access(node)
 
     def visit_select_query(self, node: ast.SelectQuery) -> None:
