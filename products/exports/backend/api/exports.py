@@ -17,7 +17,7 @@ from rest_framework import mixins, serializers, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.throttling import BaseThrottle
-from temporalio.common import RetryPolicy, SearchAttributePair, TypedSearchAttributes, WorkflowIDReusePolicy
+from temporalio.common import WorkflowIDReusePolicy
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import ImageSizeSerializer
@@ -30,22 +30,17 @@ from posthog.models.activity_logging.activity_log import Change, Detail, log_act
 from posthog.models.organization import Organization
 from posthog.permissions import APIScopePermission
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
-from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.slo.types import SloArea, SloConfig, SloOperation
 from posthog.temporal.common.client import async_connect
-from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
 from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetWorkflowInputs
-from posthog.temporal.session_replay.rasterize_recording.types import (
-    RASTERIZE_WORKFLOW_TIMEOUT,
-    RasterizeRecordingInputs,
-)
 
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
 from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
-from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
+from products.exports.backend.facade.contracts import AssetRenderRequest
+from products.exports.backend.facade.exporters import get_asset_renderer, get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
     get_content_response,
@@ -210,6 +205,15 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             "session_recording_id"
         )
 
+        if export_format in ExportedAsset.RASTERIZED_FORMATS and get_asset_renderer(export_format) is None:
+            raise ValidationError(
+                {
+                    "export_format": [
+                        "Video export isn't available right now. Try again later, and contact support if it keeps happening."
+                    ]
+                }
+            )
+
         if is_full_video_export:
             # Calculate the start of the current month
             current_time = now()
@@ -366,31 +370,21 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                         {"export_format": ["Video export supports session recordings only."]}
                     )
 
+                renderer = get_asset_renderer(instance.export_format)
+                # validate() rejects a rendered format with no renderer before the asset exists.
+                assert renderer is not None
+
                 logger.info("starting_rasterize_recording_workflow", asset_id=instance.id)
 
-                session_recording_id = instance.export_context.get("session_recording_id")
-
-                async def _start():
-                    client = await async_connect()
-                    # Fire-and-forget: the render can take minutes, so don't block the request on it; the frontend polls.
-                    await client.start_workflow(
-                        "rasterize-recording",
-                        RasterizeRecordingInputs(exported_asset_id=instance.id),
-                        id=f"export-video-{instance.id}",
-                        task_queue=settings.SESSION_REPLAY_TASK_QUEUE,
-                        retry_policy=RetryPolicy(maximum_attempts=int(TEMPORAL_WORKFLOW_MAX_ATTEMPTS)),
-                        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
-                        execution_timeout=RASTERIZE_WORKFLOW_TIMEOUT,
-                        search_attributes=TypedSearchAttributes(
-                            search_attributes=[
-                                SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=team.id),
-                                SearchAttributePair(key=POSTHOG_SESSION_RECORDING_ID_KEY, value=session_recording_id),
-                            ]
-                        ),
-                    )
-
                 try:
-                    async_to_sync(_start)()
+                    async_to_sync(renderer.start)(
+                        AssetRenderRequest(
+                            asset_id=instance.id,
+                            team_id=team.id,
+                            export_context=instance.export_context,
+                            workflow_id=f"export-video-{instance.id}",
+                        )
+                    )
                     logger.info("rasterize_recording_workflow_dispatched", asset_id=instance.id)
                 except Exception as e:
                     logger.exception("rasterize_recording_workflow_dispatch_failed", asset_id=instance.id, error=str(e))

@@ -8,11 +8,15 @@ from django.utils.timezone import now
 
 from parameterized import parameterized
 
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
-
+from products.exports.backend.facade.exporters import get_asset_renderer
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.stuck_exports import fail_stuck_video_exports
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_TIMEOUT_GENERATION
+
+# The renderer session replay registers for video exports bounds how long one may take.
+_video_renderer = get_asset_renderer("video/mp4")
+assert _video_renderer is not None
+RASTERIZE_WORKFLOW_TIMEOUT = _video_renderer.timeout
 
 _PAST_ENVELOPE = RASTERIZE_WORKFLOW_TIMEOUT + timedelta(minutes=1)
 
