@@ -73,6 +73,8 @@ rules:
           - '/management/commands/backfill_code_review_scopes.py'
           - '/management/commands/test/test_backfill_code_review_scopes.py'
       owners: team-devex
+    - match: '/organization_admission/'
+      owners: team-platform-features
     - match: '/queries/'
       owners: team-analytics-platform
     - match: '/rbac/'

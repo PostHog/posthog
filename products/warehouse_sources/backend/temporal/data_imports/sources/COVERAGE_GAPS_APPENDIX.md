@@ -3843,7 +3843,7 @@ Note: Cohere's API is overwhelmingly POST inference (chat, embed, rerank, classi
 
 ## CoinApi — gaps
 
-Today (10): `assets`, `exchange_rates`, `exchange_rates_history`, `exchanges`, `metrics_listing`, `metrics_symbol_history`, `ohlcv_history`, `quotes_history`, `symbols`, `trades_history`
+Today (14): `assets`, `exchange_rates`, `exchange_rates_history`, `exchanges`, `metrics_asset_history`, `metrics_exchange_history`, `metrics_listing`, `metrics_symbol_history`, `ohlcv_history`, `ohlcv_periods`, `orderbooks_history`, `quotes_history`, `symbols`, `trades_history`
 
 Diffed against: <https://raw.githubusercontent.com/api-bricks/api-bricks-sdk/master/coinapi/market-data-api-rest/spec/openapi.json>
 
@@ -3851,10 +3851,10 @@ Diffed against: <https://raw.githubusercontent.com/api-bricks/api-bricks-sdk/mas
 - [x] `/v1/metrics/listing` — catalogue of every metric id CoinAPI supports; the lookup table needed to make any metrics sync interpretable (high)
 - [x] `/v1/metrics/symbol/history` — funding rate, open interest and other derivative metrics per symbol - resolves ids from the symbols table we already sync (high)
 - [x] `/v1/exchangerate/{asset_id_base}/{asset_id_quote}/history` — historical FX timeseries; today only the current-rate snapshot is synced (high)
-- [ ] `/v1/orderbooks/{symbol_id}/history` — historical order book snapshots for liquidity and spread analysis (medium)
-- [ ] `/v1/metrics/exchange/history` — per-exchange metric history joining to the exchanges table already synced (medium)
-- [ ] `/v1/metrics/asset/history` — per-asset metric history joining to the assets table already synced (medium)
-- [ ] `/v1/ohlcv/periods` — lookup of valid period_id values that the synced ohlcv_history is parameterised by (medium)
+- [x] `/v1/orderbooks/{symbol_id}/history` — historical order book snapshots for liquidity and spread analysis (medium)
+- [x] `/v1/metrics/exchange/history` — per-exchange metric history joining to the exchanges table already synced (medium)
+- [x] `/v1/metrics/asset/history` — per-asset metric history joining to the assets table already synced (medium)
+- [x] `/v1/ohlcv/periods` — lookup of valid period_id values that the synced ohlcv_history is parameterised by (medium)
 - [ ] `/v1/symbols/map/{exchange_id}` — maps CoinAPI symbol_id to each exchange's native symbol - the join key for blending in exchange-side data (medium)
 - [ ] `/v1/chains` — blockchain/chain metadata lookup for assets (medium)
 - [ ] `/v1/ohlcv/exchanges/{exchange_id}/history` — exchange-wide candles without enumerating every symbol (medium)
@@ -11467,7 +11467,7 @@ Note: Read the llms.txt index and each endpoint's .md page, which embeds the Ope
 
 ## Perigon — gaps
 
-Today (11): `articles`, `companies`, `journalists`, `people`, `source_groups`, `sources`, `stories`, `story_history`, `story_stats`, `topics`, `wikipedia`
+Today (12): `articles`, `companies`, `journalists`, `people`, `source_groups`, `sources`, `stories`, `story_history`, `story_stats`, `topics`, `watchlists`, `wikipedia`
 
 Diffed against: <https://storage.googleapis.com/stainless-sdk-openapi-specs/perigon/perigon-sdk-11255e240e6346feeab8ff10dddcfb4348205d0b8f69aaedc564ec7a637b85c2.yml>
 
@@ -11475,7 +11475,7 @@ Diffed against: <https://storage.googleapis.com/stainless-sdk-openapi-specs/peri
 - [x] `GET /v1/stories/stats` — story count statistics bucketed by hour/day/week/month for volume trending (medium)
 - [x] `GET /v1/api/sourceGroups` — named groupings of the sources already synced, useful as a source dimension (medium)
 - [x] `GET /v1/wikipedia/all` — the Wikipedia corpus, a distinct queryable dataset alongside articles (low)
-- [ ] `GET /v1/api/watchlists` — org watchlists of people and companies, a lookup over entities already synced (low)
+- [x] `GET /v1/api/watchlists` — org watchlists of people and companies, a lookup over entities already synced (low)
 
 Note: docs.perigon.io is a client-rendered SPA that returns the same shell for every path (including llms.txt and sitemap.xml), so the doc URLs in the payload 404 to curl. I resolved the real spec via the vendor's official Go SDK (goperigon/perigon-go-sdk .stats.yml -> openapi_spec_url), which lists 20 paths. Coverage of the listable news/entity resources is nearly complete - all 7 synced tables map 1:1 to /v1/{articles,stories,journalists,sources,people,companies,topics}/all. Remaining endpoints are two story sub-resources, the Wikipedia corpus, and two org-owned saved-filter collections; the vector and summarize endpoints are query-time POSTs, not syncable tables.
 

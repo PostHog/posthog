@@ -218,7 +218,6 @@ import type { CopyFlagsResponseApi } from 'products/feature_flags/frontend/gener
 import type {
     EmailDomainConnectCheckApi,
     GitHubBranchesResponseApi,
-    GitHubReposResponseApi,
 } from 'products/integrations/frontend/generated/api.schemas'
 import type { LogExplanation } from 'products/logs/frontend/components/LogsViewer/LogDetailsModal/Tabs/ExploreWithAI/types'
 import type { TasksRunsLogsRetrieveParams } from 'products/logs/frontend/generated/api.schemas'
@@ -1531,10 +1530,6 @@ export class ApiRequest {
 
     public integrationLinearTeams(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
         return this.integrations(teamId).addPathComponent(id).addPathComponent('linear_teams')
-    }
-
-    public integrationGitHubRepositories(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
-        return this.integrations(teamId).addPathComponent(id).addPathComponent('github_repos')
     }
 
     public integrationGitHubBranches(id: IntegrationType['id'], teamId?: TeamType['id']): ApiRequest {
@@ -6025,12 +6020,6 @@ const api = {
         },
         async linearTeams(id: IntegrationType['id']): Promise<{ teams: LinearTeamType[] }> {
             return await new ApiRequest().integrationLinearTeams(id).get()
-        },
-        async githubRepositories(
-            id: IntegrationType['id'],
-            params?: { limit?: number; offset?: number; search?: string }
-        ): Promise<GitHubReposResponseApi> {
-            return await new ApiRequest().integrationGitHubRepositories(id).withQueryString(params).get()
         },
         async githubBranches(
             id: IntegrationType['id'],
