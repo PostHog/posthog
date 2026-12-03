@@ -5,6 +5,7 @@ config:
     # hooks, and post-command hooks. Keep these modules cheap to import — heavy
     # dependencies must live behind lazy imports inside handler bodies.
     boot_modules:
+        - hogli_commands.worktree_packages
         - hogli_commands.prechecks
         - hogli_commands.telemetry_props
         - hogli_commands.hint_hook
@@ -383,6 +384,11 @@ health_checks:
     check:video-deps:
         bin_script: check_video_deps
         description: Install and verify Playwright browsers and FFmpeg dependencies
+    refresh:required-status-checks:
+        bin_script: refresh-required-status-checks
+        description: 'Rewrite .github/required-status-checks.txt from the master branch ruleset
+            so a change to the required checks is a diff, and `hogli lint:workflows` can check
+            the names against real job names offline'
         hidden: true
     services:ready:
         bin_script: wait-for-docker
@@ -435,6 +441,10 @@ start:
             - django
             - postgresql
             - redis
+        hidden: true
+    start:aeo:fake-gateway:
+        cmd: python -m products.aeo.backend.dev.fake_gateway
+        description: 'Start the fake AI gateway for AI visibility on :8080, so setup and the engines run with no gateway token'
         hidden: true
     start:agent-proxy:
         cmd: pnpm --filter @posthog/agent-proxy dev
@@ -909,8 +919,8 @@ quality:
             --no-error-on-unmatched-pattern "$@"
         description: Format JavaScript/TypeScript files (frontend)
     format:nodejs:
-        cmd: pnpm --dir nodejs exec eslint --fix "$@" && pnpm --dir nodejs exec oxlint -c .oxlintrc.nodejs.json
-            --fix --no-error-on-unmatched-pattern "$@" && pnpm --dir nodejs exec prettier --write "$@"
+        cmd: pnpm --dir nodejs exec oxlint -c .oxlintrc.nodejs.json --fix --no-error-on-unmatched-pattern "$@" &&
+            pnpm --dir nodejs exec prettier --write "$@"
         description: Format nodejs JavaScript files
     format:rust:
         cmd: rustfmt
@@ -1116,11 +1126,6 @@ tools:
     tool:check_ducklake_up:
         bin_script: check_ducklake_up
         description: Healthcheck for Ducklake with self-healing
-        hidden: true
-    start:llm:gateway:
-        bin_script: start-llm-gateway
-        description: Start the LLM gateway service
-        needs_secrets: true
         hidden: true
     posthog:node:
         bin_script: posthog-node
@@ -1379,6 +1384,10 @@ environment:
     lint:semgrep-ratchet:
         bin_script: semgrep_ratchet.py
         description: 'Compare semgrep findings per file with a checked-in baseline'
+        hidden: true
+    refresh:required:status:checks:
+        bin_script: refresh-required-status-checks
+        description: 'TODO: add description for refresh-required-status-checks'
         hidden: true
     devbox:worktree:hook:
         bin_script: devbox-worktree-hook

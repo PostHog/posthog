@@ -29,7 +29,7 @@ from posthog.models.activity_logging.activity_log import (
 from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.team import Team
 
-from products.stamphog.backend.models import StamphogRepoConfig
+from products.stamphog.backend.models import StamphogProjectSettings, StamphogRepoConfig
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -78,21 +78,18 @@ def _log_after_product_commit(write_row: Callable[[], None], *, write_db: str, *
         _guarded()
 
 
-@mutable_receiver(model_activity_signal, sender=StamphogRepoConfig)
-def handle_stamphog_repo_config_change(
-    sender: type[StamphogRepoConfig],
+def _log_change(
+    instance: StamphogRepoConfig | StamphogProjectSettings,
+    *,
     scope: AuditableScope,
-    before_update: StamphogRepoConfig | None,
-    after_update: StamphogRepoConfig | None,
+    before_update: StamphogRepoConfig | StamphogProjectSettings | None,
+    after_update: StamphogRepoConfig | StamphogProjectSettings | None,
     activity: str,
     user: "User | None",
-    was_impersonated: bool = False,
-    **kwargs: Any,
+    was_impersonated: bool,
+    name: str,
+    detail_type: str | None = None,
 ) -> None:
-    instance = after_update or before_update
-    if instance is None:
-        return
-
     # The receiver runs inside save(). An error here must not escape: the caller's post-save work
     # (superseding in-flight runs on a disable) would be skipped for a row that is already written.
     try:
@@ -103,16 +100,10 @@ def handle_stamphog_repo_config_change(
             # log_activity drops an update that moved nothing, so the organization lookup is wasted.
             return
 
-        detail = Detail(
-            changes=changes,
-            name=instance.repository,
-            # A row created by the API carries no installation until a sync binds it, so the
-            # describer must not call it connected.
-            type="connected" if instance.installation_id else "placeholder",
-        )
+        detail = Detail(changes=changes, name=name, type=detail_type)
         team_id = instance.team_id
         item_id = instance.id
-        write_db = router.db_for_write(StamphogRepoConfig)
+        write_db = router.db_for_write(type(instance))
 
         def _write_row() -> None:
             log_activity(
@@ -133,6 +124,61 @@ def handle_stamphog_repo_config_change(
         capture_exception(e)
         if settings.TEST:
             raise
+
+
+@mutable_receiver(model_activity_signal, sender=StamphogRepoConfig)
+def handle_stamphog_repo_config_change(
+    sender: type[StamphogRepoConfig],
+    scope: AuditableScope,
+    before_update: StamphogRepoConfig | None,
+    after_update: StamphogRepoConfig | None,
+    activity: str,
+    user: "User | None",
+    was_impersonated: bool = False,
+    **kwargs: Any,
+) -> None:
+    instance = after_update or before_update
+    if instance is None:
+        return
+    _log_change(
+        instance,
+        scope=scope,
+        before_update=before_update,
+        after_update=after_update,
+        activity=activity,
+        user=user,
+        was_impersonated=was_impersonated,
+        name=instance.repository,
+        # A row created by the API carries no installation until a sync binds it, so the
+        # describer must not call it connected.
+        detail_type="connected" if instance.installation_id else "placeholder",
+    )
+
+
+@mutable_receiver(model_activity_signal, sender=StamphogProjectSettings)
+def handle_stamphog_project_settings_change(
+    sender: type[StamphogProjectSettings],
+    scope: AuditableScope,
+    before_update: StamphogProjectSettings | None,
+    after_update: StamphogProjectSettings | None,
+    activity: str,
+    user: "User | None",
+    was_impersonated: bool = False,
+    **kwargs: Any,
+) -> None:
+    instance = after_update or before_update
+    if instance is None:
+        return
+    _log_change(
+        instance,
+        scope=scope,
+        before_update=before_update,
+        after_update=after_update,
+        activity=activity,
+        user=user,
+        was_impersonated=was_impersonated,
+        name="Project settings",
+    )
 
 
 def log_repo_config_bulk_update(

@@ -1,3 +1,4 @@
+import { PRODUCT_SERVED_SKILLS, type ServedSkills, servedSkillsFromHeaders } from '@/skills/served-skills'
 import { SkillCatalog } from '@/skills/skill-catalog'
 
 import type { OmnibusSkillsCache } from './cache/OmnibusSkillsCache'
@@ -50,6 +51,7 @@ export class SkillCatalogService {
     private readonly warmupRetryMs: number
 
     private catalog: SkillCatalog | undefined
+    private servedSkills: ServedSkills = PRODUCT_SERVED_SKILLS
     private archiveBytes: Uint8Array | undefined
     private archiveSha: string | undefined
     private omnibusBytes: Uint8Array | undefined
@@ -90,6 +92,11 @@ export class SkillCatalogService {
 
     getCatalog(): SkillCatalog | undefined {
         return this.catalog
+    }
+
+    /** The product list plus the context-mill skills whose headers say they are served. */
+    getServedSkills(): ServedSkills {
+        return this.servedSkills
     }
 
     /**
@@ -223,7 +230,8 @@ export class SkillCatalogService {
 
     private installCatalog(bytes: Uint8Array, phase: LoadPhase): void {
         const start = Date.now()
-        const catalog = this.buildCatalog(bytes)
+        const { catalog, servedSkills } = this.buildCatalog(bytes)
+        this.servedSkills = servedSkills
         this.catalog = catalog
         this.loadedAt = Date.now()
         skillCatalogLoadDurationSeconds.observe({ phase }, (this.loadedAt - start) / 1000)
@@ -235,10 +243,23 @@ export class SkillCatalogService {
     }
 
     /** The product archive must always install, so a failing overlay degrades to product skills only. */
-    private buildCatalog(bytes: Uint8Array): SkillCatalog {
+    private buildCatalog(bytes: Uint8Array): { catalog: SkillCatalog; servedSkills: ServedSkills } {
+        const product = SkillCatalog.fromZip(bytes)
+        // The generated list speaks only for skills in the product archive. A context-mill skill is served
+        // only through its own header, so it cannot be served under a listed name that the archive lacks.
+        const productServed = [...PRODUCT_SERVED_SKILLS].filter(([name]) => product.has(name))
         if (this.omnibusBytes) {
             try {
-                return SkillCatalog.fromZip(bytes, this.omnibusBytes)
+                const overlay = SkillCatalog.fromZip(this.omnibusBytes)
+                // A product skill keeps its name on a collision, and a name on the generated list keeps that
+                // list's flag and consumer limit, so an overlay header must not decide for either.
+                const headers = overlay
+                    .listHeaders()
+                    .filter(({ name }) => !product.has(name) && !PRODUCT_SERVED_SKILLS.has(name))
+                return {
+                    catalog: product.withOverlay(overlay),
+                    servedSkills: new Map([...productServed, ...servedSkillsFromHeaders(headers)]),
+                }
             } catch (error) {
                 console.error(
                     '[SkillCatalogService] omnibus skills failed to overlay; serving product skills only:',
@@ -246,7 +267,7 @@ export class SkillCatalogService {
                 )
             }
         }
-        return SkillCatalog.fromZip(bytes)
+        return { catalog: product, servedSkills: new Map(productServed) }
     }
 }
 

@@ -30,7 +30,12 @@ import type {
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
-import { getErrorsForFields, resolveConnectErrorMessage } from '../NewSourceScene/sourceWizardLogic'
+import {
+    SSH_FIELD,
+    buildKeaFormDefaultFromSourceDetails,
+    getErrorsForFields,
+    resolveConnectErrorMessage,
+} from '../NewSourceScene/sourceWizardLogic'
 
 // Carries the field whose file failed to read/parse so the submit handler can name it in the toast.
 class FileUploadParseError extends Error {
@@ -104,6 +109,58 @@ function mergeDeep(base: Record<string, any>, overrides: Record<string, any>): R
         merged[key] = isPlainObject(value) && isPlainObject(merged[key]) ? mergeDeep(merged[key], value) : value
     }
     return merged
+}
+
+const isSwitchOn = (enabled: unknown): boolean => enabled === true || enabled === 'True'
+
+type SelectField = Extract<SourceFieldConfig, { type: 'select' }>
+type GroupField = Extract<SourceFieldConfig, { type: 'switch-group' | 'ssh-tunnel' }>
+
+function selectWithDefault(field: SelectField, value: any): any {
+    const fallback = field.required ? field.defaultValue : undefined
+    if (!field.options.some((option) => (option.fields?.length ?? 0) > 0)) {
+        return !value && fallback ? fallback : value
+    }
+    const group = isPlainObject(value) ? value : {}
+    const selection = group.selection ?? fallback
+    if (!selection) {
+        return value
+    }
+    const option = field.options.find((candidate) => candidate.value === selection)
+    return withShownDefaults(option?.fields ?? [], { ...group, selection })
+}
+
+const isGroupField = (field: SourceFieldConfig | undefined): field is GroupField =>
+    field?.type === 'switch-group' || field?.type === 'ssh-tunnel'
+
+function groupDefaults(field: GroupField, value: Record<string, any>): Record<string, any> {
+    const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
+    const config = { fields: [groupField] } as unknown as SourceConfigResponseApi
+    return mergeDeep(buildKeaFormDefaultFromSourceDetails({ group: config }).payload[groupField.name], value)
+}
+
+function groupWithDefaults(field: GroupField, value: any): any {
+    if (!isPlainObject(value)) {
+        return value
+    }
+    if (isSwitchOn(value.enabled)) {
+        return withShownDefaults((field.type === 'ssh-tunnel' ? SSH_FIELD : field).fields, value)
+    }
+    return groupDefaults(field, value)
+}
+
+// The API rejects a required select or a turned-off switch group the form never set. Other untouched fields
+// stay absent, so a reconnect keeps their stored values and an agent's inline values still apply.
+function withShownDefaults(fields: SourceFieldConfig[], payload: Record<string, any>): Record<string, any> {
+    const filled = { ...payload }
+    for (const field of fields) {
+        if (field.type === 'select' && !field.multiple) {
+            filled[field.name] = selectWithDefault(field, filled[field.name])
+        } else if (isGroupField(field)) {
+            filled[field.name] = groupWithDefaults(field, filled[field.name])
+        }
+    }
+    return filled
 }
 
 export interface MigrationParams {
@@ -405,10 +462,12 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         credentialsForm: {
             defaults: { payload: {} } as Record<string, any>,
             errors: (formValues) =>
-                getErrorsForFields(values.sourceConfig?.fields ?? [], {
-                    prefix: '',
-                    payload: (formValues.payload ?? {}) as Record<string, any>,
-                }),
+                values.sourceConfig
+                    ? getErrorsForFields(values.sourceConfig.fields, {
+                          prefix: '',
+                          payload: withShownDefaults(values.sourceConfig.fields, formValues.payload ?? {}),
+                      })
+                    : {},
             submit: async (formValues) => {
                 if (!values.sourceConfig) {
                     return
@@ -428,7 +487,10 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                     payload = await buildCredentialsPayload(
                         values.sourceConfig.fields,
                         // Prefilled values are read-only, and the API rejects a payload that changes one.
-                        mergeDeep((formValues.payload ?? {}) as Record<string, any>, values.migrationPrefill ?? {})
+                        mergeDeep(
+                            withShownDefaults(values.sourceConfig.fields, formValues.payload ?? {}),
+                            values.migrationPrefill ?? {}
+                        )
                     )
                 } catch (e: any) {
                     posthog.captureException(e)
@@ -470,6 +532,22 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         },
     })),
     listeners(({ actions, values }) => ({
+        setCredentialsFormValue: ({ name, value }) => {
+            // Turning a switch group on shows its fields. Seed their defaults, as the wizard does, so a nested
+            // switch such as "Require TLS" shows the state the API applies when it is left alone.
+            const path = Array.isArray(name) ? name : [name]
+            if (path.length !== 3 || path[0] !== 'payload' || path[2] !== 'enabled' || !isSwitchOn(value)) {
+                return
+            }
+            const field = values.sourceConfig?.fields.find((candidate) => candidate.name === path[1])
+            if (isGroupField(field)) {
+                const current = values.credentialsForm.payload?.[field.name]
+                actions.setCredentialsFormValue(
+                    ['payload', field.name],
+                    groupDefaults(field, isPlainObject(current) ? current : {})
+                )
+            }
+        },
         submitCredentialsFormFailure: () => {
             posthog.capture(CONNECT_FAILED, {
                 ...connectEventProperties(

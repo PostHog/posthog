@@ -156,6 +156,10 @@ class TestScopeSets(SimpleTestCase):
 
 
 class TestOAuthScopesSupported(SimpleTestCase):
+    def test_wizard_run_clients_can_request_only_read_access(self) -> None:
+        assert "wizard_run:read" in OAUTH_SCOPES_SUPPORTED
+        assert "wizard_run:write" in OAUTH_SCOPES_HIDDEN
+
     def test_signal_scout_internal_write_is_not_advertised(self) -> None:
         # Security invariant — the scout sandbox token carries `signal_scout_internal:write`
         # but is minted by direct DB insert (posthog/temporal/oauth.py), never via /authorize.

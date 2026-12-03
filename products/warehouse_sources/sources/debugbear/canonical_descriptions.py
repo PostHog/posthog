@@ -126,4 +126,21 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "project_name": "Display name of the DebugBear project the annotation belongs to.",
         },
     },
+    "QuickTests": {
+        "description": "A one-off DebugBear quick test: a single lab test of a URL run outside the scheduled monitoring of a page. The API returns the 1000 most recent quick tests of each project.",
+        "docs_url": "https://www.debugbear.com/docs/quick-tests-api",
+        "columns": {
+            "id": "Identifier of the quick test.",
+            "url": "The URL that was tested.",
+            "resultUrl": "Link to the quick test result in the DebugBear dashboard.",
+            "region": "Server region the test ran from, for example us-east.",
+            "device": "The project device the test ran on (id, name, and form factor).",
+            "hasFinished": "Whether the test has finished.",
+            "createdAt": "Date and time the quick test was created.",
+            "completedAt": "Date and time the quick test completed. Empty while the test is still running.",
+            "analysis_date": "Date and time the test result was recorded.",
+            "project_id": "Identifier of the DebugBear project the quick test belongs to.",
+            "project_name": "Display name of the DebugBear project the quick test belongs to.",
+        },
+    },
 }
