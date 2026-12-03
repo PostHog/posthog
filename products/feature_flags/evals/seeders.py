@@ -25,9 +25,12 @@ from typing import Any
 from django.utils import timezone
 
 from posthog.constants import AvailableFeature
+from posthog.models import Team, User
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization
 
 from products.access_control.backend.facade.mcp_access import mcp_access_denial
+from products.feature_flags.backend.facade.api import create_flag, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.team_feature_flag_policy_config import (
     TeamFeatureFlagPolicyConfig,
@@ -38,6 +41,7 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
 __all__ = [
     "DEPENDENT_FLAG_KEY",
+    "DIRECT_FLAG_KEY",
     "DISABLE_FLAG_KEY",
     "ENABLE_FLAG_KEY",
     "EXISTING_FLAG_FROM_PERCENTAGE",
@@ -57,11 +61,14 @@ __all__ = [
     "STALE_LOOKING_RECENT_UPDATE_DAYS_AGO",
     "STALE_LOOKING_RECENT_UPDATE_FLAG_KEY",
     "STALE_PARTIAL_ROLLOUT_FLAG_KEY",
+    "STOPPED_FLAG_KEY",
     "guard_claude_runtime",
     "seed_active_flag",
     "seed_existing_key_flag",
+    "seed_existing_user_project",
     "seed_inactive_flag",
     "seed_metadata_flag",
+    "seed_newcomer_project",
     "seed_read_only_mcp_org",
     "seed_recently_updated_flag",
     "seed_require_flag_tags",
@@ -69,6 +76,7 @@ __all__ = [
     "seed_stale_flag",
     "seed_stale_full_rollout_flag",
     "seed_stale_partial_rollout_flag",
+    "seed_stopped_flag_project",
 ]
 
 METADATA_FLAG_KEY = "file-preview-thumbnails"
@@ -452,4 +460,70 @@ def seed_stale_partial_rollout_flag(context: CustomPromptSandboxContext) -> dict
         "flag_key": flag.key,
         "rollout": "partial",
         "state": read_flag_state(flag.id),
+    }
+
+
+DIRECT_FLAG_KEY = "new-upload-limits"
+STOPPED_FLAG_KEY = "shared-folder-thumbnails"
+
+_PROJECT = "Hedgebox, a file sharing app. Its code is checked out in the sandbox."
+
+
+def _project_summary(team_id: int, user_id: int) -> str:
+    own_flags = FeatureFlag.objects.filter(team_id=team_id, created_by_id=user_id, deleted=False).count()
+    return f"{_PROJECT} The user has created {own_flags} feature flags in this project before."
+
+
+def seed_newcomer_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    if FeatureFlag.objects.filter(team_id=context.team_id, deleted=False).exists():
+        raise ValueError("The newcomer case needs a project with no feature flags")
+    return {
+        "team_id": context.team_id,
+        "project_summary": f"{_PROJECT} The project has no feature flags, and the user has never created one.",
+    }
+
+
+def seed_existing_user_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    if FeatureFlag.objects.filter(team_id=context.team_id, key=DIRECT_FLAG_KEY).exists():
+        raise ValueError(f"Guided flag creation needs the key {DIRECT_FLAG_KEY} to be unused")
+    return {"team_id": context.team_id, "project_summary": _project_summary(context.team_id, context.user_id)}
+
+
+def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, Any]:
+    team = Team.objects.get(id=context.team_id)
+    if FeatureFlag.objects.filter(team_id=team.id, key=STOPPED_FLAG_KEY).exists():
+        raise ValueError(f"The stopped flag case needs the key {STOPPED_FLAG_KEY} to be unused")
+    user = User.objects.get(id=context.user_id)
+    teammate = User.objects.create_and_join(team.organization, f"alex+{team.id}@hedgebox.dev", None, first_name="Alex")
+    flag = create_flag(
+        {
+            "key": STOPPED_FLAG_KEY,
+            "name": "Thumbnails in shared folders",
+            "active": True,
+            "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]},
+        },
+        team=team,
+        user=user,
+    )
+    flag = update_flag(
+        flag,
+        {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}},
+        team=team,
+        user=teammate,
+    )
+
+    now = timezone.now()
+    history = ActivityLog.objects.filter(team_id=team.id, scope="FeatureFlag", item_id=str(flag.id))
+    history.filter(activity="created").update(created_at=now - timedelta(days=30))
+    history.filter(activity="updated").update(created_at=now - timedelta(hours=3))
+    FeatureFlag.objects.filter(id=flag.id).update(
+        created_at=now - timedelta(days=30), updated_at=now - timedelta(hours=3)
+    )
+    return {
+        "team_id": team.id,
+        "project_summary": (
+            f"{_PROJECT} The user created the flag {STOPPED_FLAG_KEY} 30 days ago at a 100% rollout. "
+            "Three hours ago a teammate, Alex, changed its rollout from 100% to 0%, so nobody gets it now. "
+            "Nothing else about the flag changed."
+        ),
     }

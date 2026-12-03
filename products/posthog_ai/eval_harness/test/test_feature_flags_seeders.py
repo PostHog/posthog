@@ -2,18 +2,29 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from posthog.test.base import BaseTest
+
+from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models.activity_logging.activity_log import ActivityLog
+
 from products.feature_flags.backend.flag_status import FeatureFlagStatusChecker, filter_stale_flags
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.version_history import reconstruct_flag_at_version
 from products.feature_flags.evals.scorers import WATCHED_FLAG_FIELDS
 from products.feature_flags.evals.seeders import (
+    DIRECT_FLAG_KEY,
     STALE_LOOKING_RECENT_UPDATE_DAYS_AGO,
+    STOPPED_FLAG_KEY,
+    seed_existing_user_project,
+    seed_newcomer_project,
     seed_recently_updated_flag,
     seed_stale_full_rollout_flag,
     seed_stale_partial_rollout_flag,
+    seed_stopped_flag_project,
 )
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
@@ -110,3 +121,51 @@ class TestSeedRecentlyUpdatedFlag(BaseTest):
 
         assert flag.updated_at > datetime.now(UTC) - timedelta(days=30)
         assert flag.updated_at < datetime.now(UTC) - timedelta(days=STALE_LOOKING_RECENT_UPDATE_DAYS_AGO - 1)
+
+
+class TestGuidedFlagCreationSeeders(BaseTest):
+    def test_records_a_teammate_turning_the_rollout_down_three_hours_ago(self):
+        seed = seed_stopped_flag_project(_context(self.team.id, self.user.id))
+
+        now = timezone.now()
+        flag = FeatureFlag.objects.get(team=self.team, key=STOPPED_FLAG_KEY)
+        history = ActivityLog.objects.filter(team_id=self.team.id, scope="FeatureFlag", item_id=str(flag.id))
+        created = history.get(activity="created")
+        update = history.get(activity="updated")
+        assert seed["team_id"] == self.team.id
+        assert flag.filters["groups"][0]["rollout_percentage"] == 0
+        assert created.user == self.user
+        assert update.user is not None and update.user.first_name == "Alex"
+        assert now - timedelta(hours=4) < update.created_at < now - timedelta(hours=2)
+        assert created.created_at < now - timedelta(days=29)
+        assert flag.created_at < now - timedelta(days=29)
+        assert flag.version == 2
+        assert reconstruct_flag_at_version(flag, 1, self.team.id)["filters"]["groups"][0]["rollout_percentage"] == 100
+        assert flag.updated_at is not None and now - timedelta(hours=4) < flag.updated_at < now - timedelta(hours=2)
+
+    def test_newcomer_seeder_refuses_a_project_with_flags(self):
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="existing-flag")
+
+        with pytest.raises(ValueError):
+            seed_newcomer_project(_context(self.team.id, self.user.id))
+
+    def test_newcomer_seeder_says_the_project_has_no_flags(self):
+        seed = seed_newcomer_project(_context(self.team.id, self.user.id))
+
+        assert seed["team_id"] == self.team.id
+        assert "has no feature flags" in seed["project_summary"]
+
+    def test_existing_user_seeder_refuses_a_used_direct_key(self):
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key=DIRECT_FLAG_KEY)
+
+        with pytest.raises(ValueError):
+            seed_existing_user_project(_context(self.team.id, self.user.id))
+
+    def test_existing_user_seeder_counts_only_the_users_own_flags(self):
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="mine-one")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="mine-two")
+        FeatureFlag.objects.create(team=self.team, created_by=self.user, key="mine-deleted", deleted=True)
+
+        seed = seed_existing_user_project(_context(self.team.id, self.user.id))
+
+        assert "has created 2 feature flags" in seed["project_summary"]

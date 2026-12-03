@@ -2,22 +2,15 @@ from __future__ import annotations
 
 import json
 import asyncio
-from datetime import timedelta
 from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
-from django.utils import timezone
-
 from braintrust import Score as BraintrustScore
 
-from posthog.models.activity_logging.activity_log import ActivityLog
-
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.feature_flags.backend.version_history import reconstruct_flag_at_version
-from products.feature_flags.evals.eval_guided_flag_creation import STOPPED_FLAG_KEY, seed_stopped_flag_project
 from products.feature_flags.evals.guided_creation_scorers import (
     _INVERTED_KEY_RE,
     AsksKillSwitchState,
@@ -50,7 +43,6 @@ from products.feature_flags.evals.guided_creation_scorers import (
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser
 from products.posthog_ai.eval_harness.test.test_guided_creation_scorers import _log, _text, _tool
-from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
 FLAG_ID = 9
 FLAG_URL = f"https://us.posthog.com/project/7/feature-flags/{FLAG_ID}"
@@ -664,26 +656,3 @@ def test_names_the_change_reads_the_reply_after_the_distinct_id():
     prepared = NamesTheChange()._prepare(output, {"names_the_change": True})
 
     assert prepared["output"]["message"] == diagnosis
-
-
-class TestStoppedFlagSeeder(BaseTest):
-    def test_records_a_teammate_turning_the_rollout_down_three_hours_ago(self):
-        seed = seed_stopped_flag_project(
-            CustomPromptSandboxContext(team_id=self.team.id, user_id=self.user.id, runtime_adapter="claude")
-        )
-
-        now = timezone.now()
-        flag = FeatureFlag.objects.get(team=self.team, key=STOPPED_FLAG_KEY)
-        history = ActivityLog.objects.filter(team_id=self.team.id, scope="FeatureFlag", item_id=str(flag.id))
-        created = history.get(activity="created")
-        update = history.get(activity="updated")
-        assert seed["team_id"] == self.team.id
-        assert flag.filters["groups"][0]["rollout_percentage"] == 0
-        assert created.user == self.user
-        assert update.user is not None and update.user.first_name == "Alex"
-        assert now - timedelta(hours=4) < update.created_at < now - timedelta(hours=2)
-        assert created.created_at < now - timedelta(days=29)
-        assert flag.created_at < now - timedelta(days=29)
-        assert flag.version == 2
-        assert reconstruct_flag_at_version(flag, 1, self.team.id)["filters"]["groups"][0]["rollout_percentage"] == 100
-        assert flag.updated_at is not None and now - timedelta(hours=4) < flag.updated_at < now - timedelta(hours=2)
