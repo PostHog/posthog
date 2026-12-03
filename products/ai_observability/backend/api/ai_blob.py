@@ -14,10 +14,12 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.request import Request
+from rest_framework.throttling import BaseThrottle
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import ClosableAsyncStream, streaming_response
 from posthog.models.uploaded_media import is_inline_safe_content_type
+from posthog.rate_limit import AIBlobBurstThrottle, AIBlobSustainedThrottle
 from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
@@ -190,6 +192,9 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object_read_actions = ["serve"]
     # A blob can belong to any AI event, so a grant on one llm_analytics object must not open them all.
     requires_resource_level_access = True
+
+    def get_throttles(self) -> list[BaseThrottle]:
+        return [*super().get_throttles(), AIBlobBurstThrottle(), AIBlobSustainedThrottle()]
 
     def _content_is_restricted(self, request: Request) -> bool:
         # A blob is content-addressed and shared across events and properties, so the endpoint

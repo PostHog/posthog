@@ -6,16 +6,19 @@ from dataclasses import replace
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 
 from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.throttling import BaseThrottle
 
 from posthog.constants import AvailableFeature
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.rate_limit import AIBlobBurstThrottle, AIBlobSustainedThrottle
 from posthog.storage.object_storage import ObjectStorageError, ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
@@ -283,6 +286,29 @@ class TestAIBlobEndpoint(APIBaseTest):
         mock_open.side_effect = [ObjectStorageError("open failed"), _stream("image/png")]
         assert self.client.get(self._url()).status_code == status.HTTP_500_INTERNAL_SERVER_ERROR
         assert self.client.get(self._url()).status_code == status.HTTP_200_OK
+
+    @parameterized.expand(
+        [("get_burst", "get", AIBlobBurstThrottle), ("head_sustained", "head", AIBlobSustainedThrottle)]
+    )
+    @patch("posthog.rate_limit.team_is_allowed_to_bypass_throttle", return_value=False)
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @patch_head_object
+    @patch_open_object
+    def test_session_requests_over_the_blob_budget_get_429_before_storage(
+        self, _name: str, method: str, throttle: type[BaseThrottle], mock_open, mock_head, *_mocks
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+        mock_open.side_effect = lambda *args, **kwargs: _stream("image/png")
+        mock_head.return_value = {"ContentType": "image/png", "ContentLength": 10}
+        request = getattr(self.client, method)
+
+        with patch.object(throttle, "rate", "1/minute"):
+            assert request(self._url()).status_code == status.HTTP_200_OK
+            response = request(self._url())
+
+        assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert mock_open.call_count + mock_head.call_count == 1
 
     @patch_open_object
     def test_unknown_length_omits_content_length(self, mock_open) -> None:
