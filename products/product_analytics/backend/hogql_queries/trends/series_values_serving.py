@@ -120,7 +120,9 @@ def _remember_outcome(team: Team, result: _Cacheable, outcome: SeriesValuesOutco
     if not result.cache_key:
         return
     reason = outcome.reason.value if outcome.reason else ""
-    remembered = f"served:{reason}" if outcome.mode == "served" else reason
+    remembered = reason
+    if outcome.mode == "served":
+        remembered = f"served:{reason}" if reason else "served"
     try:
         cache.set(_outcome_key(result.cache_key), remembered, settings.CACHED_RESULTS_TTL)
     except Exception as err:

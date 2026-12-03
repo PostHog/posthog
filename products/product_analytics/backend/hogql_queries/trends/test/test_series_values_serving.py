@@ -7,6 +7,7 @@ import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.db import OperationalError
 from django.test import override_settings
 
@@ -218,13 +219,13 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("served", _EVENT_NAME, "served", None),
-            ("partly_served", _SETTLED_AFTER_A_DAY, "served", Blocker.NOT_SETTLED),
-            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED),
+            ("served", _EVENT_NAME, "served", None, "served"),
+            ("partly_served", _SETTLED_AFTER_A_DAY, "served", Blocker.NOT_SETTLED, "served:not_settled"),
+            ("left_on_events", _FILTERS_ONLY, "shadow", Blocker.NOT_TRUSTED, "not_trusted"),
         ]
     )
     def test_a_result_from_the_serving_cache_keeps_its_outcome_and_stays_out_of_the_events_cache(
-        self, _name: str, payload: object, mode: str, reason: Blocker | None
+        self, _name: str, payload: object, mode: str, reason: Blocker | None, remembered: str
     ) -> None:
         query = _query()
         self._store(query)
@@ -237,6 +238,7 @@ class TestSeriesValuesServing(ClickhouseTestMixin, APIBaseTest):
 
         assert (first_outcome.mode, first_outcome.reason, first.is_cached) == (mode, reason, False)
         assert (second_outcome.mode, second_outcome.reason, second.is_cached) == (mode, reason, True)
+        assert cache.get(f"series_values_outcome:{first.cache_key}") == remembered
         assert on_events.is_cached is False
 
     @parameterized.expand(
