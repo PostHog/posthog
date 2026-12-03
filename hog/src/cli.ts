@@ -602,8 +602,6 @@ function stackFrames(error: unknown): Record<string, unknown>[] {
         .reverse()
 }
 
-// A failure that isn't an ApiError, like a symbol set that object storage refused, keeps its status in
-// `details.http_status`.
 function httpStatus(error: HogError): number | undefined {
     if (error instanceof ApiError) {
         return error.status

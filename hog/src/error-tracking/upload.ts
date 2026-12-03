@@ -82,7 +82,6 @@ class ApiFailure extends HogError {
 
 class ReleaseIdMismatch extends Error {}
 
-// Object storage answered, but not with a success. It never leaves `store`, which wraps it.
 class StorageFailure extends Error {
     constructor(
         readonly status: number,
@@ -491,8 +490,7 @@ function storageErrorSummary(body: string): string | undefined {
     return fields.length > 0 ? fields.join(' ') : undefined
 }
 
-// Like wrapFailure, but keeps the HTTP status PostHog or object storage answered with in `details`, so
-// telemetry can tell failures apart by code and status alone. Their messages can hold paths and URLs.
+// Telemetry drops messages, which can hold paths and URLs, so the status in `details` tells failures apart.
 function uploadFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
     const status = cause instanceof ApiFailure || cause instanceof StorageFailure ? cause.status : undefined
     return wrapFailure(code, context, cause, hint, status === undefined ? undefined : { http_status: status })
