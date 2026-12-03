@@ -21,6 +21,7 @@ import {
     AudienceFetchTimeoutError,
     HogFlowBatchPersonQueryService,
 } from '../services/hogflows/hogflow-batch-person-query.service'
+import { HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY } from '../services/hogflows/hogflow-executor.service'
 import { hasSensitiveMessageStep } from '../services/hogflows/hogflow-sensitivity'
 import { RealtimeCohortAudienceService } from '../services/hogflows/realtime-cohort-audience.service'
 import { invocationToV2JobInit } from '../services/job-queue/job-queue-postgres-v2'
@@ -54,10 +55,6 @@ const audienceFailureReason = (error: unknown): string => {
 const RETRY_BACKOFF_MS = 5_000
 const HEARTBEAT_INTERVAL_MS = 10_000
 const AUDIENCE_SNAPSHOT_POLL_INTERVAL_MS = 15_000
-
-// Lower numbers dequeue first. Event-triggered runs use 1, so a broadcast that floods the hogflow queue
-// no longer holds up their wait deadlines and delays.
-const BATCH_RUN_QUEUE_PRIORITY = 2
 
 const counterBatchHogFlowAudienceTruncated = new Counter({
     name: 'cdp_batch_hog_flow_audience_truncated',
@@ -935,7 +932,7 @@ export function buildAccountHogFlowInvocation(params: {
         parentRunId: params.parentRunId,
         filterGlobals,
         queue: 'hogflow' as const,
-        queuePriority: BATCH_RUN_QUEUE_PRIORITY,
+        queuePriority: HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY,
         queueScheduledAt: DateTime.now(),
     }
 }
@@ -980,7 +977,7 @@ function buildHogFlowInvocation(params: {
         person: invocationGlobals.person,
         filterGlobals,
         queue: 'hogflow' as const,
-        queuePriority: BATCH_RUN_QUEUE_PRIORITY,
+        queuePriority: HOG_FLOW_BATCH_RUN_QUEUE_PRIORITY,
         queueScheduledAt: DateTime.now(),
     }
 }
