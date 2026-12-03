@@ -7,6 +7,7 @@ import { LemonMenu } from '@posthog/lemon-ui'
 import { useComponentPanelState } from 'lib/components/MarkdownNotebook/componentPanelContext'
 import { useNotebookJupyterCommands } from 'lib/components/MarkdownNotebook/jupyterMode'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { LemonSelect } from 'lib/lemon-ui/LemonSelect'
 import { LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { OutputTab } from 'scenes/data-warehouse/editor/outputPaneLogic'
 import { createPostHogWidgetNode } from 'scenes/notebooks/Nodes/NodeWrapper'
@@ -403,17 +404,19 @@ const Component = ({
                 valueOverride={showsChart ? <div className="h-80 flex flex-col">{visualization}</div> : undefined}
                 footerExtra={sqlOutputActions(
                     cachedResults ? (
-                        <LemonButton
-                            size="xxsmall"
-                            onClick={() =>
-                                updateAttributes({
-                                    outputTab: showsChart ? OutputTab.Results : OutputTab.Visualization,
-                                })
-                            }
-                            data-attr="notebook-jupyter-sql-toggle-chart"
-                        >
-                            {showsChart ? 'View table' : 'View chart'}
-                        </LemonButton>
+                        <div className="border-l pl-2" onKeyDown={(event) => event.stopPropagation()}>
+                            <LemonSelect
+                                size="xxsmall"
+                                value={showsChart ? OutputTab.Visualization : OutputTab.Results}
+                                onChange={(outputTab) => updateAttributes({ outputTab })}
+                                options={[
+                                    { value: OutputTab.Results, label: 'Table' },
+                                    { value: OutputTab.Visualization, label: 'Chart' },
+                                ]}
+                                aria-label={`Result view: ${showsChart ? 'Chart' : 'Table'}`}
+                                data-attr="notebook-jupyter-sql-toggle-chart"
+                            />
+                        </div>
                     ) : null,
                     resultMenu
                 )}
