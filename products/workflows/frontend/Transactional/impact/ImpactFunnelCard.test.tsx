@@ -19,6 +19,7 @@ import type { TransactionalEmailImpactApi } from 'products/messaging/frontend/ge
 import { emailImpactLogic } from './emailImpactLogic'
 import { EmailImpactTab } from './EmailImpactTab'
 import { ImpactFunnelCard } from './ImpactFunnelCard'
+import type { SensitiveSends } from './impactSteps'
 
 const { ToastContainer } = jest.requireActual('react-toastify')
 
@@ -81,10 +82,10 @@ describe('ImpactFunnelCard', () => {
         expect(within(step).getByText('From sends with link tracking on')).toBeInTheDocument()
     }
 
-    const renderCard = (sensitive = false): void => {
+    const renderCard = (sensitive: SensitiveSends = 'none'): void => {
         render(
             <Provider>
-                <BindLogic logic={emailImpactLogic} props={{ workflowId: 'workflow-1', alwaysSensitive: sensitive }}>
+                <BindLogic logic={emailImpactLogic} props={{ workflowId: 'workflow-1', sensitive }}>
                     <ImpactFunnelCard />
                 </BindLogic>
                 <ToastContainer />
@@ -93,12 +94,18 @@ describe('ImpactFunnelCard', () => {
     }
 
     it.each([
-        ['tagging is off', false, false, 'Link tracking is off', true],
-        ['tagging is on', true, false, 'From sends with link tracking on', false],
-        ['the project never set tagging', undefined, false, 'From sends with link tracking on', false],
-        ['the email protects sensitive data', false, true, 'Not measured', false],
-        ['the email protects sensitive data while tagging is on', true, true, 'Not measured', false],
-    ])(
+        ['tagging is off', false, 'none', 'Link tracking is off', true],
+        ['tagging is on', true, 'none', 'From sends with link tracking on', false],
+        ['the project never set tagging', undefined, 'none', 'From sends with link tracking on', false],
+        ['the email protects sensitive data', false, 'every-send', 'Link tracking is off', true],
+        [
+            'the email protects sensitive data while tagging is on',
+            true,
+            'every-send',
+            "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends.",
+            false,
+        ],
+    ] as const)(
         'offers to turn on link tracking in place of the session and conversion steps only when it would help, when %s',
         async (_, enabled, sensitive, shown, prompted) => {
             const capture = jest.spyOn(posthog, 'capture')
@@ -129,7 +136,7 @@ describe('ImpactFunnelCard', () => {
         answer = [200, { ...IMPACT_UNTAGGED, after_click: { sends: 2, converted: 1 } }]
         render(
             <Provider>
-                <EmailImpactTab workflowId="workflow-1" alwaysSensitive={false} />
+                <EmailImpactTab workflowId="workflow-1" />
             </Provider>
         )
 
@@ -331,7 +338,7 @@ describe('ImpactFunnelCard', () => {
         initKeaTests(true, team)
         answer = [200, IMPACT_UNTAGGED]
         const tab = (shown: boolean): JSX.Element => (
-            <Provider>{shown ? <EmailImpactTab workflowId="workflow-1" alwaysSensitive={false} /> : <></>}</Provider>
+            <Provider>{shown ? <EmailImpactTab workflowId="workflow-1" /> : <></>}</Provider>
         )
         const { rerender } = render(tab(true))
 
@@ -362,7 +369,7 @@ describe('ImpactFunnelCard', () => {
         answer = [200, IMPACT]
         render(
             <Provider>
-                <EmailImpactTab workflowId="workflow-1" alwaysSensitive={false} />
+                <EmailImpactTab workflowId="workflow-1" />
             </Provider>
         )
         expect(screen.getByTestId('email-impact-event')).not.toHaveTextContent('plan upgraded')
@@ -380,19 +387,23 @@ describe('ImpactFunnelCard', () => {
     })
 
     it("shows a template's new sensitivity on a mounted Impact tab", async () => {
-        initKeaTests(true, teamWithLinkTagging(false))
-        answer = [200, IMPACT_UNTAGGED]
-        const tab = (alwaysSensitive: boolean): JSX.Element => (
+        initKeaTests(true, teamWithLinkTagging(true))
+        answer = [200, IMPACT]
+        const tab = (sensitive: SensitiveSends): JSX.Element => (
             <Provider>
-                <EmailImpactTab workflowId="workflow-1" alwaysSensitive={alwaysSensitive} />
+                <EmailImpactTab workflowId="workflow-1" sensitive={sensitive} />
             </Provider>
         )
-        const { rerender } = render(tab(false))
-        await screen.findByText('Link tracking is off')
+        const { rerender } = render(tab('none'))
+        await screen.findByText('From sends with link tracking on')
 
-        rerender(tab(true))
+        rerender(tab('every-send'))
 
-        expect(await screen.findByText('Not measured')).toBeInTheDocument()
+        expect(
+            await screen.findByText(
+                "From sends with link tracking on. PostHog doesn't tag links with a query in sensitive sends."
+            )
+        ).toBeInTheDocument()
     })
 
     it.each([

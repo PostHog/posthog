@@ -4,7 +4,7 @@ import time
 import inspect
 import itertools
 import dataclasses
-from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
+from collections.abc import AsyncGenerator, Callable, Generator, Iterable, Iterator, Mapping
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast, get_args, get_type_hints
 from urllib.parse import urlsplit
@@ -163,6 +163,11 @@ NESTED_SWEEP_CHECKPOINT_SECONDS = 60.0
 # workers restart often, and a run that a restart interrupts loses its rows, so a longer read
 # finishes less often. A read that is not behind ends long before this.
 INCREMENTAL_RUN_SECONDS = 15 * 60
+
+# Stripe can list an object some seconds after the second in its `created`, and the next run reads
+# only seconds after the watermark. A run that tracks the watermark reads only seconds at least this
+# old, so a late object lands in a second that no run has read yet.
+INCREMENTAL_SETTLE_SECONDS = 60
 
 _JSON_WHITESPACE = frozenset(b" \t\n\r\f\v")
 _OPEN_BRACE = ord("{")
@@ -760,10 +765,12 @@ class _WarehouseParentRows:
         schema_name: str,
         parent_name: str,
         start_position: Optional["ScanPosition"],
+        resumable_source_manager: ResumableSourceManager[StripeResumeConfig],
         table_id: Optional[str] = None,
     ) -> None:
         self._table = table
         self.table_id = table_id
+        self._resumable_source_manager = resumable_source_manager
         self._columns = columns
         self._parent_name = parent_name
         self._page_size = page_size
@@ -776,21 +783,29 @@ class _WarehouseParentRows:
         # noqa reason: keeps deltalake/pyarrow off the import path of the Stripe module — the
         # reader stack loads only when a warehouse-parent sweep actually runs.
         from products.warehouse_sources.backend.temporal.data_imports.sources.common.rest_source.warehouse_parent import (  # noqa: PLC0415
+            WarehouseParentSnapshotFileMissingError,
             iter_parent_pages_with_positions,
         )
 
-        for page in iter_parent_pages_with_positions(
-            table=self._table,
-            parent_name=self._parent_name,
-            columns=self._columns,
-            page_size=self._page_size,
-            schema_name=self._schema_name,
-            start_position=self._start_position,
-        ):
-            for index, row in enumerate(page.rows):
-                self.position_at_current = page.position_at(index, table=self._table)
-                self.position_after_current = page.position_after(index, table=self._table)
-                yield row
+        try:
+            for page in iter_parent_pages_with_positions(
+                table=self._table,
+                parent_name=self._parent_name,
+                columns=self._columns,
+                page_size=self._page_size,
+                schema_name=self._schema_name,
+                start_position=self._start_position,
+            ):
+                for index, row in enumerate(page.rows):
+                    self.position_at_current = page.position_at(index, table=self._table)
+                    self.position_after_current = page.position_after(index, table=self._table)
+                    yield row
+        except WarehouseParentSnapshotFileMissingError:
+            # Every stored position names the pinned version, and `_reconcile_warehouse_resume`
+            # pins a retry back to that version, so the retry would hit the same missing file.
+            # Without state, the retry pins the current version and overwrites the table.
+            self._resumable_source_manager.clear_state()
+            raise
 
 
 def _fixed_state(position: StripeResumeConfig) -> Callable[[pa.Table], StripeResumeConfig]:
@@ -1221,6 +1236,8 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
+    on_stopped_early: Optional[Callable[[], None]] = None,
+    settle_listings: bool = False,
 ) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
@@ -1267,6 +1284,12 @@ def get_rows(
 
     incremental_field_config = APPEND_ONLY_INCREMENTAL_FIELDS.get(endpoint, [])
     incremental_field_name = incremental_field_config[0]["field"] if incremental_field_config else "created"
+    # Only an append poll needs the bound (see `stripe_source`), and only these endpoints take a `created` filter.
+    settled_params: dict[str, Any] = (
+        {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
+        if settle_listings and incremental_field_config
+        else {}
+    )
 
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
@@ -1302,6 +1325,7 @@ def get_rows(
                     schema_name=endpoint,
                     parent_name=converted.schema,
                     start_position=warehouse_start,
+                    resumable_source_manager=resumable_source_manager,
                     table_id=warehouse_table_id,
                 )
                 parent_rows = parent_pages
@@ -1455,7 +1479,7 @@ def get_rows(
             def _list_resource(params: dict[str, Any]) -> Any:
                 return _iter_cleaning_errors(_call_stripe(resource.method, params=params).auto_paging_iter())
 
-            list_params = {**default_params, **resource.params, **resume_params}
+            list_params = {**default_params, **resource.params, **settled_params, **resume_params}
             cursor_restarted = False
             while True:
                 try:
@@ -1482,7 +1506,7 @@ def get_rows(
                     )
                     resume_params = {}
                     cursor_restarted = True
-                    list_params = {**default_params, **resource.params}
+                    list_params = {**default_params, **resource.params, **settled_params}
 
         def trailing_state(py_table: pa.Table) -> StripeResumeConfig:
             if isinstance(resource, StripeNestedResource):
@@ -1522,18 +1546,30 @@ def get_rows(
         if watermark is None:
             stripe_objects = _call_stripe(
                 resource.method,
-                params={**default_params, **resource.params, f"created[gt]": db_incremental_field_last_value},
+                params={
+                    **default_params,
+                    **resource.params,
+                    **settled_params,
+                    f"created[gt]": db_incremental_field_last_value,
+                },
             )
             yield from _batch_and_yield(_iter_cleaning_errors(stripe_objects.auto_paging_iter()), batcher)
             return
 
+        # A watermark that a run without the bound saved can be newer than the bound. Nothing between
+        # the two has settled yet, and Stripe does not document how it answers a reversed range.
+        if settled_params and watermark >= settled_params["created[lte]"]:
+            return
+
         latest_objects = _latest_objects_oldest_first(
             resource,
-            {**default_params, **resource.params},
+            # The anchor lookup replaces this `created[lte]` with the watermark.
+            {**default_params, **resource.params, **settled_params},
             watermark,
             incremental_field_name,
             logger,
             started_at=incremental_started_at,
+            on_stopped_early=on_stopped_early,
         )
         yield from _batch_and_yield(latest_objects, batcher)
 
@@ -1545,6 +1581,7 @@ def _latest_objects_oldest_first(
     incremental_field_name: str,
     logger: FilteringBoundLogger,
     started_at: float,
+    on_stopped_early: Optional[Callable[[], None]] = None,
 ) -> Iterator[Any]:
     """Yield the objects created after `watermark`, oldest first when they fill more than a page.
 
@@ -1584,6 +1621,8 @@ def _latest_objects_oldest_first(
                 f"Stripe: this sync read objects created up to {datetime.fromtimestamp(last_value, tz=UTC).isoformat()}. "
                 "The next sync continues from there."
             )
+            if on_stopped_early is not None:
+                on_stopped_early()
             return
         last_value = value
         yield obj
@@ -1942,8 +1981,12 @@ def stripe_source(
         return api_key if isinstance(api_key, str) else api_key()
 
     polling_api_key = ""
+    settle_listings = False
     if not webhook_enabled:
         polling_api_key = resolve_api_key()
+        # A webhook table reads only webhook events after its initial sync, so an object that the
+        # settle bound held back from that sync, created before the webhook existed, never arrives.
+        settle_listings = should_use_incremental_field and not async_to_sync(webhook_source_manager.schema_is_webhook)()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
             endpoint, warehouse_parent, resumable_source_manager, logger
         )
@@ -1968,7 +2011,7 @@ def stripe_source(
         and parent_gated_expand_enabled()
     )
 
-    def items():
+    def items() -> AsyncGenerator[pa.Table] | Iterator[pa.Table]:
         if webhook_enabled:
             # History tables keep every event as its own row; everything else collapses each
             # batch to the latest state per object id and upserts it.
@@ -2016,6 +2059,8 @@ def stripe_source(
             include_zero_balance_customers=include_zero_balance_customers,
             warehouse_table_id=warehouse_table_id,
             use_parent_gated_expand=use_parent_gated_expand,
+            on_stopped_early=webhook_source_manager.record_catch_up_incomplete,
+            settle_listings=settle_listings,
         )
 
     # A few Stripe objects carry no timestamp at all, so there is nothing to partition on — the

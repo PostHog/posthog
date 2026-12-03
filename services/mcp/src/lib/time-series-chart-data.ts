@@ -485,6 +485,21 @@ function toWallClockTimes(series: NamedSeries[]): void {
 export const CHART_DATA_PREAMBLE =
     'Chart data: the JSON below repeats the values above as named series, so the client can draw them. Read and quote the output above.'
 
+export const CHART_LINK_LABEL = 'Open this chart in PostHog:'
+
+const SINGLE_URL = /^https?:\/\/\S+$/
+
+/**
+ * A formatted table replaces the whole payload in the text the model reads, so `_posthogUrl` is not
+ * in that text. The link goes before the preamble, so the chart block stays at the end of the result.
+ */
+function chartLinkLine(result: unknown): string | undefined {
+    if (!isRecord(result) || typeof result._posthogUrl !== 'string' || !SINGLE_URL.test(result._posthogUrl)) {
+        return undefined
+    }
+    return `${CHART_LINK_LABEL} ${result._posthogUrl}\n\n`
+}
+
 export function buildTimeSeriesChartData(result: unknown): string | undefined {
     // An informational response fences workspace-controlled text, such as project names. Labels
     // copied into this block would sit outside that fence.
@@ -506,5 +521,5 @@ export function buildTimeSeriesChartData(result: unknown): string | undefined {
     if (block.length > MAX_BLOCK_BYTES || utf8.encode(block).length > MAX_BLOCK_BYTES) {
         return undefined
     }
-    return `${CHART_DATA_PREAMBLE}\n${block}`
+    return `${chartLinkLine(result) ?? ''}${CHART_DATA_PREAMBLE}\n${block}`
 }

@@ -7,12 +7,13 @@ import posthog from 'posthog-js'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
-import { newInternalTab } from 'lib/utils/newInternalTab'
 import { maxMocks } from 'scenes/max/testUtils'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
 
 import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -27,8 +28,6 @@ import {
     anomalyInvestigateContextItems,
     anomalyInvestigateMessage,
 } from './anomalyInvestigatePrompt'
-
-jest.mock('lib/utils/newInternalTab')
 
 function makeSeries(
     shortId: string,
@@ -80,7 +79,6 @@ describe('anomalyInvestigateLogic', () => {
         logic = anomalyInvestigateLogic()
         logic.mount()
         router.actions.push('/insights')
-        ;(newInternalTab as jest.Mock).mockClear()
         capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
     })
 
@@ -109,17 +107,31 @@ describe('anomalyInvestigateLogic', () => {
         { name: 'legacy view, rail', flags: [FEATURE_FLAGS.TODAY_RAIL_NAV], route: 'ai-scene' },
     ])('$name sends the investigation to PostHog AI', async ({ flags, route }) => {
         setFlags(flags)
+        const popupStorage = new Map<string, string>()
+        const popup = {
+            opener: window,
+            location: { href: '' },
+            sessionStorage: { setItem: (key: string, value: string) => popupStorage.set(key, value) },
+        }
+        let openedTabs = 0
+        const open = jest.spyOn(window, 'open').mockImplementation(() => {
+            openedTabs += 1
+            return popup as unknown as Window
+        })
 
         await expectLogic(logic, () => {
             logic.actions.startInvestigation(SERIES)
         }).toFinishAllListeners()
+        open.mockRestore()
 
         const seed = composerSeedLogic({ panelId: MAX_SIDE_PANEL_ID }).values.seed
         expect(investigateCaptures()).toEqual([['anomalies tab investigate clicked', { interval: 'day', route }]])
         expect({
             seed: seed ? { prompt: seed.prompt, contextItems: seed.contextItems } : null,
             sidePanelTab: sidePanelStateLogic.values.sidePanelOpen ? sidePanelStateLogic.values.selectedTab : null,
-            newTab: (newInternalTab as jest.Mock).mock.calls.map(([url]) => url),
+            newTab: openedTabs,
+            newTabHandoff: JSON.parse(popupStorage.get(AI_PROMPT_HANDOFF_KEY) ?? 'null')?.prompt ?? null,
+            scenePrompt: aiPromptLogic.values.pendingPrompts.scene?.prompt ?? null,
             path: removeProjectIdIfPresent(router.values.location.pathname) + router.values.location.search,
         }).toEqual({
             seed:
@@ -127,8 +139,10 @@ describe('anomalyInvestigateLogic', () => {
                     ? { prompt: ANOMALY_INVESTIGATE_PROMPT, contextItems: CONTEXT_ITEMS }
                     : null,
             sidePanelTab: route === 'side-panel-task' ? SidePanelTab.Max : null,
-            newTab: route === 'legacy-ask' ? [urls.ai(undefined, MESSAGE)] : [],
-            path: route === 'ai-scene' ? urls.ai(undefined, MESSAGE) : '/insights',
+            newTab: route === 'legacy-ask' ? 1 : 0,
+            newTabHandoff: route === 'legacy-ask' ? MESSAGE : null,
+            scenePrompt: route === 'ai-scene' ? MESSAGE : null,
+            path: route === 'ai-scene' ? urls.ai() : '/insights',
         })
     })
 

@@ -21,6 +21,7 @@ from products.tasks.backend.temporal.process_task.activities.cleanup_sandbox imp
     CleanupSandboxInput,
     cleanup_sandbox_now,
     publish_run_stream_completion,
+    revoke_ended_run_gateway_tokens,
 )
 from products.tasks.backend.temporal.process_task.workflow import ProcessTaskWorkflow
 
@@ -260,6 +261,7 @@ def cancel_task_run(
             validated_data={"status": TaskRun.Status.CANCELLED, "error_message": error_message},
             only_if_non_terminal=True,
         )
+        revoke_ended_run_gateway_tokens(run.id, workflow_gone=True)
         refreshed_run = tasks_api._get_visible_run(run_id, task_id, team_id)
         if refreshed_run is None:
             return "not_found", None

@@ -14,6 +14,7 @@ const CONFIG: SignalScoutConfigApi = {
     description: 'Pull request follow-up',
     scout_origin: 'custom',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',

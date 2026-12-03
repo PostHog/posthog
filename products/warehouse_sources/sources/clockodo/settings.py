@@ -56,6 +56,11 @@ USER_REPORTS_TYPE = 0
 # sweep stamps it on to keep them unique across years.
 USER_REPORTS_YEAR_FIELD = "year"
 
+# Non-business days are definitions that the API evaluates for one requested year at a time
+# (recurring and Easter-based holidays move between years). The sweep covers every year from the
+# Clockodo launch year to next year, because the holidays of next year are already known.
+NONBUSINESS_DAYS_FIRST_YEAR = USER_REPORTS_FIRST_YEAR
+
 
 CLOCKODO_ENDPOINTS_V2: dict[str, ClockodoEndpointConfig] = {
     "customers": ClockodoEndpointConfig(
@@ -131,6 +136,38 @@ CLOCKODO_ENDPOINTS_V2: dict[str, ClockodoEndpointConfig] = {
         description="Attendance per co-worker per day, with the clock-in/clock-out intervals of "
         f"the day. Starts at {WORK_TIMES_FIRST_DATE.isoformat()}, the first day the API reports. "
         "Separate from the project time in `entries`.",
+    ),
+    "holidays_quota": ClockodoEndpointConfig(
+        name="holidays_quota",
+        path="v2/holidaysQuota",
+        data_key="data",
+        description="Holiday entitlement per co-worker, in days per year, and the years it applies to.",
+    ),
+    "holidays_carry": ClockodoEndpointConfig(
+        name="holidays_carry",
+        path="v3/holidaysCarry",
+        data_key="data",
+        description="Holiday days carried over into a year, per co-worker.",
+    ),
+    "overtime_carry": ClockodoEndpointConfig(
+        name="overtime_carry",
+        path="v3/overtimeCarry",
+        data_key="data",
+        description="Overtime hours carried over into a year, per co-worker.",
+    ),
+    "nonbusiness_groups": ClockodoEndpointConfig(
+        name="nonbusiness_groups",
+        path="v2/nonbusinessGroups",
+        data_key="data",
+        description="Holiday calendars (groups of non-business days) that co-workers are assigned to.",
+    ),
+    "nonbusiness_days": ClockodoEndpointConfig(
+        name="nonbusiness_days",
+        path="v2/nonbusinessDays",
+        data_key="data",
+        primary_keys=["id", "evaluated_date"],
+        description="Public holidays and other non-business days of each holiday calendar. One row per "
+        f"day per year it falls on, from {NONBUSINESS_DAYS_FIRST_YEAR} to next year.",
     ),
 }
 

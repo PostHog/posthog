@@ -566,8 +566,11 @@ class TestUntaggedQuestionInteractivity(TestCase):
     def test_stop_offering_turns_answers_off(self, mock_slack_cls, mock_post):
         mock_slack_cls.slack_config.return_value = {"SLACK_APP_SIGNING_SECRET": self.signing_secret}
 
-        assert not self._click(UNTAGGED_QUESTION_ACTION_TURN_OFF).called
+        with patch("products.slack_app.backend.api.capture_setting_changed") as captured:
+            assert not self._click(UNTAGGED_QUESTION_ACTION_TURN_OFF).called
         assert self._stored_mode() == UntaggedFollowupMode.NEVER
+        assert captured.call_args.kwargs["setting"] == "untagged_questions"
+        assert captured.call_args.kwargs["source"] == "unprompted_offer"
         assert mock_post.call_args.kwargs["json"]["replace_original"] is True
 
     def test_confirmation_after_the_author_turned_answers_off_answers_nothing(self, mock_slack_cls, mock_post):

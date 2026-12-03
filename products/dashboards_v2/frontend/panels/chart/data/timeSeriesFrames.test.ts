@@ -30,6 +30,13 @@ describe('timeSeriesFromFrames', () => {
         ])
     })
 
+    it('labels epoch-millisecond times as ISO strings, which the chart reads as dates', () => {
+        const { labels, series } = timeSeriesFromFrames([frame('a', ['1793491200000'], [5])])
+
+        expect(labels).toEqual(['2026-11-01T00:00:00.000Z'])
+        expect(series[0].data).toEqual([5])
+    })
+
     it('joins a date-only time and a full timestamp that name the same instant', () => {
         const { labels, series } = timeSeriesFromFrames([
             frame('daily', ['2026-11-01', '2026-11-02'], [1, 2], { refId: 'A' }),

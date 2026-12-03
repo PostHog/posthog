@@ -418,7 +418,11 @@ export interface oauthAuthorizeLogicMeta {
             oauthAuthorization: OAuthAuthorizationFormValues
         ) => string[]
         identityScopeRows: (scopes: string[], appName: string, alreadyGrantedScopes: string[]) => OAuthScopeRow[]
-        isStepUp: (alreadyGrantedScopes: string[]) => boolean
+        isStepUp: (
+            alreadyGrantedScopes: string[],
+            scopeRows: OAuthScopeRow[],
+            identityScopeRows: OAuthScopeRow[]
+        ) => boolean
         requiredScopeLevels: (oauthApplication: OAuthApplicationPublicMetadata | null) => Map<string, RequiredLevel>
         alreadyGrantedScopeLevels: (alreadyGrantedScopes: string[]) => Map<string, RequiredLevel>
         consentResourceScopes: (
@@ -936,8 +940,10 @@ export const oauthAuthorizeLogic = kea<oauthAuthorizeLogicType>([
                 identityScopeRows(scopes, appName, alreadyGrantedScopes),
         ],
         isStepUp: [
-            (s) => [s.alreadyGrantedScopes],
-            (alreadyGrantedScopes: string[]): boolean => alreadyGrantedScopes.length > 0,
+            (s) => [s.alreadyGrantedScopes, s.scopeRows, s.identityScopeRows],
+            (alreadyGrantedScopes: string[], scopeRows: OAuthScopeRow[], identityRows: OAuthScopeRow[]): boolean =>
+                alreadyGrantedScopes.length > 0 &&
+                [...scopeRows, ...identityRows].some((row) => !row.alreadyGranted || row.minLevel !== row.maxLevel),
         ],
         requiredScopeLevels: [
             (s) => [s.oauthApplication],

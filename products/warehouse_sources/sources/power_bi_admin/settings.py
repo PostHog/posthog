@@ -21,6 +21,12 @@ ODATA_PAGE_SIZE = 5000
 # that: a page the server silently truncates below `$top` would end the walk early.
 REFRESHABLES_PAGE_SIZE = 1000
 
+# The workspace scan (`POST /workspaces/getInfo`) takes up to 100 workspace ids per call and allows
+# 500 calls per hour, against 200 per hour for the per-item user and data source endpoints.
+SCAN_BATCH_SIZE = 100
+SCAN_POLL_INTERVAL_SECONDS = 5
+SCAN_POLL_BUDGET_SECONDS = 15 * 60
+
 # Hard caps so a misbehaving continuation token or an `$skip` walk that never shortens
 # can't spin forever. Both are far above any realistic tenant.
 MAX_CONTINUATION_PAGES = 2000
@@ -52,6 +58,11 @@ class PowerBiAdminEndpointConfig:
     # list costs one request per page instead of one per parent against a 200/hour limit.
     child_key: Optional[str] = None
     parent_id_column: Optional[str] = None
+    # When set, the table reads workspace scan results: `path` is the scan request, these are its
+    # query params, and the workspace list is scanned in batches of SCAN_BATCH_SIZE.
+    scan_params: dict[str, str] = field(default_factory=dict)
+    # Off for responses that can carry data source credentials, which the sample scrubber does not know.
+    capture_samples: bool = True
 
 
 POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
@@ -120,6 +131,36 @@ POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
         description="Refresh statistics for every semantic model on a capacity over the last seven days",
         page_size=REFRESHABLES_PAGE_SIZE,
         params={"$expand": "capacity,group"},
+    ),
+    "workspace_users": PowerBiAdminEndpointConfig(
+        name="workspace_users",
+        path="/workspaces/getInfo",
+        # One principal can have access through several service principal profiles.
+        primary_keys=["workspace_id", "identifier", "profile_id"],
+        description="Users, groups and apps with access to each workspace, with their workspace role",
+        scan_params={"getArtifactUsers": "true"},
+    ),
+    "dataset_users": PowerBiAdminEndpointConfig(
+        name="dataset_users",
+        path="/workspaces/getInfo",
+        primary_keys=["dataset_id", "identifier", "profile_id"],
+        description="Users, groups and apps with access to each semantic model, with their access right",
+        scan_params={"getArtifactUsers": "true"},
+    ),
+    "report_users": PowerBiAdminEndpointConfig(
+        name="report_users",
+        path="/workspaces/getInfo",
+        primary_keys=["report_id", "identifier", "profile_id"],
+        description="Users, groups and apps with access to each report, with their access right",
+        scan_params={"getArtifactUsers": "true"},
+    ),
+    "dataset_datasources": PowerBiAdminEndpointConfig(
+        name="dataset_datasources",
+        path="/workspaces/getInfo",
+        primary_keys=["dataset_id", "datasourceInstanceId"],
+        description="Upstream data sources and connection details of each semantic model",
+        scan_params={"lineage": "true", "datasourceDetails": "true"},
+        capture_samples=False,
     ),
 }
 

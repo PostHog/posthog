@@ -5,6 +5,7 @@ from typing import Any, Optional
 
 from products.warehouse_sources.sources.clockodo.settings import (
     ENTRIES_TIME_SINCE,
+    NONBUSINESS_DAYS_FIRST_YEAR,
     USER_REPORTS_FIRST_YEAR,
     USER_REPORTS_TYPE,
     USER_REPORTS_YEAR_FIELD,
@@ -40,10 +41,11 @@ EXTERNAL_APPLICATION_NAME = "PostHog"
 REQUEST_TIMEOUT_SECONDS = (10.0, 120.0)
 
 # Endpoints that no single request can cover: work times take one co-worker and one date range
-# at a time, co-worker reports take one year at a time. Both are swept in the transport instead
-# of through a declarative resource.
+# at a time, co-worker reports and non-business days take one year at a time. They are swept in
+# the transport instead of through a declarative resource.
 WORK_TIMES_ENDPOINT = "work_times"
 USER_REPORTS_ENDPOINT = "user_reports"
+NONBUSINESS_DAYS_ENDPOINT = "nonbusiness_days"
 
 
 @dataclasses.dataclass(frozen=False)
@@ -165,6 +167,31 @@ def _user_report_pages(client: RESTClient, config: ClockodoEndpointConfig) -> It
             yield rows
 
 
+def _nonbusiness_day_pages(
+    client: RESTClient,
+    config: ClockodoEndpointConfig,
+    resumable_source_manager: ResumableSourceManager[ClockodoResumeConfig],
+) -> Iterator[list[dict[str, Any]]]:
+    """Walk the non-business days one year at a time, as the API evaluates their dates per year.
+
+    The API does not document whether a one-off day also comes back for other years, so rows
+    are deduplicated on the primary key across the sweep.
+    """
+    seen: set[tuple[Any, ...]] = set()
+    for year in range(NONBUSINESS_DAYS_FIRST_YEAR, datetime.now(UTC).year + 2):
+        rows = []
+        for row in _rows_for(client, config, params={"year": year}):
+            key = tuple(row.get(field) for field in config.primary_keys)
+            if key not in seen:
+                seen.add(key)
+                rows.append(row)
+        if rows:
+            yield rows
+        else:
+            # Years before the account existed return nothing. The sweep holds no rows here.
+            resumable_source_manager.safe_point()
+
+
 def clockodo_source(
     api_user: str,
     api_key: str,
@@ -194,6 +221,14 @@ def clockodo_source(
         return SourceResponse(
             name=endpoint,
             items=lambda: _user_report_pages(client, config),
+            primary_keys=config.primary_keys,
+        )
+
+    if endpoint == NONBUSINESS_DAYS_ENDPOINT:
+        client = _rest_client(api_user, api_key)
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: _nonbusiness_day_pages(client, config, resumable_source_manager),
             primary_keys=config.primary_keys,
         )
 

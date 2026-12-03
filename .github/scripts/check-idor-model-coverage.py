@@ -141,8 +141,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "AsyncDeletion",
         # Instance-wide log of deletion Dagster runs, read by staff in Django admin only.
         "DeletionRunLog",
-        "AsyncMigration",
-        "AsyncMigrationError",
         # Outbound email delivery queue — looked up by PK / comment FK from internal
         # tasks (send + sweeper), never by user-supplied ID through an API.
         "EmailOutboxMessage",
@@ -154,6 +152,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # fail-closed manager (.for_team / safely_get_queryset) scopes every query by team_id.
         "StamphogRepoConfig",
         "StamphogInstallation",
+        "StamphogProjectSettings",
         "PullRequest",
         "ReviewRun",
         "DigestChannel",
@@ -336,8 +335,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # --- Instance-level config ---
         "CIMDProvisioningReview",  # one row per self-registered OAuth partner app, read only by staff
         "DeletionRunLog",  # one row per deletion Dagster run, across all teams
-        "AsyncMigration",
-        "AsyncMigrationError",
         "InstanceSetting",
         "DevStackImageTarget",
         "DevStackImageAttempt",
@@ -360,8 +357,6 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         "MCPRankingRun",  # one scoring pass over the global registry index
         "MCPRankingScore",  # per-server score of an MCPRankingRun (scoped via the run/catalog rows)
         "EmailHardBounce",  # instance-global email addresses that do not exist, written from hard bounces
-        "SeasonalCampaign",  # instance-global seasonal checklist that staff write in Django admin
-        "SeasonalCampaignItem",  # items of a SeasonalCampaign (scoped via the catalog row)
         # --- Special (has source_team + destination_team, not a plain team) ---
         "ResourceTransfer",
         # --- Organization-scoped (correctly above team level) ---

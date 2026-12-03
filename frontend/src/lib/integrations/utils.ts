@@ -1,6 +1,6 @@
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
-import { IntegrationKind } from '~/types'
+import { IntegrationKind, IntegrationType } from '~/types'
 
 import IconApple from 'public/services/apple_search_ads.png'
 import IconAwsS3 from 'public/services/aws-s3.png'
@@ -18,6 +18,7 @@ import IconGoogleCloudStorage from 'public/services/google-cloud-storage.png'
 import IconGoogleCloud from 'public/services/google-cloud.png'
 import IconGoogleSearchConsole from 'public/services/google-search-console.svg'
 import IconGoogleSheets from 'public/services/google-sheets.svg'
+import IconGoogleAdMob from 'public/services/google_admob.png'
 import IconGoogleAnalytics from 'public/services/google_analytics.png'
 import IconGoogleCalendar from 'public/services/google_calendar.png'
 import IconHelpScout from 'public/services/helpscout.png'
@@ -30,6 +31,7 @@ import IconLinkedIn from 'public/services/linkedin.png'
 import IconMailjet from 'public/services/mailjet.png'
 import IconMetaAds from 'public/services/meta-ads.png'
 import IconMotherDuck from 'public/services/motherduck.png'
+import IconNotion from 'public/services/notion.png'
 import IconPardot from 'public/services/pardot.png'
 import IconPinterest from 'public/services/pinterest_ads.png'
 import IconPostgres from 'public/services/postgres.png'
@@ -52,6 +54,11 @@ import IconYouTubeAnalytics from 'public/services/youtube_analytics.png'
  * `integration_link_existing_offered`. `unnamed` counts entries shown by installation id because
  * their account name is missing, which is the case a reader cannot recognize.
  */
+export interface IntegrationStateMismatchDetails {
+    hasToken: boolean
+    otherFlowCookiePresent: boolean
+}
+
 export interface IntegrationLinkExistingCounts {
     discoveryId?: string
     installationIds?: string[]
@@ -98,6 +105,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     'google-pubsub': IconGoogleCloud,
     'google-cloud-storage': IconGoogleCloudStorage,
     'google-cloud-service-account': IconGoogleCloud,
+    'google-admob': IconGoogleAdMob,
     'google-ads': IconGoogleAds,
     'google-analytics': IconGoogleAnalytics,
     'google-calendar': IconGoogleCalendar,
@@ -140,6 +148,7 @@ export const ICONS: Record<IntegrationKind, any> = {
     's3-compatible': IconS3Compatible,
     snowflake: IconSnowflake,
     motherduck: IconMotherDuck,
+    notion: IconNotion,
     'youtube-analytics': IconYouTubeAnalytics,
 }
 
@@ -147,12 +156,23 @@ export const ICONS: Record<IntegrationKind, any> = {
 // surface, so invert them in dark mode (`dark:invert`) wherever the integration icon is rendered.
 export const DARK_MODE_INVERT_ICON_KINDS = new Set<IntegrationKind>(['apns', 'apple-ads', 'github'])
 
+export const WAREHOUSE_SOURCE_DISCONNECT_REASON =
+    "A data warehouse source keeps its credentials in this connection, so it can't be disconnected here. Edit or delete the source instead."
+
+/** Why a row can't be disconnected from the integrations UI, or null when it can. */
+export function integrationDisconnectBlockedReason(integration: Pick<IntegrationType, 'config'>): string | null {
+    // The delete API refuses these rows while a source uses them, which is almost always.
+    return integration.config?.warehouse_source_type ? WAREHOUSE_SOURCE_DISCONNECT_REASON : null
+}
+
 export const getIntegrationNameFromKind = (kind: string): string => {
     switch (kind) {
         case 'google-pubsub':
             return 'Google Cloud Pub/Sub'
         case 'google-cloud-storage':
             return 'Google Cloud Storage'
+        case 'google-admob':
+            return 'Google AdMob'
         case 'google-ads':
             return 'Google Ads'
         case 'google-analytics':

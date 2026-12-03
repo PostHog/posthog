@@ -3,14 +3,7 @@ from uuid import UUID
 
 from temporalio.common import Priority, RetryPolicy
 
-from products.replay_vision.backend.core.constants import (
-    APPLY_SCANNER_EXECUTION_TIMEOUT,
-    MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
-)
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 
 SWEEP_SCANNER_WORKFLOW_NAME = "replay-vision-sweep-scanner"
 
@@ -178,19 +171,6 @@ SWEEP_SCANNER_TICK_TIMEOUT = (
 SWEEP_SCANNER_TICK_SCHEDULE_TO_CLOSE = 2 * SWEEP_SCANNER_TICK_TIMEOUT + dt.timedelta(seconds=40)
 
 
-def in_flight_headroom(scanner_in_flight: int, team_in_flight: int) -> int:
-    """Scheduled-dispatch headroom for a sweep or backfill tick: the tighter of the per-scanner and
-    per-team caps, minus the slots reserved for on-demand admission.
-
-    The sweep tick throttles on this and the count activity records the throttled metric from
-    it, so the decision and the metric can't drift apart.
-    """
-    return min(
-        MAX_IN_FLIGHT_APPLIES_PER_SCANNER - ON_DEMAND_RESERVED_SCANNER_SLOTS - scanner_in_flight,
-        MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - team_in_flight,
-    )
-
-
 BACKFILL_SCANNER_WORKFLOW_NAME = "replay-vision-backfill-scanner"
 BACKFILL_SCHEDULE_ID_PREFIX = "replay-vision-backfill"
 # Search-attribute value stamped on every per-backfill schedule so the reconciler can list and reap them.
@@ -210,15 +190,6 @@ BACKFILL_SCHEDULE_OP_TIMEOUT = dt.timedelta(seconds=60)
 
 def backfill_schedule_id(backfill_id: UUID) -> str:
     return f"{BACKFILL_SCHEDULE_ID_PREFIX}-{backfill_id}"
-
-
-def backfill_dispatch_budget(scanner_in_flight: int, team_in_flight: int, backfill_in_flight: int) -> int:
-    """How many apply-scanner children one backfill tick may dispatch: the shared sweep headroom
-    further bounded by the backfill sub-cap. Pure, so it is safe inside deterministic workflow code."""
-    return min(
-        in_flight_headroom(scanner_in_flight, team_in_flight),
-        MAX_IN_FLIGHT_APPLIES_PER_BACKFILL - backfill_in_flight,
-    )
 
 
 ESTIMATES_WORKFLOW_NAME = "replay-vision-refresh-scanner-estimates"

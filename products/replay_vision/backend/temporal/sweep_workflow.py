@@ -24,10 +24,10 @@ from products.replay_vision.backend.core.constants import (
     build_apply_scanner_workflow_id,
 )
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger
-from products.replay_vision.backend.temporal.activities import (
+from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
-    sweep_scanner_tick_activity,
 )
+from products.replay_vision.backend.temporal.activities.sweep_scanner_tick import sweep_scanner_tick_activity
 from products.replay_vision.backend.temporal.constants import (
     SWEEP_SCANNER_TICK_SCHEDULE_TO_CLOSE,
     SWEEP_SCANNER_TICK_TIMEOUT,

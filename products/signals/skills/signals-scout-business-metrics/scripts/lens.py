@@ -24,7 +24,12 @@ Modes (request `mode`):
     under a bar of 20% or twice the series' usual swing; drift = the last 3 periods vs the 3
     before, trend-adjusted, at 10% or one and a half times the swing. `long_trend` marks a move
     that continues a visible run; `seasonal_match` marks a period move the same period a year
-    earlier also made.
+    earlier also made. `continuing_since` marks a level shift that began in one of the 2 periods
+    before the latest: the step lens then holds the latest period to the previous period grown at
+    the trend (keeping the stale expectation as `expected_before_onset`). The drift lens does not
+    pass on a step inside its current window, and builds its expectation from the base periods
+    after a step that splits its base; either way it names that step's period as its
+    `continuing_since`.
 
       Invented example, monthly: the 6 prior months are 980, 1,050, 1,120, 1,210, 1,280 and 1,370,
       so the changes are +7%, +7%, +8%, +6% and +7%, growth 7%, swing 7%, bar 20%, level 1,280
@@ -43,6 +48,23 @@ Modes (request `mode`):
     The verdict is `driver`, `broad`, `offsetting` (segments pulled both ways; the pushing and
     pulling segments are named) or `none`. `small_base` flags a segment under 20 units: for a sum
     set `count_basis` when the measure is a count, or give each segment a `base_count`.
+
+  - "concentrate": whether a few entities carry a move, on a table with one row per entity
+    and period (a customer-month view), where no low-cardinality dimension exists.
+      {"mode": "concentrate", "total_cur": 64000, "total_base": 50000,
+       "entities": [{"name": "acct_17", "cur": 9500, "base": 900}, ...]}
+    `entities` holds the top 20 by absolute delta; the totals cover every entity. The verdict is
+    `driver` when at most 5 entities moving with the move carry 60% of it, else `none`, the same
+    words as `decompose`, so it copies into the record unchanged.
+
+`rate: true` on a judge request marks a rate (a retention, a conversion, a margin): its bars
+scale with its own swing above small floors (step 3%, drift 2% per period; 5% and 3% daily),
+because a rate moving 20% in one period is a collapse, not the first sign of one. A request may
+carry a `name`, echoed on its result.
+
+`clears_report_bar` at the top level is either lens; `report_lens` names the one that clears it,
+and each lens block carries `windows`, the `cur` and `base` ranges it compared, half-open
+(`[start, end)`, the end being the start of the next period), which the decomposition reads.
 
 The product-analytics `investigate-metric` skill ships `scripts/breakdown_attribution.py`, which
 attributes a trends breakdown with its own thresholds (top-1 at 50%, top-3 at 70%). This script
@@ -63,11 +85,19 @@ PERIOD_DRIFT_BAR = 0.10
 STEP_SWING_FACTOR = 2.0
 DRIFT_SWING_FACTOR = 1.5
 REPORT_BAR_FACTOR = 1.5
+# A rate (a retention, a conversion, a margin) moves a few percent when something real happens,
+# so its bars scale with its own swing above these small floors instead of the count bars.
+RATE_STEP_BAR = 0.05
+RATE_DRIFT_BAR = 0.03
+RATE_PERIOD_BAR = 0.03
+RATE_PERIOD_DRIFT_BAR = 0.02
+RATE_DAILY_SWING_FACTOR = 3.0
 UNIT_FLOOR = 20
 BASE_PERIODS = {"weekly": 8, "monthly": 6, "quarterly": 4}
 # Periods back to the same period a year earlier. Weekly has none: a 13-week window cannot hold one.
 SEASON_PERIODS = {"monthly": 12, "quarterly": 4}
 DRIVER_SHARE = 0.60
+CONCENTRATION_ENTITIES = 5
 
 
 def _pct(value: float) -> float:
@@ -107,19 +137,44 @@ def _insufficient(reason: str) -> dict:
     return {"verdict": "insufficient history", "reason": reason}
 
 
+def _next_period(day: date, grain: str) -> date:
+    if grain == "daily":
+        return day + timedelta(days=1)
+    if grain == "weekly":
+        return day + timedelta(days=7)
+    months = 3 if grain == "quarterly" else 1
+    month = day.month - 1 + months
+    return date(day.year + month // 12, month % 12 + 1, 1)
+
+
+def _window(start: date, last: date, grain: str) -> list[str]:
+    """A half-open range, the first period's start to the start of the period after the last one,
+    so the end drops straight into a `< end` predicate."""
+    return [start.isoformat(), _next_period(last, grain).isoformat()]
+
+
 def _combine(result: dict, step: dict, drift: dict) -> dict:
-    """The step lens is the headline, mirrored at the top level; the drift lens is the second opinion."""
+    """The step fields are mirrored at the top level, so a record reads the same at every grain.
+
+    `clears_report_bar` is either lens: a slide that only the drift lens sees is as reportable as
+    a step. `report_lens` names the lens that clears it, step first, and its `windows` are the
+    ones the decomposition must read, so two runs attribute the same move over the same periods.
+    """
     result["step"] = step
     result["drift"] = drift
-    for key in ("expected", "deviation_pct", "bar_pct", "report_bar_pct", "clears_report_bar"):
+    for key in ("expected", "deviation_pct", "bar_pct", "report_bar_pct"):
         if key in step:
             result[key] = step[key]
+    step_clears = bool(step.get("clears_report_bar"))
+    drift_clears = bool(drift.get("clears_report_bar"))
+    result["clears_report_bar"] = step_clears or drift_clears
+    result["report_lens"] = "step" if step_clears else "drift" if drift_clears else None
     result["step_verdict"] = step["verdict"]
     result["verdict"] = "move" if "move" in (step["verdict"], drift["verdict"]) else "within"
     return result
 
 
-def judge_daily(series: list[tuple[date, float]], counts: dict[date, float] | None) -> dict:
+def judge_daily(series: list[tuple[date, float]], counts: dict[date, float] | None, rate: bool = False) -> dict:
     by_day = dict(series)
     day, value = series[-1]
     result: dict = {"grain": "daily", "period": day.isoformat(), "value": value}
@@ -130,14 +185,29 @@ def judge_daily(series: list[tuple[date, float]], counts: dict[date, float] | No
     median_28d = _median([by_day[d] for d in prior_days])
     same_weekdays = [day - timedelta(days=7 * k) for k in (1, 2, 3, 4) if day - timedelta(days=7 * k) in by_day]
     median_same_weekday = _median([by_day[d] for d in same_weekdays]) if len(same_weekdays) >= 3 else median_28d
+    step_bar, drift_bar, swing = STEP_BAR, DRIFT_BAR, None
+    if rate and median_28d:
+        # The median absolute deviation of the 28 days, relative to their median: the rate's daily noise.
+        swing = _median([abs(by_day[d] - median_28d) for d in prior_days]) / median_28d
+        step_bar = max(RATE_STEP_BAR, RATE_DAILY_SWING_FACTOR * swing)
+        drift_bar = max(RATE_DRIFT_BAR, DRIFT_SWING_FACTOR * swing)
     step_pass = (
         median_28d > 0
         and median_same_weekday > 0
-        and abs(value - median_28d) >= STEP_BAR * median_28d
-        and abs(value - median_same_weekday) >= STEP_BAR * median_same_weekday
+        and abs(value - median_28d) >= step_bar * median_28d
+        and abs(value - median_same_weekday) >= step_bar * median_same_weekday
         and _floor_ok(counts, day, prior_days)
     )
-    step = _lens(value, median_28d, STEP_BAR, step_pass, median_same_weekday=round(median_same_weekday, 2))
+    step_base = same_weekdays if len(same_weekdays) >= 3 else prior_days
+    step = _lens(
+        value,
+        median_28d,
+        step_bar,
+        step_pass,
+        median_same_weekday=round(median_same_weekday, 2),
+        windows={"cur": _window(day, day, "daily"), "base": _window(min(step_base), max(step_base), "daily")},
+        **({"swing_pct": _pct(swing)} if swing is not None else {}),
+    )
 
     weeks = []
     for k in range(5):
@@ -147,6 +217,9 @@ def judge_daily(series: list[tuple[date, float]], counts: dict[date, float] | No
     if any(w is None for w in weeks):
         drift = _insufficient("fewer than 5 complete weeks")
     else:
+        if rate:
+            # A rate's week is its daily average, not a sum, so the drift reads in rate points.
+            weeks = [w / 7 for w in weeks]
         current, base = weeks[0], sum(weeks[1:]) / 4
         deviation = current / base - 1 if base else 0.0
         # The 4 week-over-week changes, newest first, the current week included: a move that
@@ -154,8 +227,21 @@ def judge_daily(series: list[tuple[date, float]], counts: dict[date, float] | No
         changes = [weeks[i] / weeks[i + 1] - 1 for i in range(4) if weeks[i + 1]]
         same_direction = sum(1 for c in changes if c != 0 and (c > 0) == (deviation > 0))
         long_trend = len(changes) == 4 and same_direction >= 3
-        drift_pass = bool(base) and abs(deviation) >= DRIFT_BAR and not long_trend and _floor_ok(counts, day, prior_days)
-        drift = _lens(current, base, DRIFT_BAR, drift_pass, last_7_days=round(current, 2), long_trend=long_trend)
+        drift_pass = (
+            bool(base) and abs(deviation) >= drift_bar and not long_trend and _floor_ok(counts, day, prior_days)
+        )
+        drift = _lens(
+            current,
+            base,
+            drift_bar,
+            drift_pass,
+            last_7_days=round(current, 2),
+            long_trend=long_trend,
+            windows={
+                "cur": _window(day - timedelta(days=6), day, "daily"),
+                "base": _window(day - timedelta(days=34), day - timedelta(days=7), "daily"),
+            },
+        )
     return _combine(result, step, drift)
 
 
@@ -180,7 +266,86 @@ def _seasonal_match(series: list[tuple[date, float]], grain: str, value: float) 
     return (current_change > 0) == (year_ago_change > 0) and abs(year_ago_change) >= abs(current_change) / 2
 
 
-def judge_period(grain: str, series: list[tuple[date, float]], counts: dict[date, float] | None) -> dict:
+def _period_expectation(base: list[float], value: float, rate: bool) -> dict:
+    """The trend expectation for the period after `base`, its bar, and whether `value` breaks it."""
+    changes = [base[i] / base[i - 1] - 1 for i in range(1, len(base))]
+    growth = _median(changes)
+    swing = _median([abs(c) for c in changes])
+    level = _median(base[-3:])
+    expected = level * (1 + growth) ** 2
+    deviation = value / expected - 1 if expected else 0.0
+    bar = max(RATE_PERIOD_BAR if rate else PERIOD_BAR, STEP_SWING_FACTOR * swing)
+    trend_bar = bar if rate else PERIOD_BAR
+    recent = changes[-3:]
+    long_trend = len(recent) == 3 and all((c >= trend_bar) if deviation > 0 else (c <= -trend_bar) for c in recent)
+    return {
+        "growth": growth,
+        "swing": swing,
+        "level": level,
+        "expected": expected,
+        "deviation": deviation,
+        "bar": bar,
+        "long_trend": long_trend,
+        "moved": abs(deviation) >= bar and not long_trend,
+    }
+
+
+def _prior_steps(grain: str, series: list[tuple[date, float]], rate: bool) -> list[tuple[date, float]]:
+    """The step-lens verdict of each of the 5 periods before the latest, newest first.
+
+    Each pair is the period and its deviation when the step lens moved on it, else 0.0. The walk
+    stops at the first period without enough history.
+    """
+    n_base = BASE_PERIODS[grain]
+    steps = []
+    for back in range(1, 6):
+        prior = series[:-back]
+        base = [v for _, v in prior[-1 - n_base : -1]]
+        if len(base) < 4 or any(b <= 0 for b in base):
+            break
+        check = _period_expectation(base, prior[-1][1], rate)
+        steps.append((prior[-1][0], check["deviation"] if check["moved"] else 0.0))
+    return steps
+
+
+def _same_way(deviation: float, direction: float) -> bool:
+    return deviation != 0 and (deviation > 0) == (direction > 0)
+
+
+def _onset(steps: list[tuple[date, float]], direction: float) -> date | None:
+    """The earliest of the 2 periods just before the latest that already stepped the same way, in a row.
+
+    The level is the median of the 3 prior periods, so it lags a step by up to 2 periods: without
+    this, a level shift reads as a fresh move in each period that follows it.
+    """
+    onset = None
+    for day, deviation in steps[:2]:
+        if not _same_way(deviation, direction):
+            break
+        onset = day
+    return onset
+
+
+def _run_start(steps: list[tuple[date, float]], direction: float, since: date) -> date | None:
+    """The first period of the newest run of same-way steps on or after `since`.
+
+    A step flags the 1 or 2 periods after it too, while the median catches up, so the run's
+    first period is where the level changed.
+    """
+    start = None
+    for day, deviation in steps:
+        if day < since:
+            break
+        if _same_way(deviation, direction):
+            start = day
+        elif start is not None:
+            break
+    return start
+
+
+def judge_period(
+    grain: str, series: list[tuple[date, float]], counts: dict[date, float] | None, rate: bool = False
+) -> dict:
     n_base = BASE_PERIODS[grain]
     period, value = series[-1]
     result: dict = {"grain": grain, "period": period.isoformat(), "value": value}
@@ -190,15 +355,17 @@ def judge_period(grain: str, series: list[tuple[date, float]], counts: dict[date
         return {**result, **_insufficient(f"{len(base)} positive base periods, 4 needed")}
     base_days = [d for d, _ in base_rows]
 
-    changes = [base[i] / base[i - 1] - 1 for i in range(1, len(base))]
-    growth = _median(changes)
-    swing = _median([abs(c) for c in changes])
-    level = _median(base[-3:])
-    expected = level * (1 + growth) ** 2
-    deviation = value / expected - 1 if expected else 0.0
-    bar = max(PERIOD_BAR, STEP_SWING_FACTOR * swing)
-    recent = changes[-3:]
-    long_trend = len(recent) == 3 and all((c >= PERIOD_BAR) if deviation > 0 else (c <= -PERIOD_BAR) for c in recent)
+    trend = _period_expectation(base, value, rate)
+    growth, swing, level, bar = trend["growth"], trend["swing"], trend["level"], trend["bar"]
+    expected, deviation, long_trend = trend["expected"], trend["deviation"], trend["long_trend"]
+    prior_steps = _prior_steps(grain, series, rate)
+    onset = _onset(prior_steps, deviation) if trend["moved"] else None
+    onset_fields: dict = {}
+    if onset is not None:
+        # The step already happened: hold the latest period to the new level, not to the stale median.
+        onset_fields = {"continuing_since": onset.isoformat(), "expected_before_onset": round(expected, 2)}
+        expected = base[-1] * (1 + growth)
+        deviation = value / expected - 1 if expected else 0.0
     step_pass = abs(deviation) >= bar and not long_trend and _floor_ok(counts, period, base_days)
     step = _lens(
         value,
@@ -211,17 +378,47 @@ def judge_period(grain: str, series: list[tuple[date, float]], counts: dict[date
         swing_pct=_pct(swing),
         long_trend=long_trend,
         seasonal_match=_seasonal_match(series, grain, value),
+        windows={"cur": _window(period, period, grain), "base": _window(base_days[-3], base_days[-1], grain)},
+        **onset_fields,
     )
 
     # Period drift: the last 3 periods against the 3 before, grown at the trend for 3 periods, so a
     # slow slide that never clears the step bar in one period still surfaces.
-    drift_bar = max(PERIOD_DRIFT_BAR, DRIFT_SWING_FACTOR * swing)
+    drift_bar = max(RATE_PERIOD_DRIFT_BAR if rate else PERIOD_DRIFT_BAR, DRIFT_SWING_FACTOR * swing)
     if len(base) >= 5:
         last3_avg = (sum(base[-2:]) + value) / 3
         expected_avg = (sum(base[-5:-2]) / 3) * (1 + growth) ** 3
         drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
+        # A step that splits the drift windows reads as a slide. Inside the current window the step
+        # lens owns it; inside the base, only the base periods after it set the expectation. A step at
+        # the base's first period leaves a base that is all one level, so the drift stands as it is.
+        step_onset = _run_start(prior_steps, drift_deviation, since=base_days[-5])
+        onset_fields: dict = {}
+        if step_onset is not None and step_onset > base_days[-5]:
+            onset_fields = {"continuing_since": step_onset.isoformat()}
+            if step_onset >= base_days[-2]:
+                drift_deviation = 0.0
+            else:
+                onset_fields["expected_before_onset"] = round(expected_avg, 2)
+                position = {day: i for i, (day, _) in enumerate(series)}
+                after = [(position[day], v) for day, v in base_rows if step_onset <= day <= base_days[-3]]
+                after_avg = sum(v for _, v in after) / len(after)
+                periods_ahead = (len(series) - 2) - sum(i for i, _ in after) / len(after)
+                expected_avg = after_avg * (1 + growth) ** periods_ahead
+                drift_deviation = last3_avg / expected_avg - 1 if expected_avg else 0.0
         drift_pass = abs(drift_deviation) >= drift_bar and _floor_ok(counts, period, base_days)
-        drift = _lens(last3_avg, expected_avg, drift_bar, drift_pass, last_3_average=round(last3_avg, 2))
+        drift = _lens(
+            last3_avg,
+            expected_avg,
+            drift_bar,
+            drift_pass,
+            last_3_average=round(last3_avg, 2),
+            windows={
+                "cur": _window(base_days[-2], period, grain),
+                "base": _window(base_days[-5], base_days[-3], grain),
+            },
+            **onset_fields,
+        )
     else:
         drift = _insufficient("fewer than 6 periods for the drift lens")
     return _combine(result, step, drift)
@@ -230,18 +427,23 @@ def judge_period(grain: str, series: list[tuple[date, float]], counts: dict[date
 def judge(request: dict) -> dict:
     grain = request.get("grain", "daily")
     series = _parse_series(request["series"])
-    if not series:
-        return _insufficient("no periods with a value")
     counts: dict[date, float] | None = None
     if request.get("counts"):
         counts = dict(_parse_series(request["counts"]))
     elif request.get("count_basis"):
         counts = dict(series)
-    if grain == "daily":
-        return judge_daily(series, counts)
-    if grain in BASE_PERIODS:
-        return judge_period(grain, series, counts)
-    raise ValueError(f"unknown grain {grain!r}")
+    rate = bool(request.get("rate", False))
+    if not series:
+        result = _insufficient("no periods with a value")
+    elif grain == "daily":
+        result = judge_daily(series, counts, rate)
+    elif grain in BASE_PERIODS:
+        result = judge_period(grain, series, counts, rate)
+    else:
+        raise ValueError(f"unknown grain {grain!r}")
+    if "name" in request:
+        result = {"name": request["name"], **result}
+    return result
 
 
 def _driver_verdict(rows: list[dict], total: float, ratio_base: float | None = None) -> dict:
@@ -384,12 +586,57 @@ def decompose(request: dict) -> dict:
     raise ValueError(f"unknown kind {kind!r}")
 
 
+def concentrate(request: dict) -> dict:
+    """Whether a handful of entities (customers, accounts) carry a move on a table with one row per entity.
+
+    `entities` are the top entities by absolute delta, at most 20; `total_cur` and `total_base` are
+    the whole measure in the same windows, so the entities not listed still count toward the move.
+    """
+    total = float(request["total_cur"]) - float(request["total_base"])
+    rows = [
+        {
+            "name": e["name"],
+            "cur": float(e["cur"]),
+            "base": float(e["base"]),
+            "delta": float(e["cur"]) - float(e["base"]),
+        }
+        for e in request["entities"]
+    ]
+    rows.sort(key=lambda r: abs(r["delta"]), reverse=True)
+    if not total or not rows:
+        return {"kind": "concentration", "verdict": "none", "reason": "no move to attribute"}
+    for r in rows:
+        r["share_pct"] = _pct(r["delta"] / total)
+    with_move = [r for r in rows if r["delta"] and (r["delta"] > 0) == (total > 0)]
+    top = with_move[:CONCENTRATION_ENTITIES]
+    top_share = sum(r["delta"] for r in top) / total
+    running, needed = 0.0, None
+    for i, r in enumerate(with_move, start=1):
+        running += r["delta"]
+        if running / total >= DRIVER_SHARE:
+            needed = i
+            break
+    concentrated = needed is not None and needed <= CONCENTRATION_ENTITIES
+    return {
+        "kind": "concentration",
+        "total_delta": round(total, 2),
+        "entities": rows,
+        "verdict": "driver" if concentrated else "none",
+        "top_entities": [r["name"] for r in with_move[:needed]] if concentrated else [],
+        "entities_for_60_pct": needed,
+        "top1_share_pct": _pct(with_move[0]["delta"] / total) if with_move else None,
+        "top5_share_pct": _pct(top_share),
+    }
+
+
 def handle(request: dict) -> dict:
     mode = request.get("mode", "judge")
     if mode == "judge":
         return judge(request)
     if mode == "decompose":
         return decompose(request)
+    if mode == "concentrate":
+        return concentrate(request)
     raise ValueError(f"unknown mode {mode!r}")
 
 

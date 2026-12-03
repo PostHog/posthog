@@ -12,8 +12,10 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import type { TraceListApi } from '../../generated/api.schemas'
+import { PERSON_URL, makePersonListItem } from '../people/testFixtures'
 import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import type { TraceListRow } from '../trace/traceListRows'
+import { traceReviewChangesLogic } from '../trace/traceReviewChangesLogic'
 import {
     TRACE_CELL_URLS,
     makeTraceListItem,
@@ -28,14 +30,15 @@ import { tracesListLogic } from './tracesListLogic'
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const LIST_PATH = urls.aiObservabilityTraces()
 const SEARCH_FLAG = FEATURE_FLAGS.LLM_OBSERVABILITY_TRACE_SEARCH
-const FIRST_PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50' }
+const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }
 const PAGE: TraceListApi = {
     items: [
         makeTraceListItem({ id: 'trace-a', name: 'answer-billing-question' }),
         makeTraceListItem({ id: 'trace-b', name: 'summarize-ticket' }),
     ],
-    counts: { total: 2, errors: 1, feedback: 3 },
+    counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 9 },
     nextCursor: null,
+    slowAfterMs: 10000,
 }
 
 type Answer = [number, TraceListApi | { detail: string }]
@@ -61,6 +64,7 @@ describe('TracesListHost', () => {
                     requests.push(Object.fromEntries(new URL(request.url).searchParams))
                     return answer
                 },
+                [PERSON_URL]: () => [404, { detail: 'Person not found in this range.' }],
             },
             post: traceCellsMocks(),
         })
@@ -107,6 +111,30 @@ describe('TracesListHost', () => {
         expect(requests).toEqual([FIRST_PAGE_PARAMS])
     })
 
+    it('renders the slow and needs review chips with their counts', async () => {
+        const view = renderHost()
+        await view.findByText('summarize-ticket')
+
+        expect(attr(view, 'ai-observability-traces-list-quick-filter-slow').textContent).toBe('Slow4')
+        expect(attr(view, 'ai-observability-traces-list-quick-filter-needs_review').textContent).toBe('Needs review9')
+    })
+
+    it.each([
+        ['slow', 'Traces that took 10s or longer'],
+        ['needs_review', 'Traces that errored or took 10s or longer and have not been reviewed'],
+    ])('the %s chip says what it holds, with the threshold the server sent', async (chipId, tooltip) => {
+        const host = renderHost()
+        await host.findByText('summarize-ticket')
+
+        const chip = attr(host, `ai-observability-traces-list-quick-filter-${chipId}`)
+        fireEvent.pointerEnter(chip, { pointerType: 'mouse' })
+        fireEvent.mouseEnter(chip)
+        fireEvent.pointerMove(chip, { pointerType: 'mouse' })
+        fireEvent.mouseMove(chip)
+
+        expect(await host.findByText(tooltip)).toBeTruthy()
+    })
+
     it('opens a clicked row in the drawer without reloading the list or moving its full page link', async () => {
         const view = renderHost()
         const link = (await view.findByText('summarize-ticket')).closest('a')
@@ -129,6 +157,24 @@ describe('TracesListHost', () => {
             back_url: LIST_PATH,
         })
         expect(link.getAttribute('href')).toBe(href)
+    })
+
+    it('keeps the drawer on its place and its previous and next when a review is saved under it', async () => {
+        renderHost({ url: `${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z` })
+        await waitFor(() => expect(drawerRows().map((row) => row.traceId)).toEqual(['trace-a', 'trace-b']))
+        answer = [
+            200,
+            makeTraceListPage(['trace-b'], { counts: { total: 2, errors: 1, feedback: 3, slow: 4, needsReview: 8 } }),
+        ]
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await settled()
+
+        const drawer = traceDrawerLogic({ listId: 'traces' })
+        expect(drawer.values.position).toEqual({ index: 0, total: 2 })
+        expect(tracesListLogic().values.counts?.needsReview).toBe(8)
+        drawer.actions.stepTo('next')
+        expect(router.values.searchParams.trace).toBe('trace-b')
     })
 
     it("hands the drawer the server's default step, and none when the server sends null", async () => {
@@ -204,6 +250,17 @@ describe('TracesListHost', () => {
         expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'errors' })
     })
 
+    it('toggling needs review writes view=needs_review to the URL', async () => {
+        const view = renderHost()
+        await view.findByText('summarize-ticket')
+
+        fireEvent.click(attr(view, 'ai-observability-traces-list-quick-filter-needs_review'))
+        await waitFor(() => expect(requests).toHaveLength(2))
+
+        expect(router.values.searchParams.view).toBe('needs_review')
+        expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review' })
+    })
+
     it.each([
         ['person', '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', 'Person:2e3f4a5b'],
         ['error', 'Invalid API key for jane@example.com', 'Error:Invalid API key for jane@example.com'],
@@ -219,6 +276,24 @@ describe('TracesListHost', () => {
         expect(view.container.querySelector('[data-attr="list-scope-chip"]')).toBeNull()
         expect(router.values.searchParams).toEqual({ view: 'errors' })
         expect(requests[1]).toEqual({ ...FIRST_PAGE_PARAMS, view: 'errors' })
+    })
+
+    it("names the person scope by the person's label once the person is read", async () => {
+        const personId = '0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'
+        useMocks({
+            get: {
+                [PERSON_URL]: () => [
+                    200,
+                    makePersonListItem({
+                        id: personId,
+                        person: { distinctId: 'ana@example.com', label: 'Ana Example' },
+                    }),
+                ],
+            },
+        })
+        const view = renderHost({ url: `${LIST_PATH}?person=${personId}` })
+
+        await waitFor(() => expect(attr(view, 'list-scope-chip').textContent).toBe('Person:Ana Example'))
     })
 
     it('shows what is being typed in the search box while the list still reads the applied search', async () => {

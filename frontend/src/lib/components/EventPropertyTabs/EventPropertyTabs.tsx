@@ -112,6 +112,12 @@ export const EventPropertyTabs = ({
         ...filterProperties(properties),
     }
 
+    const mcpProperties = isMcpEvent
+        ? Object.fromEntries(
+              Object.entries(event.properties).filter(([key]) => key.startsWith('$mcp_') || key.startsWith('mcp_'))
+          )
+        : {}
+
     const tabs: (LemonTab<EventPropertyTabKey> | null | false)[] = [
         isErrorEvent && {
             key: 'error_display',
@@ -126,7 +132,7 @@ export const EventPropertyTabs = ({
         isMcpEvent && {
             key: 'mcp',
             label: 'MCP analytics',
-            content: tabContentComponentFn({ event, properties: event.properties, tabKey: 'mcp' }),
+            content: tabContentComponentFn({ event, properties: mcpProperties, promotedKeys, tabKey: 'mcp' }),
         },
         isAIConversationEvent
             ? {
