@@ -1063,6 +1063,27 @@ class TestScoutHarnessEmitFindingAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_emit.assert_not_called()
 
+    def test_emit_finding_that_links_a_missing_recording_is_refused(self) -> None:
+        run = _make_run(self.team)
+        session_id = "0190a1b2-c3d4-7e5f-8a9b-1234-0c1d2e3f4a5b"
+        link = f"[recording](/project/{self.team.project_id}/replay/{session_id}?t=78)"
+        with (
+            patch(
+                "products.signals.backend.scout_harness.tools.replay_links.SessionReplayEvents.batch_exists",
+                return_value={session_id: False},
+            ),
+            patch("products.signals.backend.facade.api.emit_signal", new_callable=AsyncMock) as mock_emit,
+        ):
+            response = self.client.post(
+                self._emit_signal_url(str(run.id)),
+                data=self._payload(description=f"Checkout 500s spike, see {link}"),
+                format="json",
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert session_id in response.json()["detail"]
+        mock_emit.assert_not_called()
+        assert not SignalScoutEmission.objects.filter(scout_run=run).exists()
+
     @parameterized.expand([("in_range", 0.7), ("out_of_range", 1.1)])
     def test_emit_finding_ignores_retired_confidence_field(self, _name: str, confidence: float) -> None:
         # A custom scout still sending the retired field must keep emitting: the serializer drops the
