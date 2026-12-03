@@ -12,7 +12,6 @@ export interface IssueTrackerActionButtonProps {
     onSelect: (integration: IssueTrackerIntegration) => void
 }
 
-/** A button for one connected tracker, or a menu to pick the tracker when several are connected. */
 export function IssueTrackerActionButton({
     integrations,
     icon,

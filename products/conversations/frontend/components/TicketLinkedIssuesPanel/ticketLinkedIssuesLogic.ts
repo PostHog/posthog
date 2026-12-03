@@ -101,7 +101,7 @@ function failureMessage(error: unknown, fallback: string): string {
 }
 
 /**
- * The issue tracker links on one ticket. `references` is null until the first load answers.
+ * `references` is null until the first load answers.
  * After awaiting create or link through `asyncActions`, `saveError` holds the failure, or null when it saved.
  * A dialog rethrows it to stay open. Throwing from the listener would also leave an unhandled rejection.
  */

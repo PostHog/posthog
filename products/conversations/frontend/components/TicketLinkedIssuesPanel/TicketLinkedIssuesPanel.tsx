@@ -25,7 +25,6 @@ export interface TicketLinkedIssuesPanelProps {
     ticket: Pick<Ticket, 'id' | 'user_access_level'>
 }
 
-/** Issues in GitHub, GitLab, Linear or Jira linked to the ticket, with actions to create or link one. */
 export function TicketLinkedIssuesPanel({ ticket }: TicketLinkedIssuesPanelProps): JSX.Element {
     const logic = useMountedLogic(ticketLinkedIssuesLogic({ ticketId: ticket.id }))
     const { references, referencesLoading, saving } = useValues(logic)
