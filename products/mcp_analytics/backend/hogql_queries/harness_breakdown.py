@@ -17,7 +17,6 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
 from products.mcp_analytics.backend import mcp_harness
 from products.mcp_analytics.backend.constants import MCP_TOOL_CALL_EVENT
-from products.mcp_analytics.backend.custom_harnesses import custom_harness_rules
 from products.mcp_analytics.backend.hogql_queries.base import (
     CONVERSATION_ID_SQL,
     HarnessLabelQueryRunner,
@@ -154,7 +153,7 @@ class MCPHarnessBreakdownQueryRunner(HarnessLabelQueryRunner[MCPHarnessBreakdown
         # The harness label and token are HogQL fragments from mcp_harness; parse them
         # to AST and inject as placeholders (like {where}) so nothing is string-interpolated.
         return {
-            "label": parse_expr(mcp_harness.harness_label_sql("h", custom_harness_rules(self.team))),
+            "label": self.harness_label_expr("h"),
             "token": parse_expr(mcp_harness.HARNESS_TOKEN_FROM_INPUTS_SQL),
             "conversation_id": parse_expr(CONVERSATION_ID_SQL),
         }

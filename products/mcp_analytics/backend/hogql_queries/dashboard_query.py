@@ -68,7 +68,6 @@ from products.mcp_analytics.backend.mcp_harness import (
     HARNESS_INPUT_COLUMNS_SQL,
     HARNESS_INPUTS_SQL,
     HARNESS_TOKEN_FROM_INPUTS_SQL,
-    harness_label_sql,
 )
 
 if TYPE_CHECKING:
@@ -746,7 +745,7 @@ class MCPDashboardQueryRunner(HarnessLabelQueryRunner[MCPDashboardQueryResponse]
             **{name: build() for name, build in hogql.expressions.items()},
         }
         if hogql.needs_harness_label:
-            placeholders["harness_label"] = parse_expr(harness_label_sql("h", custom_harness_rules(self.team)))
+            placeholders["harness_label"] = self.harness_label_expr("h")
         response = execute_hogql_query(
             query=hogql.sql,
             filters=filters,

@@ -418,7 +418,7 @@ class MCPToolFailureOccurrencesQueryRunner(HarnessLabelQueryRunner[MCPToolFailur
             LIMIT 50
             """,
             placeholders={
-                "harness_label": parse_expr(mcp_harness.harness_label_sql("h", custom_harness_rules(self.team))),
+                "harness_label": self.harness_label_expr("h"),
                 "_CONVERSATION_ID": parse_expr(CONVERSATION_ID_SQL),
                 "_ERROR_MESSAGE": parse_expr(_ERROR_MESSAGE),
                 "_RAW_ERROR_STATUS": parse_expr(_RAW_ERROR_STATUS),
@@ -750,7 +750,7 @@ class MCPToolSampleIntentsQueryRunner(HarnessLabelQueryRunner[MCPToolSampleInten
             LIMIT 5
             """,
             placeholders={
-                "harness_label": parse_expr(mcp_harness.harness_label_sql("h", custom_harness_rules(self.team))),
+                "harness_label": self.harness_label_expr("h"),
                 "token": parse_expr(mcp_harness.HARNESS_TOKEN_SQL),
                 "where": where,
             },

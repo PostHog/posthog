@@ -21,6 +21,7 @@ from posthog.hogql_queries.query_runner import AR, AnalyticsQueryRunner
 from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.mcp_analytics.backend import mcp_harness
 from products.mcp_analytics.backend.constants import MCP_FEEDBACK_EVENT, MCP_MISSING_CAPABILITY_EVENT
 from products.mcp_analytics.backend.custom_harnesses import custom_harness_rules
 
@@ -175,3 +176,6 @@ class HarnessLabelQueryRunner(AnalyticsQueryRunner[AR]):
         if rules := custom_harness_rules(self.team):
             payload["mcp_custom_harness_rules"] = [[rule.name, rule.pattern] for rule in rules]
         return payload
+
+    def harness_label_expr(self, token_col: str) -> ast.Expr:
+        return parse_expr(mcp_harness.harness_label_sql(token_col, custom_harness_rules(self.team)))
