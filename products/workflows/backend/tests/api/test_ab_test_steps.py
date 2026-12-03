@@ -100,6 +100,11 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
                 "fix index 1",
             ),
+            (
+                "a_third_arm_edge",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 2})),
+                "fix index 2",
+            ),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
     )
@@ -121,7 +126,7 @@ class TestABTestSteps(APIBaseTest):
             ("no_events_key", {}, "needs a goal"),
             ("events_not_a_list", {"events": [{"filters": {"events": 1}}]}, "Expected a list"),
             ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
-            ("filters_empty_list", {"events": [{"filters": []}]}, "matches every event"),
+            ("filters_empty_list", {"events": [{"filters": []}]}, "needs a goal"),
             ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
             (
                 "a_selector_with_no_type",
@@ -166,6 +171,30 @@ class TestABTestSteps(APIBaseTest):
             assert strict.status_code == 400, strict.json()
             assert strict_error in str(strict.json())
 
+    def test_a_strict_resend_of_a_saved_goal_saves_again(self):
+        goal = {
+            "events": [
+                {"filters": {"source": "person-updates", "events": [SIGNED_UP], "properties": [PAID_PERSON]}},
+                {"filters": {"events": [SIGNED_UP], "bytecode": ["_H", 1, 32, "client"]}},
+            ]
+        }
+        with _flag(True):
+            created = self._create(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
+            stored = HogFlow.objects.get(id=created.json()["id"])
+            resent = self._create({"actions": stored.actions, "edges": stored.edges})
+
+        assert created.status_code == 201, created.json()
+        assert resent.status_code == 201, resent.json()
+        stored_goal = HogFlow.objects.get(id=resent.json()["id"]).actions[1]["config"]["goal"]
+        assert stored_goal["events"] == [goal["events"][0], {"filters": {"events": [SIGNED_UP]}}]
+
+    def test_a_clicks_test_ignores_a_leftover_goal(self):
+        graph = _with(lambda g, c: c.update(goal={"events": [{"filters": {"events": [{}]}}]}))
+        with _flag(True):
+            response = self._create(graph)
+
+        assert response.status_code == 201, response.json()
+
     def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self):
         with _flag(True):
             flow_id = self._create(_graph()).json()["id"]
@@ -192,7 +221,7 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 201, response.json()
 
-    def test_saving_compiles_the_goal_drops_client_bytecode_and_fills_the_window(self):
+    def test_saving_drops_client_bytecode_and_fills_the_window(self):
         goal = {
             "events": [
                 {
@@ -208,8 +237,7 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 201, response.json()
         stored = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
-        bytecode = stored["events"][0]["filters"]["bytecode"]
-        assert bytecode and "client" not in bytecode
+        assert "bytecode" not in stored["events"][0]["filters"]
         assert stored["window"] == "7d"
 
     @parameterized.expand([("resent_unchanged", True, 200), ("set_by_the_client", False, 400)])

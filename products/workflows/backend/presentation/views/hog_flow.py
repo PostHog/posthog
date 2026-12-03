@@ -270,6 +270,7 @@ from products.workflows.backend.facade.email_health import (
     verified_email_domains,
 )
 from products.workflows.backend.facade.enums import (
+    HogFlowABTestMetric,
     HogFlowBatchJobAudienceStatus,
     HogFlowBatchJobState,
     HogFlowExitCondition,
@@ -1510,23 +1511,23 @@ def _always_true(expr: ast.Expr) -> bool:
     return False
 
 
-def _compile_ab_test_goal(goal: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-    """Compile a strictly saved A/B goal, and refuse one that would count every event as a conversion."""
+def _refuse_a_vague_ab_test_goal(goal: dict[str, Any], context: dict[str, Any]) -> None:
+    """Compile a copy of a strictly saved A/B goal, and refuse one that is malformed or counts every event."""
     compiled = deepcopy(goal)
     _compile_conversion(compiled, context, strict=True)
+    if not (compiled["events"] or compiled.get("filters")):
+        raise serializers.ValidationError(
+            {"config": {"goal": "A conversion metric needs a goal with an event or a property."}}
+        )
     team = context["get_team"]()
     # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
     parts = [entry["filters"] for entry in compiled["events"]]
-    if goal.get("filters"):
+    if compiled.get("filters"):
         parts.append({"properties": compiled["filters"]})
-    # Compiling drops an entry that names no event or action, which would match everything.
-    if len(compiled["events"]) != len(goal.get("events") or []) or any(
-        _always_true(compile_filters_expr(part, team)) for part in parts
-    ):
+    if any(_always_true(compile_filters_expr(part, team)) for part in parts):
         raise serializers.ValidationError(
             {"config": {"goal": "This goal matches every event. Pick an event or action, or a property to match on."}}
         )
-    return compiled
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
@@ -2548,18 +2549,30 @@ class HogFlowActionSerializer(serializers.Serializer):
                 unchanged=get_team is None or (stored_config is not None and stored_config == data.get("config")),
                 enabled=_ab_tests_enabled_once,
             )
-            if data["config"].get("goal") is not None:
+            # The goal is kept as authored, and only a conversion test reads it.
+            if (
+                data["config"].get("goal") is not None
+                and data["config"].get("metric") == HogFlowABTestMetric.CONVERSION
+            ):
                 goal = HogFlowConversionSerializer(data=data["config"]["goal"])
                 if not goal.is_valid():
                     raise serializers.ValidationError({"config": {"goal": goal.errors}})
                 data["config"]["goal"] = goal.validated_data
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
-            # The web builder saves a goal as it's authored, and only a strict save must be complete and specific.
+                # Nothing runs a goal's bytecode, and keeping a client's would let a later reader trust it.
+                for entry in data["config"]["goal"].get("events") or []:
+                    if isinstance(entry.get("filters"), dict):
+                        entry["filters"].pop("bytecode", None)
+                        entry["filters"].pop("bytecode_contract", None)
+            # The web builder saves a goal mid-edit, so only a strict save must be complete and specific.
             if strict:
                 refuse_empty_conversion_goal(data["config"])
-                if data["config"].get("goal") is not None:
-                    data["config"]["goal"] = _compile_ab_test_goal(data["config"]["goal"], self.context)
+                if (
+                    data["config"].get("goal") is not None
+                    and data["config"].get("metric") == HogFlowABTestMetric.CONVERSION
+                ):
+                    _refuse_a_vague_ab_test_goal(data["config"]["goal"], self.context)
             return data
 
         trigger_is_function = False

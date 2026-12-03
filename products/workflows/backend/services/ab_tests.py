@@ -103,6 +103,10 @@ def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, A
     for step in steps:
         arms = [(step.get("id"), index) for index in range(AB_TEST_ARM_COUNT)]
         missing = [str(arm[1]) for arm in arms if wired[arm] != 1 or arm in dangling]
+        # The handler routes only arms 0 and 1, so a third branch edge would never run.
+        missing += [
+            str(index) for step_id, index in wired if step_id == step.get("id") and (step_id, index) not in arms
+        ]
         if missing:
             raise serializers.ValidationError(
                 {
