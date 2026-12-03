@@ -21,7 +21,7 @@ Before `hogli tasks:setup`:
 2. Run `python manage.py setup_background_agents`. It is idempotent: it writes the dev JWT keys to your `.env`, creates the Array OAuth application, enables the `tasks` feature flag for every team, and builds the agent skills bundle. It leaves the sandbox keys to `hogli tasks:setup`
 3. On your laptop, install Tailscale and connect it to the PostHog tailnet, with Funnel and HTTPS certificates enabled for the machine
 
-After `tasks:setup` changes anything, re-activate flox, then run `hogli stop && hogli up -d`.
+After `tasks:setup` changes anything, re-activate flox, then restart `hogli start`.
 
 Then open Tasks in PostHog and create a task, or keep using `hogli tasks:run "<prompt>" --wait`.
 
@@ -68,7 +68,7 @@ Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` 
 - The token has a spend cap, lasts at most 7 days, is attributed to you, and can be revoked on that settings page.
 - Every sandbox shares it and can spend up to its cap, so keep the cap small (`hogli gateway:token --cap 10 --ttl 7d`, then put the token in `SANDBOX_AI_GATEWAY_DEV_TOKEN`) and don't run untrusted repositories or content while it is set. See [Which gateway a sandbox run uses](#which-gateway-a-sandbox-run-uses) for what dev token runs skip.
 - It is stored in `SANDBOX_AI_GATEWAY_DEV_TOKEN`, a dev-only setting. With `DEBUG` on the worker passes it straight to the sandbox; with `DEBUG` off the worker refuses to provision runs.
-- When it expires, run `hogli tasks:setup --refresh-token`, then re-activate flox and run `hogli stop && hogli up -d`. Restarting only the worker keeps the old token, because the stack takes its env from the flox shell.
+- When it expires, run `hogli tasks:setup --refresh-token`, then re-activate flox and restart `hogli start`. Restarting only the worker keeps the old token, because the stack takes its env from the flox shell.
 
 ## Commands
 
@@ -165,7 +165,7 @@ A Funnel URL is on the public internet, so the gate keeps the web app, `/login` 
 - Everything else gets a 404. Django still checks the token on every view that needs one.
 
 The MCP server is not behind the gate: it has no login or admin pages, and its endpoint answers 401 without a token.
-The gate needs a stack started after it was added: if `status` says it doesn't answer, run `hogli up -d` (on the box, for a devbox).
+The gate needs a stack started after it was added: if `status` says the stack isn't running, restart `hogli start` (on the box, for a devbox).
 Run `hogli tasks:funnel down` when you're done.
 
 ### `hogli tasks:doctor`
@@ -246,7 +246,7 @@ Start with `hogli tasks:doctor`; most problems map to one of its checks.
 | Model calls fail with 404                                   | `gateway_url`                        | `SANDBOX_AI_GATEWAY_URL` must be `https://ai-gateway.us.posthog.com`; the legacy host 404s dev tokens. Run `hogli tasks:setup --force`, since the plan treats the old value as yours |
 | The run can't get a gateway token                           | `dev_token`, `gateway_products`      | Run `hogli tasks:setup --refresh-token`. With an explicit product list, add the run's product, or run `hogli tasks:setup --products '*'`                                             |
 | Model calls fail with an auth error                         | `dev_token`                          | The token expired or ran out of budget. Run `hogli tasks:setup --refresh-token`, then restart as below                                                                               |
-| A change to the env doesn't take effect                     | `shell`, `worker`                    | Re-activate flox, then run `hogli stop && hogli up -d`. Restarting only the worker keeps the old env                                                                                 |
+| A change to the env doesn't take effect                     | `shell`, `worker`                    | Re-activate flox, then restart `hogli start`. Restarting only the worker keeps the old env                                                                                           |
 | A value in `.env.local` is ignored                          | `shadowing`                          | `.env` wins over `.env.local`. Keep the key in one file only                                                                                                                         |
 | "isn't included in the free plan"                           | `org_plan`                           | Local dev counts as paid only with `DEBUG` on. Check that the stack runs inside flox                                                                                                 |
 | "MCP server didn't connect (CONNECT_TIMEOUT …)" on a devbox | `funnel_mcp`                         | Update your branch: the MCP server now calls the API over loopback on devboxes. Then check `hogli tasks:funnel status`                                                               |
@@ -635,7 +635,7 @@ Cloud tasks use the published `@posthog/agent` package by default. Set `LOCAL_PO
 LOCAL_POSTHOG_CODE_MONOREPO_ROOT=./packages/agent
 ```
 
-After setting it, re-activate flox and run `hogli stop && hogli up -d`. With `MODAL_DOCKER`, build the packages, then restart the temporal worker after each change (see [How `MODAL_DOCKER` works](#how-modal_docker-works)):
+After setting it, re-activate flox and restart `hogli start`. With `MODAL_DOCKER`, build the packages, then restart the temporal worker after each change (see [How `MODAL_DOCKER` works](#how-modal_docker-works)):
 
 ```bash
 pnpm --dir packages/agent build
