@@ -1007,7 +1007,7 @@ class EmailMessage:
         reply_to: Optional[str] = None,
         use_http: Optional[bool] = False,
         track_clicks: bool = False,
-    ):
+    ) -> None:
         if template_context is None:
             template_context = {}
         if not is_email_available():

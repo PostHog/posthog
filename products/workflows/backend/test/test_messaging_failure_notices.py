@@ -16,7 +16,7 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import OrganizationMembership, User
 
-from products.access_control.backend.models.access_control import AccessControl
+from products.access_control.backend.facade.testing import create_access_control
 from products.notifications.backend.facade.testing import stored_notifications_for_team
 from products.workflows.backend.facade.api import (
     report_messaging_failure,
@@ -201,8 +201,8 @@ class TestMessagingFailureNotices(BaseTest):
             {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
         ]
         self.organization.save()
-        AccessControl.objects.create(
-            team=self.team, resource="project", resource_id=str(self.team.id), access_level="none"
+        create_access_control(
+            team_id=self.team.id, resource="project", resource_id=str(self.team.id), access_level="none"
         )
 
         outcome = report_messaging_failure(self.failure())

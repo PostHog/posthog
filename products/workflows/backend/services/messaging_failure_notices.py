@@ -36,7 +36,6 @@ from products.workflows.backend.models.messaging_notices import (
 MESSAGING_FAILURE_NOTICES_FLAG = "messaging-failure-notices"
 REMINDER_INTERVAL = timedelta(days=7)
 DIGEST_CUTOFF = time(15, 0)
-MUTE_SETTING = "messaging_failures_disabled"
 
 _BELL_TYPES = {
     MessagingFailureKind.WORKFLOW_FAILING: NotificationType.MESSAGING_WORKFLOW_FAILING,
@@ -91,7 +90,7 @@ def notices_enabled(team: Team) -> bool:
 
 
 def is_muted(user: User, team_id: int) -> bool:
-    return bool((user.notification_settings.get(MUTE_SETTING) or {}).get(str(team_id), False))
+    return bool(user.notification_settings.get("messaging_failures_disabled", {}).get(str(team_id), False))
 
 
 def digest_date_for(moment: datetime) -> date:
