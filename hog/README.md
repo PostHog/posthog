@@ -197,7 +197,7 @@ The exit code says what happened, so a script or an agent can branch without rea
 | 0    | The command worked                                                                                                                                                                            |
 | 1    | The command failed, or a check found problems: errors from `hog query check`, drift from `hog endpoints diff`, a stale SDK from `hog schema status`, or no working key from `hog auth status` |
 | 2    | A usage error, such as an unknown command or a missing or invalid option. Input an agent can pass as an option counts here                                                                    |
-| 3    | A person has to act before the command can go on: log in, approve in the browser, add a scope, or answer a question only they can. The hint or the output says what                           |
+| 3    | A person has to act before the command can go on: log in, approve in the browser, add a scope, let hog through a proxy, or answer a question only they can. The hint or the output says what  |
 | 4    | The work started and is still running. The output names the `--wait` command that resumes it                                                                                                  |
 | 130  | Cancelled with Ctrl-C at a prompt                                                                                                                                                             |
 
