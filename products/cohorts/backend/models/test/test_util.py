@@ -602,15 +602,18 @@ class TestCohortUtils(BaseTest):
         )
         self.assertEqual((written, rows), (1, [(member,)]))
 
-    def test_recalculation_publishes_the_row_count_of_its_own_insert(self) -> None:
-        _create_person(team_id=self.team.pk, distinct_ids=["paid_1"], properties={"plan": "paid"})
-        _create_person(team_id=self.team.pk, distinct_ids=["paid_2"], properties={"plan": "paid"})
-        _create_person(team_id=self.team.pk, distinct_ids=["free"], properties={"plan": "free"})
+    def test_recalculation_publishes_the_number_of_people_its_own_insert_wrote(self) -> None:
+        # The first person matches through two distinct IDs, so the cohort query returns that person twice.
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_1", "paid_2"])
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_3"])
+        _create_person(team_id=self.team.pk, distinct_ids=["free_1"])
         flush_persons_and_events()
         cohort = _create_cohort(
             team=self.team,
             name="paid",
-            groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}],
+            groups=[
+                {"properties": [{"key": "distinct_id", "value": "paid_", "operator": "icontains", "type": "person"}]}
+            ],
         )
 
         def lagging_replica(query: str, *args: object, **kwargs: object) -> object:
