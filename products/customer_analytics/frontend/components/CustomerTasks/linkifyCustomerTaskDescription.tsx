@@ -60,18 +60,16 @@ function looksLikeHostname(token: string): boolean {
     )
 }
 
-// A Slack-style label replaces the href in the rendered text, so a label such as `us.posthog.com/settings` on a link
-// to another site hides where the link goes. Descriptions can come from workflow variables, so the label is untrusted.
-// Show the label only when every hostname in it is the host of the href, and show the URL itself otherwise.
+// Workflow variables can supply labels, so require a matching hostname before hiding the destination URL.
 function linkText(url: string, label: string | undefined): string {
     if (!label) {
         return url
     }
     const urlHostname = parseHostname(url)
     const labelHostnames = label.split(NON_HOSTNAME_CHARACTERS).filter(looksLikeHostname)
-    const labelMatchesUrl = labelHostnames.every(
-        (hostname) => urlHostname !== null && parseHostname(`http://${hostname}`) === urlHostname
-    )
+    const labelMatchesUrl =
+        labelHostnames.length > 0 &&
+        labelHostnames.every((hostname) => urlHostname !== null && parseHostname(`http://${hostname}`) === urlHostname)
     return labelMatchesUrl ? label : url
 }
 

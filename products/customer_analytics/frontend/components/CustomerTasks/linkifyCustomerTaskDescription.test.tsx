@@ -73,11 +73,20 @@ describe('linkifyCustomerTaskDescription', () => {
         expect(links('<https://a|'.repeat(32000))).toHaveLength(32000)
     })
 
+    it.each(['us\u2024posthog\u2024com/settings', 'us\uFE52posthog\uFE52com', 'us . posthog . com', 'Open settings'])(
+        'shows the URL when the label has no recognized hostname: %s',
+        (label) => {
+            expect(links(`<https://destination.example/path|${label}>`)).toEqual([
+                { to: 'https://destination.example/path', label: 'https://destination.example/path' },
+            ])
+        }
+    )
+
     it('wraps the text around links in elements', () => {
         const parts = linkifyCustomerTaskDescription('before <https://posthog.com|PostHog> after')
         expect(parts.map((part) => [part.type, part.props.children])).toEqual([
             ['span', 'before '],
-            [Link, 'PostHog'],
+            [Link, 'https://posthog.com'],
             ['span', ' after'],
         ])
     })
