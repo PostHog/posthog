@@ -56,6 +56,7 @@ from products.tasks.backend.logic.services.agent_egress_enrollment import (
 )
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
+from products.tasks.backend.logic.services.agentsh import INFRASTRUCTURE_DOMAINS, RUN_INFRASTRUCTURE_DOMAINS
 from products.tasks.backend.models import (
     TASK_OWNERSHIP_VERSION_STATE_KEY,
     SandboxCustomImage,
@@ -1355,6 +1356,46 @@ class TestGetTaskProcessingContextActivity:
 
         assert result.sandbox_environment_id == str(sandbox_environment.id)
         assert result.allowed_domains == []
+
+    @pytest.mark.django_db(transaction=True)
+    def test_get_task_processing_context_keeps_the_dream_off_shared_infrastructure(
+        self, activity_environment, test_task
+    ):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        task_run = test_task.create_run()
+
+        input_data = GetTaskProcessingContextInput(run_id=str(task_run.id))
+        result = async_to_sync(activity_environment.run)(get_task_processing_context, input_data)
+
+        shared_only = set(INFRASTRUCTURE_DOMAINS) - set(RUN_INFRASTRUCTURE_DOMAINS)
+        assert not shared_only & {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
+
+    @pytest.mark.django_db(transaction=True)
+    def test_codex_subscription_run_does_not_reopen_chatgpt_for_the_dream(self, activity_environment, test_task):
+        test_task.profile = "context_layer.dream"
+        test_task.save(update_fields=["profile"])
+        owner = User.objects.create_user(
+            email="codex-owner@example.com", password=None, first_name="Owner", distinct_id="codex-owner"
+        )
+        OrganizationMembership.objects.create(organization=test_task.team.organization, user=owner)
+        UserIntegration.objects.create(
+            user=owner, kind="codex", integration_id="acct_1", config={"status": "connected"}
+        )
+        task_run = test_task.create_run(
+            acting_user_id=owner.id,
+            extra_state={"codex_model_access": "own-subscription", "runtime_adapter": "codex"},
+        )
+
+        with patch(
+            "products.tasks.backend.temporal.process_task.activities.get_task_processing_context.posthoganalytics.feature_enabled",
+            return_value=True,
+        ):
+            result = async_to_sync(activity_environment.run)(
+                get_task_processing_context, GetTaskProcessingContextInput(run_id=str(task_run.id))
+            )
+
+        assert "chatgpt.com" not in {*result.agentsh_domain_allowlist, *result.modal_domain_allowlist}
 
     @pytest.mark.django_db(transaction=True)
     @pytest.mark.parametrize(
