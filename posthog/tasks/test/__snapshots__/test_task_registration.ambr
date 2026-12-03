@@ -37,6 +37,7 @@
     'posthog.tasks.comment_slack_sync.backfill_comment_slack_thread',
     'posthog.tasks.comment_slack_sync.ingest_slack_discussion_reply',
     'posthog.tasks.comment_slack_sync.mirror_comment_reply_to_slack',
+    'posthog.tasks.data_catalog.probe_join_candidates',
     'posthog.tasks.data_catalog.refresh_metric_embedding',
     'posthog.tasks.data_catalog.sync_metric_lineage',
     'posthog.tasks.data_deletion_stats.refresh_deletion_stats_task',
