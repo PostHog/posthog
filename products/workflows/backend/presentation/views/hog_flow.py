@@ -169,6 +169,7 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
     refuse_ab_test_go_live,
+    refuse_empty_conversion_goal,
     validate_ab_test_flow,
     validate_ab_test_step,
 )
@@ -2525,12 +2526,7 @@ class HogFlowActionSerializer(serializers.Serializer):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
                 _compile_conversion(data["config"]["goal"], self.context, strict)
                 # Compiling drops entries that name no event, which can leave nothing to convert on.
-                if data["config"]["metric"] == "conversion" and not (
-                    data["config"]["goal"]["events"] or data["config"]["goal"].get("filters")
-                ):
-                    raise serializers.ValidationError(
-                        {"config": {"goal": "A conversion metric needs a goal with an event or a property."}}
-                    )
+                refuse_empty_conversion_goal(data["config"])
             return data
 
         trigger_is_function = False

@@ -27,6 +27,12 @@ def ab_tests_enabled(team: Team) -> bool:
     )
 
 
+def refuse_empty_conversion_goal(config: dict[str, Any]) -> None:
+    goal = config.get("goal") or {}
+    if config.get("metric") == "conversion" and not (goal.get("events") or goal.get("filters")):
+        raise serializers.ValidationError({"goal": "A conversion metric needs a goal with an event or a property."})
+
+
 class _ArmSerializer(serializers.Serializer):
     key = serializers.RegexField(r"^[a-z0-9_-]{1,64}$", help_text="Lowercase letters, digits, - and _.")
     weight = serializers.IntegerField(min_value=1, max_value=99, help_text="Share of new people, in percent.")
@@ -39,9 +45,7 @@ class ABTestConfigSerializer(serializers.Serializer):
     goal = serializers.DictField(required=False, allow_null=True)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        goal = attrs.get("goal") or {}
-        if attrs["metric"] == "conversion" and not (goal.get("events") or goal.get("filters")):
-            raise serializers.ValidationError({"goal": "A conversion metric needs a goal with an event or a property."})
+        refuse_empty_conversion_goal(attrs)
         return attrs
 
     def validate_arms(self, arms: list[dict[str, Any]]) -> list[dict[str, Any]]:
