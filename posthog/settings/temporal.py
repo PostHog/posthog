@@ -550,6 +550,13 @@ if ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH <= 0:
     raise ImproperlyConfigured(
         "ALERTS_PLATFORM_METRICS_QUERIES_PER_BATCH must be a positive integer, or no platform metrics check starts"
     )
+# The due metrics checks one batch key aims to hold. A team with more in one minute gets several keys,
+# each with its own start offset and its own query budget.
+ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY: int = get_from_env("ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY", 250, type_cast=int)
+if ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY <= 0:
+    raise ImproperlyConfigured(
+        "ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY must be a positive integer, or discovery cannot split a metrics key"
+    )
 # The platform's traces batches allowed to run at once, across every team. A batch runs its
 # `trace_spans` queries one after another, so this bounds the concurrent traces alert queries.
 ALERTS_PLATFORM_TRACES_MAX_INFLIGHT_BATCHES: int = get_from_env(
