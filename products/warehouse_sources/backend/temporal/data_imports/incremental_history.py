@@ -18,7 +18,10 @@ from posthog.ph_client import feature_enabled_or_false
 
 from products.warehouse_sources.backend.facade.contracts import LegacyHistoryTableError
 from products.warehouse_sources.backend.facade.types import IncrementalFieldType
-from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_schema import (
+    ExternalDataSchema,
+    update_sync_type_config_keys,
+)
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
     CAPTURE_COLUMNS,
@@ -32,6 +35,7 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table 
     HISTORY_STAGING_SUFFIX,
     HistoryTableNameTakenError,
     incremental_history_naming,
+    pin_history_naming,
     pinned_history_naming,
     registered_stamped_history_table,
 )
@@ -47,6 +51,13 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
     HistoryFinalizeResult,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    ROW_ORDER_COLUMNS_KEY,
+    SCD2_PROJECTION,
+    SCD2_VALID_FROM_COLUMN_KEY,
+)
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_schema_flag_enabled
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection import (
     filter_dwh_columns_by_enabled_columns,
 )
@@ -55,6 +66,8 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
 logger = structlog.get_logger(__name__)
 
 INCREMENTAL_HISTORY_FLAG = "dwh-incremental-history"
+# With it on for a source, the run writes the history table from its own batches instead of a companion job.
+HISTORY_LOAD_LOOP_FLAG = "warehouse-history-load-loop"
 # A date cursor stays equal for every change made the same day, so those changes would make no version
 # while the consolidated table takes each of them.
 HISTORY_CURSOR_TYPES = frozenset({IncrementalFieldType.DateTime, IncrementalFieldType.Timestamp})
@@ -136,11 +149,39 @@ def attach_history_lanes(
             tracked_since=datetime.now(UTC),
         ),
     )
+    if is_schema_flag_enabled(schema, HISTORY_LOAD_LOOP_FLAG) and _prepare_history_projection(schema, naming):
+        source_response.projections = [SCD2_PROJECTION] if history_only else [IDENTITY_PROJECTION, SCD2_PROJECTION]
+        return
     if history_only:
         source_response.lanes = [history_lane]
         source_response.name = history_lane.name
     else:
         source_response.lanes = [OutputLane(name=source_response.name), history_lane]
+
+
+def _prepare_history_projection(schema: ExternalDataSchema, naming: HistoryNaming) -> bool:
+    """Record what the loader reads to write the history table. False keeps this run on a companion job.
+
+    The loader reads these when it loads a batch, so they change only while no batch of the schema is queued.
+    """
+    from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager import (  # noqa: PLC0415
+        has_queued_batches,
+    )
+
+    if naming != HISTORY_NAMING or schema.incremental_field is None:
+        return False
+    config = schema.sync_type_config or {}
+    wanted = {SCD2_VALID_FROM_COLUMN_KEY: schema.incremental_field}
+    pin_history_naming(wanted, naming)
+    if all(config.get(key) == value for key, value in wanted.items()) and ROW_ORDER_COLUMNS_KEY not in config:
+        return True
+    if has_queued_batches(schema):
+        logger.info("history_projection_waits_for_queue", schema_id=str(schema.id))
+        return False
+    schema.sync_type_config = update_sync_type_config_keys(
+        schema.id, schema.team_id, updates=wanted, removes=[ROW_ORDER_COLUMNS_KEY]
+    )
+    return True
 
 
 def projected_history_resource_name(schema: ExternalDataSchema) -> str:

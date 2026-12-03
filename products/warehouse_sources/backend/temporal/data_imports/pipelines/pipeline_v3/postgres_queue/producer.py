@@ -109,6 +109,7 @@ class PostgresProducer:
         external_destination_ids: list[str] | None = None,
         continued_job_ids: list[str] | None = None,
         source_type: str | None = None,
+        projections: list[str] | None = None,
     ) -> None:
         self._team_id = team_id
         self._job_id = job_id
@@ -141,6 +142,7 @@ class PostgresProducer:
 
         self._replace_scope: ReplaceScopeRef | None = None
         self._continued_job_ids: list[str] = list(continued_job_ids or [])
+        self._projections: list[str] | None = None if projections is None else list(projections)
 
         with _queue_db_errors():
             self._conn = _connect_with_retry(database_url)
@@ -373,6 +375,8 @@ class PostgresProducer:
             metadata["replace_scope"] = self._replace_scope.to_dict()
         if self._continued_job_ids:
             metadata["continued_job_ids"] = self._continued_job_ids
+        if self._projections is not None:
+            metadata["projections"] = self._projections
         # Lets queue readers show the source type without reading the main database.
         if self._source_type is not None:
             metadata["source_type"] = self._source_type

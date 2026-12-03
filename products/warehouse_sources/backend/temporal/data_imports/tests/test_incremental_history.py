@@ -15,7 +15,10 @@ from posthog.models.team import Team
 from products.warehouse_sources.backend.facade.contracts import LegacyHistoryTableError
 from products.warehouse_sources.backend.models.external_data_schema import INCREMENTAL_HISTORY_KEY, ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import HISTORY_NAMING
-from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import HistoryTableNameTakenError
+from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import (
+    HistoryTableNameTakenError,
+    pin_history_naming,
+)
 from products.warehouse_sources.backend.temporal.data_imports.incremental_history import (
     IncrementalHistoryUnavailableError,
     attach_history_lanes,
@@ -30,6 +33,11 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.test.helpers import make_logger
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
+    IDENTITY_PROJECTION,
+    SCD2_PROJECTION,
+    SCD2_VALID_FROM_COLUMN_KEY,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceResponse
 
 _TS = pa.timestamp("us", tz="UTC")
@@ -55,11 +63,18 @@ def _response(primary_keys: list[str] | None = None) -> SourceResponse:
 
 
 _MODULE = "products.warehouse_sources.backend.temporal.data_imports.incremental_history"
+_SOURCE_MANAGER = "products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager"
 
 
 @pytest.fixture(autouse=True)
 def _flag_on():
     with patch(f"{_MODULE}.is_incremental_history_enabled_for_team", return_value=True) as flag:
+        yield flag
+
+
+@pytest.fixture(autouse=True)
+def _load_loop_flag():
+    with patch(f"{_MODULE}.is_schema_flag_enabled", return_value=False) as flag:
         yield flag
 
 
@@ -140,6 +155,57 @@ class TestAttachHistoryLanes:
         ):
             with pytest.raises(IncrementalHistoryUnavailableError, match=match):
                 _attach(_schema(mode), _response(), destination_ids=["warehouse", *external])
+
+
+class TestAttachHistoryProjection:
+    @parameterized.expand(
+        [
+            ("both", "both", [], False, [IDENTITY_PROJECTION, SCD2_PROJECTION]),
+            ("history_only", "cdc_only", [], False, [SCD2_PROJECTION]),
+            # The loader reads the settings when it loads a batch, so they wait for the queue to empty.
+            ("settings_wait_for_the_queue", "both", [], True, None),
+            (
+                "settings_already_written",
+                "both",
+                [SCD2_VALID_FROM_COLUMN_KEY],
+                True,
+                [IDENTITY_PROJECTION, SCD2_PROJECTION],
+            ),
+        ]
+    )
+    def test_the_run_writes_history_from_its_own_batches(
+        self,
+        _name: str,
+        mode: str,
+        written: list[str],
+        batches_queued: bool,
+        expected: list[str] | None,
+    ) -> None:
+        schema = _schema(mode)
+        if written:
+            schema.sync_type_config[SCD2_VALID_FROM_COLUMN_KEY] = "updatedAt"
+            pin_history_naming(schema.sync_type_config, HISTORY_NAMING)
+        recorded: list[dict[str, Any]] = []
+
+        def _update(_schema_id: Any, _team_id: int, *, updates: dict[str, Any], removes: list[str]) -> dict[str, Any]:
+            recorded.append(updates)
+            return {**schema.sync_type_config, **updates}
+
+        response = _response()
+        with (
+            patch(f"{_MODULE}.is_schema_flag_enabled", return_value=True),
+            patch(f"{_SOURCE_MANAGER}.has_queued_batches", return_value=batches_queued),
+            patch(f"{_MODULE}.update_sync_type_config_keys", side_effect=_update),
+        ):
+            _attach(schema, response)
+
+        assert response.projections == expected
+        assert response.name == "orders"
+        if expected is None:
+            assert response.lanes is not None and not recorded
+        else:
+            assert response.lanes is None
+            assert schema.sync_type_config[SCD2_VALID_FROM_COLUMN_KEY] == "updatedAt"
 
 
 class TestRegisteredHistoryColumns:
