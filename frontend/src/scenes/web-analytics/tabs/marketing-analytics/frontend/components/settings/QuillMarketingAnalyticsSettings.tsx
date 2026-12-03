@@ -5,6 +5,7 @@ import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 
 import { LegacyOAuthReconnectBanner } from '../LegacyOAuthReconnectBanner'
 import { AttributionSettings } from './AttributionSettings'
+import { BrandNamesSettings } from './BrandNamesSettings'
 import { ConversionGoalsConfiguration } from './ConversionGoalsConfiguration'
 import { ExternalDataSourceConfiguration } from './ExternalDataSourceConfiguration'
 import { MarketingIntegrationAdvancedSettings } from './MarketingIntegrationAdvancedSettings'
@@ -18,6 +19,12 @@ export function QuillMarketingAnalyticsSettings({ hideBaseCurrency }: { hideBase
             <ConversionGoalsConfiguration />
             <Separator />
             <AttributionSettings />
+            <FlaggedFeature flag="marketing-analytics-recommendations">
+                <>
+                    <Separator />
+                    <BrandNamesSettings />
+                </>
+            </FlaggedFeature>
             {!hideBaseCurrency && (
                 <>
                     <Separator />

@@ -56,6 +56,12 @@ describe('marketing settings project changes', () => {
             field: 'attribution_window_days',
             entry_point: 'direct',
         })
+        await expectLogic(logic, () => logic.actions.updateBrandNames(['Acme'])).toFinishAllListeners()
+        expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {
+            field: 'brand_names',
+            entry_point: 'direct',
+        })
+        expect(teamLogic.values.currentTeam?.marketing_analytics_config?.brand_names).toEqual(['Acme'])
         logic.actions.setSetupEntryPoint('dashboard_goal_suggestions')
         await expectLogic(logic, () => logic.actions.removeConversionGoal('purchases')).toFinishAllListeners()
         expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {

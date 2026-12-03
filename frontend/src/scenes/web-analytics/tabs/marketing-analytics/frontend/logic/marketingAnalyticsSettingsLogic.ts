@@ -200,6 +200,9 @@ export interface marketingAnalyticsSettingsLogicActions {
     updateAttributionWindowDays: (days: number) => {
         days: number
     }
+    updateBrandNames: (brandNames: string[] | null) => {
+        brandNames: string[] | null
+    }
     updateCampaignFieldPreferences: (campaignFieldPreferences: Record<string, CampaignFieldPreference>) => {
         campaignFieldPreferences: Record<string, CampaignFieldPreference>
     }
@@ -287,6 +290,9 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
         }),
         updateAttributionMode: (mode: AttributionMode) => ({
             mode,
+        }),
+        updateBrandNames: (brandNames: string[] | null) => ({
+            brandNames,
         }),
         updateFilterTestAccounts: (filterTestAccounts: boolean) => ({
             filterTestAccounts,
@@ -409,6 +415,12 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
                         return { ...createEmptyConfig(), attribution_mode: mode }
                     }
                     return { ...state, attribution_mode: mode }
+                },
+                updateBrandNames: (state: MarketingAnalyticsConfig | null, { brandNames }) => {
+                    if (!state) {
+                        return { ...createEmptyConfig(), brand_names: brandNames }
+                    }
+                    return { ...state, brand_names: brandNames }
                 },
                 updateFilterTestAccounts: (state: MarketingAnalyticsConfig | null, { filterTestAccounts }) => {
                     if (!state) {
@@ -655,6 +667,7 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
             removeConversionGoal: () => trackSettingsUpdated('conversion_goals'),
             updateAttributionWindowDays: () => trackSettingsUpdated('attribution_window_days'),
             updateAttributionMode: () => trackSettingsUpdated('attribution_mode'),
+            updateBrandNames: () => trackSettingsUpdated('brand_names'),
             // Persist only: this one is a dashboard filter, not a trip to the settings screen.
             updateFilterTestAccounts: () => updateCurrentTeam('filter_test_accounts'),
             updateCampaignNameMappings: () => trackSettingsUpdated('campaign_name_mappings'),
