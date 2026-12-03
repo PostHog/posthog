@@ -761,6 +761,21 @@ class TestPersonCustomPropertySource(TeamScopedTestMixin, APIBaseTest):
         with self.assertRaisesMessage(api.CustomPropertySourceValidationError, "not found for this team"):
             self._create_view_source(saved_query_id=foreign.id)
 
+    @parameterized.expand([("view", True), ("table", False)])
+    def test_create_person_source_requires_view_write_scope_only_for_view_bindings(
+        self, _name: str, view_backed: bool
+    ) -> None:
+        access = contracts.CustomPropertyAccess(
+            subject=Subject(user_id=self.user.pk), missing_scopes=frozenset({"warehouse_view:write"})
+        )
+
+        if view_backed:
+            with self.assertRaises(api.ResourceForbiddenError):
+                self._create_view_source(access=access)
+        else:
+            source = self._create(access=access)
+            assert source.external_data_schema == self.schema.id
+
     def test_create_view_backed_person_source_requires_view_editor(self):
         # Mapping a view into person properties drives real materializations, so it needs editor access
         # on the view, not account-scope editor alone — the same bar a table binding clears.

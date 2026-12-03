@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from posthog.schema import PersonPropertyFilter
 
 
+# Custom-property responses may include metadata from these resources, so their token scopes
+# still apply when the endpoint is authorized under the account scope.
 CUSTOM_PROPERTY_ACCESS_SCOPES = {
     (ResourceType.EXTERNAL_DATA_SOURCE, Action.VIEW): "external_data_source:read",
     (ResourceType.EXTERNAL_DATA_SOURCE, Action.EDIT): "external_data_source:write",

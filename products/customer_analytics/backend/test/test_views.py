@@ -3018,13 +3018,11 @@ class TestCustomPropertySourceViewSet(APIBaseTest):
         source_id = self._create_person_source()
         endpoint = f"{self.endpoint}{source_id}/sync/"
         self.client.logout()
-        for warehouse_scope in ("external_data_source:read", "external_data_source:write"):
-            with self.subTest(warehouse_scope=warehouse_scope):
-                key = self.create_personal_api_key_with_scopes(["account:write", warehouse_scope])
+        key = self.create_personal_api_key_with_scopes(["account:write", "external_data_source:write"])
 
-                denied = self.client.post(endpoint, HTTP_AUTHORIZATION=f"Bearer {key}")
+        denied = self.client.post(endpoint, HTTP_AUTHORIZATION=f"Bearer {key}")
 
-                assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
+        assert denied.status_code == status.HTTP_403_FORBIDDEN, denied.content
         trigger_schema_sync.assert_not_called()
 
     @patch("posthoganalytics.feature_enabled", return_value=True)

@@ -31,7 +31,7 @@ from products.customer_analytics.backend.facade.api import (
     get_custom_property_definition,
     list_active_custom_property_values,
 )
-from products.customer_analytics.backend.facade.contracts import CustomPropertyAccess
+from products.customer_analytics.backend.facade.contracts import CUSTOM_PROPERTY_ACCESS_SCOPES, CustomPropertyAccess
 
 if TYPE_CHECKING:
     from posthog.models.team import Team
@@ -355,7 +355,7 @@ def load_account_context(team: Team, organization_id: str | None) -> str:
         # Hide workflow references and warehouse metadata, since the reply only needs the definition name.
         access = CustomPropertyAccess(
             subject=Subject(user_id=reader_id),
-            missing_scopes=frozenset({"hog_flow:read", "external_data_source:read", "warehouse_view:read"}),
+            missing_scopes=frozenset(CUSTOM_PROPERTY_ACCESS_SCOPES.values()),
         )
         account = get_account(team.id, external_id=organization_id)
         if account is None:

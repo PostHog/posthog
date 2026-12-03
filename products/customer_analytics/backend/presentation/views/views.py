@@ -1614,15 +1614,12 @@ class CustomPropertySourceViewSet(
             return Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
         return Response(CustomPropertySourceSerializer(instance=source).data)
 
-    def _definition_target_type(self, definition_id) -> str | None:
+    def _definition_target_type(self, definition_id: UUID | str | None) -> str | None:
         if definition_id is None:
             return None
-        definition = api.get_custom_property_definition(
-            self.team_id, str(definition_id), access=_custom_property_access(self.request)
-        )
-        return definition.target_type if definition is not None else None
+        return api.get_custom_property_definition_target_type(self.team_id, str(definition_id))
 
-    def _definition_is_group(self, definition_id) -> bool:
+    def _definition_is_group(self, definition_id: UUID | str | None) -> bool:
         return self._definition_target_type(definition_id) == _GROUP_TARGET_TYPE
 
     def _report_usage(self, request: Request, event: str, **properties: Any) -> None:
