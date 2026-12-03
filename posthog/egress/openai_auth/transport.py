@@ -1,4 +1,4 @@
-"""OpenAI auth server egress, declared with :class:`EgressDomain`.
+"""Recorded transport for the OpenAI auth server that issues ChatGPT OAuth tokens.
 
 OpenAI publishes no request limit for its OAuth token endpoint, so these calls are recorded but not
 gated. A refresh token is single use, so a caller never retries a refresh on its own; it reports the
@@ -8,32 +8,23 @@ failure and lets the user reconnect.
 from typing import Any
 
 import requests
-from prometheus_client import Counter
 
-from posthog.egress.observability.observability import EgressMetrics, default_normalize_endpoint
-from posthog.egress.transport.domain import EgressDomain, EgressDomainClient
+from posthog.egress.openai_auth.observability import openai_auth_egress
+from posthog.egress.transport.transport import RecordedEgressClient
 
 OPENAI_OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OPENAI_OAUTH_REVOKE_URL = "https://auth.openai.com/oauth/revoke"
 
-openai_auth = EgressDomainClient(
-    EgressDomain(
-        name="openai_auth",
-        budget=None,
-        # Every call goes out under the one Codex OAuth client id, so the identity is constant.
-        fixed_scope="codex-client",
-        endpoint_normalizer=default_normalize_endpoint,
-        standard_headers={"Accept": "application/json"},
-        # The token endpoint documents no rate-limit headers, so this domain declares no gauges.
-        legacy_metrics=EgressMetrics(
-            request_counter=Counter(
-                "openai_auth_api_requests",
-                "Outbound OpenAI auth (ChatGPT OAuth token and revoke) requests.",
-                labelnames=["scope", "method", "endpoint", "status_code", "source"],
-            ),
-        ),
-    )
-)
+
+class OpenAIAuthClient(RecordedEgressClient):
+    observability = openai_auth_egress
+    egress_domain = "openai_auth"
+
+    def _standard_headers(self) -> dict[str, str]:
+        return {"Accept": "application/json"}
+
+
+_openai_auth_client = OpenAIAuthClient()
 
 
 def openai_auth_request(
@@ -46,10 +37,12 @@ def openai_auth_request(
     session: requests.Session | None = None,
     **kwargs: Any,
 ) -> requests.Response:
-    return openai_auth.request(
+    # Every call goes out under the one Codex OAuth client id, so the identity is constant.
+    return _openai_auth_client.request(
         method,
         url,
         source=source,
+        scope="codex-client",
         endpoint=endpoint,
         timeout=timeout,
         session=session,
