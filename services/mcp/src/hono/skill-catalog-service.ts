@@ -261,7 +261,7 @@ export class SkillCatalogService {
         const product = SkillCatalog.fromZip(bytes)
         // The generated list speaks only for skills in the product archive. A context-mill skill is served
         // only through its own header, so it cannot be served under a listed name that the archive lacks.
-        const productServed = [...PRODUCT_SERVED_SKILLS].filter(([name]) => product.has(name))
+        const productServed = [...PRODUCT_SERVED_SKILLS].filter(([name]) => product.hasOwnName(name))
         if (this.omnibusBytes) {
             try {
                 const overlay = SkillCatalog.fromZip(this.omnibusBytes)
@@ -269,7 +269,7 @@ export class SkillCatalogService {
                 // list's flag and consumer limit, so an overlay header must not decide for either.
                 const headers = overlay
                     .listHeaders()
-                    .filter(({ name }) => !product.has(name) && !PRODUCT_SERVED_SKILLS.has(name))
+                    .filter(({ name }) => !product.hasOwnName(name) && !PRODUCT_SERVED_SKILLS.has(name))
                 return {
                     catalog: product.withOverlay(overlay),
                     servedSkills: new Map([...productServed, ...servedSkillsFromHeaders(headers)]),

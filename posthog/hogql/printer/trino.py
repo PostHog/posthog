@@ -45,6 +45,7 @@ from posthog.hogql.printer.trino_functions import (
     array_indexes,
     bounded_sequence,
     ipv6_cidr_range_bound,
+    trino_group_array,
 )
 from posthog.hogql.printer.trino_json import keys_and_values, keys_and_values_path, parse_keys_and_values_type
 from posthog.hogql.printer.trino_lambda_aggregates import aggregates_to_hoist
@@ -176,6 +177,9 @@ _TRINO_CONDITIONAL_WINDOW_FUNCTIONS = {
     "sumif": "sum",
     "stddevpopif": "stddev_pop",
 }
+_TRINO_GROUP_ARRAY_FUNCTIONS = frozenset(
+    {"array_agg", "grouparray", "grouparrayif", "groupuniqarray", "groupuniqarrayif"}
+)
 _TRINO_NO_FRAME_WINDOW_FUNCTIONS = frozenset({"lag", "lead"})
 _TRINO_RANKING_WINDOW_FUNCTIONS = frozenset({"cume_dist", "dense_rank", "ntile", "percent_rank", "rank", "row_number"})
 _TRINO_PEER_RANKING_WINDOW_FUNCTIONS = frozenset({"dense_rank", "rank"})
@@ -421,8 +425,8 @@ _TRINO_FILTER_AWARE_AGGREGATES = frozenset(
     | TRINO_EXACT_QUANTILES
     | TRINO_EXACT_WEIGHTED_MEDIANS
     | TRINO_QUANTILES
+    | _TRINO_GROUP_ARRAY_FUNCTIONS
 )
-_TRINO_IF_COMBINATOR_NAMES = {"array_agg": "groupArrayIf"}
 _TRINO_NATIVE_FILTER_AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "countdistinct"})
 _ARRAY_READ = "__hogql_array_read"
 _ARRAY_INDEX = "__hogql_array_index"
@@ -1486,20 +1490,8 @@ class TrinoPrinter(PostgresPrinter):
             return (
                 f"{target}({rendered_args[0]}, {rendered_args[1]}) FILTER (WHERE {self._visit_predicate(node.args[2])})"
             )
-        if name == "groupuniqarray":
-            if len(node.args) != 1:
-                self._invalid_function_arguments(node, "groupUniqArray expects exactly 1 argument in Trino mode.")
-            return f"array_agg(DISTINCT {self.visit(node.args[0])})"
-        if name == "grouparrayif":
-            if len(node.args) != 2:
-                self._invalid_function_arguments(node, "groupArrayIf expects exactly 2 arguments in Trino mode.")
-            return f"array_agg({self.visit(node.args[0])}) FILTER (WHERE {self._visit_predicate(node.args[1])})"
-        if name == "groupuniqarrayif":
-            if len(node.args) != 2:
-                self._invalid_function_arguments(node, "groupUniqArrayIf expects exactly 2 arguments in Trino mode.")
-            return (
-                f"array_agg(DISTINCT {self.visit(node.args[0])}) FILTER (WHERE {self._visit_predicate(node.args[1])})"
-            )
+        if name in _TRINO_GROUP_ARRAY_FUNCTIONS:
+            return self._visit_group_array(node)
         if name == "countdistinct":
             return self._visit_count_distinct(node)
         if name == "first_value":
@@ -3851,7 +3843,7 @@ class TrinoPrinter(PostgresPrinter):
 
     def _filter_as_if_combinator(self, node: ast.Call, filter_expr: ast.Expr) -> ast.Call:
         conditional = node.name.lower().endswith("if")
-        if_name = node.name if conditional else _TRINO_IF_COMBINATOR_NAMES.get(node.name.lower(), f"{node.name}If")
+        if_name = node.name if conditional else f"{node.name}If"
         if (
             (conditional and not node.args)
             or node.distinct
@@ -4608,6 +4600,34 @@ class TrinoPrinter(PostgresPrinter):
         if nullable_result:
             result = f"IF(cardinality(__hogql_stat_rows) = 0, NULL, {result})"
         return f"element_at(transform(ARRAY[{rows}], __hogql_stat_rows -> {result}), 1)"
+
+    def _visit_group_array(self, node: ast.Call) -> str:
+        conditional = node.name.lower().endswith("if")
+        if len(node.args) != (2 if conditional else 1) or node.within_group is not None:
+            self._invalid_function_arguments(
+                node, f"{node.name} expects one value{' and a condition' if conditional else ''} in Trino mode."
+            )
+        predicates = [self._visit_predicate(node.args[1])] if conditional else []
+        if node.filter_expr is not None:
+            predicates.append(self._visit_predicate(node.filter_expr))
+        distinct = "DISTINCT " if node.distinct or node.name.lower().startswith("groupuniq") else ""
+        order_by = f" ORDER BY {', '.join(self.visit(order) for order in node.order_by)}" if node.order_by else ""
+        aggregate_filter = (
+            f" FILTER (WHERE {' AND '.join(f'({predicate})' for predicate in predicates)})" if predicates else ""
+        )
+        values = trino_group_array(f"array_agg({distinct}{self.visit(node.args[0])}{order_by}){aggregate_filter}")
+        if not node.params:
+            return values
+        max_size = node.params[0]
+        if (
+            len(node.params) != 1
+            or not isinstance(max_size, ast.Constant)
+            or isinstance(max_size.value, bool)
+            or not isinstance(max_size.value, int)
+            or max_size.value <= 0
+        ):
+            self._invalid_function_arguments(node, f"{node.name} expects one positive integer max size in Trino mode.")
+        return f"slice({values}, 1, {max_size.value})"
 
     def _visit_unique_array_aggregate(self, node: ast.Call, *, over: str = "") -> str:
         filtered = node.name.lower().endswith("if")
@@ -5497,9 +5517,8 @@ class TrinoPrinter(PostgresPrinter):
         else:
             over = "()"
         windowed_call = f"{call} OVER {over}"
-        if name == "grouparrayif":
-            value = self._print_identifier("__hogql_group_array_value")
-            return f"filter({windowed_call}, {value} -> {value} IS NOT NULL)"
+        if name in _TRINO_GROUP_ARRAY_FUNCTIONS:
+            return trino_group_array(windowed_call)
         return windowed_call
 
     def _visit_framed_ranking_window(self, call: str, target: str, window_expr: ast.WindowExpr | None) -> str | None:

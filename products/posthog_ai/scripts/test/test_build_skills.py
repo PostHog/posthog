@@ -804,6 +804,61 @@ def test_build_skill_rejects_reserved_name_after_rendering(tmp_path: Path) -> No
         builder.build_skill(skill, renderer)
 
 
+@pytest.mark.parametrize(
+    "aliases,error",
+    [
+        ({"skill-a": "old-a, other-old-a"}, None),
+        ({"skill-a": "skill-b"}, "Alias 'skill-b' in products/alpha/skills/skill-a/SKILL.md is already the name of"),
+        (
+            {"skill-a": "old", "skill-b": "old"},
+            "Alias 'old' in products/alpha/skills/skill-b/SKILL.md is already an alias",
+        ),
+        (
+            {"skill-a": "instrument-logs"},
+            "Alias 'instrument-logs' in products/alpha/skills/skill-a/SKILL.md is a skill name that PostHog/context-mill owns",
+        ),
+        ({"skill-a": "Old_Name"}, "alias 'Old_Name' is not a valid skill name"),
+        ({"skill-a": "old--name"}, "alias 'old--name' is not a valid skill name"),
+        ({"skill-a": "old-name-"}, "alias 'old-name-' is not a valid skill name"),
+        ({"skill-a": "skill-a"}, "alias 'skill-a' is the skill's own name"),
+    ],
+    ids=[
+        "valid",
+        "another-skills-name",
+        "claimed-twice",
+        "context-mill-name",
+        "not-a-name",
+        "double-hyphen",
+        "trailing-hyphen",
+        "own-name",
+    ],
+)
+def test_lint_and_build_reject_an_alias_that_does_not_name_one_skill(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], aliases: dict[str, str], error: str | None
+) -> None:
+    products = tmp_path / "products"
+    for skill_name in ("skill-a", "skill-b"):
+        skill_dir = products / "alpha" / "skills" / skill_name
+        skill_dir.mkdir(parents=True)
+        alias_line = f"  aliases: {aliases[skill_name]}\n" if skill_name in aliases else ""
+        (skill_dir / "SKILL.md").write_text(
+            f"---\nname: {skill_name}\ndescription: desc\nmetadata:\n  audience: customer\n{alias_line}---\n# Body\n"
+        )
+    write_served_skills(tmp_path, SkillDiscoverer(products).discover())
+    builder = SkillBuilder(repo_root=tmp_path, products_dir=products, output_dir=tmp_path / "output")
+
+    if error is None:
+        assert builder.lint_all() is True
+        manifest = builder.build_manifest(SkillDiscoverer(products).discover(), SkillRenderer())
+        assert [resource.aliases for resource in manifest.resources] == [["old-a", "other-old-a"], []]
+        return
+
+    assert builder.lint_all() is False
+    assert error in capsys.readouterr().err
+    with pytest.raises(ValueError):
+        builder.build_manifest(SkillDiscoverer(products).discover(), SkillRenderer())
+
+
 def test_build_skill_rejects_binary_file(tmp_path: Path) -> None:
     skill_dir = tmp_path / "products" / "alpha" / "skills" / "has-binary"
     skill_dir.mkdir(parents=True)
