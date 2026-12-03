@@ -58,6 +58,8 @@ export interface SkillLogicProps {
     skillName: string | 'new'
     mode?: SkillMode
     selectedVersion?: number | null
+    /** The team the skill lives on, when it is not the current one. Read paths only. */
+    teamId?: number
 }
 
 export interface SkillFormFileValues {
@@ -150,9 +152,10 @@ function areSkillFilesEqual(a: SkillFormFileValues[], b: SkillFormFileValues[]):
 
 async function fetchResolvedSkill(
     skillName: string,
-    params?: { version?: number; offset?: number; before_version?: number; limit?: number }
+    params?: { version?: number; offset?: number; before_version?: number; limit?: number },
+    teamId?: number
 ): Promise<ResolvedLLMSkill> {
-    const response = await llmSkillsResolveNameRetrieve(String(ApiConfig.getCurrentTeamId()), skillName, {
+    const response = await llmSkillsResolveNameRetrieve(String(teamId ?? ApiConfig.getCurrentTeamId()), skillName, {
         ...params,
         limit: params?.limit ?? SKILL_VERSIONS_LIMIT,
     })
@@ -463,7 +466,10 @@ export type llmSkillLogicType = MakeLogicType<
 export const llmSkillLogic = kea<llmSkillLogicType>([
     path(['scenes', 'skills', 'llmSkillLogic']),
     props({ skillName: 'new' } as SkillLogicProps),
-    key(({ skillName, selectedVersion }) => `skill-${skillName}:${selectedVersion ?? 'latest'}`),
+    key(
+        ({ skillName, selectedVersion, teamId }) =>
+            `skill-${teamId !== undefined ? `${teamId}:` : ''}${skillName}:${selectedVersion ?? 'latest'}`
+    ),
     actions({
         addUploadedFiles: (files: SkillFileUpload[]) => ({ files }),
         setSkill: (skill: ResolvedLLMSkill | SkillFormValues) => ({ skill }),
@@ -638,14 +644,18 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
         skill: {
             __default: null as ResolvedLLMSkill | SkillFormValues | null,
             loadSkill: async () =>
-                fetchResolvedSkill(props.skillName, {
-                    version: props.selectedVersion ?? undefined,
-                }),
+                fetchResolvedSkill(
+                    props.skillName,
+                    {
+                        version: props.selectedVersion ?? undefined,
+                    },
+                    props.teamId
+                ),
         },
         compareSkill: {
             __default: null as LLMSkillApi | null,
             loadCompareSkill: async (version: number) => {
-                const resolved = await fetchResolvedSkill(props.skillName, { version, limit: 1 })
+                const resolved = await fetchResolvedSkill(props.skillName, { version, limit: 1 }, props.teamId)
                 return resolved as LLMSkillApi
             },
         },
@@ -1083,10 +1093,14 @@ export const llmSkillLogic = kea<llmSkillLogicType>([
                     return
                 }
 
-                const response = await fetchResolvedSkill(props.skillName, {
-                    version: values.skill.version,
-                    before_version: oldestLoadedVersion,
-                })
+                const response = await fetchResolvedSkill(
+                    props.skillName,
+                    {
+                        version: values.skill.version,
+                        before_version: oldestLoadedVersion,
+                    },
+                    props.teamId
+                )
 
                 const existingVersionIds = new Set(values.skill.versions.map((v) => v.id))
                 const appendedVersions = response.versions.filter((v) => !existingVersionIds.has(v.id))

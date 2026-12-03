@@ -9,6 +9,7 @@ import {
     DropdownMenuItem,
     DropdownMenuSeparator,
     DropdownMenuTrigger,
+    cn,
 } from '@posthog/quill'
 
 import { newAccountMenuLogic } from 'lib/components/Account/newAccountMenuLogic'
@@ -36,7 +37,8 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
     const { newEventsTableAvailable, newEventsTableEnabled } = useValues(newEventsTableLogic)
     const { setNewEventsTable, openEventsTableTab } = useActions(newEventsTableLogic)
     const { helpSeverity, helpLabel } = useValues(todayRailStatusLogic)
-    const { activePane } = useValues(todayShellLogic)
+    const { activePane, railIconOnly } = useValues(todayShellLogic)
+    const compact = railIconOnly && placement !== 'phone-footer'
     const { clickRailPane } = useActions(todayShellLogic)
 
     return (
@@ -47,10 +49,13 @@ export function TodayAccountMenu({ placement = 'rail' }: { placement?: 'rail' | 
                         size="icon"
                         aria-label={helpLabel('Account menu')}
                         indicator={SEVERITY_INDICATOR[helpSeverity]}
-                        className="size-10 rounded-md [--quill-button-indicator-ring:var(--chrome)] data-[popup-open]:bg-[var(--fill-selected)]"
+                        className={cn(
+                            'rounded-md [--quill-button-indicator-ring:var(--chrome)] data-[popup-open]:bg-[var(--fill-selected)]',
+                            compact ? 'size-8' : 'size-10'
+                        )}
                         data-attr="new-account-menu-button"
                     >
-                        <ProfilePicture user={user} size="md" />
+                        <ProfilePicture user={user} size={compact ? 'sm' : 'md'} />
                     </Button>
                 }
             />

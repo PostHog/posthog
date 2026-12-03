@@ -44,6 +44,15 @@ _VENDORS_FANOUT = DependentEndpointConfig(
     parent_field_renames={"id": "vendor_id"},
 )
 
+# Field options carry no reference to their field, so they are listed per field and tagged with its ramp_id.
+_ACCOUNTING_FIELDS_FANOUT = DependentEndpointConfig(
+    parent_name="accounting_fields",
+    resolve_param="field_id",
+    resolve_field="ramp_id",
+    include_from_parent=["ramp_id"],
+    parent_field_renames={"ramp_id": "field_id"},
+)
+
 
 RAMP_ENDPOINTS: dict[str, RampEndpointConfig] = {
     "transactions": RampEndpointConfig(
@@ -182,6 +191,54 @@ RAMP_ENDPOINTS: dict[str, RampEndpointConfig] = {
         ],
         # Each statement embeds every line of its period, so a full page can be very large.
         page_size=10,
+    ),
+    # Cashbacks change sync status after creation and their from_date filter is on an occurrence
+    # date that the rows do not carry, so they stay full refresh.
+    "cashbacks": RampEndpointConfig(
+        name="cashbacks",
+        path="/cashbacks",
+        scope="cashbacks:read",
+    ),
+    "accounting_fields": RampEndpointConfig(
+        name="accounting_fields",
+        path="/accounting/fields",
+        scope="accounting:read",
+        # `id` is the ERP's remote ID and can be absent; `ramp_id` is Ramp's own unique ID.
+        primary_keys=["ramp_id"],
+    ),
+    "accounting_field_options": RampEndpointConfig(
+        name="accounting_field_options",
+        path="/accounting/field-options?field_id={field_id}",
+        scope="accounting:read",
+        primary_keys=["field_id", "ramp_id"],
+        fanout=_ACCOUNTING_FIELDS_FANOUT,
+    ),
+    "receipts": RampEndpointConfig(
+        name="receipts",
+        path="/receipts",
+        scope="receipts:read",
+        partition_key="created_at",
+        incremental_param="created_after",
+        sort_mode=None,
+        incremental_fields=[
+            {
+                "label": "created_at",
+                "type": IncrementalFieldType.DateTime,
+                "field": "created_at",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+    ),
+    "item_receipts": RampEndpointConfig(
+        name="item_receipts",
+        path="/item-receipts",
+        scope="item_receipts:read",
+        partition_key="created_at",
+    ),
+    "spend_programs": RampEndpointConfig(
+        name="spend_programs",
+        path="/spend-programs",
+        scope="spend_programs:read",
     ),
 }
 

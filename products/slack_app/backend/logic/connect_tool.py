@@ -1,11 +1,12 @@
 """Offers a connect link when a request names a tool the team turned on that the person has not connected.
 
-The mention workflow waits for the connection, or for "Continue without it", before it starts the task. The task
-mounts its MCP servers when its sandbox starts, so a tool connected during the wait is in the task.
+The mention workflow starts the task without the tool and does not wait for the offer. The task mounts its MCP
+servers when its sandbox starts, so a tool connected after that is in the person's later tasks, not in this one.
+Executions from before the no-wait patch still wait for the connection, or for "Continue without it", so the resume
+signal and the skip button handler stay until those executions are gone.
 """
 
 import re
-import json
 import asyncio
 from typing import Any, Literal
 from urllib.parse import urlencode
@@ -22,7 +23,6 @@ from posthog.utils import absolute_uri
 from products.mcp_store.backend.facade.api import team_tools_not_connected
 from products.mcp_store.backend.facade.contracts import UnconnectedTeamTool
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.feature_flags import is_slack_app_connect_tool_from_chat_enabled
 from products.slack_app.backend.services.slack_messages import section_block
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, get_workspace_integration
 
@@ -55,11 +55,8 @@ def offer_tool_connections(
     text: str,
     workflow_id: str,
 ) -> bool:
-    """Returns whether the offer went out, so the workflow knows to wait."""
-    distinct_id = User.objects.filter(id=user_id).values_list("distinct_id", flat=True).first()
-    if not is_slack_app_connect_tool_from_chat_enabled(integration, distinct_id):
-        return False
-    # One tool at a time: the first connection resumes the task, and its sandbox mounts its tools when it starts.
+    """Returns whether the offer went out."""
+    # One tool at a time, so the offer stays one short line with one button.
     tool = next(
         (
             tool
@@ -90,19 +87,10 @@ def offer_tool_connections(
             "text": {"type": "plain_text", "text": f"Connect {tool.name}"[:75]},
             "url": absolute_uri(f"{CONNECT_PATH}?{urlencode({'state': state})}"),
         },
-        {
-            "type": "button",
-            "text": {"type": "plain_text", "text": "Continue without it"},
-            "action_id": CONNECT_TOOL_SKIP_ACTION_ID,
-            "value": json.dumps(
-                {"integration_id": integration.id, "workflow_id": workflow_id, "template_id": tool.template_id},
-                separators=(",", ":"),
-            ),
-        },
     ]
     text_line = (
-        f"This task can use {tool.name}, but you haven't connected it yet. "
-        "Connect it and I start the task with it, or continue without it."
+        f"I started this task without {tool.name} because you haven't connected it yet. "
+        "Connect it to use it in your next task."
     )
     slack.client.chat_postEphemeral(
         channel=channel,
@@ -132,8 +120,7 @@ def capture_connect_resolved(
     slack_user_id: str | None,
     posthog_user: User | None = None,
 ) -> None:
-    """An offer with no resolved event inside the mention workflow's wait timed out. ``workflow_id`` joins the two
-    events, so the timeout needs no event of its own.
+    """``workflow_id`` joins this event to the offered event. An offer with no resolved event was ignored.
 
     Never raises, because the callers still have to redirect the person or remove the offer. An offer posted before
     it carried ``integration_id`` resolves no integration, so it records nothing."""
@@ -196,6 +183,8 @@ def return_to_slack_url(state: dict[str, Any]) -> str:
 def resume_mention_workflow(workflow_id: str) -> None:
     """Never raises: the workflow continues on its own when its wait times out."""
     # Deferred so temporalio stays off the import path of the webhook and view modules.
+    from temporalio.service import RPCError, RPCStatusCode  # noqa: PLC0415
+
     from posthog.temporal.common.client import sync_connect  # noqa: PLC0415
 
     from products.slack_app.backend.temporal.slack_app_mention_processing import (  # noqa: PLC0415
@@ -205,5 +194,9 @@ def resume_mention_workflow(workflow_id: str) -> None:
     try:
         handle = sync_connect().get_workflow_handle(workflow_id)
         asyncio.run(handle.signal(SlackAppMentionProcessingWorkflow.tool_connection_resolved))
+    except RPCError as error:
+        # A workflow that does not wait for the offer has usually finished before the person connects.
+        if error.status != RPCStatusCode.NOT_FOUND:
+            logger.warning("slack_app_connect_tool_resume_failed", workflow_id=workflow_id, exc_info=True)
     except Exception:
         logger.warning("slack_app_connect_tool_resume_failed", workflow_id=workflow_id, exc_info=True)

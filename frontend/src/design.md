@@ -92,6 +92,7 @@ Compose from the listed parts only. Part names are shown without their prefix (e
 - Textarea
 - Toast: `toast()`, `anchoredToast()`, ToastProvider, ToastCard (no `<Toast>` component)
 - Toggle; ToggleGroup (Item)
+- Toolbar (Button, Group, Separator)
 - Tooltip (Trigger, Content), TooltipProvider
 - Providers/hooks: ThemeProvider, useTheme, DirectionProvider, useDirection
 - Utility: `cn`
@@ -111,6 +112,7 @@ Compose from the listed parts only. Part names are shown without their prefix (e
 
 ### Components (`@posthog/quill`)
 
+- Composer (Input, Header, Content, Toolbar, ToolbarEnd, Footer, FooterStart, FooterEnd)
 - Credenza (Trigger, Content, Header, Title, Description, Body, Footer, Close)
 - DataTable (`selectable` for the checkbox variant)
 - DatePicker, DateTimePicker (quickRanges, CUSTOM_RANGE)
@@ -192,7 +194,11 @@ Use via Tailwind utilities (`bg-primary text-primary-foreground`, `border-border
 - Switch vs Checkbox vs Toggle:
   - setting that applies immediately → Switch
   - value submitted with a form, or multi-select → Checkbox
-  - pressed state on a tool/formatting button → Toggle (groups → ToggleGroup)
+  - pressed state on a tool/formatting button → Toggle (groups → ToggleGroup); in a row of tools, `ToolbarButton pressed` inside a `Toolbar`
+- Composer fill depends on the surface it sits on, so the field always reads as a field:
+  - on a `card` surface (a ticket thread, a panel): keep `ComposerInput`'s default tinted fill, which reads darker than the card
+  - on the app background (the PostHog AI chat): give the frame `bg-card`, which reads lighter than the page
+  - a primary button inside `ComposerInput` takes the tighter `--radius-xs` corner so it follows the frame's outline; `ComposerInput` sets it, so do not round the send button by hand
 - Picking a value:
   - RadioGroup: 2–5 options that should all be visible at once
   - Select: fixed options, no text input, up to ~15 items

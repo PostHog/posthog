@@ -15,6 +15,7 @@ from pydantic import JsonValue
 
 from posthog.hogql.property_access_types import RestrictedProperty
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.enums import LabeledStrEnum
 
@@ -1507,6 +1508,7 @@ class ExperimentCreator:
     """The user who created an experiment, with the fields that core's `UserBasicSerializer` renders. A caller
     serializes it through that serializer, so the response keeps the `UserBasic` shape."""
 
+    type: UserType
     id: int
     uuid: "UUID"
     distinct_id: str | None

@@ -25,7 +25,7 @@ with wf.unsafe.imports_passed_through():
         build_apply_scanner_workflow_id,
     )
     from products.replay_vision.backend.models.replay_observation import ObservationTrigger
-    from products.replay_vision.backend.temporal.activities import (
+    from products.replay_vision.backend.temporal.activities.backfill import (
         advance_backfill_cursor_activity,
         delete_backfill_schedule_activity,
         find_backfill_candidates_activity,

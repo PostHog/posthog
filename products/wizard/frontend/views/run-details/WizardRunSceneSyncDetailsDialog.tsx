@@ -11,7 +11,7 @@ export function WizardRunSceneSyncDetailsDialog({
     onRunAgain,
 }: {
     projectId: string
-    onRunAgain: (run: WizardRunApi) => void
+    onRunAgain?: (run: WizardRunApi) => void
 }): JSX.Element {
     const { tasksByRunId } = useValues(wizardRunSyncLogic({ projectId }))
     const { loadRunData, watchRuns } = useActions(wizardRunSyncLogic({ projectId }))

@@ -160,7 +160,9 @@ rules:
                               |CustomPropertyValue
                               |DAG
                               |TodayHighlights
+                              |TodayPlaces
                               |TodayPulsePins
+                              |TodaySeasonalProgress
                               |UserInterfaceFragment
                               |Dashboard
                               |DashboardTemplate
@@ -506,6 +508,8 @@ rules:
                               |PlatformAlertDeliveryHold
                               |PlatformAlertDeliveryPath
                               |PlatformAlertThread
+                              |PlatformOccurrence
+                              |PlatformOccurrenceCursor
                               |AlertDestination
                               |AlertReceiver
                               |AlertRoute
@@ -734,7 +738,9 @@ rules:
                         |CustomPropertyValue
                         |DAG
                         |TodayHighlights
+                        |TodayPlaces
                         |TodayPulsePins
+                        |TodaySeasonalProgress
                         |UserInterfaceFragment
                         |Dashboard
                         |DashboardTemplate
@@ -1067,6 +1073,8 @@ rules:
                         |PlatformAlertDeliveryHold
                         |PlatformAlertDeliveryPath
                         |PlatformAlertThread
+                        |PlatformOccurrence
+                        |PlatformOccurrenceCursor
                         |AlertDestination
                         |AlertReceiver
                         |AlertRoute
@@ -1554,6 +1562,7 @@ rules:
                               |Plugin
                               |Project
                               |ProxyRecord
+                              |ReplayVisionAdmissionBudget
                               |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
@@ -1644,6 +1653,7 @@ rules:
                         |Plugin
                         |Project
                         |ProxyRecord
+                        |ReplayVisionAdmissionBudget
                         |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
@@ -1741,8 +1751,6 @@ rules:
                       regex: |
                           (?x)(
                               AccountAuditCredential
-                              |AdventCalendarAnswer
-                              |AdventCalendarDoorOpen
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
@@ -1801,8 +1809,6 @@ rules:
                 regex: |
                     (?x)(
                         AccountAuditCredential
-                        |AdventCalendarAnswer
-                        |AdventCalendarDoorOpen
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification

@@ -3,6 +3,7 @@ import express from 'ultimate-express'
 import { z } from 'zod'
 
 import { ModifiedRequest } from '~/common/api/router'
+import { buildIntegerMatcher } from '~/common/config/matchers'
 import type { RedisV2 } from '~/common/redis/redis-v2'
 import { logger } from '~/common/utils/logger'
 import { UUID, UUIDT, delay } from '~/common/utils/utils'
@@ -15,6 +16,7 @@ import {
 } from '~/logs/transformations/hog-log-exec'
 import { matchLogTransformationFilter } from '~/logs/transformations/log-transformation-filter'
 import { PluginEvent } from '~/plugin-scaffold'
+import type { ValueMatcher } from '~/types'
 
 import {
     HealthCheckResult,
@@ -159,9 +161,18 @@ import { isHogLimitError, isHogVMError } from './utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
-import { EMAIL_BODY_TAG_LIMIT, countLiquidTags } from './utils/liquid'
+import {
+    EMAIL_BODY_TAG_LIMIT,
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    countLiquidTags,
+    findLiquidTemplateError,
+} from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
+
+// Code send fields that each team gets only once its email workers can send them.
+const CALLER_EMAIL_FIELDS = ['headers', 'tags'] as const
 
 // Allowlist of safe content types for webhook responses to prevent XSS
 const SAFE_CONTENT_TYPES = new Set([
@@ -401,6 +412,7 @@ export class CdpApi {
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
@@ -417,8 +429,10 @@ export class CdpApi {
     private stepResumeJwt: ScopedServiceJwt
     private transactionalEmailJwt: ScopedServiceJwt
     private manageTransactionalEmailJwt: ScopedServiceJwt
+    private liquidValidateJwt: ScopedServiceJwt
     private transactionalEmailBatchCapacity: BatchCapacity
     private attachmentUploads: AttachmentUploads
+    private callerEmailFieldsTeams: ValueMatcher<number>
     private emailSuppressionService: EmailSuppressionService
     private emailValidationService: EmailValidationService
     private teamWorkflowsConfigService: TeamWorkflowsConfigService
@@ -467,6 +481,9 @@ export class CdpApi {
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -519,11 +536,16 @@ export class CdpApi {
             PosthogJwtAudience.WORKFLOWS_MANAGE_TRANSACTIONAL_EMAIL,
             config.WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET || ''
         )
+        this.liquidValidateJwt = new ScopedServiceJwt(
+            PosthogJwtAudience.CDP_LIQUID_VALIDATE,
+            config.CDP_LIQUID_VALIDATE_JWT_SECRET || ''
+        )
         this.transactionalEmailBatchCapacity = new BatchCapacity(config.CDP_TRANSACTIONAL_EMAIL_BATCH_MAX_REQUESTS)
         this.attachmentUploads = new AttachmentUploads(services.attachmentStore, deps.emailAttachmentsValkey ?? null, {
             teams: config.CDP_EMAIL_ATTACHMENTS_TEAMS,
             maxBytesPerTeamDay: config.CDP_EMAIL_ATTACHMENTS_UPLOAD_MAX_BYTES_PER_TEAM_DAY,
         })
+        this.callerEmailFieldsTeams = buildIntegerMatcher(config.CDP_EMAIL_CALLER_FIELDS_TEAMS, true)
         // The same workers that wake parked steps wake parked batch resolvers, so they share the
         // key. The audience keeps a step-resume token from waking a batch, and the reverse.
         this.resumeBatchJwt = new ScopedServiceJwt(
@@ -654,6 +676,7 @@ export class CdpApi {
         router.patch('/api/projects/:team_id/hog_functions/:id/status', asyncHandler(this.patchFunctionStatus()))
         router.get('/api/hog_functions/states', asyncHandler(this.getFunctionStates()))
         router.get('/api/hog_function_templates', this.getHogFunctionTemplates)
+        router.post('/api/projects/:team_id/liquid/validate', this.postLiquidValidate)
         router.post('/api/messaging/generate_preferences_token', asyncHandler(this.generatePreferencesToken()))
         router.get('/api/messaging/validate_preferences_token/:token', asyncHandler(this.validatePreferencesToken()))
         router.post(
@@ -692,6 +715,44 @@ export class CdpApi {
 
     private getHogFunctionTemplates = (req: ModifiedRequest, res: express.Response): void => {
         res.json(HOG_FUNCTION_TEMPLATES)
+    }
+
+    private postLiquidValidate = (req: ModifiedRequest, res: express.Response): void => {
+        if (!this.liquidValidateJwt.enabled) {
+            res.status(503).json({
+                error: 'Liquid validation auth not configured (CDP_LIQUID_VALIDATE_JWT_SECRET unset)',
+            })
+            return
+        }
+        if (!this.verifyScopedWorkflowJwt(this.liquidValidateJwt, req, res, 'liquid validation')) {
+            return
+        }
+        const values: unknown = req.body?.values
+        if (!values || typeof values !== 'object' || Array.isArray(values)) {
+            res.status(400).json({ error: 'values must be an object' })
+            return
+        }
+        const errors: Record<string, string> = Object.create(null)
+        const budget = new LiquidCheckBudget()
+        try {
+            const entries = values as Record<string, unknown>
+            for (const key in entries) {
+                if (!Object.hasOwn(entries, key)) {
+                    continue
+                }
+                const error = findLiquidTemplateError(entries[key], budget)
+                if (error) {
+                    errors[key] = error
+                }
+            }
+        } catch (error) {
+            if (!(error instanceof LiquidCheckBudgetExceeded)) {
+                throw error
+            }
+            res.status(413).json({ error: error.message })
+            return
+        }
+        res.json({ errors })
     }
 
     private getFunctionStatus =
@@ -1595,12 +1656,14 @@ export class CdpApi {
                 if (recalled) {
                     return answer(recalled)
                 }
-                if (send?.category?.archived) {
-                    return reply('category_not_found', 400, { error: 'category_not_found' })
-                }
                 const references = send?.attachments ?? []
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
+                }
+                const callerField = CALLER_EMAIL_FIELDS.find((field) => send?.[field])
+                if (callerField && !this.callerEmailFieldsTeams(parseInt(req.params.team_id))) {
+                    const issue = { code: 'unrecognized_keys', path: ['send'], keys: [callerField] }
+                    return reply('field_not_accepted', 400, { error: JSON.stringify([issue]) })
                 }
 
                 stages.start('load')
@@ -1620,7 +1683,7 @@ export class CdpApi {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
                 const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
-                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow, send) : null
+                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
 
                 return answer(
                     await sends.accept(
@@ -1693,9 +1756,6 @@ export class CdpApi {
                 const batch = parsed.data
                 if (exceedsCopyLimits(batch)) {
                     return refuse('too_large', 413, { error: 'too_large' })
-                }
-                if (batch.send?.category?.archived) {
-                    return refuse('category_not_found', 400, { error: 'category_not_found' })
                 }
                 const teamId = parseInt(req.params.team_id)
 
@@ -1898,6 +1958,7 @@ export class CdpApi {
             refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
                 producer: new IntakeProducer(

@@ -278,10 +278,10 @@ class Selection:
     # the score pass had no slot or budget for them.
     stale_candidates: int = 0
     # Due train candidates that the train pass did not pick: soft ones still score with a stale model, hard ones do not.
-    train_backlog_soft: int = 0
-    train_backlog_hard: int = 0
-    # Active insights whose stored model was fit with older detector settings, and still scores with them.
-    older_version_models: int = 0
+    # They count only the due rows that the plan read, so they stop near the read cap. The due list refresh counts the
+    # train backlog of the whole list.
+    unpicked_train_soft: int = 0
+    unpicked_train_hard: int = 0
     # Active insights of the eligible teams, and how many of them have each reason. One insight can have several.
     active: int = 0
     active_reasons: dict[str, int] = dataclasses.field(default_factory=dict)
@@ -1181,9 +1181,8 @@ def select_insights(
         picked_train=len(train_picked),
         scored_stale_model=len(stale_picked),
         stale_candidates=len(stale_candidates),
-        train_backlog_soft=sum(insight_id in stale_ready for insight_id in backlog),
-        train_backlog_hard=sum(insight_id not in stale_ready for insight_id in backlog),
-        older_version_models=len(older_version),
+        unpicked_train_soft=sum(insight_id in stale_ready for insight_id in backlog),
+        unpicked_train_hard=sum(insight_id not in stale_ready for insight_id in backlog),
         active=active,
         active_reasons=active_reasons,
         census=census,

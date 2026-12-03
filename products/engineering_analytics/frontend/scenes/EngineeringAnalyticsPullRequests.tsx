@@ -151,7 +151,7 @@ export function EngineeringAnalyticsPullRequests(): JSX.Element {
                                 <div className="grid grid-cols-1 gap-2 @min-[36rem]:grid-cols-2">
                                     <WindowComparisonCard
                                         title="Merges retried in the queue"
-                                        tooltip="Share of queue-landed merges that needed more than one gate attempt. Bisection branches count toward the attempt they investigate."
+                                        tooltip="Share of queue-landed merges that needed more than one gate attempt. A bisection probe counts as its own attempt."
                                         value={timing?.merge_queue_multi_attempt_merge_share}
                                         previousValue={timing?.merge_queue_multi_attempt_merge_share_prev}
                                         formatValue={percent}

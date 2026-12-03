@@ -46,8 +46,13 @@ def notify_missing_scopes(
     slack: SlackIntegration,
     event: dict,
     missing: frozenset[str],
+    *,
+    blocked_action: str = "reply",
 ) -> str | None:
     """Tell the user the install is missing scopes and how to fix it.
+
+    `blocked_action` names what the missing scopes stop PostHog from doing, for a scope
+    that disables one feature instead of every reply.
 
     `chat:write` has been part of the base Slack scope set since the integration existed,
     so the feedback post itself is safe to attempt even when other scopes are absent.
@@ -83,7 +88,7 @@ def notify_missing_scopes(
         )
         return MISSING_SCOPES_NOTICE_THROTTLED
 
-    surface = _deliver_notice(slack, channel, raw_thread_ts, thread_ts, slack_user_id, missing)
+    surface = _deliver_notice(slack, channel, raw_thread_ts, thread_ts, slack_user_id, missing, blocked_action)
     if surface is None:
         # A notice that reached nobody must not use up the interval, so the next mention tries again.
         cache.delete(throttle_key)
@@ -134,6 +139,7 @@ def _deliver_notice(
     thread_ts: str,
     slack_user_id: str,
     missing: frozenset[str],
+    blocked_action: str,
 ) -> str | None:
     """Post the notice to the thread, then an ephemeral in the channel, then a direct message.
 
@@ -145,7 +151,7 @@ def _deliver_notice(
     settings_url = f"{settings.SITE_URL}/integrations/slack"
     fix = f"A project admin needs to reconnect Slack from project settings: {settings_url}"
     text = (
-        ":warning: PostHog can't reply because the Slack integration is missing required "
+        f":warning: PostHog can't {blocked_action} because the Slack integration is missing required "
         f"permissions: `{missing_list}`.\n{fix}"
     )
 
@@ -171,7 +177,7 @@ def _deliver_notice(
     if slack_user_id:
         where = f" to your message in <#{channel}>" if channel else ""
         dm_text = (
-            f":warning: PostHog can't reply{where} because the Slack integration is missing required "
+            f":warning: PostHog can't {blocked_action}{where} because the Slack integration is missing required "
             f"permissions: `{missing_list}`.\n{fix}"
         )
         try:

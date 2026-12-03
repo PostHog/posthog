@@ -57,6 +57,7 @@ from posthog.constants import EventDefinitionType
 from posthog.event_usage import report_user_action
 from posthog.filters import TermSearchFilterBackend, term_search_filter_sql
 from posthog.helpers.impersonation import is_impersonated
+from posthog.hogql_queries.utils.event_usage import EVENT_USAGE_APP_SOURCE, event_usage_instance_id
 from posthog.models import ObjectMediaPreview, Team
 from posthog.models.activity_logging.activity_log import (
     Detail,
@@ -84,6 +85,15 @@ from posthog.taxonomy.definition_search import (
     PROJECT_SCAN_MAX_DEFINITIONS,
     bounded_count_sql,
     project_definition_scale,
+)
+from posthog.taxonomy.query_usage import (
+    INCLUDE_PARAMETER,
+    QUERY_USAGE_CONTEXT_KEY,
+    DefinitionInclude,
+    QueryUsage,
+    QueryUsageFieldMixin,
+    query_usage_by_definition_id,
+    requested_includes,
 )
 from posthog.taxonomy.scout_writes import check_scout_event_definition_write
 from posthog.taxonomy.taxonomy import CORE_EVENTS, STALE_EVENT_DAYS
@@ -253,7 +263,7 @@ class PrimaryPropertiesResponseSerializer(serializers.Serializer):
 
 
 @extend_schema_serializer(component_name="EventDefinitionRecord")
-class EventDefinitionSerializer(TaggedItemSerializerMixin, serializers.ModelSerializer):
+class EventDefinitionSerializer(QueryUsageFieldMixin, TaggedItemSerializerMixin, serializers.ModelSerializer):
     is_action = serializers.SerializerMethodField(read_only=True)
     action_id = serializers.IntegerField(read_only=True)
     created_by = UserBasicSerializer(read_only=True)
@@ -291,6 +301,7 @@ class EventDefinitionSerializer(TaggedItemSerializerMixin, serializers.ModelSeri
             "last_calculated_at",
             "created_by",
             "post_to_slack",
+            "query_usage",
         )
 
     def validate_name(self, value):
@@ -890,10 +901,11 @@ class EventDefinitionViewSet(
                     "endpoint that shares it."
                 ),
             ),
+            INCLUDE_PARAMETER,
         ],
         extensions={"x-product": "event_definitions"},
     )
-    def list(self, request, *args, **kwargs):
+    def list(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
         with statement_timeout(
             read_db_alias(),
             DEFINITION_LIST_STATEMENT_TIMEOUT_MS,
@@ -917,10 +929,30 @@ class EventDefinitionViewSet(
 
             serializer = self.get_serializer(objects, many=True)
             serializer.context["media_preview_urls_map"] = media_map
+            if DefinitionInclude.QUERY_USAGE in requested_includes(request):
+                serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id(objects, with_previous=False)
 
             if page is not None:
                 return self.get_paginated_response(serializer.data)
             return response.Response(serializer.data)
+
+    @extend_schema(parameters=[INCLUDE_PARAMETER], extensions={"x-product": "event_definitions"})
+    def retrieve(self, request: request.Request, *args: Any, **kwargs: Any) -> response.Response:
+        instance = self.get_object()
+        serializer = self.get_serializer(instance)
+        if DefinitionInclude.QUERY_USAGE in requested_includes(request):
+            serializer.context[QUERY_USAGE_CONTEXT_KEY] = self._query_usage_by_id([instance], with_previous=True)
+        return response.Response(serializer.data)
+
+    def _query_usage_by_id(
+        self, definitions: Sequence[EventDefinition], *, with_previous: bool
+    ) -> dict[str, QueryUsage]:
+        return query_usage_by_definition_id(
+            self.team,
+            EVENT_USAGE_APP_SOURCE,
+            {str(definition.id): event_usage_instance_id(definition.name) for definition in definitions},
+            with_previous=with_previous,
+        )
 
     def dangerously_get_object(self):
         # A non-UUID lookup (e.g. the literal "undefined" from a link built without a saved
