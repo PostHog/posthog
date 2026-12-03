@@ -1,3 +1,4 @@
+import hashlib
 from dataclasses import fields
 from datetime import UTC, date, datetime, time, timedelta
 from urllib.parse import urlsplit
@@ -107,15 +108,20 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
     team = Team.objects.select_related("organization").get(id=failure.team_id)
     if not notices_enabled(team):
         return _skipped(NoticeSkipReason.FLAG_OFF)
+    scope_id = resolve_effective_team_id(team.id)
+    episode_key = _episode_key(team.id, failure.kind, failure.resource_id)
+    # A cheap read first, so an hourly repeat of a known failure skips the recipient checks.
+    if _recently_notified(scope_id, failure, episode_key, timezone.now()):
+        return _skipped(NoticeSkipReason.DEDUPED)
     workflow_id = failure.resource_id if failure.kind in _HOG_FLOW_KINDS else None
     recipients = _audience(team, workflow_id, failure.creator_user_id)
     if not recipients:
         return _skipped(NoticeSkipReason.NO_RECIPIENTS)
-    email_recipients = [user for user in recipients if not is_muted(user, team.id)]
-    scope_id = resolve_effective_team_id(team.id)
+    # Digest rows are locked in user id order, so two reports that share recipients cannot deadlock.
+    email_recipients = sorted((user for user in recipients if not is_muted(user, scope_id)), key=lambda user: user.id)
     # The claim commits with the bell and the digest entries, so a failed delivery leaves the notice due.
     with transaction.atomic():
-        episode = _claim_notice(scope_id, failure, timezone.now())
+        episode = _claim_notice(scope_id, failure, episode_key, timezone.now())
         if episode is None:
             return _skipped(NoticeSkipReason.DEDUPED)
         bell_recipient_ids = _ring_bell(team, failure, episode, recipients)
@@ -132,8 +138,17 @@ def report_failure(failure: MessagingFailure) -> ReportOutcome:
 
 def report_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
     MessagingNoticeEpisode.objects.for_team(team_id).filter(
-        kind=kind, resource_id=resource_id, closed_at__isnull=True
+        kind=kind, resource_id=_episode_key(team_id, kind, resource_id), closed_at__isnull=True
     ).update(closed_at=timezone.now())
+
+
+def _episode_key(team_id: int, kind: MessagingFailureKind, resource_id: str) -> str:
+    """A workflow id is unique across a project's environments; a template key is unique only inside one."""
+    return resource_id if kind in _HOG_FLOW_KINDS else f"{team_id}:{_resource_digest(resource_id)}"
+
+
+def _resource_digest(resource_id: str) -> str:
+    return hashlib.sha256(resource_id.encode()).hexdigest()
 
 
 def send_sender_notice(notice: SenderNotice) -> ReportOutcome:
@@ -184,25 +199,37 @@ def _skipped(reason: NoticeSkipReason) -> ReportOutcome:
     return ReportOutcome(notified=False, reason=reason, bell_recipient_ids=(), email_recipient_ids=())
 
 
-def _claim_notice(scope_id: int, failure: MessagingFailure, now: datetime) -> MessagingNoticeEpisode | None:
-    episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
-    opened, _ = episodes.get_or_create(
-        team_id=scope_id, kind=failure.kind, resource_id=failure.resource_id, closed_at=None
+def _recently_notified(scope_id: int, failure: MessagingFailure, episode_key: str, now: datetime) -> bool:
+    episode = (
+        MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
+        .filter(kind=failure.kind, resource_id=episode_key, closed_at=None)
+        .first()
     )
-    episode = episodes.select_for_update().get(pk=opened.pk)
-    due = (
+    return episode is not None and not _is_due(episode, failure.signature, now)
+
+
+def _is_due(episode: MessagingNoticeEpisode, signature: str, now: datetime) -> bool:
+    return (
         episode.last_notified_at is None
-        or episode.signature != failure.signature
+        or episode.signature != signature
         or episode.last_notified_at <= now - REMINDER_INTERVAL
     )
-    if not due:
+
+
+def _claim_notice(
+    scope_id: int, failure: MessagingFailure, episode_key: str, now: datetime
+) -> MessagingNoticeEpisode | None:
+    episodes = MessagingNoticeEpisode.objects.for_team(scope_id, canonical=True)
+    opened, _ = episodes.get_or_create(team_id=scope_id, kind=failure.kind, resource_id=episode_key, closed_at=None)
+    episode = episodes.select_for_update().get(pk=opened.pk)
+    if not _is_due(episode, failure.signature, now):
         return None
     episode.signature = failure.signature
     episode.notices_sent += 1
     episode.last_notified_at = now
     episode.save(update_fields=["signature", "notices_sent", "last_notified_at"])
     MessagingNotice.objects.for_team(scope_id, canonical=True).create(
-        team_id=scope_id, episode=episode, kind=failure.kind, resource_id=failure.resource_id
+        team_id=scope_id, episode=episode, kind=failure.kind, resource_id=episode.resource_id
     )
     return episode
 
@@ -240,7 +267,11 @@ def _can_view_workflows(subject: Subject, team: Team) -> bool:
 
 
 def _project_admins(team: Team) -> list[User]:
-    users = _could_administer(team, list(team.all_users_with_access().filter(is_active=True)))
+    with_access = team.all_users_with_access().filter(is_active=True)
+    possible_admin_ids = _possible_admin_ids(team)
+    if possible_admin_ids is not None:
+        with_access = with_access.filter(id__in=possible_admin_ids)
+    users = list(with_access)
     project = Resource.project(team.id)
     # Editing a project takes an effective project level of admin or above.
     allowed = authorization.check(
@@ -249,8 +280,8 @@ def _project_admins(team: Team) -> list[User]:
     return [user for user, ok in zip(users, allowed) if ok]
 
 
-def _could_administer(team: Team, users: list[User]) -> list[User]:
-    """Organization admins and the members a project admin rule names, so the check runs once per possible admin."""
+def _possible_admin_ids(team: Team) -> set[int] | None:
+    """Organization admins and the members a project admin rule names, or None when a default rule makes everyone admin."""
     project_ids = {str(team.id), str(resolve_effective_team_id(team.id))}
     rules = [
         rule
@@ -259,7 +290,7 @@ def _could_administer(team: Team, users: list[User]) -> list[User]:
         if rule.applies and rule.access_level == "admin" and rule.resource_id in project_ids
     ]
     if any(rule.organization_member_id is None and rule.role_id is None for rule in rules):
-        return users
+        return None
     member_ids = {rule.organization_member_id for rule in rules if rule.organization_member_id is not None}
     named = set(
         OrganizationMembership.objects.filter(organization_id=team.organization_id, id__in=member_ids).values_list(
@@ -274,7 +305,7 @@ def _could_administer(team: Team, users: list[User]) -> list[User]:
             organization_id=team.organization_id, level__gte=OrganizationMembership.Level.ADMIN
         ).values_list("user_id", flat=True)
     )
-    return [user for user in users if user.id in organization_admins or user.id in named]
+    return organization_admins | named
 
 
 class _Recipients(RecipientsResolver):
@@ -306,7 +337,8 @@ def _ring_bell(
             target_id=str(team.id),
             resolver=_Recipients([user.id for user in recipients]),
             resource_type="hog_flow" if hog_flow else None,
-            resource_id=failure.resource_id if hog_flow else "",
+            # Template keys can outgrow the bell's 64-character column, so a hash keeps one bell group per template.
+            resource_id=failure.resource_id if hog_flow else _resource_digest(failure.resource_id),
             source_url=_path(failure.fix_url),
             idempotency_key=f"messaging_failure:{episode.id}:{episode.notices_sent}",
         )

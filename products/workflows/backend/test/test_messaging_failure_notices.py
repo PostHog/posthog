@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -7,7 +8,7 @@ from posthog.test.base import BaseTest
 from unittest.mock import patch
 
 from django.core import mail
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -33,11 +34,15 @@ from products.workflows.backend.facade.contracts import (
     SenderNoticeContext,
 )
 from products.workflows.backend.facade.enums import MessagingFailureKind, NoticeSkipReason, SenderNoticeKind
-from products.workflows.backend.models import HogFlow, MessagingFailureDigestEntry, MessagingNotice
+from products.workflows.backend.models import (
+    HogFlow,
+    MessagingFailureDigest,
+    MessagingFailureDigestEntry,
+    MessagingNotice,
+)
 from products.workflows.backend.services.messaging_failure_notices import MESSAGING_FAILURE_NOTICES_FLAG
 
 NOW = "2026-12-03T10:00:00Z"
-SERVICE = "products.workflows.backend.services.messaging_failure_notices"
 
 
 @frozen
@@ -133,14 +138,50 @@ class TestMessagingFailureNotices(BaseTest):
         assert outcome.notified
         assert bell.title.startswith("Workflow 'WWW") and len(bell.title) <= 255
 
-    def test_a_failed_delivery_leaves_the_notice_due(self) -> None:
-        with (
-            patch(f"{SERVICE}.create_notification", side_effect=RuntimeError("database unavailable")),
-            self.assertRaises(RuntimeError),
-        ):
+    def test_a_failed_delivery_rolls_back_the_bell_and_leaves_the_notice_due(self) -> None:
+        # Postgres rejects the negative count in the digest entry, after the bell row is written.
+        with self.assertRaises(IntegrityError):
+            report_messaging_failure(replace(self.failure(), failed=-1))
+
+        assert stored_notifications_for_team(self.team.id) == []
+        assert report_messaging_failure(self.failure()).notified
+        assert len(stored_notifications_for_team(self.team.id)) == 1
+        assert self.queued_for() == sorted(self.recipients())
+
+    def test_digest_rows_are_locked_in_user_id_order(self) -> None:
+        OrganizationMembership.objects.filter(user=self.bystander).update(level=OrganizationMembership.Level.ADMIN)
+
+        with CaptureQueriesContext(connection) as queries:
             report_messaging_failure(self.failure())
 
-        assert report_messaging_failure(self.failure()).notified
+        digest_owners = dict(MessagingFailureDigest.objects.values_list("id", "user_id"))
+        locked = [
+            digest_owners[UUID(match)]
+            for query in queries
+            if "FOR UPDATE" in query["sql"] and 'messagingfailuredigest"' in query["sql"]
+            for match in re.findall(r"[0-9a-f]{32}", query["sql"])
+            if UUID(match) in digest_owners
+        ]
+        assert locked == sorted(self.recipients() | {self.bystander.id})
+
+    def test_template_failures_are_tracked_per_environment_and_template(self) -> None:
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+
+        def rejected(team: Team, key: str) -> MessagingFailure:
+            return replace(
+                self.failure(kind=MessagingFailureKind.TRANSACTIONAL_REJECTIONS), team_id=team.id, resource_id=key
+            )
+
+        assert report_messaging_failure(rejected(self.team, "receipt")).notified
+        assert report_messaging_failure(rejected(environment, "receipt")).notified
+        assert report_messaging_failure(rejected(self.team, "invoice")).notified
+        report_messaging_recovered(environment.id, MessagingFailureKind.TRANSACTIONAL_REJECTIONS, "receipt")
+
+        repeat = report_messaging_failure(rejected(self.team, "receipt"))
+
+        assert repeat.reason == NoticeSkipReason.DEDUPED
+        bells = stored_notifications_for_team(self.team.id)
+        assert len({bell.resource_id for bell in bells}) == 2
 
     def test_a_child_environment_dedupes_like_its_project(self) -> None:
         environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
@@ -167,9 +208,11 @@ class TestMessagingFailureNotices(BaseTest):
     def test_a_repeat_with_the_same_signature_notifies_nobody(self) -> None:
         report_messaging_failure(self.failure())
 
-        outcome = report_messaging_failure(self.failure())
+        with CaptureQueriesContext(connection) as queries:
+            outcome = report_messaging_failure(self.failure())
 
         assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.DEDUPED)
+        assert not [query for query in queries if "posthog_user" in query["sql"]]
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert len(self.queued_for()) == len(self.recipients())
 
@@ -210,11 +253,19 @@ class TestMessagingFailureNotices(BaseTest):
         self.flag_on = True
         assert report_messaging_failure(self.failure()).notified
 
-    def test_a_muted_recipient_gets_the_bell_but_no_email(self) -> None:
+    @parameterized.expand([("project",), ("child_environment",)])
+    def test_a_muted_recipient_gets_the_bell_but_no_email(self, where: str) -> None:
         self.admin.partial_notification_settings = {"messaging_failures_disabled": {str(self.team.id): True}}
         self.admin.save()
+        failure = self.failure()
+        if where == "child_environment":
+            environment = Team.objects.create(
+                organization=self.organization, project=self.project, parent_team=self.team
+            )
+            flow = HogFlow.objects.create(team=environment, name="Welcome", actions=[], created_by=self.creator)
+            failure = replace(failure, team_id=environment.id, resource_id=str(flow.id))
 
-        outcome = report_messaging_failure(self.failure())
+        outcome = report_messaging_failure(failure)
 
         assert self.admin.id in outcome.bell_recipient_ids
         assert self.admin.id not in self.queued_for()

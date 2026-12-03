@@ -2909,8 +2909,15 @@ class TestUserAPI(APIBaseTest):
         response_data = response.json()
         self.assertEqual(response_data["notification_settings"][key], {"123": True, "456": True})
 
-    @parameterized.expand([("hog_flow:1",), ("00123",)])
-    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, key):
+    @parameterized.expand(
+        [
+            ("namespaced", "hog_flow:1"),
+            ("leading_zero", "00123"),
+            ("superscript_digit", "\u00b2"),
+            ("past_the_int_conversion_limit", "9" * 5000),
+        ]
+    )
+    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self, _name, key):
         response = self.client.patch(
             "/api/users/@me/", {"notification_settings": {"messaging_failures_disabled": {key: True}}}
         )

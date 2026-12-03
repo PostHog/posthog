@@ -65,9 +65,13 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
         )
 
 
+# ASCII digits only: `str.isdigit` also accepts characters such as "²" that `int` rejects.
+_PROJECT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
+
+
 def _validate_team_ids(incoming: dict, merged: dict) -> None:
     for team_id in incoming:
-        if not isinstance(team_id, str) or not team_id.isdigit() or str(int(team_id)) != team_id:
+        if not isinstance(team_id, str) or not _PROJECT_ID_PATTERN.fullmatch(team_id):
             raise serializers.ValidationError(
                 f"messaging_failures_disabled keys must be project ids, got {team_id!r}", code="invalid_input"
             )
