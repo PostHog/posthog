@@ -2984,16 +2984,18 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chargebee/open
 - [x] `Item families (GET /item_families)` — lookup resolving the item_family_id carried on items (medium)
 - [x] `Promotional credits (GET /promotional_credits)` — credit grants and deductions on customer accounts (medium)
 - [x] `Payment sources (GET /payment_sources)` — customer payment methods with type and status, resolves payment_source_id on subscriptions and transactions (medium)
-- [ ] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
+- [x] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
 - [x] `Usages (GET /usages)` — metered usage records on subscriptions for classic usage billing (medium)
 - [x] `Features (GET /features)` — feature catalog behind entitlements (low)
-- [ ] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
+- [x] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
 
 Note (2026-11-19): Listed all GET routes in the pc_v2 OpenAPI spec and removed the ones we sync or that need a parent id (ledger_operations, grant_blocks, ramps, addresses). The list routes above need no required filter. Usages may need a filter such as subscription id in practice, so check before building. Existing appendix skips (email_logs, ledger_entries, metered_features) are not repeated. Gateway logs, hosted pages and webhook endpoints were excluded as plumbing.
 
 Note (2026-11-22): Credit notes, coupons, payment sources and usages were built. The pc_v2 spec gives `GET /usages` no required filter, so it is a site-wide list. A usage is read through `/subscriptions/{id}/usages`, so the table keys on `subscription_id` and `id`. Coupons sync as full refresh only, because a coupon's `updated_at` does not change when its `redemptions` count changes.
 
 Note (2026-12-02): Coupon codes, item families, promotional credits and features were built. Item families sync incrementally on `updated_at`, and promotional credits on `created_at`, because each credit entry is immutable. Features and coupon codes have no server-side timestamp filter, so they sync as full refresh only. Coupon codes have no `id`, so that table keys on `code`, which the API documents as unique.
+
+Note (2026-12-02): Quotes and unbilled charges were built. Quotes sync incrementally on `updated_at` with `include_deleted=true`. Unbilled charges have no timestamp filter, so they sync as full refresh only.
 
 ## Chargedesk — adequate
 
