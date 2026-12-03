@@ -6,8 +6,8 @@ import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 
 import type { NotebookBlockNode } from 'lib/components/MarkdownNotebook/types'
 
+import { ANALYSIS_TEMPLATES, type AnalysisTemplateKind, type AnalysisTemplateOptions } from './analysisTemplates'
 import type { LaunchReviewSources } from './launchReview'
-import { ANALYSIS_TEMPLATES, type AnalysisTemplateKind } from './analysisTemplates'
 import { NotebookAnalysisTemplateForm } from './NotebookAnalysisTemplateForm'
 import { NotebookLaunchReviewForm } from './NotebookLaunchReviewForm'
 
@@ -17,6 +17,7 @@ export function NotebookAppTemplateModal({
     saving,
     error,
     onSubmit,
+    onAnalysisSubmit,
     onBlankSlate,
     emptyApp,
     showBlankSlate = false,
@@ -27,6 +28,7 @@ export function NotebookAppTemplateModal({
     saving: boolean
     error?: string | null
     onSubmit: (sources: LaunchReviewSources) => Promise<string | null>
+    onAnalysisSubmit: (sources: AnalysisTemplateOptions) => Promise<string | null>
     onBlankSlate: () => void
     emptyApp: boolean
     showBlankSlate?: boolean
@@ -47,9 +49,9 @@ export function NotebookAppTemplateModal({
             </LemonModal.Header>
             {analysis ? (
                 <NotebookAnalysisTemplateForm
-                    shortId={shortId}
+                    onSubmit={onAnalysisSubmit}
                     kind={analysis}
-                    saving={savedNotebookLoading}
+                    saving={saving}
                     onClose={onClose}
                 />
             ) : configuringReview ? (
@@ -109,6 +111,7 @@ export function NotebookAppTemplateModal({
                             key={kind}
                             type="secondary"
                             fullWidth
+                            disabledReason={saving ? 'Creating your app.' : undefined}
                             sideIcon={<IconChevronRight />}
                             onClick={() => {
                                 setAnalysis(kind)

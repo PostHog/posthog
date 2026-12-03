@@ -5,9 +5,9 @@ import { LemonBanner, LemonButton, LemonModal } from '@posthog/lemon-ui'
 import { TaxonomicFilter } from 'lib/components/TaxonomicFilter/TaxonomicFilter'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { Popover } from 'lib/lemon-ui/Popover/Popover'
+import { MarkdownNotebookExperimentPicker } from 'scenes/notebooks/Notebook/MarkdownNotebookExperimentPicker'
 
-import { type AnalysisTemplateKind } from './analysisTemplates'
-import { notebookAppLogic } from './notebookAppLogic'
+import { type AnalysisTemplateKind, type AnalysisTemplateOptions } from './analysisTemplates'
 
 const EVENT_LABELS = {
     activation: ['Signup event', 'Activation event'],
@@ -16,12 +16,12 @@ const EVENT_LABELS = {
 }
 
 export function NotebookAnalysisTemplateForm({
-    shortId,
+    onSubmit,
     kind,
     saving,
     onClose,
 }: {
-    shortId: string
+    onSubmit: (sources: AnalysisTemplateOptions) => Promise<string | null>
     kind: AnalysisTemplateKind
     saving: boolean
     onClose: () => void
@@ -51,15 +51,30 @@ export function NotebookAnalysisTemplateForm({
             <LemonModal.Content>
                 <fieldset disabled={saving} className="m-0 p-0 border-0 flex flex-col gap-4">
                     <p className="m-0">
-                        Add source cells and a review tab to this draft. Existing notebook content and app cards are
-                        kept.
+                        Choose sources for your analysis. Existing notebook content and app cards are kept.
                     </p>
                     {error && <LemonBanner type="error">{error}</LemonBanner>}
                     {fields.map((field) => {
-                        const group =
-                            field.key === 'experiment'
-                                ? TaxonomicFilterGroupType.Experiments
-                                : TaxonomicFilterGroupType.Events
+                        if (field.key === 'experiment') {
+                            return (
+                                <div key={field.key} className="flex flex-col gap-1">
+                                    <span className="font-medium">Experiment</span>
+                                    <LemonButton type="secondary" onClick={() => setPicker('experiment')}>
+                                        {field.value || 'Choose an experiment'}
+                                    </LemonButton>
+                                    <MarkdownNotebookExperimentPicker
+                                        isOpen={picker === 'experiment'}
+                                        title="Choose an experiment"
+                                        onClose={() => setPicker(null)}
+                                        onSelect={(id) => {
+                                            setExperiment({ id, label: `Experiment ${id}` })
+                                            setPicker(null)
+                                        }}
+                                    />
+                                </div>
+                            )
+                        }
+                        const group = TaxonomicFilterGroupType.Events
                         return (
                             <div key={field.key} className="flex flex-col gap-1">
                                 <span className="font-medium">{field.label}</span>
@@ -71,17 +86,8 @@ export function NotebookAnalysisTemplateForm({
                                         <TaxonomicFilter
                                             taxonomicGroupTypes={[group]}
                                             groupType={group}
-                                            onChange={(_, value, item) => {
-                                                if (
-                                                    field.key === 'experiment' &&
-                                                    Number.isSafeInteger(Number(value)) &&
-                                                    Number(value) > 0
-                                                ) {
-                                                    setExperiment({
-                                                        id: Number(value),
-                                                        label: String(item?.name || value),
-                                                    })
-                                                } else if (typeof value === 'string') {
+                                            onChange={(_, value) => {
+                                                if (typeof value === 'string') {
                                                     if (field.key === 'entry') {
                                                         setEntry(value)
                                                     } else {
@@ -98,8 +104,7 @@ export function NotebookAnalysisTemplateForm({
                                         aria-label={field.label}
                                         onClick={() => setPicker(field.key)}
                                     >
-                                        {field.value ||
-                                            (field.key === 'experiment' ? 'Choose an experiment' : 'Choose an event')}
+                                        {field.value || 'Choose an event'}
                                     </LemonButton>
                                 </Popover>
                             </div>
@@ -135,14 +140,13 @@ export function NotebookAnalysisTemplateForm({
                         }
                         setError(null)
                         try {
-                            const logic = notebookAppLogic({ shortId })
-                            await logic.asyncActions.createAnalysisTemplate(
+                            const saveError = await onSubmit(
                                 kind === 'experiment'
                                     ? { kind, experimentId: experiment!.id }
                                     : { kind, entryEvent: entry, outcomeEvent: outcome }
                             )
-                            if (logic.values.error) {
-                                setError(logic.values.error)
+                            if (saveError) {
+                                setError(saveError)
                                 return
                             }
                             onClose()
@@ -153,7 +157,7 @@ export function NotebookAnalysisTemplateForm({
                         }
                     }}
                 >
-                    Add to draft
+                    Save to draft
                 </LemonButton>
             </LemonModal.Footer>
         </>

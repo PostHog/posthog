@@ -210,6 +210,10 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     cells={cells}
                     saving={savedNotebookLoading}
                     onBlankSlate={closeTemplateModal}
+                    onAnalysisSubmit={async (sources) => {
+                        await logic.asyncActions.createAnalysisTemplate(sources)
+                        return logic.values.error
+                    }}
                     onSubmit={async (sources) => {
                         await logic.asyncActions.createLaunchReview(sources)
                         return logic.values.error

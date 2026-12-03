@@ -57,6 +57,10 @@ export function NotebooksScene(): JSX.Element {
                     error={error}
                     onClose={hideTemplateModal}
                     onBlankSlate={() => createApp(null)}
+                    onAnalysisSubmit={async (sources) => {
+                        await creationLogic.asyncActions.createApp(sources)
+                        return creationLogic.values.error
+                    }}
                     onSubmit={async (sources) => {
                         await creationLogic.asyncActions.createApp(sources)
                         return creationLogic.values.error

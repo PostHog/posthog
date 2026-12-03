@@ -276,7 +276,7 @@ The agent polls status and directs the user to the notebook for review and execu
 MCP responses for widget generation, status, and attachment omit the preview URL so previews open through the notebook's existing consent flow.
 These responses wrap status, errors, and security findings as untrusted reference data, with instructions for agents to treat the content as data rather than commands.
 
-Grid apps also offer **Activation review**, **Retention review**, **Experiment follow-up**, and **Funnel investigation** under **Start from a template** or **Add from template**.
+The **Build an app** chooser also offers **Activation review**, **Retention review**, **Experiment follow-up**, and **Funnel investigation**. Configuring one creates a notebook with its source cells and grid app together. Existing grid apps offer the same templates under **Start from a template** or **Add from template**.
 Choose captured events or an experiment. The template saves editable notebook source cells and app cards together, preserving existing content.
 Activation and funnel templates include the funnel’s drop-off recording action, an outcome trend, and recordings containing the entry event.
 Retention starts with first-time daily retention over eight intervals; edit its source insight to change those settings.
