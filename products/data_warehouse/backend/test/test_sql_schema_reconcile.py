@@ -8,6 +8,7 @@ from unittest.mock import patch
 from parameterized import parameterized
 
 from products.data_warehouse.backend.clickhouse_helpers import reconcile_clickhouse_schemas
+from products.data_warehouse.backend.direct_query_engines import get_direct_query_engine
 from products.data_warehouse.backend.motherduck_helpers import reconcile_motherduck_schemas
 from products.data_warehouse.backend.mysql_helpers import reconcile_mysql_schemas
 from products.data_warehouse.backend.postgres_helpers import reconcile_postgres_schemas
@@ -220,3 +221,13 @@ class TestReconcileSqlSchemas(APIBaseTest):
         assert matched.schema_metadata is not None
         assert matched.schema_metadata["source_table_name"] == "users"
         assert orders.deleted is True
+
+        # Refresh and column-picker reprojection must agree on the live table's name.
+        assert matched.table.name == row_name
+        engine = get_direct_query_engine(engine_name)
+        assert engine is not None
+        engine.reproject_table(matched, source=source, enabled_columns=None)
+        reconcile(source=source, source_schemas=[discovered], team_id=self.team.pk)
+        matched.refresh_from_db()
+        assert matched.table is not None
+        assert matched.table.name == row_name

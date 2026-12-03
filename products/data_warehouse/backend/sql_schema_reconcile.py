@@ -230,7 +230,9 @@ def _reconcile_row[Location: Hashable](hooks: SqlReconcileHooks[Location], match
 
     table_model = hooks.upsert_table(
         matched.table,
-        schema_name=match.discovered.name,
+        # The row's own name, as `reproject_direct_sql_table` uses, so a row matched by location
+        # keeps one table name instead of switching on each refresh and column-picker save.
+        schema_name=matched.name,
         columns=hooks.direct_table_columns(match.discovered, matched),
         location=match.location,
     )
@@ -248,12 +250,11 @@ def reconcile_sql_schemas[Location: Hashable](
     """Persist `schema_metadata` on every row + (direct mode only) upsert its live-query
     `DataWarehouseTable`. Returns stale schema names that got soft-deleted (direct only)."""
     source = hooks.source
-    reconciliation = get_schemas_for_direct_reconciliation(
-        source_id=source.id,
-        team_id=team_id,
-        current_schema_names=[s.name for s in source_schemas],
-    )
-    resolved = _match_rows(hooks, reconciliation.active_schemas, source_schemas)
+    current_schema_names = [s.name for s in source_schemas]
+    active_schemas = get_schemas_for_direct_reconciliation(
+        source_id=source.id, team_id=team_id, current_schema_names=current_schema_names
+    ).active_schemas
+    resolved = _match_rows(hooks, active_schemas, source_schemas)
     for match in resolved:
         _reconcile_row(hooks, match)
 
@@ -264,8 +265,13 @@ def reconcile_sql_schemas[Location: Hashable](
     # A row matched by location keeps its old name (e.g. bare `users` for discovered `db.users`),
     # so a name-only check would hide a table that this refresh just updated.
     matched_ids = {match.row.id for match in resolved}
+    # Read the stale rows only now: the loop above can run long, and `soft_delete()` saves every
+    # field, so a copy read before it would overwrite what a concurrent refresh changed meanwhile.
+    stale_schemas = get_schemas_for_direct_reconciliation(
+        source_id=source.id, team_id=team_id, current_schema_names=current_schema_names
+    ).stale_schemas
     stale_names: list[str] = []
-    for s in reconciliation.stale_schemas:
+    for s in stale_schemas:
         if s.id in matched_ids:
             continue
         hooks.hide_table(s.table)

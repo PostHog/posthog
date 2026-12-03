@@ -599,6 +599,7 @@ filters:
         - products/data_warehouse/backend/sync_status.py
         - 'products/data_warehouse/backend/direct_*.py'
         - 'products/data_warehouse/backend/*_helpers.py'
+        - products/data_warehouse/backend/sql_schema_reconcile.py
         - 'products/managed_warehouse/backend/**'
         - products/tasks/backend/facade/access.py
         - products/tasks/backend/facade/api.py
@@ -1071,6 +1072,7 @@ filters:
         - products/data_warehouse/backend/s3_proxy.py
         - products/data_warehouse/backend/direct_query_engines.py
         - 'products/data_warehouse/backend/*_helpers.py'
+        - products/data_warehouse/backend/sql_schema_reconcile.py
         - products/data_tools/backend/models/join.py
         - products/revenue_analytics/backend/joins.py
         - products/managed_warehouse/backend/facade/api.py
