@@ -506,6 +506,27 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
 
         mock_sync_delay.assert_called_once_with(str(self.organization.id))
 
+    @parameterized.expand(
+        [
+            ("admin", OrganizationMembership.Level.ADMIN, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_list_members_in_other_organizations(self, _name, level, expected_status):
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        other_organization = Organization.objects.create(name="Other org")
+        in_both = User.objects.create_and_join(self.organization, "both@posthog.com", None)
+        in_both.join(organization=other_organization)
+        User.objects.create_and_join(self.organization, "only@posthog.com", None)
+
+        response = self.client.get("/api/organizations/@current/members/in_other_organizations/")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_200_OK:
+            self.assertEqual([user["email"] for user in response.json()], ["both@posthog.com"])
+            self.assertNotIn("Other org", response.content.decode())
+
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("posthog.tasks.sync_billing.sync_members_to_billing.delay")
     def test_change_organization_member_level_requires_admin(self, mock_sync_delay):
