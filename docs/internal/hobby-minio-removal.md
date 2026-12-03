@@ -99,6 +99,10 @@ Hobby does not, because Caddy proxies `/posthog/*` straight to `objectstorage`.
 An anonymous identity there makes every object readable and writable from the internet.
 Only the `posthog` identity is registered, so SeaweedFS rejects unsigned requests and the presigned URLs Django hands out keep working.
 
+SeaweedFS serves S3 without authentication while it has no identities: on a new volume, on the `seaweedfs` volume the open-access server used, and for a moment while each start registers the `posthog` identity again.
+So `objectstorage` starts SeaweedFS without the S3 gateway first, writes and checks the identities, and only then starts S3.
+Until then, Caddy's `/posthog/*` route gets no answer from it, and the healthcheck passes only once S3 refuses an unsigned request.
+
 ## Per-install object storage keys
 
 For the same reason, every install has its own keys for the `posthog` identity.

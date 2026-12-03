@@ -15,6 +15,7 @@
  *   --service <name>       Service to migrate (default: session-recordings)
  *   --mode <mode>          Mode: migrate | sync (default: migrate)
  *   --force                Overwrite existing objects in destination
+ *   --skip-existing        In migrate mode, never write a key the destination already has
  *   --dry-run              Show what would be migrated without copying
  *   --workers <n>          Number of concurrent workers (default: 5)
  *   --resume               Resume from last checkpoint
@@ -231,6 +232,7 @@ function parseArgs() {
         service: 'session-recordings',
         mode: 'migrate',
         force: false,
+        skipExisting: false,
         dryRun: false,
         workers: 5,
         resume: false,
@@ -252,6 +254,9 @@ function parseArgs() {
                 break
             case '--force':
                 options.force = true
+                break
+            case '--skip-existing':
+                options.skipExisting = true
                 break
             case '--dry-run':
                 options.dryRun = true
@@ -661,8 +666,14 @@ async function migrateService(serviceName, config, options, checkpoint) {
                     if (!obj) break
 
                     try {
+                        // A copy gets a new timestamp, so the identical check below never matches an
+                        // object an earlier run copied. --skip-existing keeps a newer destination
+                        // object instead of reverting it to the source copy.
+                        const existsInDest =
+                            options.skipExisting && (await getObjectMetadata(destClient, config.bucket, obj.Key))
                         // Check if objects are identical (same size, timestamp, content)
-                        const areSame = await objectsAreSame(sourceClient, destClient, config.bucket, obj.Key)
+                        const areSame =
+                            existsInDest || (await objectsAreSame(sourceClient, destClient, config.bucket, obj.Key))
                         if (areSame && !options.force) {
                             checkpoint.markSkipped(serviceName)
                             progress.increment('skipped')
@@ -697,7 +708,7 @@ async function migrateService(serviceName, config, options, checkpoint) {
     console.log('📊 Migration Summary')
     console.log(`${'='.repeat(80)}`)
     console.log(`✅ Completed: ${progress.completed}`)
-    console.log(`⊘  Skipped:   ${progress.skipped} (already identical in destination)`)
+    console.log(`⊘  Skipped:   ${progress.skipped} (already in destination)`)
     console.log(`✗  Failed:    ${progress.failed}`)
     console.log(`📦 Data transferred: ${(progress.bytesTransferred / 1024 / 1024).toFixed(2)} MB`)
     console.log(`⏱  Total time: ${Math.floor((Date.now() - progress.startTime) / 1000)}s`)

@@ -39,6 +39,14 @@ if [ "$(read_env_value "$MARKER" || true)" = "done" ]; then
     exit 0
 fi
 
+# A manual retry while an upgrade runs this script would remove the other run's temporary server
+# partway through its copy, because both use the same container name.
+exec 9>.merge-objectstorage.lock
+if ! flock -n 9; then
+    echo "❌ Another merge is already running. Wait for it to finish." >&2
+    exit 1
+fi
+
 KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
 SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
 if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
@@ -87,6 +95,17 @@ trap stop_source EXIT
 VOLUME_USERS=$(docker ps -q --filter "volume=$VOLUME")
 if [ -n "$VOLUME_USERS" ]; then
     echo "❌ A running container still mounts $VOLUME. Finish the upgrade so objectstorage is recreated, then run this again." >&2
+    exit 1
+fi
+
+# The copy writes every object again on the same disk, and a full disk stops every PostHog
+# service, so stop here when the copy would not leave a margin. Both figures are in KiB.
+NEEDED=$(docker run --rm -v "$VOLUME:/data:ro" --entrypoint du "$IMAGE" -sk /data | cut -f1)
+DOCKER_ROOT=$(docker info --format '{{ .DockerRootDir }}')
+AVAILABLE=$(df -Pk "$DOCKER_ROOT" | awk 'NR==2 { print $4 }')
+MARGIN=$((1024 * 1024))
+if [ "$AVAILABLE" -lt $((NEEDED + MARGIN)) ]; then
+    echo "❌ Copying $VOLUME needs about $((NEEDED / 1024)) MiB plus 1 GiB to spare, and $DOCKER_ROOT has $((AVAILABLE / 1024)) MiB free. Nothing was copied." >&2
     exit 1
 fi
 
@@ -145,7 +164,7 @@ for service in general-storage ai-blobs; do
         -e SESSION_RECORDING_V2_S3_ACCESS_KEY_ID \
         -e SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY \
         plugins \
-        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --conflict skip
+        node nodejs/bin/migrate-minio-to-seaweedfs.js --service "$service" --mode migrate --skip-existing
 done
 
 stop_source

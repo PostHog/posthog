@@ -717,19 +717,27 @@ services:
         # service: an anonymous identity opens every object to the internet. With only the
         # posthog identity, SeaweedFS rejects unsigned requests and the presigned URLs
         # Django hands out keep working. Caddy forwards signed requests as well, so the
-        # posthog identity uses the install's own keys from .env. SeaweedFS keeps identities
-        # on the data volume and adds a new key next to the old ones. So each start deletes
-        # the posthog identity and registers it again with only the install key, which
-        # removes the dev key that older installs registered and any key from before a
+        # posthog identity uses the install's own keys from .env.
+        #
+        # SeaweedFS serves S3 without authentication while its identity store is empty, and the
+        # store is empty on a new volume, on the seaweedfs volume that an open-access server used,
+        # and for a moment while the posthog identity is deleted and registered again. So the
+        # script first starts SeaweedFS without the S3 gateway, writes the identities, and checks
+        # them. Only then does it stop that process and start the full server with S3, which
+        # reads the stored identities before it serves a request.
+        #
+        # SeaweedFS keeps identities on the data volume and adds a new key next to the old ones.
+        # So each start deletes the posthog identity and registers it again with only the install
+        # key, which removes the dev key that older installs registered and any key from before a
         # rotation. The next command deletes the dev key again, in case .env names it, and the
-        # last deletes any anonymous identity, so no earlier setup on this volume keeps one. The
-        # service reports ready only when one read of the posthog identity shows exactly one
-        # key, the install key, so a failed read or a failed delete never counts as done. The
-        # keys reach the script through the environment, not through compose interpolation,
-        # because every account on the host can read a process's arguments. There is no
-        # duckgres here, so there is no ducklake-dev bucket either. bin/upgrade-hobby renders
-        # this file with envsubst for a fixed list of variables, so the doubled-dollar
-        # references below pass through unchanged.
+        # last deletes any anonymous identity. The bootstrap ends only when one read of the
+        # posthog identity shows exactly one key, the install key, so a failed read or a failed
+        # delete never counts as done. The service reports ready only when S3 refuses an
+        # unsigned request. The keys reach the script through the environment, not through
+        # compose interpolation, because every account on the host can read a process's
+        # arguments. There is no duckgres here, so there is no ducklake-dev bucket either.
+        # bin/upgrade-hobby renders this file with envsubst for a fixed list of variables, so
+        # the doubled-dollar references below pass through unchanged.
         environment:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
@@ -737,25 +745,35 @@ services:
             - /bin/sh
             - -c
             - |
+                BOOTSTRAP=""
+                for arg in "$$@"; do
+                    case "$$arg" in -s3*) ;; *) BOOTSTRAP="$$BOOTSTRAP $$arg" ;; esac
+                done
+                /usr/bin/weed $$BOOTSTRAP -filer &
+                BOOTSTRAP_PID=$$!
+                until
+                    printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\ns3.configure -user=anonymous -delete -apply\n' \
+                            "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
+                            | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
+                    IDENTITY=$$(echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
+                        && [ "$$(echo "$$IDENTITY" | grep -c '"accessKey"')" -eq 1 ] \
+                        && echo "$$IDENTITY" | grep '"accessKey"' | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
+                        && ! echo "$$IDENTITY" | grep -q object_storage_root_user \
+                        && echo "$$IDENTITIES" | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
+                        && ! echo "$$IDENTITIES" | grep -q '"name": *"anonymous"'
+                do
+                    sleep 1
+                done
+                kill "$$BOOTSTRAP_PID"
+                wait "$$BOOTSTRAP_PID"
                 (
-                    while true; do
-                        printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\ns3.configure -user=anonymous -delete -apply\n' \
-                                "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
-                                | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1 || true
-                        IDENTITY=$$(echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                        IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
-                        if echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
-                                && [ "$$(echo "$$IDENTITY" | grep -c '"accessKey"')" -eq 1 ] \
-                                && echo "$$IDENTITY" | grep '"accessKey"' | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                                && ! echo "$$IDENTITY" | grep -q object_storage_root_user \
-                                && echo "$$IDENTITIES" | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                                && ! echo "$$IDENTITIES" | grep -q '"name": *"anonymous"'; then
-                            touch /tmp/objectstorage-ready
-                            echo "Objectstorage SeaweedFS ready with required buckets and identities"
-                            break
-                        fi
+                    until [ "$$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19000/posthog/)" = 403 ]; do
                         sleep 1
                     done
+                    touch /tmp/objectstorage-ready
+                    echo "Objectstorage SeaweedFS ready, and it refuses unsigned requests"
                 ) &
                 exec /usr/bin/weed "$$@"
             - --

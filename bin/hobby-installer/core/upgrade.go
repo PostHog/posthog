@@ -142,9 +142,10 @@ After the upgrade, copy them across with:
 Details: https://github.com/PostHog/posthog/blob/master/docs/internal/hobby-minio-removal.md`, volume)
 }
 
-// MergeObjectStorage copies the old objectstorage-data volume into the single object store. The
-// script exits at once when .env records that it already finished.
-func MergeObjectStorage() error {
+// mergeObjectStorage copies the old objectstorage-data volume into the single object store. The
+// script exits at once when .env records that it already finished. It is a variable so that a
+// test can make the merge fail without Docker.
+var mergeObjectStorage = func() error {
 	_, err := RunCommand("bash", "posthog/bin/merge-objectstorage-hobby")
 	return err
 }
