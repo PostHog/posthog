@@ -514,6 +514,87 @@ describe('HogFlowManager', () => {
         })
     })
 
+    describe('email design', () => {
+        const emailValue = {
+            to: { email: '{{ person.properties.email }}' },
+            subject: 'Hi',
+            html: '<p>Hi</p>',
+            text: 'Hi',
+        }
+        const design = { body: { rows: [{ cells: [1] }] } }
+
+        it.each([true, false])(
+            'with loadWithoutEmailDesign=%s, reads email steps with or without their design and leaves other inputs alone',
+            async (loadWithoutEmailDesign) => {
+                manager = new HogFlowManagerService(hub.postgres, hub.pubSub, hub.encryptedFields, {
+                    loadWithoutEmailDesign,
+                })
+                const flow = await insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(teamId1)
+                        .withStatus('active')
+                        .withWorkflow({
+                            actions: {
+                                trigger: { type: 'trigger', config: { type: 'event', filters: {} } },
+                                webhook: {
+                                    type: 'function',
+                                    config: {
+                                        template_id: 'template-webhook',
+                                        inputs: { body: { value: { design: 'customer value' } } },
+                                    },
+                                },
+                                email: {
+                                    type: 'function_email',
+                                    config: {
+                                        template_id: 'template-email',
+                                        inputs: { email: { value: { ...emailValue, design } } },
+                                    },
+                                },
+                                sandbox: {
+                                    type: 'email_sandbox',
+                                    config: { inputs: { email: { value: { ...emailValue, design } } } },
+                                },
+                                exit: { type: 'exit', config: {} },
+                            },
+                            edges: [],
+                        } as any)
+                        .build()
+                )
+                const inputsOf = (loaded: HogFlow | null): unknown[] =>
+                    loaded!.actions.map((action) => (action.config as { inputs?: unknown }).inputs)
+                const emailInputs = {
+                    email: { value: loadWithoutEmailDesign ? emailValue : { ...emailValue, design } },
+                }
+                const expected = [
+                    undefined,
+                    { body: { value: { design: 'customer value' } } },
+                    emailInputs,
+                    emailInputs,
+                    undefined,
+                ]
+
+                const rows = recordRowsFromPostgres()
+                expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
+
+                await hub.postgres.query(
+                    PostgresUse.COMMON_WRITE,
+                    `UPDATE posthog_hogflow SET name = 'Renamed' WHERE id = $1`,
+                    [flow.id],
+                    'testKey'
+                )
+                await publishReload(teamId1, [flow.id])
+                const reloaded = await manager.getHogFlow(flow.id)
+                expect(reloaded?.name).toBe('Renamed')
+                expect(inputsOf(reloaded)).toEqual(expected)
+
+                manager['lazyLoader'].markForRefresh(flow.id)
+                expect(inputsOf(await manager.getHogFlow(flow.id))).toEqual(expected)
+                expect(flowRows(rows, flow.id).map(hasPayload)).toEqual([true, true, false])
+            }
+        )
+    })
+
     describe('encrypted inputs', () => {
         it('decrypts and merges secret inputs into the matching action before execution', async () => {
             const flow = await insertHogFlow(
