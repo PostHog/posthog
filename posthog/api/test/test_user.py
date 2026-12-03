@@ -531,14 +531,25 @@ class TestUserAPI(APIBaseTest):
     @parameterized.expand(
         [
             ("email", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
+            ("email_to_an_environment", lambda team_id: {"messaging_failures_disabled": {team_id: True}}),
             (
                 "bell",
                 lambda team_id: {"realtime_notifications_disabled": {"messaging_workflow_failing": {team_id: True}}},
             ),
         ]
     )
-    def test_team_scoped_key_cannot_mute_workflow_failures_of_another_project(self, _name, mute) -> None:
-        sibling_team = Team.objects.create(organization=self.organization, name="Sibling")
+    def test_team_scoped_key_cannot_mute_workflow_failures_of_another_project(self, name, mute) -> None:
+        sibling_project = Team.objects.create(organization=self.organization, name="Sibling")
+        sibling_team = (
+            Team.objects.create(
+                organization=self.organization,
+                project=sibling_project.project,
+                parent_team=sibling_project,
+                name="Sibling staging",
+            )
+            if name == "email_to_an_environment"
+            else sibling_project
+        )
         self._authenticate_with_scoped_key(scoped_teams=[self.team.id])
 
         own = self.client.patch("/api/users/@me/", {"notification_settings": mute(str(self.team.id))}, format="json")
@@ -2955,6 +2966,42 @@ class TestUserAPI(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], "invalid_input")
+
+    @parameterized.expand([("own_organization", True, 400), ("another_organization", False, 200)])
+    def test_messaging_failures_disabled_refuses_environments_of_the_users_organizations(
+        self, _name, own_organization, expected_status
+    ):
+        parent = self.team
+        if not own_organization:
+            parent = Team.objects.create(organization=Organization.objects.create(name="Elsewhere"), name="Elsewhere")
+        environment = Team.objects.create(
+            organization=parent.organization, project=parent.project, parent_team=parent, name="Staging"
+        )
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(environment.id): True}}},
+            format="json",
+        )
+
+        assert response.status_code == expected_status, response.content
+
+    def test_unmuting_a_project_frees_a_slot_in_the_failure_mute_map(self):
+        self.user.partial_notification_settings = {
+            "messaging_failures_disabled": {str(i + 1): True for i in range(MAX_MESSAGING_FAILURE_PROJECTS)}
+        }
+        self.user.save()
+        newcomer = str(MAX_MESSAGING_FAILURE_PROJECTS + 1)
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {"1": False, newcomer: True}}},
+            format="json",
+        )
+
+        assert response.status_code == 200, response.content
+        stored = response.json()["notification_settings"]["messaging_failures_disabled"]
+        assert "1" not in stored and stored[newcomer] is True
 
     def test_notification_settings_organization_member_join_settings_are_merged_not_replaced(self):
         # First update
