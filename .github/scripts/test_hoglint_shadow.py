@@ -383,10 +383,14 @@ class TestShadowReport:
         unwatched_title = "files that stop being watched (advisory: a change to one no longer runs the full suite)"
         output = fixture("compare.out").replace(f"{unwatched_title} (0)", f"{unwatched_title} (1)\n{unwatched}")
         output = with_lines(output, unwatched_title, [f"{limits_title} (1)", limit])
+        # Hoglint 0.3.3's title for growth that the change's own policy change takes out (compare.py).
+        allowed_title = "code growth the change's own policy change allows (needs a person's review)"
+        allowed = "  thin-commands products.tasks.backend.logic.services.dev_run tasks: 0 -> 1"
+        output = with_lines(output, "debt the new scanner", [f"{allowed_title} (1)", allowed])
         summary = report(output, fixture("compare.diff")).summary()
         before, rest = summary.split("**From this PR: for a person's review**")
         review, _others = rest.split("**Not on lines this PR changes")
-        rows = ["  visual_review event_definitions import prod", limit, unwatched]
+        rows = ["  visual_review event_definitions import prod", limit, unwatched, allowed]
         assert all(row in review.splitlines() for row in rows)
         assert not any(row in before for row in rows)
 
