@@ -1183,8 +1183,15 @@ def test_auto_approve_sweep_does_not_let_stuck_requests_starve_new_ones(cluster:
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "uncounted_approved, expected",
+    [
+        (False, (RequestStatus.APPROVED, RequestStatus.PENDING)),
+        (True, (RequestStatus.PENDING, RequestStatus.PENDING)),
+    ],
+)
 def test_auto_approve_sweep_counts_queued_uuids_and_its_own_approvals_against_the_team_limit(
-    cluster: ClickhouseCluster,
+    cluster: ClickhouseCluster, uncounted_approved: bool, expected: tuple[RequestStatus, RequestStatus]
 ):
     cluster.any_host(_truncate_writable_events).result()
     cluster.any_host(_truncate_adhoc_events_deletion).result()
@@ -1201,6 +1208,8 @@ def test_auto_approve_sweep_counts_queued_uuids_and_its_own_approvals_against_th
         (RequestStatus.QUEUED, ExecutionMode.DEFERRED),
     ]:
         _pending_event_removal(status=status, execution_mode=execution_mode, count=1_000)
+    if uncounted_approved:
+        _pending_event_removal(status=RequestStatus.APPROVED, execution_mode=ExecutionMode.DEFERRED, count=None)
     first = _pending_event_removal()
     second = _pending_event_removal()
     DataDeletionRequest.objects.filter(pk=first.pk).update(created_at=timezone.now() - timedelta(minutes=1))
@@ -1211,8 +1220,8 @@ def test_auto_approve_sweep_counts_queued_uuids_and_its_own_approvals_against_th
 
     first.refresh_from_db()
     second.refresh_from_db()
-    assert (first.status, second.status) == (RequestStatus.APPROVED, RequestStatus.PENDING)
-    assert outcome.approved == 1
+    assert (first.status, second.status) == expected
+    assert outcome.approved == expected.count(RequestStatus.APPROVED)
 
     cluster.any_host(_truncate_writable_events).result()
     cluster.any_host(_truncate_adhoc_events_deletion).result()

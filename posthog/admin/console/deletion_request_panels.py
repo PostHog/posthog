@@ -404,6 +404,9 @@ def _stats_block(obj: DataDeletionRequest) -> Notice | Table:
     return Table(columns=("Stored stats", ""), rows=tuple(Row(cells=(Cell(text=k), Cell(text=v))) for k, v in rows))
 
 
+NO_COUNT_ERROR = "This request has no count of matching events. Fetch stats, then approve it."
+
+
 def _backlog_notice(obj: DataDeletionRequest) -> Notice:
     # The backlog only informs the approver, so a ClickHouse failure must not block approval.
     try:
@@ -421,6 +424,9 @@ def preview_approval(request: HttpRequest, obj: Model, form: forms.Form) -> Page
     if form.cleaned_data["criteria_revision"] != obj.criteria_updated_at:
         form.add_error(None, "The criteria changed since you opened this form. Review them again.")
         return Page(blocks=())
+    if obj.count is None:
+        form.add_error(None, NO_COUNT_ERROR)
+        return Page(blocks=())
     mode = ExecutionMode(form.cleaned_data["execution_mode"])
     return Page(
         blocks=(
@@ -435,10 +441,14 @@ def preview_approval(request: HttpRequest, obj: Model, form: forms.Form) -> Page
 def approve_reviewed(
     request: HttpRequest, obj: DataDeletionRequest, execution_mode: str, criteria_revision: datetime | None
 ) -> bool:
-    """Approves a pending request whose criteria are still the ones staff reviewed. False when it changed since."""
+    """Approves a pending request whose criteria are still the ones staff reviewed and that has a count.
+
+    False when the criteria changed since, or the request has no count. The auto-approval limits add up the
+    counts of approved requests, so one without a count would hide how many events it queues.
+    """
     now = timezone.now()
     updated = DataDeletionRequest.objects.filter(
-        pk=obj.pk, status=RequestStatus.PENDING, **_criteria_lookup(criteria_revision)
+        pk=obj.pk, status=RequestStatus.PENDING, count__isnull=False, **_criteria_lookup(criteria_revision)
     ).update(
         status=RequestStatus.APPROVED,
         approved=True,

@@ -8,7 +8,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import F, Q, QuerySet, Sum
+from django.db.models import F, Q, QuerySet, Sum, Value
 from django.db.models.functions import Coalesce
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
@@ -1385,16 +1385,18 @@ def pending_uuid_deletions() -> PendingUuidDeletions:
     A request in progress may have queued part of its uuids already, so those are counted twice. That
     only makes the limits stricter while the run lasts.
     """
-    by_team = _queued_uuids_by_team()
-    will_queue = (
+    # Postgres is read first: a request that queues in between is then counted twice rather than not at all.
+    will_queue = list(
         DataDeletionRequest.objects.filter(status__in=[RequestStatus.APPROVED, RequestStatus.IN_PROGRESS])
         .filter(
             Q(request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED)
             | Q(request_type=RequestType.HOGQL_EVENT_REMOVAL)
         )
         .values("team_id")
-        .annotate(uuids=Sum(Coalesce("count", 0)))
+        # A request approved without stats can queue any number of uuids, so it takes the team's whole budget.
+        .annotate(uuids=Sum(Coalesce("count", Value(AUTO_APPROVE_MAX_TEAM_UUIDS))))
     )
+    by_team = _queued_uuids_by_team()
     pending = PendingUuidDeletions(total=sum(by_team.values()), by_team=by_team)
     for row in will_queue:
         pending.add(row["team_id"], row["uuids"])
