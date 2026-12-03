@@ -28,7 +28,7 @@ class HogVMException(Exception):
 
 class UncaughtHogVMException(HogVMException):
     type: str
-    message: object
+    message: Any
     payload: Any
 
     def __init__(self, type: str, message: object, payload: object) -> None:
