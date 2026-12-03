@@ -26,7 +26,7 @@ WINDOW_UNITS: Final = {
     "hour": timedelta(hours=1),
     "day": timedelta(days=1),
     "week": timedelta(weeks=1),
-    "month": timedelta(days=31),
+    "month": timedelta(days=30),
 }
 
 
@@ -43,6 +43,7 @@ class ShippedTest:
     flow: HogFlow
     experiment_id: int
     variant: str
+    holdout: bool
 
 
 def pick_winner(
@@ -77,13 +78,20 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
             experiment_id = config.get("experiment_id")
             if step.get("type") != AB_TEST_ACTION_TYPE or not experiment_id:
                 continue
+            holdout = bool(config.get("holdout"))
             try:
-                variant = _autoship(flow, experiment_id, bool(config.get("holdout")), now)
+                variant = _autoship(flow, experiment_id, holdout, now)
             except Exception:
-                logger.exception("workflow_ab_test_autoship_failed", team_id=flow.team_id, experiment_id=experiment_id)
+                logger.exception(
+                    "workflow_ab_test_autoship_failed",
+                    team_id=flow.team_id,
+                    hog_flow_id=str(flow.id),
+                    step_id=step.get("id"),
+                    experiment_id=experiment_id,
+                )
                 continue
             if variant:
-                shipped.append(ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant))
+                shipped.append(ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout))
     return shipped
 
 
@@ -93,19 +101,35 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
 
     experiment = get_experiment(team=flow.team, experiment_id=experiment_id)
-    if experiment is None or experiment.status != "running" or not experiment.metrics or not experiment.start_date:
+    if (
+        experiment is None
+        or experiment.status != "running"
+        or not experiment.metrics
+        or not experiment.start_date
+        or experiment.created_by_id is None
+    ):
         return None
     age, window = now - experiment.start_date, _judging_window(experiment.metrics[0])
     # No floor passes before the youngest one, so skip the queries until then.
     if age < max(min(min_age for min_age, _ in FLOORS), window):
         return None
-    primary = _result(flow.team, experiment_id, experiment.metrics[0])
-    variant = pick_winner(age=age, window=window, primary=primary, guardrails=[])
-    # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
-    if variant and not holdout and experiment.metrics_secondary:
-        guardrails = [_result(flow.team, experiment_id, metric) for metric in experiment.metrics_secondary]
-        variant = pick_winner(age=age, window=window, primary=primary, guardrails=guardrails)
-    if variant is None or experiment.created_by_id is None:
+
+    def judge(fresh: bool) -> str | None:
+        primary = _result(flow.team, experiment_id, experiment.metrics[0], fresh)
+        variant = pick_winner(age=age, window=window, primary=primary, guardrails=[])
+        # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
+        if variant and not holdout and experiment.metrics_secondary:
+            guardrails = [_result(flow.team, experiment_id, metric, fresh) for metric in experiment.metrics_secondary]
+            variant = pick_winner(age=age, window=window, primary=primary, guardrails=guardrails)
+        return variant
+
+    # The runner serves results up to a day old, so a cached winner is confirmed on fresh results before it ships.
+    variant = judge(fresh=False) and judge(fresh=True)
+    if variant is None:
+        return None
+    # A person may have stopped the test while the queries ran, and shipping would overwrite their choice.
+    current = get_experiment(team=flow.team, experiment_id=experiment_id)
+    if current is None or current.status != "running":
         return None
     ship_variant(
         team=flow.team,
@@ -124,22 +148,26 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     return variant
 
 
-def _result(team: Team, experiment_id: int, metric: dict[str, Any]) -> MetricResult:
+def _result(team: Team, experiment_id: int, metric: dict[str, Any], fresh: bool) -> MetricResult:
     from products.experiments.backend.facade.queries import ExperimentQueryRunner  # noqa: PLC0415
 
     query = ExperimentQuery(experiment_id=experiment_id, metric=metric)
     response = ExperimentQueryRunner(query=query, team=team).run(
-        execution_mode=ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
+        execution_mode=ExecutionMode.CALCULATE_BLOCKING_ALWAYS
+        if fresh
+        else ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
     )
     assert isinstance(response, ExperimentQueryResponse | CachedExperimentQueryResponse)
-    test = next((variant for variant in response.variant_results or [] if variant.key == TEST), None)
-    if response.baseline is None or test is None:
+    baseline, compared = response.baseline, next(iter(response.variant_results or []), None)
+    if baseline is None or compared is None or {baseline.key, compared.key} != {CONTROL, TEST}:
         return MetricResult(exposures=0, significant=False, test_higher=False)
-    interval = getattr(test, "credible_interval", None) or getattr(test, "confidence_interval", None)
+    interval = getattr(compared, "credible_interval", None) or getattr(compared, "confidence_interval", None)
+    # The interval is the compared arm's lift over the baseline, which an editor can set to either arm.
+    compared_higher = bool(interval and interval[0] > 0)
     return MetricResult(
-        exposures=min(response.baseline.number_of_samples, test.number_of_samples),
-        significant=bool(test.significant and interval),
-        test_higher=bool(interval and interval[0] > 0),
+        exposures=min(baseline.number_of_samples, compared.number_of_samples),
+        significant=bool(compared.significant and interval),
+        test_higher=compared_higher if compared.key == TEST else bool(interval and interval[1] < 0),
     )
 
 

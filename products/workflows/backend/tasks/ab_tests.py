@@ -33,16 +33,22 @@ def autoship_workflow_ab_tests_task() -> None:
             hog_flow_id=str(shipped.flow.id),
             experiment_id=shipped.experiment_id,
             variant=shipped.variant,
+            holdout=shipped.holdout,
         )
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
-def notify_workflow_ab_test_shipped(team_id: int, hog_flow_id: str, experiment_id: int, variant: str) -> None:
+def notify_workflow_ab_test_shipped(
+    team_id: int, hog_flow_id: str, experiment_id: int, variant: str, holdout: bool = False
+) -> None:
     """Tell the workflow's creator, in the app and by email, that its A/B test shipped a winner."""
     flow = HogFlow.objects.select_related("created_by", "team").filter(team_id=team_id, id=hog_flow_id).first()
     creator = flow.created_by if flow else None
     if flow is None or creator is None or not creator.is_active:
+        return
+    # Without access control the filter below passes everyone, including someone who left the organization.
+    if not creator.organization_memberships.filter(organization_id=flow.team.organization_id).exists():
         return
     if not RecipientsResolver().filter_by_access_control([creator.id], "hog_flow", flow.team):
         return
@@ -50,13 +56,17 @@ def notify_workflow_ab_test_shipped(team_id: int, hog_flow_id: str, experiment_i
         flow.name or "", fallback="your workflow", context={"helper": "workflow_ab_test", "field": "name"}
     )
     path = f"/project/{team_id}/workflows/{flow.id}/workflow"
+    winner = "Control" if variant == "control" else "Holdout" if holdout else "Challenger"
+    note = (
+        "The holdout sends nothing, so new people no longer get this branch's messages." if winner == "Holdout" else ""
+    )
     try:
         create_notification(
             NotificationData(
                 team_id=team_id,
                 notification_type=NotificationType.EXPERIMENT_CONCLUDED,
                 title=f"A/B test in {workflow_name} has a winner"[:100],
-                body=f"New people now get the {variant} variant.",
+                body=f"{winner} won. New people now get it. {note}".strip(),
                 target_type=TargetType.USER,
                 target_id=str(creator.id),
                 resource_type="hog_flow",
@@ -77,7 +87,8 @@ def notify_workflow_ab_test_shipped(team_id: int, hog_flow_id: str, experiment_i
         subject=f"Your A/B test in {name} has a winner",
         template_context={
             "workflow_name": name,
-            "variant": variant,
+            "variant": winner,
+            "note": note,
             "workflow_path": path,
             **get_email_team_and_org_context(team=flow.team),
         },

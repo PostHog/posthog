@@ -6,6 +6,7 @@
         The A/B test in <b>{{ workflow_name }}</b> found a significant winner: <b>{{ variant }}</b>.
     </p>
     <p>New people who reach the test now get the winning variant. People already on a branch finish it.</p>
+    {% if note %}<p>{{ note }}</p>{% endif %}
     <div class="mb mt text-center">
         <a class="button" href="{% absolute_uri workflow_path %}">See the results</a>
     </div>

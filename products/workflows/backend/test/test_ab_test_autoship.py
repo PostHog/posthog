@@ -4,15 +4,19 @@ from typing import Any
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.core import mail
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseValidated, ExperimentVariantResultBayesian
 
+from posthog.models.user import User
+
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_test_autoship import MetricResult, autoship_workflow_ab_tests, pick_winner
+from products.workflows.backend.tasks.ab_tests import notify_workflow_ab_test_shipped
 
 DAY = timedelta(days=1)
 MODULE = "products.workflows.backend.services.ab_test_autoship"
@@ -195,3 +199,23 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             assert served == {"control": 0, "test": 100}
         elif expected_conclusion is None:
             assert served == {"control": 50, "test": 50}
+
+    @parameterized.expand([("a member", True), ("someone who left the organization", False)])
+    @override_settings(EMAIL_HOST="localhost")
+    def test_notifies_the_creator_only_while_they_are_a_member(self, _name: str, member: bool) -> None:
+        creator = User.objects.create_and_join(self.organization, "creator@example.com", None)
+        flow = HogFlow.objects.create(
+            team=self.team, created_by=creator, name="Onboarding", status=HogFlow.State.ACTIVE, trigger={}, actions=[]
+        )
+        if not member:
+            creator.organization_memberships.filter(organization=self.organization).delete()
+
+        notify_workflow_ab_test_shipped(
+            team_id=self.team.id, hog_flow_id=str(flow.id), experiment_id=1, variant="test", holdout=True
+        )
+
+        assert [message.subject for message in mail.outbox] == (
+            ["Your A/B test in Onboarding has a winner"] if member else []
+        )
+        if member:
+            assert "The holdout sends nothing" in str(mail.outbox[0].alternatives[0][0])
