@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 
 import { BarChart, TimeSeriesBarChart, type TimeSeriesBarChartConfig } from '@posthog/quill-charts'
 
+import { AnnotationMarkers } from '../../../../annotations/AnnotationMarkers'
 import type { DataFrame } from '../../../../query/queryTypes'
 import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
 import { useSharedCategoryColors, useTimeSeriesChart } from '../../data/useTimeSeriesChart'
@@ -23,7 +24,9 @@ function TimeSeriesBars({ frames, stacked }: { frames: DataFrame[]; stacked: boo
     )
     return (
         <div className={zoomClassName}>
-            <TimeSeriesBarChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
+            <TimeSeriesBarChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
+                <AnnotationMarkers />
+            </TimeSeriesBarChart>
         </div>
     )
 }

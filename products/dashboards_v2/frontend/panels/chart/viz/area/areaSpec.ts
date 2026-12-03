@@ -6,5 +6,6 @@ export const areaSpec: VizSpec<NoOptions> = {
     section: 'Time series',
     icon: 'area',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
+    drawsAnnotations: true,
     optionsSchema: NO_OPTIONS,
 }

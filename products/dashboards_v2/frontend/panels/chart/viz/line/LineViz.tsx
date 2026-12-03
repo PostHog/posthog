@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 
 import { TimeSeriesLineChart, type TimeSeriesLineChartConfig } from '@posthog/quill-charts'
 
+import { AnnotationMarkers } from '../../../../annotations/AnnotationMarkers'
 import type { DataFrame } from '../../../../query/queryTypes'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { NoOptions } from '../../vizTypes'
@@ -21,7 +22,9 @@ export function LineViz({ frames }: { frames: DataFrame[]; options: NoOptions })
     )
     return (
         <div className={zoomClassName}>
-            <TimeSeriesLineChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
+            <TimeSeriesLineChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
+                <AnnotationMarkers />
+            </TimeSeriesLineChart>
         </div>
     )
 }

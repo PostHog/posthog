@@ -18,5 +18,6 @@ export const barSpec: VizSpec<BarOptions> = {
     section: 'Time series',
     icon: 'bar',
     size: { w: 12, h: 16, minW: 4, minH: 8, stackedRows: { min: 10, max: 16 } },
+    drawsAnnotations: true,
     optionsSchema: barOptionsSchema,
 }

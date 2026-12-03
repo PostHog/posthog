@@ -3,6 +3,8 @@ import './ChartPanel.css'
 import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
+import { AnnotationsContext } from '../../annotations/annotationsContext'
+import { mergeAnnotationSettings } from '../../annotations/annotationSettings'
 import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
 import { TIME_FILTER_TYPE } from '../../filters/time/timeFilterSpec'
@@ -129,6 +131,18 @@ function ChartData({
     defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
+    const boardAnnotations = useContext(AnnotationsContext)
+    const ownAnnotations = panel.config.annotations
+    const chartAnnotations = useMemo(
+        () =>
+            boardAnnotations && viz.drawsAnnotations
+                ? {
+                      ...boardAnnotations,
+                      settings: mergeAnnotationSettings(boardAnnotations.settings, ownAnnotations),
+                  }
+                : null,
+        [boardAnnotations, ownAnnotations, viz.drawsAnnotations]
+    )
     const filterKinds = useContext(FilterControlsContext).filters?.kinds
     const ignoredTypes = useMemo(
         () => [
@@ -268,11 +282,13 @@ function ChartData({
                                 </>
                             }
                         >
-                            <viz.Component
-                                frames={result.frames}
-                                options={options}
-                                onItemClick={itemsClickable ? onItemClick : undefined}
-                            />
+                            <AnnotationsContext.Provider value={chartAnnotations}>
+                                <viz.Component
+                                    frames={result.frames}
+                                    options={options}
+                                    onItemClick={itemsClickable ? onItemClick : undefined}
+                                />
+                            </AnnotationsContext.Provider>
                         </Suspense>
                     </ErrorBoundary>
                 </FilterControlsContext.Provider>

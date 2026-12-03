@@ -6,20 +6,32 @@ import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
 
 import { useChartTheme } from 'lib/charts/hooks'
+import { isSystemAnnotation } from 'lib/components/AnnotationsOverlay/AnnotationsOverlay'
 import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { NotFound } from 'lib/components/NotFound'
 import { FEATURE_FLAGS } from 'lib/constants'
+import { dayjs } from 'lib/dayjs'
 import { dataThemeLogic } from 'lib/logic/dataThemeLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
+import { fullName } from 'lib/utils/strings'
 import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStateLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
+import { userLogic } from 'scenes/userLogic'
 
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
+import { annotationsModel } from '~/models/annotationsModel'
+import { AnnotationScope, type AnnotationType } from '~/types'
 
+import { QuillAnnotationModal } from 'products/annotations/frontend/components/QuillAnnotationModal'
+import { annotationModalLogic } from 'products/annotations/frontend/logics/annotationModalLogic'
+
+import type { AnnotationActions } from '../annotations/annotationsContext'
+import type { ChartAnnotation } from '../annotations/annotationSettings'
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
 import { DashboardView } from '../dashboard/core/DashboardView'
@@ -54,6 +66,73 @@ const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => 
     }
     const latest = frames[0]?.fields.find((field) => field.type === 'number')?.values.at(-1)
     return typeof latest === 'number' && latest > 0.5 ? ACCENT_COLORS.red.css : ACCENT_COLORS.green.css
+}
+
+// Insight and dashboard annotations belong to v1 objects a board doesn't show.
+const BOARD_SCOPES: Partial<Record<string, ChartAnnotation['scope']>> = {
+    [AnnotationScope.Project]: 'project',
+    [AnnotationScope.Organization]: 'organization',
+}
+
+function useBoardAnnotations(timezone: string): {
+    annotations: ChartAnnotation[]
+    annotationActions: AnnotationActions
+} {
+    const { annotations: saved } = useValues(annotationsModel)
+    const { deleteAnnotation } = useActions(annotationsModel)
+    const { openModalToCreateAnnotation, openModalToEditAnnotation } = useActions(annotationModalLogic)
+    const { user: currentUser } = useValues(userLogic)
+    const byId = useMemo(() => new Map(saved.map((annotation) => [annotation.id, annotation])), [saved])
+    const annotations = useMemo(
+        (): ChartAnnotation[] =>
+            saved.flatMap((annotation) => {
+                const scope = BOARD_SCOPES[annotation.scope]
+                if (!annotation.date_marker || !scope) {
+                    return []
+                }
+                const system = isSystemAnnotation(annotation)
+                const author =
+                    annotation.creation_type === 'GIT'
+                        ? { first_name: 'GitHub automation' }
+                        : (annotation.created_by ?? undefined)
+                const name = fullName(author)
+                const email = author && 'email' in author ? author.email : undefined
+                return [
+                    {
+                        id: annotation.id,
+                        date: annotation.date_marker.toISOString(),
+                        content: annotation.content ?? '',
+                        scope,
+                        emoji: annotation.emoji,
+                        system,
+                        author: {
+                            name,
+                            email,
+                            label: email && currentUser?.email === email ? 'you' : name || email || 'an unknown user',
+                        },
+                        createdAt: humanFriendlyDetailedTime(annotation.created_at, 'MMMM DD, YYYY', 'h:mm A'),
+                        editable: !system,
+                    },
+                ]
+            }),
+        [saved, currentUser?.email]
+    )
+    const annotationActions = useMemo((): AnnotationActions => {
+        const withSaved =
+            (act: (annotation: AnnotationType) => void) =>
+            ({ id }: ChartAnnotation): void => {
+                const annotation = byId.get(Number(id))
+                if (annotation) {
+                    act(annotation)
+                }
+            }
+        return {
+            onAdd: (date) => openModalToCreateAnnotation(dayjs(date).tz(timezone)),
+            onEdit: withSaved((annotation) => openModalToEditAnnotation(annotation)),
+            onDelete: withSaved(deleteAnnotation),
+        }
+    }, [byId, timezone, openModalToCreateAnnotation, openModalToEditAnnotation, deleteAnnotation])
+    return { annotations, annotationActions }
 }
 
 export const scene: SceneExport = {
@@ -182,6 +261,7 @@ function DashboardV2(): JSX.Element {
         [themes]
     )
     const { currentTeamId, timezone } = useValues(teamLogic)
+    const { annotations, annotationActions } = useBoardAnnotations(timezone)
     // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
     const shownTabId = activeTab?.id ?? activeTabId
     const tabRef = useRef(shownTabId)
@@ -276,6 +356,8 @@ function DashboardV2(): JSX.Element {
                 <DashboardView
                     surface="dashboard-v2-scene"
                     timezone={timezone}
+                    annotations={annotations}
+                    annotationActions={annotationActions}
                     dashboard={dashboard}
                     activeTabId={activeTabId}
                     panels={panels}
@@ -290,6 +372,7 @@ function DashboardV2(): JSX.Element {
                     header={<DashboardHeader dashboard={dashboard} />}
                 />
                 <SaveConflictDialog />
+                <QuillAnnotationModal />
                 <ImportDashboardDialog
                     open={importing}
                     filterKinds={filterKinds}

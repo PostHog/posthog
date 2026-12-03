@@ -102,6 +102,9 @@ export function describeChanges(before: Dashboard, after: Dashboard): string[] {
     if (before.colorTheme !== after.colorTheme) {
         changes.push('Changed the color theme')
     }
+    if (!objectsEqual(before.annotations ?? {}, after.annotations ?? {})) {
+        changes.push('Changed how charts show annotations')
+    }
     return changes
 }
 

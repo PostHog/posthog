@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 
 import { TimeSeriesComboChart, type TimeSeriesComboChartConfig } from '@posthog/quill-charts'
 
+import { AnnotationMarkers } from '../../../../annotations/AnnotationMarkers'
 import type { DataFrame } from '../../../../query/queryTypes'
 import { useTimeSeriesChart } from '../../data/useTimeSeriesChart'
 import type { NoOptions } from '../../vizTypes'
@@ -14,7 +15,9 @@ export function AreaViz({ frames }: { frames: DataFrame[]; options: NoOptions })
     )
     return (
         <div className={zoomClassName}>
-            <TimeSeriesComboChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom} />
+            <TimeSeriesComboChart series={series} labels={labels} config={config} onDateRangeZoom={onDateRangeZoom}>
+                <AnnotationMarkers />
+            </TimeSeriesComboChart>
         </div>
     )
 }

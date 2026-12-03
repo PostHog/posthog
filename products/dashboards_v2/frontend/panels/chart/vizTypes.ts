@@ -30,6 +30,7 @@ export type VizSpec<Options = unknown> = {
     ignoredFilterTypes?: string[]
     /** Whether it draws a compared query's previous period. Other kinds of chart run their query without a compare. */
     drawsPrevious?: boolean
+    drawsAnnotations?: boolean
     /** Whether it calls `onItemClick`, so its tile offers a choice of what a click does. */
     clickable?: boolean
 }
