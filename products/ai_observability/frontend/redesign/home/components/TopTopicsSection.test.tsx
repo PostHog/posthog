@@ -21,6 +21,7 @@ function renderSection(props: Partial<TopTopicsSectionProps> = {}): ReturnType<t
             clusterHref={(id) => `/ai-observability/clusters/run-1/${id}`}
             viewAllHref="/ai-observability/clusters/run-1"
             setupHref="/ai-observability/clusters"
+            docsUrl="https://posthog.com/docs/ai-observability/clusters"
             {...props}
         />
     )
@@ -63,18 +64,30 @@ describe('TopTopicsSection', () => {
         expect(container.querySelectorAll('[data-attr="home-topic-row"]')).toHaveLength(0)
     })
 
-    it('not_set_up shows "Not set up" and "Set up clusters"', () => {
+    it('not_set_up pitches clusters over example rows that are not real rows', () => {
         const { container } = renderSection({ latest: LATEST_CLUSTER_RUN_NOT_SET_UP })
 
-        expect(container.textContent).toContain('Not set up')
-        expect(container.querySelector('[data-attr="home-topics-set-up"]')?.textContent).toBe('Set up clusters')
+        expect(container.textContent).toContain('See what people ask your AI about')
+        const setUp = container.querySelector('[data-attr="home-topics-set-up"]')
+        expect(setUp?.textContent).toBe('Set up clusters')
+        expect(setUp?.getAttribute('href')).toMatch(/\/ai-observability\/clusters$/)
+        expect(container.querySelector('[data-attr="home-topics-learn-more"]')?.getAttribute('href')).toBe(
+            'https://posthog.com/docs/ai-observability/clusters'
+        )
         expect(container.querySelectorAll('[data-attr="home-topic-row"]')).toHaveLength(0)
+        expect(container.querySelectorAll('[data-attr="home-topic-row-bar"]')).toHaveLength(0)
     })
 
-    it('no_run shows "No cluster run yet"', () => {
+    it('no_run says what clusters need and links to them, with no setup button', () => {
         const { container } = renderSection({ latest: LATEST_CLUSTER_RUN_NONE })
 
-        expect(container.textContent).toContain('No cluster run yet')
+        expect(container.textContent).toContain('No topics yet')
+        expect(container.textContent).toContain('Clusters run once a day and need enough recent traces to find topics.')
+        expect(container.querySelector('[data-attr="home-topics-go-to-clusters"]')?.getAttribute('href')).toMatch(
+            /\/ai-observability\/clusters$/
+        )
+        expect(container.querySelector('[data-attr="home-topics-set-up"]')).toBeNull()
+        expect(container.querySelectorAll('[data-attr="home-topic-row"]')).toHaveLength(0)
     })
 
     it('forbidden shows a plain message', () => {
