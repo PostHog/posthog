@@ -51,6 +51,7 @@ from django.utils import timezone as django_timezone
 from django.utils.dateparse import parse_datetime
 from django.utils.http import content_disposition_header
 
+import structlog
 import posthoganalytics
 from rest_framework.exceptions import (
     PermissionDenied as ApiPermissionDenied,
@@ -321,6 +322,7 @@ if TYPE_CHECKING:
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
 
 logger = logging.getLogger(__name__)
+structured_logger = structlog.get_logger(__name__)
 
 _TASK_LOG_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="task-log-read")
 
@@ -3666,12 +3668,10 @@ def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: set[str], *, c
     if not unlisted_state_keys:
         return
     observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
-    logger.info(
+    structured_logger.info(
         "task_run_state_patch_unlisted_keys",
-        extra={
-            "run_id": str(run_id),
-            "keys": [str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
-        },
+        run_id=str(run_id),
+        keys=[str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
     )
 
 
