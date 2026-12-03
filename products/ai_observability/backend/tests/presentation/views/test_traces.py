@@ -297,7 +297,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
         assert first.status_code == 200
         body = first.json()
         assert [item["id"] for item in body["items"]] == ["trace-2"]
-        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0}
+        assert body["counts"] == {"total": 2, "errors": 0, "feedback": 0, "slow": 0, "needsReview": 0}
         assert body["nextCursor"] is not None
         page = second.json()
         assert ([item["id"] for item in page["items"]], page["counts"], page["nextCursor"]) == (["trace-1"], None, None)
@@ -392,7 +392,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
             ("group type out of range", {"group_key": "acme", "group_type_index": 5}),
             ("limit too large", {"limit": 101}),
             ("limit too small", {"limit": 0}),
-            ("unknown view", {"view": "slow"}),
+            ("unknown view", {"view": "sluggish"}),
             ("person id that is not a uuid", {"person_id": "not-a-uuid"}),
             ("empty error scope", {"error": ""}),
             ("empty tool scope", {"tool": ""}),
@@ -454,8 +454,10 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
     @parameterized.expand(
         [
             ("quick filter", {"view": "errors"}, ["errored"]),
+            ("slow quick filter", {"view": "slow"}, ["sluggish"]),
+            ("needs review quick filter", {"view": "needs_review"}, ["sluggish", "errored"]),
             ("search", {"search": "  invoice  "}, ["searched"]),
-            ("blank search", {"search": "  "}, ["grouped", "searched", "errored", "personal"]),
+            ("blank search", {"search": "  "}, ["sluggish", "grouped", "searched", "errored", "personal"]),
             ("person", {"person_id": "00000000-0000-4000-8000-0000000000aa"}, ["personal"]),
             ("group", {"group_key": "acme", "group_type_index": 1}, ["grouped"]),
             (
@@ -467,6 +469,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
     )
     def test_each_param_narrows_the_list(self, _name: str, params: dict[str, str | int], expected: list[str]) -> None:
         self.events.add("personal", person_id="00000000-0000-4000-8000-0000000000aa")
+        self.events.add("sluggish", minutes=4, properties={"$ai_latency": 10})
         self.events.add("errored", minutes=1, properties={"$ai_is_error": True, "plan": "pro"})
         self.events.add("searched", minutes=2, properties={"$ai_input": [{"role": "user", "content": "My invoice"}]})
         self.events.add("grouped", minutes=3, properties={"$group_1": "acme"})

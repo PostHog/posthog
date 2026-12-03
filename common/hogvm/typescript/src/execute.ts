@@ -177,6 +177,29 @@ export async function execAsync(bytecode: any[] | VMState | Bytecodes, options?:
     }
 }
 
+const isIndex = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0
+
+// GET_LOCAL/SET_LOCAL and TRY add these fields to bytecode operands and index JS arrays with the
+// result, so a non-integer one reaches array properties such as `constructor`.
+function hasValidFrames(state: VMState): boolean {
+    return (
+        Array.isArray(state.stack) &&
+        Array.isArray(state.upvalues) &&
+        state.upvalues.every((u) => isIndex(u?.id)) &&
+        Array.isArray(state.callStack) &&
+        state.callStack.every(
+            (f) =>
+                !!f &&
+                isIndex(f.ip) &&
+                isIndex(f.stackStart) &&
+                (f.argCount === undefined || isIndex(f.argCount)) &&
+                (f.chunk === undefined || typeof f.chunk === 'string')
+        ) &&
+        Array.isArray(state.throwStack) &&
+        state.throwStack.every((t) => !!t && isIndex(t.callStackLen) && isIndex(t.stackLen) && isIndex(t.catchIp))
+    )
+}
+
 export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions): ExecResult {
     const startTime = Date.now()
     let vmState: VMState | undefined = undefined
@@ -184,6 +207,9 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     let bytecodes: Record<string, BytecodeEntry>
     if (!Array.isArray(input)) {
         if ('stack' in input) {
+            if (!hasValidFrames(input)) {
+                throw new HogVMException('Invalid call frame in VM state', 'contract')
+            }
             vmState = input
         }
         bytecodes = (input as VMState).bytecode
@@ -208,6 +234,11 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     const sortedUpValues: HogUpValue[] = vmState
         ? vmState.upvalues.map((v) => ({ ...v, value: convertJSToHog(v.value) }))
         : []
+    for (const upvalue of sortedUpValues) {
+        if (!isHogUpValue(upvalue)) {
+            throw new HogVMException('Invalid upvalue in VM state', 'contract')
+        }
+    }
     const upvaluesById: Record<number, HogUpValue> = {}
     for (const upvalue of sortedUpValues) {
         upvaluesById[upvalue.id] = upvalue
@@ -324,6 +355,13 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
     function spliceStack2(start: number, deleteCount?: number): any[] {
         memUsed -= memStack.splice(start, deleteCount).reduce((acc, val) => acc + val, 0)
         return stack.splice(start, deleteCount)
+    }
+
+    function openUpvalueLocation(upvalue: HogUpValue): number {
+        if (upvalue.location >= stack.length) {
+            throw new HogVMException(`Invalid upvalue location: ${upvalue.location}`, 'contract')
+        }
+        return upvalue.location
     }
 
     function stackKeepFirstElements(count: number): any[] {
@@ -804,7 +842,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     if (upvalue.closed) {
                         pushStack(upvalue.value)
                     } else {
-                        pushStack(stack[upvalue.location])
+                        pushStack(stack[openUpvalueLocation(upvalue)])
                     }
                     break
                 }
@@ -820,7 +858,7 @@ export function exec(input: any[] | VMState | Bytecodes, options?: ExecOptions):
                     if (upvalue.closed) {
                         upvalue.value = popStack()
                     } else {
-                        stack[upvalue.location] = popStack()
+                        stack[openUpvalueLocation(upvalue)] = popStack()
                     }
                     break
                 }

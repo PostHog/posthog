@@ -2197,13 +2197,31 @@ class TestCustomPropertyDefinitionViewSet(APIBaseTest):
         self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
         self.assertFalse(response.json()["is_big_number"])
 
-    @parameterized.expand([("same_name", "ARR"), ("same_key", "arr")])
-    def test_create_with_duplicate_name_returns_409(self, _name, second_name):
+    def test_create_with_duplicate_name_returns_409(self):
         self._create(name="ARR")
+
+        response = self._create(name="ARR")
+
+        self.assertEqual(status.HTTP_409_CONFLICT, response.status_code, response.json())
+
+    @parameterized.expand(
+        [
+            ("lookalike_name", "ARR", None, "arr", "arr_2"),
+            ("non_latin_names", "Выручка", None, "Отток", "property_2"),
+            ("name_freed_by_rename", "ARR", "Revenue", "ARR", "arr_2"),
+        ]
+    )
+    def test_create_with_a_taken_key_gets_a_suffixed_key(
+        self, _name, first_name, renamed_to, second_name, expected_key
+    ):
+        first = self._create(name=first_name).json()
+        if renamed_to:
+            self.client.patch(f"{self.endpoint_base}{first['id']}/", {"name": renamed_to}, format="json")
 
         response = self._create(name=second_name)
 
-        self.assertEqual(status.HTTP_409_CONFLICT, response.status_code, response.json())
+        self.assertEqual(status.HTTP_201_CREATED, response.status_code, response.json())
+        self.assertEqual(response.json()["key"], expected_key)
 
     def test_list_returns_only_current_team_ordered_by_name(self):
         self._create(name="Beta", display_type="text")

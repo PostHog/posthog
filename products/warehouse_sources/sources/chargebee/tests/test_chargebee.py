@@ -151,7 +151,7 @@ class TestChargebeeCatalogEndpoints:
     """`Items` and `ItemPrices` carry the product catalog that `subscription_items` points at.
     `CreditUnits` and `Meters` carry the usage-based billing catalog. `Disputes`, `PaymentSchedules`,
     `Einvoices`, `Coupons`, `CreditNotes`, `PaymentSources`, `Usages`, `ItemFamilies`, `PromotionalCredits`,
-    `Features` and `CouponCodes` follow the same nested shape.
+    `Features`, `CouponCodes`, `Quotes` and `UnbilledCharges` follow the same nested shape.
 
     Their rows sit one level deeper than the response list, so a wrong `data_selector` or
     path yields an empty table rather than an error.
@@ -245,6 +245,18 @@ class TestChargebeeCatalogEndpoints:
                 "coupon_code",
                 {"code": "WELCOME-A1B2", "status": "redeemed", "coupon_id": "WELCOME", "coupon_set_id": "cs_1"},
             ),
+            (
+                "Quotes",
+                "/v2/quotes",
+                "quote",
+                {"id": "Q-101", "customer_id": "cus_1", "status": "accepted", "operation_type": "onetime_invoice"},
+            ),
+            (
+                "UnbilledCharges",
+                "/v2/unbilled_charges",
+                "unbilled_charge",
+                {"id": "ubc_1", "subscription_id": "sub_1", "entity_type": "adhoc", "amount": 250, "is_voided": False},
+            ),
         ],
     )
     def test_yields_the_nested_catalog_object(
@@ -320,6 +332,7 @@ class TestChargebeeIncrementalFilter:
         "PaymentSchedules": "updated_at[after]",
         "PaymentSources": "updated_at[after]",
         "PromotionalCredits": "created_at[after]",
+        "Quotes": "updated_at[after]",
         "Subscriptions": "updated_at[after]",
         "Transactions": "updated_at[after]",
         "Usages": "updated_at[after]",
@@ -355,7 +368,9 @@ class TestChargebeeIncrementalFilter:
         assert result.requests[0].param(self.CURSOR_PARAMS[endpoint]) is None
         assert result.raised is None
 
-    @pytest.mark.parametrize("endpoint", ["CouponCodes", "Coupons", "CreditUnits", "Disputes", "Features", "Meters"])
+    @pytest.mark.parametrize(
+        "endpoint", ["CouponCodes", "Coupons", "CreditUnits", "Disputes", "Features", "Meters", "UnbilledCharges"]
+    )
     def test_full_refresh_only_endpoints_ignore_incremental_watermark(self, endpoint: str) -> None:
         result = self._drive(endpoint, incremental=True, last_value=1750000000)
 

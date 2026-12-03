@@ -743,6 +743,7 @@ mod tests {
                 name: Some("Test Issue".to_string()),
                 description: Some("Test Description".to_string()),
                 created_at: self.issue_created_at,
+                receipt_age_ms: None,
             }
         }
 
@@ -1176,6 +1177,7 @@ mod tests {
             name: Some("Test".to_string()),
             description: Some("Test".to_string()),
             created_at: Utc::now(),
+            receipt_age_ms: None,
         };
 
         let issues_by_id = HashMap::from([

@@ -40,6 +40,7 @@ export function ToolsListHost(): JSX.Element {
         pageIndex,
         sortedBy,
         nothingCaptured,
+        lastBucketPartial,
         rangeTooLongDetail,
     } = useValues(toolsListLogic)
     const { setPageIndex, setOrder, reload } = useActions(toolsListLogic)
@@ -61,10 +62,11 @@ export function ToolsListHost(): JSX.Element {
                 order: sortedBy,
                 onOrder: setOrder,
                 onOpen: openTool,
+                lastBucketPartial,
                 traceShares,
                 'data-attr': DATA_ATTR,
             }),
-        [maxCalls, sortedBy, setOrder, openTool, traceShares]
+        [maxCalls, sortedBy, setOrder, openTool, lastBucketPartial, traceShares]
     )
 
     return (
@@ -112,49 +114,49 @@ export function ToolsListHost(): JSX.Element {
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}
             />
-            <ListTable<ToolListItemApi>
-                state={state}
-                columns={columns}
-                rows={items}
-                rowKey={(item) => item.key}
-                refreshing={refreshing}
-                onRow={(item) => ({ ...ROW_PROPS, className: 'cursor-pointer', onClick: () => openTool(item) })}
-                onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
-                onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
-                emptyState={
-                    nothingCaptured ? (
-                        <ToolsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
-                    ) : (
+            {state === 'empty' && nothingCaptured ? (
+                <ToolsSetupState tracesHref={urls.aiObservabilityTraces()} data-attr={DATA_ATTR} />
+            ) : (
+                <ListTable<ToolListItemApi>
+                    state={state}
+                    columns={columns}
+                    rows={items}
+                    rowKey={(item) => item.key}
+                    refreshing={refreshing}
+                    onRow={(item) => ({ ...ROW_PROPS, className: 'cursor-pointer', onClick: () => openTool(item) })}
+                    onPrevious={canShowPrevious ? () => setPageIndex(pageIndex - 1) : undefined}
+                    onNext={canShowNext ? () => setPageIndex(pageIndex + 1) : undefined}
+                    emptyState={
                         <ListEmptyState
                             title="No tool calls in this date range"
                             description="Pick a wider date range to see older tool calls."
                         />
-                    )
-                }
-                emptyFilteredState={
-                    <ListEmptyState
-                        title="No tools match"
-                        description="Change or clear the filters to see more tools."
-                        action={{
-                            label: 'Clear filters',
-                            onClick: clearFilters,
-                            'data-attr': `${DATA_ATTR}-clear-filters`,
-                        }}
-                    />
-                }
-                errorState={
-                    rangeTooLongDetail ? (
-                        <HomeRangeTooLong detail={rangeTooLongDetail} />
-                    ) : (
-                        <ListErrorState
-                            title="Could not load tools"
-                            description="Try again. If it keeps happening, contact support."
-                            retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                    }
+                    emptyFilteredState={
+                        <ListEmptyState
+                            title="No tools match"
+                            description="Change or clear the filters to see more tools."
+                            action={{
+                                label: 'Clear filters',
+                                onClick: clearFilters,
+                                'data-attr': `${DATA_ATTR}-clear-filters`,
+                            }}
                         />
-                    )
-                }
-                data-attr={DATA_ATTR}
-            />
+                    }
+                    errorState={
+                        rangeTooLongDetail ? (
+                            <HomeRangeTooLong detail={rangeTooLongDetail} />
+                        ) : (
+                            <ListErrorState
+                                title="Could not load tools"
+                                description="Try again. If it keeps happening, contact support."
+                                retry={{ onClick: reload, 'data-attr': `${DATA_ATTR}-retry` }}
+                            />
+                        )
+                    }
+                    data-attr={DATA_ATTR}
+                />
+            )}
             <ToolDrawerHost />
         </div>
     )
