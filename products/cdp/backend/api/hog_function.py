@@ -1299,7 +1299,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             return self.context["enforces_secret_reentry"]
         return secret_reentry_enforced(team)
 
-    def to_representation(self, data):
+    def to_representation(self, data: Any) -> dict:
         is_instance = isinstance(data, HogFunction)
         encrypted_inputs = data.encrypted_inputs or {} if is_instance else {}
         draft_encrypted_inputs = data.draft_encrypted_inputs or {} if is_instance else {}
@@ -2433,7 +2433,7 @@ class HogFunctionViewSet(
 
     @extend_schema(request=HogFunctionPublishRequestSerializer, responses={200: HogFunctionPublishResponseSerializer})
     @action(detail=True, methods=["POST"])
-    def publish(self, request: Request, *args, **kwargs):
+    def publish(self, request: Request, *args, **kwargs) -> Response:
         # Promote the staged draft to the live config. Two-step by design: a call without confirm only
         # echoes what would change, so callers — especially agents — never publish blind.
         param_serializer = HogFunctionPublishRequestSerializer(data=request.data)
