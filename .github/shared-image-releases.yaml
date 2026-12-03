@@ -62,7 +62,6 @@ filters:
         - products/feature_flags/backend/sdk_cache_provider.py
         - products/feature_flags/backend/local_evaluation.py
         - 'products/*/backend/facade/temporal.py'
-        - products/batch_exports/backend/temporal/registration.py
         - products/batch_exports/backend/temporal/metrics.py
         - products/data_modeling/backend/facade/temporal_metrics.py
         - products/data_modeling/backend/temporal/metrics.py
@@ -375,7 +374,7 @@ filters:
         - posthog/queryset_paging.py
         - posthog/sync.py
         - 'common/hogvm/**'
-    alertsPlatformSharedOrchestration: &alertsPlatformSharedOrchestration
+    alertsPlatformSharedOrchestration:
         - *sharedWorkerBase
         - 'products/alerts_platform/backend/**'
         - products/warehouse_sources/backend/temporal/__init__.py
@@ -1877,8 +1876,6 @@ filters:
         - ee/billing/billing_types.py
         - ee/billing/billing_manager.py
         - ee/models/license.py
-        - ee/models/property_definition.py
-        - ee/models/event_definition.py
         - posthog/api/services/query.py
         - posthog/api/search.py
         - posthog/api/sharing_publish_gate.py
@@ -2114,7 +2111,6 @@ filters:
         - ee/billing/quota_limiting.py
         - ee/models/license.py
         - ee/hogai/utils/untrusted.py
-        - ee/models/event_definition.py
         - posthog/api/capture.py
         - posthog/api/embedding_worker.py
         - posthog/api/statement_timeout.py
@@ -2499,9 +2495,8 @@ filters:
 
     alertsPlatformRegistrar:
         # The registrar reads what logs saw from ClickHouse with HogQL and records it for the platform,
-        # which is the work evaluation did for it before. It starts like the shared orchestration worker
-        # and runs the evaluation code, so it reuses both filters.
-        - *alertsPlatformSharedOrchestration
+        # which is the work evaluation did for it before. The evaluation filter already covers every row
+        # of the shared orchestration filter, so it reuses the evaluation filter alone.
         - *alertsPlatformEvaluation
 
     analyticsPlatformWorker:
@@ -2836,7 +2831,6 @@ filters:
         - 'products/warehouse_suggestions/backend/logic/**'
         - '!products/warehouse_suggestions/backend/logic/accept.py'
         - '!products/warehouse_suggestions/backend/logic/query_notes.py'
-        - '!products/warehouse_suggestions/backend/logic/rules_diff.py'
         - products/warehouse_suggestions/backend/models.py
         - products/warehouse_suggestions/backend/facade/contracts.py
         - products/warehouse_suggestions/backend/facade/enums.py
