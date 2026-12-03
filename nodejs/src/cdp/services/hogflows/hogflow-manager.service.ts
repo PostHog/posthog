@@ -133,7 +133,6 @@ export class HogFlowManagerService {
         return await this.loadHogFlowsByTeam(teamIds, await this.getHogFlowIdsForTeams(teamIds, triggerTypes))
     }
 
-    /** Only the flows with a `wait_until_condition` step or a conversion goal, picked in SQL so the others never load. */
     public async getHogFlowsWithWaitOrConversionForTeams(
         teamIds: Team['id'][]
     ): Promise<Record<Team['id'], HogFlow[]>> {
@@ -333,9 +332,6 @@ export class HogFlowManagerService {
         return byTeam
     }
 
-    // Kept out of the team listing every consumer reads, because it has to read each flow's whole `actions`.
-    // It must select every flow that `hasWaitUntilOrConversion` in the subscription matcher accepts: a flow it
-    // leaves out is never loaded, so its parked runs never wake.
     private async fetchTeamWaitOrConversionHogFlowIds(teamIds: string[]): Promise<Record<string, HogFlow['id'][]>> {
         const validIds = validTeamIds(teamIds)
         const response = await this.postgres.query<Pick<HogFlow, 'id' | 'team_id'>>(
@@ -351,8 +347,7 @@ export class HogFlowManagerService {
             'fetchTeamWaitOrConversionHogFlowIds'
         )
 
-        // An empty list rather than a missing entry: the loader caches a missing entry as null, and a null is
-        // reloaded in the foreground of the per-message team check instead of refreshed in the background.
+        // An empty list, not a missing entry: the loader caches a miss as null and reloads it in the foreground.
         const byTeam: Record<string, HogFlow['id'][]> = Object.fromEntries(validIds.map((id) => [id.toString(), []]))
         for (const row of response.rows) {
             byTeam[row.team_id.toString()].push(row.id)

@@ -1234,7 +1234,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return this.hasPinnedGoals(teamId)
     }
 
-    // Every use of the loaded flows filters them down to the ones with a wait step or a conversion goal.
     private async loadHogFlowsForTeams(teamIds: number[]): Promise<Record<number, HogFlow[]>> {
         return this.config.CDP_SUBSCRIPTION_MATCHER_LOAD_ONLY_NEEDED
             ? await this.hogFlowManager.getHogFlowsWithWaitOrConversionForTeams(teamIds)

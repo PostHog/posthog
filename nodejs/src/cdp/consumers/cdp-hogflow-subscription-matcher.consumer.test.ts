@@ -1532,10 +1532,8 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 ])
 
                 expect(result.map((g: HogFunctionInvocationGlobals) => g.project.id)).toEqual([1, 1])
-                // getTeam is reached once for the actionable team, never for team 2.
                 expect(getTeam).toHaveBeenCalledTimes(1)
                 expect(getTeam).toHaveBeenCalledWith(1)
-                // Each skipped message still counts, though the team was checked once.
                 expect(await skipCount('no_actionable_flow')).toBe(noActionableFlowBefore + 2)
             }
         )
