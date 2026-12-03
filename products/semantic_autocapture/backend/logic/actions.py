@@ -32,6 +32,9 @@ _ROLE_OF_PHRASE: dict[str, str] = {}
 for _role, _phrase in ANCESTOR_ROLES.items():
     _ROLE_OF_PHRASE.setdefault(_phrase, _role)
 _EXTRAS = ("tag", "href", "label", "ancestor", "url")
+_SELECTOR_PART = re.compile(r'\[[^=\]]+="(?:[^"\\]|\\.)*"\]')
+# Every quoted value in a chain, whatever attribute it belongs to: an attribute's value, an element's text or its link.
+_CHAIN_VALUE = re.compile(r'="((?:[^"\\]|\\.)*)"')
 
 
 def _quoted(value: str) -> str:
@@ -233,11 +236,19 @@ def _step(signature: InteractionSignature, constraints: dict[str, str], members:
     )
 
 
-def _selector_part_matches(part: str, signature: InteractionSignature) -> bool:
+def _selector_part(part: str) -> tuple[str, str] | None:
+    """The attribute and the unescaped value of one `[attribute="value"]` part of a selector."""
     parsed = re.fullmatch(r'\[([^=\]]+)="(.*)"\]', part)
     if parsed is None:
+        return None
+    return parsed.group(1), parsed.group(2).replace('\\"', '"').replace("\\\\", "\\")
+
+
+def _selector_part_matches(part: str, signature: InteractionSignature) -> bool:
+    parsed = _selector_part(part)
+    if parsed is None:
         return False
-    attribute, value = parsed.group(1), parsed.group(2).replace('\\"', '"').replace("\\\\", "\\")
+    attribute, value = parsed
     if attribute == "role":
         return ANCESTOR_ROLES.get(value) == signature.ancestor or f'attr__role="{value}"' in signature.sample_chain
     # An Action selector matches the attribute on any element of the chain. The sample chain can be cut short, so
@@ -264,7 +275,7 @@ def step_matches(step: ProposedActionStep, signature: InteractionSignature) -> b
     ):
         return False
     if step.selector is not None and not all(
-        _selector_part_matches(part, signature) for part in re.findall(r'\[[^=\]]+="(?:[^"\\]|\\.)*"\]', step.selector)
+        _selector_part_matches(part, signature) for part in _SELECTOR_PART.findall(step.selector)
     ):
         return False
     if step.text is not None and signature.label != step.text:
@@ -278,24 +289,89 @@ def step_matches(step: ProposedActionStep, signature: InteractionSignature) -> b
     return True
 
 
+class SignatureIndex:
+    """Signatures by event type and by every value they carry, so a step is checked only against the signatures
+    that could match it. Checking every step against every signature grows with the square of the signature count."""
+
+    def __init__(self, signatures: list[InteractionSignature]) -> None:
+        self.signatures = signatures
+        self._by_event: dict[str, list[int]] = {}
+        self._linked: dict[str, list[int]] = {}
+        self._by_value: dict[tuple[str, str], set[int]] = {}
+        for index, signature in enumerate(signatures):
+            event = signature.event_type
+            self._by_event.setdefault(event, []).append(index)
+            if signature.href:
+                self._linked.setdefault(event, []).append(index)
+            values = {*_CHAIN_VALUE.findall(signature.sample_chain), signature.data_attr, signature.label}
+            values.add(signature.ancestor)
+            for value in values - {""}:
+                self._by_value.setdefault((event, value), set()).add(index)
+
+    def matching(self, step: ProposedActionStep) -> list[int]:
+        """The signatures the step matches, in order."""
+        return [index for index in self._shortlist(step) if step_matches(step, self.signatures[index])]
+
+    def matches_other(self, step: ProposedActionStep, members: set[int]) -> bool:
+        return any(
+            index not in members and step_matches(step, self.signatures[index]) for index in self._shortlist(step)
+        )
+
+    def _shortlist(self, step: ProposedActionStep) -> list[int]:
+        """Every signature the step can match, and usually few others."""
+        found: set[int] | None = None
+        for values in _required_values(step):
+            holders = set().union(*(self._by_value.get((step.event_type, value), set()) for value in values))
+            found = holders if found is None else found & holders
+        if found is not None:
+            return sorted(found)
+        return (self._linked if step.href is not None else self._by_event).get(step.event_type, [])
+
+
+def _required_values(step: ProposedActionStep) -> list[set[str]]:
+    """For each selector part and text of the step, the values one of which a signature must carry to match it.
+
+    A selector value that holds a quote, or any value that holds a backslash, can be written in a chain in more than
+    one way, so it is left out and does not narrow the signatures.
+    """
+    required = []
+    for part in _SELECTOR_PART.findall(step.selector or ""):
+        parsed = _selector_part(part)
+        if parsed is None:
+            continue
+        attribute, value = parsed
+        if not value or '"' in value or "\\" in value:
+            continue
+        phrase = ANCESTOR_ROLES.get(value) if attribute == "role" else None
+        required.append({value, phrase} if phrase else {value})
+    if step.text and "\\" not in step.text:
+        required.append({step.text, step.text.replace('"', '\\"')})
+    return required
+
+
 def propose_action(
-    label: ClusterLabel, signatures: list[InteractionSignature], data_attributes: list[str]
+    label: ClusterLabel,
+    signatures: list[InteractionSignature],
+    data_attributes: list[str],
+    index: SignatureIndex | None = None,
 ) -> ProposedAction:
+    """Steps that match the event's signatures and no other. Pass an index of the same signatures when proposing
+    several actions, so it is built once."""
+    known = index if index is not None else SignatureIndex(signatures)
     members = set(label.members)
-    others = [signature for index, signature in enumerate(signatures) if index not in members]
     chosen: dict[tuple[str | None, ...], ProposedActionStep] = {}
     for_review: list[int] = []
-    for index in label.members:
-        signature = signatures[index]
+    for member in label.members:
+        signature = signatures[member]
         for constraints in _candidates(signature, data_attributes):
-            step = _step(signature, constraints, [index])
-            if not any(step_matches(step, other) for other in others):
+            step = _step(signature, constraints, [member])
+            if not known.matches_other(step, members):
                 key = (step.event_type, step.tag_name, step.selector, step.text, step.href, step.url)
                 previous = chosen.get(key)
-                chosen[key] = _step(signature, constraints, [*(previous.members if previous else []), index])
+                chosen[key] = _step(signature, constraints, [*(previous.members if previous else []), member])
                 break
         else:
-            for_review.append(index)
+            for_review.append(member)
     # Steps that differ only in their page become one step on any of those pages. It matches exactly what the separate
     # steps match, so it stays exact, and a reviewer reads one step instead of one per page.
     by_page: dict[tuple[str | bool | None, ...], list[ProposedActionStep]] = {}
@@ -318,7 +394,8 @@ def propose_action(
 def propose_actions(
     labels: list[ClusterLabel], signatures: list[InteractionSignature], data_attributes: list[str]
 ) -> list[ProposedAction]:
-    return [propose_action(label, signatures, data_attributes) for label in labels if label.name]
+    index = SignatureIndex(signatures)
+    return [propose_action(label, signatures, data_attributes, index) for label in labels if label.name]
 
 
 def action_step_fields(step: ProposedActionStep) -> dict[str, Any]:

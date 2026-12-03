@@ -30,7 +30,7 @@ from ..facade.contracts import (
     ProposedActionStep,
     SignatureInterpretation,
 )
-from .actions import propose_action, step_matches
+from .actions import SignatureIndex, propose_action
 from .clustering import Embedder, embed_texts, reading_text
 from .interpretation import MODEL
 from .labeling import CHANGE_EVENT_TYPES
@@ -89,8 +89,9 @@ MATCH_FORMAT: ResponseFormatJSONSchema = {
 
 def unseen_signatures(signatures: list[InteractionSignature], approved: list[ApprovedEvent]) -> list[int]:
     """Signatures that no step of any approved event matches."""
-    steps = [step for event in approved for step in event.steps]
-    return [index for index, signature in enumerate(signatures) if not any(step_matches(s, signature) for s in steps)]
+    known = SignatureIndex(signatures)
+    matched = {match for event in approved for step in event.steps for match in known.matching(step)}
+    return [index for index in range(len(signatures)) if index not in matched]
 
 
 def candidate_events(
@@ -241,19 +242,18 @@ def _steps_for(
     """A step per settled signature that matches it and no signature outside this event."""
     if not settled:
         return {}
+    known = SignatureIndex(signatures)
     # Signatures the event already counts are its own, so a new step may match them too.
-    already = [
-        index for index, s in enumerate(signatures) if any(step_matches(step, s) for step in approved[event].steps)
-    ]
+    already = {match for step in approved[event].steps for match in known.matching(step)}
     label = ClusterLabel(
         name=approved[event].name,
         description=approved[event].description,
         justification="",
         confidence=1.0,
-        members=sorted(set(settled) | set(already)),
+        members=sorted(set(settled) | already),
         rejected=[],
     )
-    action = propose_action(label, signatures, data_attributes)
+    action = propose_action(label, signatures, data_attributes, known)
     return {index: step for step in action.steps for index in step.members if index in settled}
 
 

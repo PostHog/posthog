@@ -6,8 +6,18 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.semantic_autocapture.backend.facade.contracts import ClusterLabel, InteractionSignature
-from products.semantic_autocapture.backend.logic.actions import href_pattern, propose_action, url_pattern
+from products.semantic_autocapture.backend.facade.contracts import (
+    ClusterLabel,
+    InteractionSignature,
+    ProposedActionStep,
+)
+from products.semantic_autocapture.backend.logic.actions import (
+    SignatureIndex,
+    href_pattern,
+    propose_action,
+    step_matches,
+    url_pattern,
+)
 
 SEEN_AT = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
 DATA_ATTRIBUTES = ["data-attr", "data-test"]
@@ -231,6 +241,52 @@ class TestProposeAction(SimpleTestCase):
         assert [(s.tag_name, s.selector, s.text, s.href, s.url, s.members) for s in action.steps] == expected_steps
         assert all(s.event_type == signatures[s.members[0]].event_type for s in action.steps)
         assert action.for_review == expected_for_review
+
+    @parameterized.expand(
+        [
+            ("identifier_in_a_cut_chain", {"selector": '[data-attr="save"]'}),
+            ("role_named_only_by_the_ancestor_phrase", {"tag_name": "button", "selector": '[role="dialog"]'}),
+            ("text_with_quotes_in_the_chain", {"text": 'Say "hi"'}),
+            ("text_on_an_attribute_whose_name_ends_in_text", {"text": "Home"}),
+            ("selector_value_with_a_quote", {"selector": '[aria-label="Say \\"hi\\""]'}),
+            ("link_target_only", {"href": href_pattern("/project/:id/insights")}),
+            ("submitted_form", {"event_type": "submit", "tag_name": "form"}),
+        ]
+    )
+    def test_index_finds_every_signature_a_step_matches(self, _name: str, fields: dict[str, Any]) -> None:
+        signatures = [
+            _signature(data_attr="save", sample_chain=_chain("button:")),
+            _signature(ancestor="a dialog", sample_chain=_chain("button.close:")),
+            _signature(label="Hello", sample_chain=_chain('span:text="Say \\"hi\\""')),
+            _signature(label='Say "hi"', sample_chain=_chain('button:attr__aria-label="Say \\"hi\\""')),
+            _signature(sample_chain=_chain('img:attr__alt-text="Home"')),
+            _signature(
+                target_tag="a", href="/project/2/insights", sample_chain=_chain('a:attr__href="/project/2/insights"')
+            ),
+            _signature(event_type="submit", target_tag="form", sample_chain=_chain("form:")),
+            _signature(
+                event_type="submit", target_tag="form", path="/project/:id/surveys", sample_chain=_chain("form:")
+            ),
+        ]
+        step = ProposedActionStep(
+            **{
+                "event_type": "click",
+                "tag_name": None,
+                "selector": None,
+                "text": None,
+                "href": None,
+                "href_matching": None,
+                "url": None,
+                "url_matching": None,
+                "members": [],
+                **fields,
+            }
+        )
+
+        expected = [index for index, signature in enumerate(signatures) if step_matches(step, signature)]
+
+        assert expected
+        assert SignatureIndex(signatures).matching(step) == expected
 
     @parameterized.expand(
         [
