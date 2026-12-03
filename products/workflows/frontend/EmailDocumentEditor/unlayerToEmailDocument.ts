@@ -813,6 +813,8 @@ interface ConvertContext {
     exportedStyles: ExportedStyles
     /** This block's cell in the old editor's html, when it could be matched to the block. */
     exportedCell?: ExportedCell
+    /** The row's html from the old editor exists, so a block it can't rebuild can keep it. */
+    rowExported: boolean
     /** The page doesn't reset paragraph margins, as some versions of the old editor's html don't. */
     paragraphMargins: boolean
 }
@@ -1018,7 +1020,7 @@ function convertContentBlocksWithoutPhone(
     content: Record<string, any>,
     contentWidth: number,
     rowSidePadding: number,
-    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, paragraphMargins }: ConvertContext
+    { unsupported, hoverButtons, exportedStyles: styles, exportedCell, rowExported, paragraphMargins }: ConvertContext
 ): JSONContent[] {
     const values = content.values ?? {}
     if (
@@ -1220,7 +1222,7 @@ function convertContentBlocksWithoutPhone(
                 },
             ]
         case 'menu':
-            return menuBlocks(values, unsupported, !!exportedCell)
+            return menuBlocks(values, unsupported, rowExported)
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.
@@ -1519,6 +1521,7 @@ export function unlayerToEmailDocument(
                     screens,
                     exportedStyles: styles,
                     exportedCell: exportedCells?.[contentIndex++],
+                    rowExported: !!rowHtml,
                     paragraphMargins,
                 })
             )
