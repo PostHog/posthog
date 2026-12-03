@@ -638,5 +638,5 @@ def pushdown_projections(node: _T_AST, context: HogQLContext, *, narrow_properti
     optimizer = ProjectionPushdownOptimizer(context)
     result = optimizer.optimize(node)
     if narrow_properties and optimizer.converged:
-        narrow_exported_properties(optimizer, context)
+        narrow_exported_properties(optimizer, context, result)
     return cast(_T_AST, result)

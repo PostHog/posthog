@@ -35,7 +35,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.models import StringJSONDatabaseField
 from posthog.hogql.database.schema.events import EventsTable
 from posthog.hogql.database.schema.util.null_sentinels import null_if_sentinels
-from posthog.hogql.visitor import clone_expr
+from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
 if TYPE_CHECKING:
     from posthog.hogql.transforms.projection_pushdown import ProjectionPushdownOptimizer, SubqueryNode
@@ -43,9 +43,11 @@ if TYPE_CHECKING:
 _MAP_TYPE_NAME = "Map(String, Nullable(String))"
 
 
-def narrow_exported_properties(optimizer: "ProjectionPushdownOptimizer", context: HogQLContext) -> None:
+def narrow_exported_properties(
+    optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode"
+) -> None:
     """Mutates the optimized query in place."""
-    _ExportedPropertiesNarrower(optimizer, context).run()
+    _ExportedPropertiesNarrower(optimizer, context, root).run()
 
 
 def document_key_extract(document: ast.Expr, chain: list[str | int]) -> ast.Expr:
@@ -97,12 +99,50 @@ def _unwrap_aliases(expr: ast.Expr) -> ast.Expr:
     return expr
 
 
+class _RepointedColumnFinder(TraversingVisitor):
+    """Finds the select columns that are a function call around a re-pointed key read, each with its select."""
+
+    def __init__(self, repointed: set[int]) -> None:
+        super().__init__()
+        self.repointed = repointed
+        self.found: dict[int, tuple[ast.SelectQuery, ast.Call]] = {}
+        self._select_of: dict[int, ast.SelectQuery] = {}
+        self._open: list[ast.Call] = []
+
+    def visit(self, node: ast.AST | None) -> None:
+        if id(node) in self.repointed:
+            for column in self._open:
+                self.found[id(column)] = (self._select_of[id(column)], column)
+            return
+        super().visit(node)
+
+    def visit_select_query(self, node: ast.SelectQuery) -> None:
+        for column in node.select:
+            if isinstance(column, ast.Call):
+                self._select_of[id(column)] = node
+        super().visit_select_query(node)
+
+    def visit_call(self, node: ast.Call) -> None:
+        is_column = id(node) in self._select_of
+        if is_column:
+            self._open.append(node)
+        super().visit_call(node)
+        if is_column:
+            self._open.pop()
+
+    def visit_field(self, node: ast.Field) -> None:
+        # A field's type holds no select column, and the default walk of every type is slow on a large query.
+        pass
+
+
 class _ExportedPropertiesNarrower:
-    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext):
+    def __init__(self, optimizer: "ProjectionPushdownOptimizer", context: HogQLContext, root: "SubqueryNode"):
         self.optimizer = optimizer
         self.context = context
+        self.root = root
         self._registered = {id(node) for node in optimizer.subquery_map.values()}
         self._exprs_by_name: dict[int, dict[str, ast.Expr]] = {}
+        self._repointed: set[int] = set()
 
     def run(self) -> None:
         for group in self._column_groups():
@@ -112,6 +152,25 @@ class _ExportedPropertiesNarrower:
                 self._rewrite_reads(node, name)
                 if isinstance(node, ast.SelectQuery) and self._events_source(node, name) is not None:
                     self._rewrite_export(node, name)
+        if self._repointed:
+            finder = _RepointedColumnFinder(self._repointed)
+            finder.visit(self.root)
+            for select, column in finder.found.values():
+                self._keep_column_name(select, column)
+
+    def _keep_column_name(self, select: ast.SelectQuery, column: ast.Call) -> None:
+        """Gives a function column the name the resolver recorded for it. The printer names an unaliased function
+        column after its HogQL text, which a re-pointed read changes, while an enclosing query refers to the column
+        by the recorded name. The column stays unaliased when the resolver recorded the name for another column or
+        another column of the select carries it, because the enclosing query reads that other column."""
+        assert select.type is not None and column.type is not None
+        name = next((name for name, recorded in select.type.columns.items() if recorded is column.type), None)
+        if name is None or self.optimizer.select_position(select, name) is not None:
+            return
+        position = next(index for index, expr in enumerate(select.select) if expr is column)
+        select.select[position] = ast.Alias(
+            alias=name, expr=column, type=ast.FieldAliasType(alias=name, type=column.type)
+        )
 
     def _column_groups(self) -> list[list[tuple["SubqueryNode", str]]]:
         """The columns that carry one value between them, so one decision covers them all: a column and the child
@@ -271,6 +330,7 @@ class _ExportedPropertiesNarrower:
             array=base, property=ast.Constant(value=property_type.chain[0]), type=ast.StringType(nullable=True)
         )
         new_expr = document_key_extract(lookup, list(property_type.chain[1:]))
+        self._repointed.add(id(new_expr))
         if isinstance(holder, ast.SelectQuery):
             position = next(index for index, column in enumerate(holder.select) if column is field_node)
             # The cached names and positions keep the replaced field, as the column groups were decided with it.

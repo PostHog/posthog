@@ -371,6 +371,16 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "max(lower(toString(properties['amount']))) FROM latest",
             ),
             (
+                "star_over_unnamed_function_columns",
+                f"WITH e AS {STAR_EVENTS}, agg AS (SELECT uniq(properties.email), max(lower(properties['utm_source'])) FROM e) "
+                "SELECT * FROM agg",
+            ),
+            (
+                "function_column_named_like_a_star_column",
+                "SELECT `lower(properties.email)` FROM (SELECT *, lower(properties.email) FROM "
+                "(SELECT upper(properties.email) AS `lower(properties.email)`, properties FROM events)) ORDER BY 1",
+            ),
+            (
                 "union_branches",
                 "SELECT properties.email FROM (SELECT properties FROM events UNION ALL SELECT properties FROM events) ORDER BY 1",
             ),
