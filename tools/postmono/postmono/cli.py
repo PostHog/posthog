@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from postmono.config import ConfigChecker, ConfigError, ConfigReader
-from postmono.inputs import ChangeReader, EvidenceReader, FactsReader, InputError, Inventory
+from postmono.inputs import ChangeReader, EvidenceReader, FactsReader, InputError, Inventory, RevisionReader, Revisions
 from postmono.planner import Planner
 
 # A failure writes no plan, so the caller falls back to its full run.
@@ -62,7 +62,16 @@ class Cli:
         pick = commands.add_parser("pick", help="write the test plan for a change")
         pick.add_argument("--root", type=Path, default=Path("."), help="repository root (default: .)")
         pick.add_argument("--config", type=Path, help="policy file (default: <root>/postmono.toml)")
-        pick.add_argument("--evidence-dir", type=Path, help="where the evidence files sit (default: <root>)")
+        pick.add_argument(
+            "--evidence-dir",
+            type=Path,
+            help="where the evidence files sit, outside --root; without it every evidence file reads as missing",
+        )
+        pick.add_argument(
+            "--require-stamps",
+            action="store_true",
+            help="read an evidence file without a head stamp as missing; needs --base and --head",
+        )
         changes = pick.add_mutually_exclusive_group(required=True)
         changes.add_argument("--base", help="base revision; needs --head")
         changes.add_argument("--diff-file", type=Path, help="`git diff --name-status --no-renames` output")
@@ -97,15 +106,20 @@ class Cli:
 
     def _pick(self, args: argparse.Namespace) -> int:
         root: Path = args.root
+        if args.require_stamps and args.base is None:
+            raise InputError("--require-stamps needs --base and --head, since a diff file names no revision")
         config = ConfigReader(args.config or root / "postmono.toml").read()
+        revisions = Revisions(base=None, head=None)
         if args.base is not None:
             if args.head is None:
                 raise InputError("--base needs --head")
             changes = ChangeReader().from_git(root, args.base, args.head)
+            revisions = RevisionReader().resolve(root, args.base, args.head)
         else:
             changes = ChangeReader().from_file(args.diff_file)
         facts = FactsReader().from_file(args.facts) if args.facts else FactsReader().for_stage(args.stage)
-        evidence = EvidenceReader(args.evidence_dir or root).read(config, changes)
+        reader = EvidenceReader(args.evidence_dir, root, revisions, args.require_stamps)
+        evidence = reader.read(config, changes)
         plan = Planner(config, Inventory.scan(root, config), changes, evidence, facts).plan()
         args.out.write_text(json.dumps(plan, indent=2, sort_keys=True) + "\n")
         if args.explain:

@@ -100,6 +100,26 @@ class ChangeReader:
 
 
 @dataclass(frozen=True)
+class Revisions:
+    """The full SHAs a plan is for. Both are None for a diff file, which names no revision."""
+
+    base: str | None
+    head: str | None
+
+
+class RevisionReader:
+    def resolve(self, root: Path, base: str, head: str) -> Revisions:
+        return Revisions(base=self._sha(root, base), head=self._sha(root, head))
+
+    def _sha(self, root: Path, revision: str) -> str:
+        command = ["git", "rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}"]
+        try:
+            return subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise InputError(f"cannot resolve {revision}: {error}") from error
+
+
+@dataclass(frozen=True)
 class Facts:
     stage: str
     full_pass: bool
@@ -273,6 +293,8 @@ class EvidenceSet:
     reach: dict[str, ReachEvidence] = field(default_factory=dict)
     # None when the config names no links evidence, so the repo has no links to follow.
     links: LinksEvidence | None = None
+    # The sha256 of the bytes of each evidence file that was read, by file name.
+    digests: dict[str, str] = field(default_factory=dict)
 
 
 class MalformedEvidence(Exception):
@@ -334,10 +356,21 @@ class EvidenceReader:
 
     FORMAT = 1
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(
+        self,
+        directory: Path | None,
+        root: Path,
+        revisions: Revisions,
+        require_stamps: bool,
+    ) -> None:
         self.directory = directory
+        self.root = root
+        self.revisions = revisions
+        self.require_stamps = require_stamps
+        self.digests: dict[str, str] = {}
 
     def read(self, config: Config, changes: ChangeSet) -> EvidenceSet:
+        self.digests = {}
         graph = self._graph(config)
         selectors = {
             source.name: self._selector(source.file, self._variants_reading(config, source.name))
@@ -351,18 +384,59 @@ class EvidenceReader:
                 reach[source.name] = ReachEvidence(False, False, "not read: no trigger changed", frozenset())
         link_sources = config.evidence_of_kind("links")
         links = self._links(link_sources[0].file) if link_sources else None
-        return EvidenceSet(graph=graph, selectors=selectors, reach=reach, links=links)
+        return EvidenceSet(graph=graph, selectors=selectors, reach=reach, links=links, digests=dict(self.digests))
+
+    def _path(self, file: str) -> tuple[Path | None, str]:
+        """Where `file` sits, or None with the reason it may not be read.
+
+        Evidence inside --root could come from the change it plans, so a change could narrow its own plan.
+        """
+        if self.directory is None:
+            return None, "no --evidence-dir given"
+        root = self.root.resolve()
+        directory = self.directory.resolve()
+        if directory.is_relative_to(root):
+            return None, f"the evidence directory {directory} is inside --root {root}"
+        path = (directory / file).resolve()
+        if path.is_relative_to(root):
+            return None, f"{file} resolves to {path}, inside --root {root}"
+        return path, ""
+
+    def _stamp_problem(self, file: str, data: dict[str, Any]) -> str:
+        """Why the file's base or head stamp rules it out, or "" when the stamps fit this run.
+
+        Only a head stamp can be required: every producer reads the head tree, but not every one knows the base.
+        """
+        for key, expected in (("base", self.revisions.base), ("head", self.revisions.head)):
+            stamp = data.get(key)
+            if stamp is None:
+                if key == "head" and self.require_stamps:
+                    return f"{file} has no head stamp"
+                continue
+            if expected is not None and stamp != expected:
+                return f"{file} describes {key} {stamp}, not {expected}"
+        return ""
 
     def _load(self, file: str) -> tuple[dict[str, Any] | None, str]:
-        path = self.directory / file
+        path, reason = self._path(file)
+        if path is None:
+            return None, reason
         if not path.exists():
             return None, f"{file} is missing"
         try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError) as error:
+            raw = path.read_bytes()
+        except OSError as error:
+            return None, f"{file} is unreadable: {error}"
+        self.digests[file] = hashlib.sha256(raw).hexdigest()
+        try:
+            data = json.loads(raw)
+        except ValueError as error:
             return None, f"{file} is unreadable: {error}"
         if not isinstance(data, dict) or data.get("format") != self.FORMAT:
             return None, f"{file} is not format {self.FORMAT}"
+        reason = self._stamp_problem(file, data)
+        if reason:
+            return None, reason
         return data, ""
 
     def _graph(self, config: Config) -> GraphEvidence:

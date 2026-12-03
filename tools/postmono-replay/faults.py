@@ -11,6 +11,9 @@ Then each evidence file the case carries is broken one way at a time, and the ca
   or is deferred to a later stage, as a draft defers Django when its selector failed;
 - a malformed, incomplete or stale file must be read as unknown: its plan runs everything the plan without the
   file runs, with no deferral allowed, so no part of a broken file can narrow anything;
+- a file stamped with another base or head revision must be read as unknown the same way. The planner compares
+  stamps only when it diffs two revisions itself, so these faults commit the case's diff as a base and a head
+  revision in a separate copy of the case and plan it with --base and --head;
 - either way the plan's evidence summary must name why the file was not used;
 - every plan set, intact or broken, must pass the safety floor (floor.py), so a deferral lands on a stage that runs
   it even though the same broken file is present there;
@@ -19,8 +22,8 @@ Then each evidence file the case carries is broken one way at a time, and the ca
 
 The tool fails when no case loads or `--only` selects none.
 
-Stale evidence here means a file in another format version. Evidence that is complete and well-formed but
-describes another revision cannot be told apart from current evidence by the planner.
+Stale evidence here means a file in another format version, or one stamped with another revision. An unstamped file
+that describes another revision cannot be told apart from current evidence by the planner.
 
     uv run --no-project tools/postmono-replay/faults.py --config postmono.toml --cases tools/postmono-replay/cases
 """
@@ -36,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from floor import SafetyFloor
-from replay import DEFAULT_CANDIDATE, Case, ExecutedSet, Policy, load_cases, refused_on_purpose
+from replay import DEFAULT_CANDIDATE, EVIDENCE_DIR, REPO_DIR, Case, ExecutedSet, Policy, load_cases, refused_on_purpose
 
 GRAPH = "hoglint-evidence.json"
 SELECTOR = "selection.postmono.json"
@@ -49,6 +52,8 @@ SOURCE_OF_FILE = {
     LINKS: "links",
 }
 REMOVE = None
+# A full SHA that no case's history has.
+STALE_SHA = "0" * 40
 Plans = dict[tuple[str, bool], dict[str, Any] | None]
 
 
@@ -104,6 +109,11 @@ EVIDENCE_FAULTS = (
     ),
     EvidenceFault("links_not_pairs", (LINKS,), lambda data: with_fields(data, links=["products/x/CLAUDE.md"])),
 )
+# Planned in git mode against the plan without the file, also in git mode.
+STAMP_FAULTS = (
+    EvidenceFault("head_stamp_stale", (), lambda data: with_fields(data, head=STALE_SHA)),
+    EvidenceFault("base_stamp_stale", (), lambda data: with_fields(data, base=STALE_SHA)),
+)
 
 # Facts the candidate must refuse: (name, facts file text or REMOVE). The stage comes from the case.
 FACTS_FAULTS: tuple[tuple[str, Callable[[dict[str, Any]], str | None]], ...] = (
@@ -143,20 +153,73 @@ class PickResult:
     stderr: str
 
 
+class CaseHistory:
+    """Commits a case's diff in its materialized repo as a base and a head revision, so `git diff` gives the case's
+    diff back and the candidate can plan it in git mode."""
+
+    STATUSES = ("A", "D", "M")
+
+    def _git(self, repo: Path, *args: str, stdin: str | None = None) -> str:
+        # The scratch repo must not pick up the caller's signing or hooks, and a path is never a glob.
+        command = ["git", "-c", "user.name=postmono-faults", "-c", "user.email=faults@example.com"]
+        command += ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "--literal-pathspecs", *args]
+        return subprocess.run(command, cwd=repo, input=stdin, capture_output=True, text=True, check=True).stdout.strip()
+
+    def _commit(self, repo: Path, files: list[str], message: str) -> str:
+        if files:
+            pathspecs = "".join(f"{file}\0" for file in files)
+            self._git(repo, "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul", stdin=pathspecs)
+        self._git(repo, "commit", "--quiet", "--allow-empty", "-m", message)
+        return self._git(repo, "rev-parse", "HEAD")
+
+    def commit(self, repo: Path, diff: list[str]) -> tuple[str, str] | None:
+        """The base and head SHAs, or None when the diff has a line this cannot rebuild as the same diff."""
+        pairs: list[tuple[str, str]] = []
+        for line in diff:
+            status, _, file = line.partition("\t")
+            if status not in self.STATUSES or not file or file.startswith('"'):
+                return None
+            pairs.append((status, file))
+        try:
+            self._git(repo, "init", "--quiet")
+            before = [file for status, file in pairs if status != "A"]
+            for file in before:
+                (repo / file).parent.mkdir(parents=True, exist_ok=True)
+                (repo / file).write_text("base\n")
+            base = self._commit(repo, before, "base")
+            for status, file in pairs:
+                if status == "D":
+                    (repo / file).unlink()
+                    continue
+                (repo / file).parent.mkdir(parents=True, exist_ok=True)
+                (repo / file).write_text("head\n")
+            head = self._commit(repo, [file for _, file in pairs], "head")
+        except (OSError, subprocess.CalledProcessError):
+            return None
+        return base, head
+
+
 class Picker:
     """Runs the candidate on a materialized case with a facts file written as given."""
 
     def __init__(self, command: list[str]) -> None:
         self.command = command
 
-    def plan(self, workdir: Path, facts_text: str | None, name: str) -> PickResult:
+    def plan(
+        self, workdir: Path, facts_text: str | None, name: str, revisions: tuple[str, str] | None = None
+    ) -> PickResult:
+        """Plans the case's diff file, or with `revisions` the base and head commits of its repo."""
         facts_file = workdir / f"facts-{name}.json"
         facts_file.unlink(missing_ok=True)
         if facts_text is not None:
             facts_file.write_text(facts_text)
         out = workdir / f"plan-{name}.json"
         out.unlink(missing_ok=True)
-        args = ["pick", "--root", str(workdir), "--diff-file", str(workdir / "diff.txt")]
+        args = ["pick", "--root", str(workdir / REPO_DIR), "--evidence-dir", str(workdir / EVIDENCE_DIR)]
+        if revisions is None:
+            args += ["--diff-file", str(workdir / "diff.txt")]
+        else:
+            args += ["--base", revisions[0], "--head", revisions[1]]
         args += ["--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         plan = json.loads(out.read_text()) if out.exists() else None
@@ -171,12 +234,13 @@ class FaultInjection:
         self.floor = floor or SafetyFloor()
         self.stages = self.policy.stages
 
-    def _plans(self, case: Case, workdir: Path, label: str) -> Plans:
+    def _plans(self, case: Case, workdir: Path, label: str, revisions: tuple[str, str] | None = None) -> Plans:
         plans: Plans = {}
         for stage in self.stages:
             for full_pass in (False, True):
                 facts = json.dumps({**case.facts, "stage": stage, "full_pass": full_pass})
-                plans[stage, full_pass] = self.picker.plan(workdir, facts, f"{label}-{stage}-{full_pass}").plan
+                name = f"{label}-{stage}-{full_pass}"
+                plans[stage, full_pass] = self.picker.plan(workdir, facts, name, revisions).plan
         return plans
 
     def run_case(self, case: Case) -> list[str]:
@@ -201,17 +265,47 @@ class FaultInjection:
                         problems.extend(self._compare(file, fault, intact, plans, "the intact plan"))
                     else:
                         problems.extend(self._compare(file, fault, missing, plans, "the plan without the file"))
-                (workdir / file).write_text(json.dumps(data))
+                (workdir / EVIDENCE_DIR / file).write_text(json.dumps(data))
             problems.extend(self._facts_faults(case, workdir))
+        problems.extend(self._stamp_faults(case))
         return [f"{case.id}: {problem}" for problem in problems]
 
-    def _broken_plans(self, case: Case, workdir: Path, file: str, data: dict[str, Any], fault: EvidenceFault) -> Plans:
+    def _stamp_faults(self, case: Case) -> list[str]:
+        evidence = {file: data for file, data in sorted(case.data.get("evidence", {}).items()) if data is not None}
+        if not evidence:
+            return []
+        problems: list[str] = []
+        with tempfile.TemporaryDirectory(prefix="postmono-stamps-") as directory:
+            workdir = Path(directory)
+            case.materialize(workdir, self.config_path, self.policy.unit_glob)
+            revisions = CaseHistory().commit(workdir / REPO_DIR, case.data["diff"])
+            if revisions is None:
+                return ["stamp faults: cannot commit the diff as a base and a head revision"]
+            for file, data in evidence.items():
+                missing = self._broken_plans(case, workdir, file, data, MISSING, revisions)
+                for fault in STAMP_FAULTS:
+                    plans = self._broken_plans(case, workdir, file, data, fault, revisions)
+                    floor = self.floor.check(case.data, plans)
+                    problems.extend(f"{file} {fault.name}: FLOOR {violation}" for violation in floor)
+                    problems.extend(self._compare(file, fault, missing, plans, "the plan without the file"))
+                (workdir / EVIDENCE_DIR / file).write_text(json.dumps(data))
+        return problems
+
+    def _broken_plans(
+        self,
+        case: Case,
+        workdir: Path,
+        file: str,
+        data: dict[str, Any],
+        fault: EvidenceFault,
+        revisions: tuple[str, str] | None = None,
+    ) -> Plans:
         text = fault.change(data)
-        path = workdir / file
+        path = workdir / EVIDENCE_DIR / file
         path.unlink(missing_ok=True)
         if text is not None:
             path.write_text(text)
-        return self._plans(case, workdir, f"{file}-{fault.name}")
+        return self._plans(case, workdir, f"{file}-{fault.name}", revisions)
 
     def _compare(
         self, file: str, fault: EvidenceFault, reference: Plans, broken: Plans, reference_name: str
@@ -288,7 +382,7 @@ def main() -> None:
     problems: list[str] = []
     for case in cases:
         problems.extend(injection.run_case(case))
-    faults_per_case = len(EVIDENCE_FAULTS) + len(FACTS_FAULTS)
+    faults_per_case = len(EVIDENCE_FAULTS) + len(STAMP_FAULTS) + len(FACTS_FAULTS)
     sys.stdout.write(f"{len(cases)} cases, up to {faults_per_case} faults each: {len(problems)} problems\n")
     sys.stdout.write("".join(f"  {problem}\n" for problem in problems))
     sys.exit(1 if problems else 0)

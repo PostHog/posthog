@@ -246,6 +246,9 @@ class ConfigReader:
         file = table.get("file")
         if not isinstance(file, str):
             raise ConfigError(f"evidence {name!r} needs a file")
+        # The file is read from the evidence directory, and a path could leave it for a place a change controls.
+        if file in ("", ".", "..") or "/" in file or "\\" in file:
+            raise ConfigError(f"evidence {name!r} file {file!r} is not a plain file name")
         triggers = self._strings(table, "triggers")
         if kind == "reach" and not triggers:
             raise ConfigError(f"reach evidence {name!r} needs triggers")

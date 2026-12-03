@@ -64,6 +64,9 @@ WHOLE = "*"
 # tools/postmono/postmono/cli.py writes no plan and exits with this code when it refuses its inputs.
 EXIT_NO_PLAN = 2
 TRACEBACK = "Traceback (most recent call last)"
+# The subdirectories of a materialized case.
+REPO_DIR = "repo"
+EVIDENCE_DIR = "evidence"
 
 
 @dataclass(frozen=True)
@@ -166,14 +169,19 @@ class Case:
         return None
 
     def materialize(self, workdir: Path, config_path: Path, unit_glob: str) -> None:
-        """Writes the case as a small repo: the config, one directory per unit, the evidence and the diff."""
-        shutil.copy(config_path, workdir / "postmono.toml")
+        """Writes the case as a small repo under `repo/`, the config and one directory per unit, with the evidence
+        under `evidence/` and the diff beside them. The planner refuses evidence from inside its root."""
+        repo = workdir / REPO_DIR
+        evidence = workdir / EVIDENCE_DIR
+        repo.mkdir()
+        evidence.mkdir()
+        shutil.copy(config_path, repo / "postmono.toml")
         unit_parent = unit_glob.rsplit("/", 1)[0] if "/" in unit_glob else ""
         for unit in self.data["units"]:
-            (workdir / unit_parent / unit).mkdir(parents=True, exist_ok=True)
+            (repo / unit_parent / unit).mkdir(parents=True, exist_ok=True)
         for name, content in self.data.get("evidence", {}).items():
             if content is not None:
-                (workdir / name).write_text(json.dumps(content))
+                (evidence / name).write_text(json.dumps(content))
         (workdir / "diff.txt").write_text("".join(line + "\n" for line in self.data["diff"]))
 
 
@@ -203,8 +211,8 @@ class Candidate:
         facts_file.write_text(json.dumps(facts))
         out = workdir / f"plan-{name}.json"
         out.unlink(missing_ok=True)
-        args = ["pick", "--root", str(workdir), "--diff-file", str(workdir / "diff.txt")]
-        args += ["--facts", str(facts_file), "--out", str(out)]
+        args = ["pick", "--root", str(workdir / REPO_DIR), "--evidence-dir", str(workdir / EVIDENCE_DIR)]
+        args += ["--diff-file", str(workdir / "diff.txt"), "--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         stderr = result.stderr.strip()
         if refused_on_purpose(result.returncode, out.exists(), stderr):

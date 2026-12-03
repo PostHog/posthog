@@ -1,7 +1,10 @@
 import os
 import re
 import json
+import shutil
+import hashlib
 import tomllib
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -195,6 +198,8 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         ('"build.lock", "postmono.toml"]', '"build.lock", "postmono.toml", "release.sh"]', "never admits"),
         ('path = "apps/alpha/catalog/**"', 'path = "vendor/catalog/**"', "never admits"),
         ('triggers = ["shared/schema.json",', 'triggers = ["schemas/*.json",', "never admits"),
+        ('file = "graph.json"', 'file = "../graph.json"', "not a plain file name"),
+        ('file = "graph.json"', 'file = "/tmp/graph.json"', "not a plain file name"),
     ],
     ids=[
         "unknown-kind",
@@ -211,6 +216,8 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "run-all-file-never-admitted",
         "inputs-glob-never-admitted",
         "trigger-glob-never-admitted",
+        "evidence-file-leaves-its-directory",
+        "evidence-file-is-absolute",
     ],
 )
 def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, tmp_path: Path) -> None:
@@ -259,6 +266,104 @@ def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_p
         str(tmp_path / "diff.txt"),
     ]
     assert Cli().run([*argv, "--facts", str(facts_file), "--out", str(out)]) == EXIT_NO_PLAN
+    assert not out.exists()
+
+
+def write_evidence(directory: Path, stamps: dict[str, str]) -> None:
+    directory.mkdir(parents=True, exist_ok=True)
+    for name, content in DEFAULT_EVIDENCE.items():
+        (directory / name).write_text(json.dumps({**content, **stamps}))
+
+
+def git(repo: Path, *args: str) -> str:
+    command = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    return subprocess.run([*command, *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.mark.parametrize(
+    "layout,reason",
+    [
+        ("no-dir", "no --evidence-dir given"),
+        ("dir-inside-root", "is inside --root"),
+        ("file-links-into-root", "graph.json resolves to"),
+    ],
+)
+def test_evidence_without_a_directory_or_from_inside_root_reads_as_missing(
+    layout: str, reason: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "repo"
+    shutil.copytree(MODEL_REPO, root)
+    evidence = root / "evidence" if layout == "dir-inside-root" else tmp_path / "evidence"
+    write_evidence(evidence, {})
+    if layout == "file-links-into-root":
+        (evidence / "graph.json").rename(root / "graph.json")
+        (evidence / "graph.json").symlink_to(root / "graph.json")
+    (tmp_path / "diff.txt").write_text("M\tapps/alpha/api.py\n")
+    out = tmp_path / "plan.json"
+    argv = ["pick", "--root", str(root), "--diff-file", str(tmp_path / "diff.txt"), "--stage", "review"]
+    argv += ["--out", str(out)]
+    if layout != "no-dir":
+        argv += ["--evidence-dir", str(evidence)]
+    assert Cli().run(argv) == 0
+    graph = json.loads(out.read_text())["evidence"]["imports"]
+    assert graph["present"] is False
+    assert reason in graph["reason"]
+    assert "sha256" not in graph
+
+
+@pytest.mark.parametrize(
+    "stamps,require,reason",
+    [
+        ({"base": "BASE", "head": "HEAD"}, True, ""),
+        ({}, False, ""),
+        ({"head": "0" * 40}, False, "graph.json describes head 0000000000000000000000000000000000000000, not HEAD"),
+        (
+            {"base": "0" * 40, "head": "HEAD"},
+            False,
+            "graph.json describes base 0000000000000000000000000000000000000000",
+        ),
+        ({"base": "BASE"}, True, "graph.json has no head stamp"),
+    ],
+    ids=["stamps-match", "no-stamp", "head-differs", "base-differs", "no-head-stamp-required"],
+)
+def test_a_stamp_for_another_revision_reads_as_missing(
+    stamps: dict[str, str], require: bool, reason: str, tmp_path: Path
+) -> None:
+    root = tmp_path / "repo"
+    shutil.copytree(MODEL_REPO, root)
+    git(root, "init", "--quiet")
+    git(root, "add", ".")
+    git(root, "commit", "--quiet", "-m", "base")
+    base = git(root, "rev-parse", "HEAD")
+    (root / "apps/alpha/api.py").write_text("changed\n")
+    git(root, "commit", "--quiet", "-am", "head")
+    head = git(root, "rev-parse", "HEAD")
+    revisions = {"BASE": base, "HEAD": head}
+    write_evidence(tmp_path / "evidence", {key: revisions.get(value, value) for key, value in stamps.items()})
+    out = tmp_path / "plan.json"
+    argv = ["pick", "--root", str(root), "--evidence-dir", str(tmp_path / "evidence"), "--base", "HEAD~1"]
+    argv += ["--head", "HEAD", "--stage", "review", "--out", str(out)]
+    assert Cli().run([*argv, "--require-stamps"] if require else argv) == 0
+    graph = json.loads(out.read_text())["evidence"]["imports"]
+    assert graph["present"] is (reason == "")
+    assert graph["reason"].startswith(reason.replace("HEAD", head))
+    assert graph["sha256"] == hashlib.sha256((tmp_path / "evidence" / "graph.json").read_bytes()).hexdigest()
+
+
+def test_require_stamps_with_a_diff_file_writes_no_plan(tmp_path: Path) -> None:
+    (tmp_path / "diff.txt").write_text("M\tapps/alpha/api.py\n")
+    out = tmp_path / "plan.json"
+    argv = [
+        "pick",
+        "--root",
+        str(MODEL_REPO),
+        "--evidence-dir",
+        str(tmp_path),
+        "--diff-file",
+        str(tmp_path / "diff.txt"),
+    ]
+    argv += ["--stage", "review", "--require-stamps", "--out", str(out)]
+    assert Cli().run(argv) == EXIT_NO_PLAN
     assert not out.exists()
 
 

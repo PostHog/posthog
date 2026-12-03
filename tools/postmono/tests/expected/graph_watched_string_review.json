@@ -9,16 +9,19 @@
             "full_run": [],
             "reason": "",
             "sees_cascades": true,
+            "sha256": "3541ca8d9f6ddd0d6fc0a7c0d9fd24b1a90e3f44f66137baba1846fcdf9c2dae",
             "status": "ok"
         },
         "imports": {
             "complete": false,
             "present": false,
-            "reason": "malformed: graph.json unit gamma watched is not a list of strings"
+            "reason": "malformed: graph.json unit gamma watched is not a list of strings",
+            "sha256": "779c75942201c1b5cced0cc4b52215e194fff9b284dde60f36db180c14ee1a17"
         },
         "links": {
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
         },
         "schema": {
             "complete": false,

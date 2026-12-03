@@ -9,16 +9,19 @@
             "full_run": [],
             "reason": "",
             "sees_cascades": true,
+            "sha256": "3541ca8d9f6ddd0d6fc0a7c0d9fd24b1a90e3f44f66137baba1846fcdf9c2dae",
             "status": "ok"
         },
         "imports": {
             "complete": false,
             "present": false,
-            "reason": "malformed: graph.json unit gamma isolated is not true or false"
+            "reason": "malformed: graph.json unit gamma isolated is not true or false",
+            "sha256": "c572618ee03760717d9bcb5aca31e6fb79147560efd4ac76aa4a6b1bb32580c3"
         },
         "links": {
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
         },
         "schema": {
             "complete": false,

@@ -11,12 +11,17 @@ the chain ends at. A change to any of them reaches the link, so the evidence lis
 
     uv run --no-project .github/scripts/postmono_links.py --root . --under products/ --out links.json
 
-A failed `git ls-files` exits nonzero and writes nothing, and PostMono widens the plan for missing evidence.
+The file carries a `head` stamp, the commit checked out at --root, when git can resolve it. The reader does not
+know the diff's base, so it writes no `base` stamp.
+
+A failed `git ls-files` exits nonzero and writes nothing, and PostMono widens the plan for missing evidence. The file
+is written to a temporary name and then renamed, so a failed write never leaves a partial file at --out.
 """
 
 import os
 import json
 import argparse
+import tempfile
 import subprocess
 from pathlib import Path
 
@@ -89,11 +94,33 @@ class LinkReader:
             pass
         return [path for path in dict.fromkeys(paths) if path != link]
 
+    def head(self) -> str | None:
+        command = ["git", "rev-parse", "--verify", "HEAD^{commit}"]
+        try:
+            return subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
     def evidence(self, under: list[str]) -> dict:
         tested = self.tested_products()
         links = [link for link in self.links(under) if self.reaches_tests(link, tested)]
         pairs = [{"link": link, "target": target} for link in links for target in self.run_paths(link)]
-        return {"format": 1, "links": pairs}
+        evidence: dict = {"format": 1, "links": pairs}
+        head = self.head()
+        if head is not None:
+            evidence["head"] = head
+        return evidence
+
+
+def write_atomically(path: Path, text: str) -> None:
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
 
 
 def main() -> None:
@@ -103,7 +130,7 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     evidence = LinkReader(args.root).evidence(args.under)
-    args.out.write_text(json.dumps(evidence, indent=2) + "\n")
+    write_atomically(args.out, json.dumps(evidence, indent=2) + "\n")
 
 
 if __name__ == "__main__":

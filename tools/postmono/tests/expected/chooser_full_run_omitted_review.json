@@ -9,16 +9,19 @@
             "full_run": [],
             "reason": "malformed: chooser.json has no full_run",
             "sees_cascades": false,
+            "sha256": "1c2f5a1959bd8da76ceb5e36cf4e44adba9dc936c1ff7bfb0d1e4c4d4bd4f52d",
             "status": "failed"
         },
         "imports": {
             "complete": true,
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
         },
         "links": {
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
         },
         "schema": {
             "complete": false,

@@ -535,4 +535,8 @@ class Planner:
                     "complete": reach.complete,
                     "reason": reach.reason,
                 }
+        for source in self.config.evidence:
+            digest = self.evidence.digests.get(source.file)
+            if digest is not None:
+                summary[source.name]["sha256"] = digest
         return summary

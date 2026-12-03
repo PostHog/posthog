@@ -4,6 +4,8 @@ import subprocess
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 SCRIPT_PATH = Path(__file__).with_name("postmono_links.py")
 SPEC = importlib.util.spec_from_file_location("postmono_links", SCRIPT_PATH)
 assert SPEC is not None
@@ -60,3 +62,26 @@ def test_evidence_names_every_path_a_link_runs_through(tmp_path: Path) -> None:
             {"link": "products/rules.json", "target": "shared/data/rules.json"},
         ],
     }
+
+
+def test_evidence_is_stamped_with_the_checked_out_commit(tmp_path: Path) -> None:
+    make_repo(tmp_path)
+    git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run([*git, "commit", "--quiet", "-m", "base"], cwd=tmp_path, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True)
+
+    evidence = postmono_links.LinkReader(tmp_path).evidence(["products/"])
+
+    assert evidence["head"] == head.stdout.strip()
+    assert "base" not in evidence
+
+
+def test_a_failed_write_keeps_the_previous_file(tmp_path: Path) -> None:
+    out = tmp_path / "links.json"
+    out.write_text("previous")
+
+    with pytest.raises(UnicodeEncodeError):
+        postmono_links.write_atomically(out, "\ud800")
+
+    assert out.read_text() == "previous"
+    assert [path.name for path in tmp_path.iterdir()] == ["links.json"]

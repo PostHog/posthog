@@ -17,10 +17,10 @@ DEFERS_TO_NOWHERE_STUB = """
 import json, sys
 from pathlib import Path
 units = json.loads(open(sys.argv[1]).read())
-root = Path(sys.argv[sys.argv.index("--root") + 1])
+evidence_dir = Path(sys.argv[sys.argv.index("--evidence-dir") + 1])
 facts = json.loads(open(sys.argv[sys.argv.index("--facts") + 1]).read())
 out = sys.argv[sys.argv.index("--out") + 1]
-selector = root / "selection.postmono.json"
+selector = evidence_dir / "selection.postmono.json"
 unreadable = selector.exists() and selector.read_text() == "{not json"
 django = {"verdict": "run", "variants": {v: {"run": "full"} for v in ("core", "temporal", "poe", "compat")}}
 if unreadable and facts["stage"] == "ready":

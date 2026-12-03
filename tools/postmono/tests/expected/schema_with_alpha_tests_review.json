@@ -14,21 +14,25 @@
             "full_run": [],
             "reason": "",
             "sees_cascades": true,
+            "sha256": "3541ca8d9f6ddd0d6fc0a7c0d9fd24b1a90e3f44f66137baba1846fcdf9c2dae",
             "status": "ok"
         },
         "imports": {
             "complete": true,
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
         },
         "links": {
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
         },
         "schema": {
             "complete": true,
             "present": true,
             "reason": "",
+            "sha256": "b27fd8641a604279de482c95cfafec905089625156fd2bbe0aac5481ac2d4bdf",
             "triggered": true
         }
     },

@@ -9,16 +9,19 @@
             "full_run": [],
             "reason": "malformed: chooser.json has no units",
             "sees_cascades": false,
+            "sha256": "d06d84e6ab4e6b27b0b419fd2e1887bd2b4e7fbbbdea6eb20a4de51a99273ab7",
             "status": "failed"
         },
         "imports": {
             "complete": true,
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "cd9b7b90fb568a2e9029e9dea88eb577ce2883b2627c8ebd4ae43ee91258058f"
         },
         "links": {
             "present": true,
-            "reason": ""
+            "reason": "",
+            "sha256": "584977a5d36ef1685d4c354c536544e0bfa07eb97e7a031e01e515ec5e992c89"
         },
         "schema": {
             "complete": false,

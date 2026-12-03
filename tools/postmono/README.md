@@ -3,12 +3,12 @@
 PostMono applies a monorepo's test policy to the evidence about one change, and writes which suites each stage runs.
 
 ```sh
-uv run --no-project tools/postmono/run.py pick --base <sha> --head <sha> --facts facts.json --out plan.json [--explain]
-uv run --no-project tools/postmono/run.py pick --diff-file diff.txt --stage <name> --out plan.json   # local runs
+uv run --no-project tools/postmono/run.py pick --base <sha> --head <sha> --evidence-dir <dir> --facts facts.json --out plan.json [--require-stamps] [--explain]
+uv run --no-project tools/postmono/run.py pick --diff-file diff.txt --evidence-dir <dir> --stage <name> --out plan.json   # local runs
 uv run --no-project tools/postmono/run.py check --root .
 ```
 
-Exit code 2 means no plan was written: the config, the facts or the diff could not be read.
+Exit code 2 means no plan was written: the config, the facts or the diff could not be read, or `--require-stamps` came without `--base` and `--head`.
 The caller then runs everything.
 
 ## How a plan is made
@@ -70,6 +70,21 @@ The caller then runs everything.
 It also refuses a `[run_all]` path, an `[[inputs]]` path or a reach trigger that `[admit]` never admits, since rules only see admitted files.
 A path without wildcards must be admitted itself; a glob must overlap an `[admit] paths` or `runtime` glob, and excludes and `start_only` are not checked for it.
 With `--root`, it also refuses an `[[inputs]]` row that names a unit with no directory.
+
+## Evidence lookup
+
+`pick` reads each evidence file by its `[evidence]` `file` name from `--evidence-dir`.
+The config is refused, like any policy bug, when a `file` is not a plain file name: one with a `/` or `\`, `.`, `..` or an empty name.
+Without `--evidence-dir` there is no evidence: every source reads as missing with the reason `no --evidence-dir given`, so the plan widens.
+Evidence never comes from inside `--root`, where the change under test could have written it.
+When the evidence directory, or the resolved path of an evidence file, lies inside the resolved root, that source reads as missing, with the reason.
+
+**Stamps.** Any evidence file may carry `"base"` and `"head"`, the full SHAs of the revisions it describes.
+With `--base` and `--head`, `pick` resolves both with `git rev-parse`, and a stamp that differs makes its file read as missing (`<file> describes head <sha>, not <sha>`).
+A file without stamps is read without this check.
+With `--require-stamps`, a file without a `head` stamp reads as missing too.
+Only `head` can be required, since a producer that reads the head tree may not know the diff's base.
+A diff file names no revision, so with `--diff-file` stamps are not compared, and `--require-stamps` is refused.
 
 ## Files
 
@@ -142,4 +157,5 @@ A missing or malformed links file, one without a `links` list included, makes ev
 **plan.json** lists every unit and suite with a verdict: `run`, `deferred` (with `later` stages), `skipped` (with the facts' reason) or `unaffected`.
 Each entry carries its obligations and the ids of the rows that removed any of them, and `decisions` explains each row.
 A suite entry has `full` and, per variant, `{"run": "full"}`, `{"run": "subset", "files": [...], "rest_later": [...]}` or `{"run": "deferred", "later": [...]}`.
+Its `evidence` summary has one entry per evidence source with the reason the source was not used, if any, and `sha256`, the hex digest of the file's bytes, for every file `pick` read, so a recorded artifact can be checked against what the plan used.
 The same inputs give the same bytes.
