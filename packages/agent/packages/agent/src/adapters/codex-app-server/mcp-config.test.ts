@@ -95,6 +95,28 @@ describe("toCodexMcpServers", () => {
     });
   });
 
+  // Codex denies a call needing approval under approval_policy "never" before
+  // the adapter sees it, so a tool-only run must approve MCP tools up front.
+  it("approves every server's tools in a tool-only run, overriding the exec gate", () => {
+    const servers = [
+      { type: "http", name: "posthog_cloud", url: "https://mcp.example/mcp" },
+      { type: "http", name: "other", url: "https://other.example/mcp" },
+    ] as unknown as McpServer[];
+
+    expect(
+      toCodexMcpServers(servers, { gatePosthogExec: true, toolOnly: true }),
+    ).toEqual({
+      posthog_cloud: {
+        url: "https://mcp.example/mcp",
+        default_tools_approval_mode: "approve",
+      },
+      other: {
+        url: "https://other.example/mcp",
+        default_tools_approval_mode: "approve",
+      },
+    });
+  });
+
   // Codex rejects server names outside ^[a-zA-Z0-9_-]+$ and silently never
   // starts the server, so MCP Store display names must be sanitized here.
   it.each([

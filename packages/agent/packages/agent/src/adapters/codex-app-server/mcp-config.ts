@@ -11,6 +11,7 @@ interface CodexMcpServerToolConfig {
 
 interface CodexMcpServerPolicyConfig {
   tools?: Record<string, CodexMcpServerToolConfig>;
+  default_tools_approval_mode?: "approve";
   required?: boolean;
   startup_timeout_sec?: number;
 }
@@ -86,7 +87,11 @@ export function codexKeyMatchesMcpServerName(
  */
 export function toCodexMcpServers(
   servers: McpServer[] | undefined,
-  options?: { gatePosthogExec?: boolean; requirePosthogMcp?: boolean },
+  options?: {
+    gatePosthogExec?: boolean;
+    requirePosthogMcp?: boolean;
+    toolOnly?: boolean;
+  },
 ): Record<string, CodexMcpServerConfig> | undefined {
   if (!servers || servers.length === 0) {
     return undefined;
@@ -103,16 +108,21 @@ export function toCodexMcpServers(
       tool: "exec",
     });
     const policy: CodexMcpServerPolicyConfig = {
-      ...(options?.gatePosthogExec && isPosthog
-        ? {
-            tools: Object.fromEntries(
-              POSTHOG_GATED_EXEC_TOOLS.map((tool) => [
-                tool,
-                { approval_mode: "prompt" as const },
-              ]),
-            ),
-          }
-        : {}),
+      // Under a tool-only run's "never" approval policy codex denies any call
+      // needing approval before the adapter sees it; the token's scopes bound
+      // what these tools can do instead.
+      ...(options?.toolOnly
+        ? { default_tools_approval_mode: "approve" as const }
+        : options?.gatePosthogExec && isPosthog
+          ? {
+              tools: Object.fromEntries(
+                POSTHOG_GATED_EXEC_TOOLS.map((tool) => [
+                  tool,
+                  { approval_mode: "prompt" as const },
+                ]),
+              ),
+            }
+          : {}),
       // A required server that fails to start fails `thread/start`. Without it,
       // codex starts the thread anyway and the run has no `exec` tool.
       ...(options?.requirePosthogMcp && isPosthog

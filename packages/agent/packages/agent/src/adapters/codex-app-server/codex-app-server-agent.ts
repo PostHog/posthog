@@ -611,7 +611,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
     }
     const mcpServers = toCodexMcpServers(
       [...servers, ...(localTools ? [localTools] : [])],
-      { gatePosthogExec: true },
+      { gatePosthogExec: true, toolOnly: this.toolOnly },
     );
     const config = buildThreadConfig(mcpServers, this.additionalDirectories);
     if (config && localTools && cwd && isTaskRunSandbox(process.env)) {
@@ -758,6 +758,7 @@ export class CodexAppServerAgent extends BaseAcpAgent {
       {
         gatePosthogExec: true,
         requirePosthogMcp: this.environment === "cloud",
+        toolOnly: this.toolOnly,
       },
     );
     const config = buildThreadConfig(mcpServers, params.additionalDirectories);
