@@ -41,7 +41,7 @@ export function EntityTrendChart({
                           label: 'Previous period',
                           data: previousSeries,
                           color: theme.axisColor,
-                          stroke: { pattern: PREVIOUS_DASH, partial },
+                          stroke: { pattern: PREVIOUS_DASH },
                       },
                   ]
                 : []),
