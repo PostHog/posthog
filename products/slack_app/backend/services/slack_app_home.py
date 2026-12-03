@@ -38,7 +38,6 @@ from posthog.user_permissions import UserPermissions
 from products.slack_app.backend.analytics import capture_setting_changed, capture_slack_event
 from products.slack_app.backend.feature_flags import (
     is_slack_app_byos_enabled,
-    is_slack_app_link_search_scopes_enabled,
     is_slack_app_oauth_enabled,
     is_slack_app_web_settings_enabled,
 )
@@ -2696,11 +2695,7 @@ def _resolve_account_state(integration: WorkspaceIntegration, slack_user_id: str
     linked_user = linked_posthog_user(integration, slack_user_id)
     if linked_user is not None:
         token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=slack_team_id)
-        needs_relink = (
-            token is not None
-            and "search:read.public" not in token.scopes
-            and is_slack_app_link_search_scopes_enabled(integration, linked_user.distinct_id)
-        )
+        needs_relink = token is not None and "search:read.public" not in token.scopes
         relink_url = _invite_url(integration, slack_user_id) if needs_relink else None
         return AccountState(enabled=True, linked_email=linked_user.email, relink_url=relink_url)
     return AccountState(enabled=True, linked_email=None, link_url=_invite_url(integration, slack_user_id))

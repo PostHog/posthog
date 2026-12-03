@@ -73,6 +73,7 @@ DASHBOARD_IMPORT = TaskProfile(
     create_pr=False,
     finish_tool=False,
     done_on_turn_close=False,
+    done_when_pull_requests_close=True,
     idle_minutes=30,
     inactivity_minutes=10,
     tool_call_minutes=None,

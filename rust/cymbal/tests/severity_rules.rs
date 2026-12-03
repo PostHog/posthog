@@ -41,6 +41,7 @@ fn issue(team_id: i32) -> Issue {
         name: Some("TypeError".to_string()),
         description: Some("Example".to_string()),
         created_at: Utc::now(),
+        receipt_age_ms: None,
     }
 }
 

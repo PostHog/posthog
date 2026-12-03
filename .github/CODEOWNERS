@@ -12,11 +12,6 @@
 # justification. If you are not _certain_ there is _no other way_
 # to manage the risk you're thinking about, do not add an entry.
 
-# team-security's required reviews are not in this file. The `master` branch ruleset requires
-# them (Settings > Rules > Rulesets > master), so an edit to this file cannot remove them. They
-# cover the CI security scans, the pull_request_target workflows, the
-# authentication code, the Content Security Policy and the dev sandbox.
-
 /.github/CODEOWNERS @PostHog/team-devex
 
 # ClickHouse team owns Clickhouse migrations
@@ -103,3 +98,26 @@ docs/internal/ci-things-already-tried.md @PostHog/team-devex
 .github/workflows/pr-rebuild-notify.yml @PostHog/team-devex
 .github/scripts/mobile-rebuild.mjs @PostHog/team-devex
 .github/scripts/mobile-rebuild.test.mjs @PostHog/team-devex
+
+/products/authorization/backend/facade/api.py @PostHog/team-platform-features
+
+# The `master` branch ruleset enforces team-security's required reviews (Settings > Rules >
+# Rulesets > master), so an edit to this file cannot remove them. The entries below mirror the
+# ruleset's file patterns, because GitHub shows a ruleset reviewer only in the expanded merge
+# box and shows a code owner in the reviewer list. Keep the two lists in sync: change the
+# ruleset first, then copy its patterns here. Read the ruleset's patterns with:
+#   gh api repos/PostHog/posthog/rules/branches/master --jq '.[] | select(.type == "pull_request") | .parameters.required_reviewers'
+# This block stays last in the file, because the last pattern that matches a path wins.
+.github/workflows/ci-security.yaml @PostHog/team-security
+.github/actions/semgrep-ci/** @PostHog/team-security
+.github/workflows/codeql.yml @PostHog/team-security
+.github/workflows/auto-assign-*.yml @PostHog/team-security
+*/api/authentication.py @PostHog/team-security
+posthog/api/sso.py @PostHog/team-security
+posthog/auth.py @PostHog/team-security
+posthog/api/scim/auth.py @PostHog/team-security
+posthog/csp_middleware.py @PostHog/team-security
+posthog/test/test_csp_middleware.py @PostHog/team-security
+.semgrep/rules/security/csp-header-outside-csp-middleware.* @PostHog/team-security
+bin/dev-sandbox* @PostHog/team-security
+.oss-scanner/** @PostHog/team-security

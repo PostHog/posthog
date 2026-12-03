@@ -4,7 +4,7 @@ import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model'
 import { RichContentNodeType } from 'lib/components/RichContentEditor/types'
 
 import { richContentToHtml } from './richContentToHtml'
-import { SUPPORT_EXTENSIONS } from './SupportEditor'
+import { SUPPORT_EXTENSIONS } from './supportEditorExtensions'
 
 // jest.setup.ts stubs this module out, which would make schema construction meaningless here
 jest.unmock('@tiptap/extension-code-block-lowlight')

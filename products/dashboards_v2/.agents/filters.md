@@ -30,11 +30,12 @@ Rules:
 
 A breakdown splits a chart into one series per value of a property. It is a filter kind (`filters/breakdown/`), not a chart option:
 
-- A dashboard holds at most one breakdown (`fieldOf` returns a constant), because a query splits by one property.
+- A dashboard holds at most one breakdown (`fieldOf` returns a constant). Its value lists up to three properties in order; a single `{ type, key }` is the older saved shape, which `breakdownPicks` still reads.
+- Trends splits by every picked property (`breakdowns`). Funnels and Retention take only the first.
 - A chart's own breakdown in `filterOverrides` wins over the dashboard's (`chartFilters` in `panels/chart/chartSpec.ts`).
 - A kind of chart that cannot split, such as a metric or gauge, lists `breakdown` in its `VizSpec.ignoredFilterTypes`. A chart can also list it in its own `config.ignoredFilterTypes`.
 - `analyticsBreakdownFilter` turns it into a `breakdownFilter` for Trends, Funnels and Retention queries. Other query kinds ignore it.
-- The `/dashboard-v2` scene offers the breakdown only with sample data, because the query batch request does not carry it yet.
+- The batch runner sends it as the target's `filters.breakdown_filter`, which the endpoint applies as a v1 dashboard filter.
 
 ## Variables
 
