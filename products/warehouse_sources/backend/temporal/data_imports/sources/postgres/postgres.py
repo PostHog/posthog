@@ -1554,6 +1554,20 @@ def _is_pooler_login_cooldown_error(error: BaseException) -> bool:
     return "server login has been failing" in message and "server_login_retry" in message
 
 
+def _is_aborted_transaction_error(error: BaseException) -> bool:
+    """True when a statement fails only because an earlier statement aborted the transaction.
+
+    Postgres raises `InFailedSqlTransaction` for this. A DuckDB-backed Postgres-wire engine (e.g.
+    DuckLake's duckgres bridge) reports the same state as a generic `InternalError` that reads
+    `TransactionContext Error: Current transaction is aborted`, so match on the message too.
+    Do not use `connection.info.transaction_status` instead: every failed statement leaves it
+    `INERROR`, so it can't tell this downstream symptom from the statement's own failure.
+    """
+    if isinstance(error, psycopg.errors.InFailedSqlTransaction):
+        return True
+    return "current transaction is aborted" in str(error).lower()
+
+
 def _is_activity_cancelled(error: BaseException) -> bool:
     """True when `error` is Temporal cancelling the activity, not a genuine query failure.
 
@@ -1632,8 +1646,9 @@ def _rls_active_from_conn(
         # This runs on a connection shared with earlier best-effort metadata lookups (PK + index
         # discovery). When one of those fails on a non-Postgres engine — e.g. a Redshift-incompatible
         # `pg_catalog` query — its exception is caught upstream but the connection's transaction is
-        # left in `INERROR`, so our first statement here fails with `InFailedSqlTransaction` purely as
-        # a downstream symptom. A harsher variant of the same thing: an earlier probe (or a transient
+        # left in `INERROR`, so our first statement here fails with `InFailedSqlTransaction` (or a
+        # DuckDB-flavoured equivalent, see `_is_aborted_transaction_error`) purely as a downstream
+        # symptom. A harsher variant of the same thing: an earlier probe (or a transient
         # drop — SSH-tunnel hiccup, idle cull, failover) leaves the shared connection closed/broken,
         # so our `cursor()` call surfaces as `OperationalError: the connection is closed`. Both are
         # already-handled downstream symptoms, not bugs in this lookup, so don't re-capture them
@@ -1659,7 +1674,7 @@ def _rls_active_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_aborted_transaction_error(e)
             and not _is_unsupported_function_error(e, "row_security_active")
             and not _is_unsupported_statement_timeout_error(e)
             and not _is_statement_timeout_error(e)
@@ -1725,7 +1740,7 @@ def _xmin_capable_tables_from_conn(
         if (
             not connection.closed
             and not connection.broken
-            and not isinstance(e, psycopg.errors.InFailedSqlTransaction)
+            and not _is_aborted_transaction_error(e)
             and not _is_unsupported_statement_timeout_error(e)
         ):
             structlog.get_logger().warning("Failed to detect xmin-capable tables for Postgres schemas", exc_info=e)
