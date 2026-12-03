@@ -17,17 +17,22 @@ import { PullRequestPickerSheet } from './PullRequestPickerSheet'
 import { PULL_REQUEST_STATE_LABELS, pullRequestDetails, pullRequestIdentity } from './pullRequestDisplay'
 import { usePullRequestChecks } from './usePullRequestChecks'
 
+export interface PullRequestLink {
+    reviewRequired: boolean
+    open: () => void
+}
+
 interface PullRequestCardProps {
     pullRequests: PullRequestView[]
     children?: ReactNode
-    onTaskChat?: () => void
+    renderFooter?: (link?: PullRequestLink) => ReactElement
     reportId?: string
 }
 
 export function PullRequestCard({
     pullRequests,
     children,
-    onTaskChat,
+    renderFooter,
     reportId,
 }: PullRequestCardProps): ReactElement | null {
     const colors = useColors()
@@ -84,93 +89,95 @@ export function PullRequestCard({
         }
     }
     return (
-        <View style={styles.card} testID="pr-ready-card">
-            <View style={styles.heading}>
-                <Text style={styles.label}>Pull request</Text>
-                <Text style={styles.state} testID="pull-request-state">
-                    {PULL_REQUEST_STATE_LABELS[pullRequest.state]}
-                </Text>
-                {pullRequests.length > 1 ? (
-                    <Pressable44
-                        onPress={() => {
-                            sheets.opened('pull_request_picker', 'action_bar')
-                            setPickerOpen(true)
-                        }}
-                        accessibilityLabel="Choose pull request"
-                        pressedBackground={colors.pressed}
-                        style={styles.selector}
-                        testID="pull-request-selector"
-                    >
-                        <Text style={styles.selectorText}>{pullRequests.length} PRs</Text>
-                        <ChevronRightIcon size={iconSizes.small} color={colors.muted} />
-                    </Pressable44>
-                ) : null}
-            </View>
-            <View style={styles.description}>
-                {identity ? (
-                    <Text style={styles.identity} numberOfLines={1}>
-                        {identity}
+        <>
+            <View style={styles.card} testID="pr-ready-card">
+                <View style={styles.heading}>
+                    <Text style={styles.label}>Pull request</Text>
+                    <Text style={styles.state} testID="pull-request-state">
+                        {PULL_REQUEST_STATE_LABELS[pullRequest.state]}
                     </Text>
-                ) : null}
-                {pullRequest.title ? (
-                    <Text style={styles.title} numberOfLines={2} testID="pull-request-title">
-                        {pullRequest.title}
-                    </Text>
-                ) : null}
-                {details ? (
-                    <Text style={styles.details} numberOfLines={1}>
-                        {details}
-                    </Text>
-                ) : null}
-                <View style={styles.checks} testID="pull-request-checks">
-                    <View style={styles.checksStatus}>
-                        <Dot color={checksColor} />
-                        <Text style={styles.details}>{checksLabel}</Text>
-                    </View>
-                    {checkedAt ? <Text style={styles.checkedAt}>{checkedAt}</Text> : null}
+                    {pullRequests.length > 1 ? (
+                        <Pressable44
+                            onPress={() => {
+                                sheets.opened('pull_request_picker', 'action_bar')
+                                setPickerOpen(true)
+                            }}
+                            accessibilityLabel="Choose pull request"
+                            pressedBackground={colors.pressed}
+                            style={styles.selector}
+                            testID="pull-request-selector"
+                        >
+                            <Text style={styles.selectorText}>{pullRequests.length} PRs</Text>
+                            <ChevronRightIcon size={iconSizes.small} color={colors.muted} />
+                        </Pressable44>
+                    ) : null}
                 </View>
+                <View style={styles.description}>
+                    {identity ? (
+                        <Text style={styles.identity} numberOfLines={1}>
+                            {identity}
+                        </Text>
+                    ) : null}
+                    {pullRequest.title ? (
+                        <Text style={styles.title} numberOfLines={2} testID="pull-request-title">
+                            {pullRequest.title}
+                        </Text>
+                    ) : null}
+                    {details ? (
+                        <Text style={styles.details} numberOfLines={1}>
+                            {details}
+                        </Text>
+                    ) : null}
+                    <View style={styles.checks} testID="pull-request-checks">
+                        <View style={styles.checksStatus}>
+                            <Dot color={checksColor} />
+                            <Text style={styles.details}>{checksLabel}</Text>
+                        </View>
+                        {checkedAt ? <Text style={styles.checkedAt}>{checkedAt}</Text> : null}
+                    </View>
+                </View>
+                {children ? <View style={styles.activity}>{children}</View> : null}
+                {!renderFooter && (
+                    <View style={styles.actions}>
+                        <Pressable44
+                            onPress={openPullRequest}
+                            disabled={!url}
+                            accessibilityRole="link"
+                            accessibilityLabel="View pull request"
+                            pressedBackground={colors.blueHover}
+                            style={[styles.button, styles.viewPr]}
+                            testID="review-pr"
+                        >
+                            <Text style={styles.viewPrText}>View PR</Text>
+                        </Pressable44>
+                    </View>
+                )}
+                <PullRequestPickerSheet
+                    visible={pickerOpen}
+                    pullRequests={pullRequests}
+                    selectedUrl={pullRequest.url}
+                    onClose={() => {
+                        sheets.closed()
+                        setPickerOpen(false)
+                    }}
+                    onSelect={(pr) => {
+                        sheets.completed()
+                        sheets.closed()
+                        setSelectedUrl(pr.url)
+                        setPickerOpen(false)
+                    }}
+                />
             </View>
-            {children ? <View style={styles.activity}>{children}</View> : null}
-            <View style={styles.actions}>
-                <Pressable44
-                    onPress={openPullRequest}
-                    disabled={!url}
-                    accessibilityRole="link"
-                    accessibilityLabel="View pull request"
-                    pressedBackground={colors.blueHover}
-                    style={[styles.button, styles.viewPr]}
-                    testID="review-pr"
-                >
-                    <Text style={styles.viewPrText}>View PR</Text>
-                </Pressable44>
-                {onTaskChat ? (
-                    <Pressable44
-                        onPress={onTaskChat}
-                        accessibilityLabel="View task activity in task chat"
-                        pressedBackground={colors.pressed}
-                        style={[styles.button, styles.viewTask]}
-                        testID="view-task-activity"
-                    >
-                        <Text style={styles.viewTaskText}>View task activity</Text>
-                    </Pressable44>
-                ) : null}
-            </View>
-            <PullRequestPickerSheet
-                visible={pickerOpen}
-                pullRequests={pullRequests}
-                selectedUrl={pullRequest.url}
-                onClose={() => {
-                    sheets.closed()
-                    setPickerOpen(false)
-                }}
-                onSelect={(pr) => {
-                    sheets.completed()
-                    sheets.closed()
-                    setSelectedUrl(pr.url)
-                    setPickerOpen(false)
-                }}
-            />
-        </View>
+            {renderFooter?.(
+                url
+                    ? {
+                          reviewRequired:
+                              pullRequest.state === 'open' && pullRequest.reviewDecision === 'review_required',
+                          open: openPullRequest,
+                      }
+                    : undefined
+            )}
+        </>
     )
 }
 
@@ -212,8 +219,6 @@ const useStyles = createStyles(({ colors }) => ({
         paddingHorizontal: 6,
     },
     viewPr: { backgroundColor: colors.blue },
-    viewTask: { backgroundColor: colors.background },
     // `onInk` reads on the blue fill in both schemes; white would be faint on the lighter dark-scheme blue.
     viewPrText: { ...type.buttonSmall, color: colors.onInk },
-    viewTaskText: { ...type.metaSmall, fontWeight: '600', color: colors.ink, textAlign: 'center' },
 }))
