@@ -32,7 +32,7 @@ After `tasks:setup` writes anything, the user re-activates flox and restarts `ho
 
 Stop and ask the user only for the steps that need a human:
 
-- **The Modal token.** `tasks:setup` writes `op://` references to the shared "Modal Development Token" (General vault) into `.env.local`, which `hogli start` resolves with `op run`. It never runs `op` itself, and writes nothing for Modal when `~/.modal.toml` holds a token. Without either, the user copies the two values by hand. Never create a personal Modal token (`modal token new`).
+- **The Modal token.** `tasks:setup` writes `op://` references to the shared "Modal Development Token" (General vault) into `.env.local`, which `hogli start` resolves with `op run`. It never runs `op` itself. Without `op`, the user copies the two values by hand; `~/.modal.toml` is not used. Never create a personal Modal token (`modal token new`).
 - **The gateway token.** Approving the dev token happens in the user's browser.
 - **The Funnel.** `hogli tasks:funnel up` runs on the user's laptop, which needs Tailscale connected.
 

@@ -58,7 +58,7 @@ Gotchas:
 
 Use only the shared **"Modal Development Token"** in the **General** vault of PostHog's 1Password.
 When both keys are unset and the 1Password CLI (`op`) is installed, `hogli tasks:setup` writes `op://` references to that item into `.env.local`, and `hogli start` resolves them through `op run`. `tasks:setup` itself never runs `op`.
-A token in `~/.modal.toml` also works: with one there and none in the env files, `tasks:setup` writes no Modal keys. Without either (on a devbox, say), copy the two values from that item by hand.
+Without `op` (on a devbox, say), copy the two values from that item by hand. `~/.modal.toml` is not used: prod and the worker read only the env vars.
 
 Do not create a personal Modal token (`modal token new`): we keep to one shared token to avoid token sprawl.
 
@@ -78,16 +78,16 @@ Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` 
 
 It plans, asks, then writes these keys:
 
-| Key                                     | Value                                                                                                              |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                                                     |
-| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | `op://` references to the shared Modal token, in `.env.local`. Values you set stay, and `~/.modal.toml` skips them |
-| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                                                |
-| `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is                              |
-| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing, dead, or within 2 hours of expiry                                        |
-| `SANDBOX_JWT_PRIVATE_KEY`               | A key generated for this machine, written quoted, when missing or still the `.env.example` value                   |
-| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                                                                               |
-| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                                                                     |
+| Key                                     | Value                                                                                            |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                                   |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | `op://` references to the shared Modal token, in `.env.local`. Values you set stay               |
+| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                              |
+| `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is            |
+| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing, dead, or within 2 hours of expiry                      |
+| `SANDBOX_JWT_PRIVATE_KEY`               | A key generated for this machine, written quoted, when missing or still the `.env.example` value |
+| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                                                             |
+| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                                                   |
 
 - It writes each key to the file where it wins, and adds new keys under a `# Tasks (written by hogli tasks:setup)` header. `flox activate` sources `.env` into the shell, so a value in `.env` beats `.env.local`.
 - It backs up each file it changes to `<file>.bak-tasks-setup-<date>`. It comments out legacy keys (`SANDBOX_LLM_GATEWAY_URL`, and `SANDBOX_AI_GATEWAY_WORKER_URL` when it points at a local gateway) and dead tunnel URLs in other keys instead of deleting them.
@@ -179,7 +179,7 @@ Run `hogli tasks:funnel down` when you're done.
 ### `hogli tasks:doctor`
 
 It is read-only and prints pass (`✓`), warn (`!`), fail (`✗`) or skip (`-`) for each check, then the commands that fix the problems.
-It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` runs the doctor on the box (with any lent secrets) and adds the laptop's port forward and Funnel checks. Without a Modal token in the env, the `modal` check uses `~/.modal.toml`. It skips the check for `op://` references.
+It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` runs the doctor on the box (with any lent secrets) and adds the laptop's port forward and Funnel checks. It skips the `modal` check for `op://` references.
 
 | Check              | What it checks                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
