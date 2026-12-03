@@ -271,6 +271,9 @@ class ClickHousePrinter(BasePrinter):
         self._printed_children_lengths: list[int] = []
         # The select-list column being printed, which is where a whole events document may be returned.
         self._select_column: ast.Expr | None = None
+        # A caller that prints one column of a select on its own, as batch exports do, passes the select as the
+        # stack, so the node it prints sits at this depth.
+        self._caller_stack_depth = len(self.stack)
         self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
@@ -854,8 +857,14 @@ class ClickHousePrinter(BasePrinter):
         if reader is None:
             return True
         # DISTINCT compares the documents of every row the query scans.
-        return (
-            isinstance(reader, ast.SelectQuery) and not reader.distinct and self.stack[index + 1] is self._select_column
+        if not isinstance(reader, ast.SelectQuery) or reader.distinct:
+            return False
+        column = self.stack[index + 1]
+        if column is self._select_column:
+            return True
+        # Only the node the caller prints counts, because a GROUP BY may hold the same node as a select column.
+        return index + 1 == self._caller_stack_depth and any(
+            column is item or (isinstance(item, ast.Alias) and column is item.expr) for item in reader.select
         )
 
     def _reader_of(self, index: int) -> tuple[AST | None, int]:

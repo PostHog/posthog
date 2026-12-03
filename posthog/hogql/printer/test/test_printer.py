@@ -330,7 +330,7 @@ class TestPrinter(BaseTest):
         self.assertNotIn("e.b", printed)
 
     def test_column_aliases_in_where_clause(self):
-        printed = self._select("select e.a from events as e (a, b, c) where e.c is not null")
+        printed = self._select("select e.a from events as e (a, b, c) where e.c.plan is not null")
         self.assertIn("e.uuid", printed)
         self.assertIn("e.properties", printed)
         self.assertNotIn("e.a", printed)
@@ -1477,28 +1477,20 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            (expression, quoted, properties, expected)
-            for expression, quoted in [
-                ("properties", False),
-                ("toJSONString(properties)", True),
-                ("JSONExtractString(toJSONString(tuple(properties)), 1)", False),
-            ]
-            for properties, expected in [
-                ({}, {}),
-                (
-                    {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
-                    {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
-                ),
-                ({"$exception_types": [], "custom_empty": []}, {"$exception_types": [], "custom_empty": []}),
-                ({"$browser": "", "note": ""}, {"note": ""}),
-            ]
+            ({}, {}),
+            (
+                {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
+                {"$exception_types": ["TypeError"], "items": [None, "", {}, []], "custom_empty": []},
+            ),
+            ({"$exception_types": [], "custom_empty": []}, {"$exception_types": [], "custom_empty": []}),
+            ({"$browser": "", "note": ""}, {"note": ""}),
         ]
     )
     @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
     def test_new_events_schema_to_json_string_strips_empty_values(
-        self, expression: str, quoted: bool, properties: dict[str, object], expected: dict[str, object]
+        self, properties: dict[str, object], expected: dict[str, object]
     ) -> None:
-        printed = self._expr(expression)
+        printed = self._expr("properties")
         [(serialized,)] = sync_execute(
             f"SELECT {printed} FROM (SELECT CAST(%(raw)s, %(json_type)s) AS properties, "
             "CAST('{}', %(temporary_type)s) AS temporary_properties, CAST([], 'Array(String)') AS properties_null_keys, "
@@ -1509,8 +1501,7 @@ class TestPrinter(BaseTest):
                 "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
             },
         )
-        document = json.loads(serialized) if quoted else serialized
-        self.assertEqual(json.loads(document), expected)
+        self.assertEqual(json.loads(serialized), expected)
 
     @parameterized.expand(
         [

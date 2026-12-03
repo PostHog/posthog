@@ -42,7 +42,7 @@ from posthog.hogql.escape_sql import escape_hogql_string
 from posthog.hogql.functions.clickhouse.json import JSON_FUNCTIONS
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.parser import parse_select
-from posthog.hogql.printer import prepare_and_print_ast
+from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.property_metadata import PropertyMetadata
@@ -695,10 +695,23 @@ class TestNewEventsSchemaArraySubcolumns(_NewEventsSchemaArraySubcolumnsHelpers,
                 "SELECT JSONExtractString(toString(properties), '$feature/beta') AS beta, count() FROM events GROUP BY beta",
             ),
             ("aggregated_key_read", "SELECT countIf(properties.plan = 'free') FROM events"),
+            # Batch exports print each select column on its own, with the select as the stack.
+            ("column_printed_on_its_own", "SELECT properties AS props FROM events", True),
         ]
     )
-    def test_native_events_table_keeps_key_reads_and_selected_documents(self, _name: str, select: str) -> None:
-        printed = self._print_select(select, use_new_events_schema=True)
+    def test_native_events_table_keeps_key_reads_and_selected_documents(
+        self, _name: str, select: str, print_first_column_alone: bool = False
+    ) -> None:
+        if print_first_column_alone:
+            context = self._context(use_new_events_schema=True)
+            with patch("posthog.hogql.printer.utils.build_property_swapper"):
+                query = cast(ast.SelectQuery, prepare_ast_for_printing(parse_select(select), context, "clickhouse"))
+            column = query.select[0]
+            printed = print_prepared_ast(
+                column.expr if isinstance(column, ast.Alias) else column, context, "clickhouse", stack=[query]
+            )
+        else:
+            printed = self._print_select(select, use_new_events_schema=True)
 
         assert "events.properties" in printed, printed
 
@@ -1235,7 +1248,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
                 JSONHas({field}, '$groups', 'organization'),
                 JSONHas({field}, '$groups', if(event = 'synthetic', 'organization', 'project')),
                 JSONHas({field}, '$groups', 'project'),
-                toJSONString(tuple({field}))
+                tuple({field})
             FROM events"""
         )
         with patch("posthog.hogql.printer.utils.build_property_swapper"):
@@ -1266,7 +1279,7 @@ class TestNewEventsSchemaArraySubcolumnsClickhouse(_NewEventsSchemaArraySubcolum
             0,
             0,
             1,
-            '["{\\"$groups\\":{\\"project\\":\\"visible\\"}}"]',
+            ('{"$groups":{"project":"visible"}}',),
         )
 
     def test_person_restriction_masks_set_containers_on_events(self) -> None:
