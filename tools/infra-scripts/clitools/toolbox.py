@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+# Inline script metadata (PEP 723). `uv run toolbox.py` reads it and installs the
+# dependencies in an isolated environment. Plain `python toolbox.py` ignores it.
+# Keep the dependencies in sync with requirements.txt and constraints.txt.
+# Inside the repo, uv also applies the rolling exclude-newer cutoff of the monorepo
+# pyproject.toml. The [tool.uv] exemption lets a fresh SDK release resolve.
+# /// script
+# requires-python = ">=3.10"
+# dependencies = [
+#     "posthog>=8.10.1,<9",
+# ]
+#
+# [tool.uv]
+# exclude-newer-package = { posthog = false }
+# ///
 """
 Toolbox command for connecting to PostHog toolbox pods in a Kubernetes environment.
 """
