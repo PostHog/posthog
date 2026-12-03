@@ -33,7 +33,6 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { KafkaProducerWrapper } from '~/common/kafka/producer'
 import { APP_METRICS_OUTPUT } from '~/common/outputs'
 import { PersonReadRepository } from '~/common/persons/repositories/person-repository'
-import { PostgresPersonRepository } from '~/common/persons/repositories/postgres-person-repository'
 import { deleteKeysWithPrefix } from '~/common/redis/_tests/redis'
 import { RedisV2, createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -46,7 +45,13 @@ import { waitForExpect } from '~/tests/helpers/expectations'
 import { createCdpConsumerDeps } from '../../tests/helpers/cdp'
 import { setTeamQuotaLimited } from '../../tests/helpers/quota-limits'
 import { forSnapshot } from '../../tests/helpers/snapshots'
-import { createTeam, getFirstTeam, resetTestDatabase } from '../../tests/helpers/sql'
+import {
+    createTeam,
+    fetchPostgresPersonByDistinctId,
+    getFirstTeam,
+    insertRow,
+    resetTestDatabase,
+} from '../../tests/helpers/sql'
 import { Hub, Team } from '../types'
 import { FixtureHogFlowBuilder, SimpleHogFlowRepresentation } from './_tests/builders/hogflow.builder'
 import {
@@ -3899,14 +3904,21 @@ describe('CDP API', () => {
             let receipt: StoredFile
             let large: StoredFile
 
-            const personsReadFrom = (persons: PostgresPersonRepository): PersonReadRepository => ({
-                fetchPerson: (teamId, distinctId, callerTag) => persons.fetchPerson(teamId, distinctId, { callerTag }),
-                fetchPersonsByDistinctIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByDistinctIds(teamPersons, true, callerTag),
-                fetchPersonsByPersonIds: (teamPersons, callerTag) =>
-                    persons.fetchPersonsByPersonIds(teamPersons, true, callerTag),
-                fetchDistinctIdsForPersons: (teamId, personIntIds, options) =>
-                    persons.fetchDistinctIdsForPersons(teamId, personIntIds, options),
+            const notReadHere = (): Promise<never> =>
+                Promise.reject(new Error('These tests look persons up by distinct id only'))
+            const personsReadFrom = (postgres: PostgresRouter): PersonReadRepository => ({
+                fetchPerson: (teamId, distinctId) => fetchPostgresPersonByDistinctId(postgres, teamId, distinctId),
+                fetchPersonsByDistinctIds: async (teamPersons) => {
+                    const found = await Promise.all(
+                        teamPersons.map(async ({ teamId, distinctId }) => {
+                            const person = await fetchPostgresPersonByDistinctId(postgres, teamId, distinctId)
+                            return person ? [{ ...person, distinct_id: distinctId }] : []
+                        })
+                    )
+                    return found.flat()
+                },
+                fetchPersonsByPersonIds: notReadHere,
+                fetchDistinctIdsForPersons: notReadHere,
             })
             const apisOfOneTest: { cdpApi: CdpApi; server: Server }[] = []
             const buildFilesApi = async (settings: Partial<Hub> = {}): Promise<CdpApi> => {
@@ -3923,7 +3935,7 @@ describe('CDP API', () => {
                     {
                         ...cdpDeps,
                         postgres: router,
-                        personRepository: personsReadFrom(new PostgresPersonRepository(router)),
+                        personRepository: personsReadFrom(router),
                         emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub),
                     },
                     { hogQueue: createMockJobQueue(), hogflowQueue: producer }
@@ -4593,15 +4605,20 @@ describe('CDP API', () => {
             })
             const aPersonWithTheDistinctId = async (): Promise<string> => {
                 const distinctId = `person-${randomUUID()}`
-                await hub.personRepository.createPerson(
-                    DateTime.now(),
-                    {},
-                    team.id,
-                    null,
-                    true,
-                    new UUIDT().toString(),
-                    { distinctId }
-                )
+                const person = await insertRow(hub.postgres, 'posthog_person', {
+                    created_at: new Date().toISOString(),
+                    properties: {},
+                    team_id: team.id,
+                    is_identified: true,
+                    uuid: new UUIDT().toString(),
+                    version: 0,
+                })
+                await insertRow(hub.postgres, 'posthog_persondistinctid', {
+                    distinct_id: distinctId,
+                    person_id: person.id,
+                    team_id: team.id,
+                    version: 0,
+                })
                 return distinctId
             }
 
