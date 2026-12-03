@@ -229,6 +229,7 @@ describe('SendStep', () => {
     )
 
     it("keeps a reopened wizard's test running when the closed wizard's test ends", async () => {
+        testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
         const heldSends: (() => void)[] = []
         useMocks({
             post: {
