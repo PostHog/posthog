@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.14"
-# dependencies = ["hoglint==0.3.2", "django==6.1.4"]
+# dependencies = ["hoglint==0.3.3", "django==6.1.4"]
 # ///
 """Run the pinned Hoglint with this script's arguments.
 
