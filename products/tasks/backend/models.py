@@ -1054,6 +1054,16 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         self.options = options
         return True
 
+    def _adopt_started_run_settings(self, locked_task: "Task", run_state: dict[str, Any]) -> None:
+        if not TaskOptions.is_waiting_warm_run(run_state) and locked_task.record_run_settings(run_state):
+            self.options = locked_task.options
+
+    def _carried_sandbox_template(self, previous_state: dict[str, Any]) -> Any:
+        if not previous_state:
+            return None
+        inherited = TaskOptions.inherited_state(self, previous_state, settings=("sandbox_template",))
+        return inherited.get("sandbox_template")
+
     @classmethod
     def sync_options_from_latest_run(cls, task_id: str | uuid.UUID) -> bool:
         with transaction.atomic():
@@ -1270,11 +1280,9 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             # A workflow task's later runs must keep the connector allowlist selected by the workflow.
             if carry_config_snapshot and previous_state.get("config_snapshot"):
                 state["config_snapshot"] = previous_state["config_snapshot"]
-            if carry_sandbox_template and previous_state:
-                previous_state = TaskOptions.inherited_state(task, previous_state, settings=("sandbox_template",))
             # Later runs keep the image the task was first provisioned with.
-            if carry_sandbox_template and previous_state.get("sandbox_template"):
-                state["sandbox_template"] = previous_state["sandbox_template"]
+            if carry_sandbox_template and (sandbox_template := task._carried_sandbox_template(previous_state)):
+                state["sandbox_template"] = sandbox_template
             elif carry_sandbox_template and (stored_profile := task.stored_profile) is not None:
                 state["sandbox_template"] = stored_profile.sandbox_templates[0]
             if task.origin_product == Task.OriginProduct.KNOWLEDGE_WRITER:
@@ -1382,8 +1390,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 stored_ownership_version=OwnershipVersion.read(state),
                 branch=branch,
             )
-            if not TaskOptions.is_waiting_warm_run(state) and task.record_run_settings(state):
-                self.options = task.options
+            self._adopt_started_run_settings(task, state)
             if (
                 task.origin_product == Task.OriginProduct.SIGNAL_REPORT
                 and effective_environment == TaskRun.Environment.CLOUD
