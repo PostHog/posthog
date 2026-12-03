@@ -66,6 +66,7 @@ from products.messaging.backend.provider_imports.domain_setup import (
     plan_domain_setup,
     record_label,
     save_domain_setup,
+    sender_url,
     senders_by_domain,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
@@ -348,7 +349,10 @@ class MailgunImportProvider(ImportProvider):
         domain_setup_step(
             "Mailgun",
             "Templates from this import use it, and can send once PostHog verifies it.",
-            extra_counts=(("sandbox", "Mailgun sandbox domains, not for PostHog"),),
+            extra_counts=(
+                ("sandbox", "Mailgun sandbox domains, not for PostHog"),
+                ("missing_domains", "Domains Mailgun couldn't find, skipped"),
+            ),
         ),
         ImportStepSpec(
             key="templates",
@@ -1416,11 +1420,7 @@ def _save_domain(
     context: ImportContext, target: _Target, detail: dict[str, Any], tracking: dict[str, Any]
 ) -> SavedPage:
     domain = _as_dict(detail.get("domain")) or target.details
-    senders = [
-        sender
-        for sender in IntegrationManager.email.credentials.list(context.team_id)
-        if str(sender.config.get("domain", "")).lower() == target.name.lower()
-    ]
+    senders = senders_by_domain(context.team_id).get(target.name.lower(), [])
     ready = any(sender.config.get("verified") for sender in senders)
     is_sandbox = domain.get("type") == "sandbox"
     notes: list[str] = []
@@ -1446,7 +1446,7 @@ def _save_domain(
             ImportItem(
                 label=target.name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
+                url=sender_url(senders),
                 notes=(*notes, *_domain_notes(target, domain, records, tracking)),
             ),
         ),
@@ -1471,6 +1471,7 @@ def _save_domain_setup(
             ProviderDomain(
                 name=target.name,
                 verified=_is_active(domain),
+                left_out_note="Mailgun has disabled this domain, so it wasn't added." if _is_disabled(domain) else "",
                 record_labels=frozenset(
                     record_label(str(record.get("name") or ""), target.name)
                     for record in records
@@ -1484,12 +1485,11 @@ def _save_domain_setup(
 
 
 def _is_active(domain: Mapping[str, Any]) -> bool:
-    return (
-        domain.get("state") == "active"
-        and domain.get("type") != "sandbox"
-        and not domain.get("is_disabled")
-        and not isinstance(domain.get("disabled"), dict)
-    )
+    return domain.get("state") == "active" and domain.get("type") != "sandbox" and not _is_disabled(domain)
+
+
+def _is_disabled(domain: Mapping[str, Any]) -> bool:
+    return bool(domain.get("is_disabled")) or isinstance(domain.get("disabled"), dict)
 
 
 def _dns_records(detail: dict[str, Any]) -> list[Any]:
@@ -1500,7 +1500,7 @@ def _domain_notes(
     target: _Target, domain: Mapping[str, Any], records: list[Any], tracking: dict[str, Any]
 ) -> tuple[str, ...]:
     notes = [f"Mailgun region: {target.region.value.upper()}."]
-    if domain.get("is_disabled") or isinstance(domain.get("disabled"), dict):
+    if _is_disabled(domain):
         notes.append("Mailgun has disabled this domain.")
     if domain.get("state") and domain.get("state") != "active":
         notes.append(f"Mailgun lists this domain as {_clean(domain.get('state'))}.")

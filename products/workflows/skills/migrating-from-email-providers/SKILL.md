@@ -56,7 +56,7 @@ SendGrid differs from the Resend steps above in these ways.
 | Dynamic and legacy templates               | Library templates, keyed by SendGrid template ID | Fixes what the notes mention, then sends a test |
 | Design Library, Single Sends               | Library templates                                | Fixes the notes, cancels what's still scheduled |
 | Contacts, lists and segments, if turned on | People, and a cohort per list and segment        | Checks the people and cohorts                   |
-| Verified senders, domains                  | A list, or senders if chosen                     | Adds senders, publishes new DNS records         |
+| Verified senders, domains                  | A list. Domains become senders if chosen         | Adds senders, publishes new DNS records         |
 
 **Stays behind:** automations, because SendGrid's API only shares their stats, so they're rebuilt by hand as workflows. Blocks, because SendGrid doesn't keep suppressing those addresses either. Also inactive template versions, segments unless `contacts` is listed, webhooks, API keys, stats and send history.
 

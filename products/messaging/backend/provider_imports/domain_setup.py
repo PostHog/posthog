@@ -59,10 +59,12 @@ SENDER_LOCAL_PART = "hello"
 class ProviderDomain:
     name: str
     verified: bool
-    # The first label of each DNS record name the provider has under this domain, such as "send" for send.example.com.
+    # The label right under the domain of each DNS record the provider has there, such as "send" for send.example.com.
     record_labels: frozenset[str] = frozenset()
     # Notes the provider adds to the domain's line in the summary.
     notes: tuple[str, ...] = ()
+    # Why an unverified domain was left out, when the provider knows better than "not verified".
+    left_out_note: str = ""
 
 
 def domain_setup_step(provider_label: str, uses: str, extra_counts: tuple[tuple[str, str], ...] = ()) -> ImportStepSpec:
@@ -208,7 +210,8 @@ def save_domain_setup(context: ImportContext, domains: list[ProviderDomain], pro
             listed(
                 domain,
                 "not_verified",
-                f"{provider_label} hasn't verified this domain, so it wasn't added. Add it yourself if you send from it.",
+                domain.left_out_note
+                or f"{provider_label} hasn't verified this domain, so it wasn't added. Add it yourself if you send from it.",
             )
             continue
         if not EmailSenderCreateThrottle().allow_for_organization(str(team.organization_id)):
@@ -247,7 +250,9 @@ def save_domain_setup(context: ImportContext, domains: list[ProviderDomain], pro
             listed(domain, "failed", _error_text(e), status="failed")
             continue
         except (ClientError, BotoCoreError):
-            logger.exception("provider_import_domain_setup_failed", team_id=context.team_id, domain=name)
+            logger.exception(
+                "provider_import_domain_setup_failed", provider=provider_label, team_id=context.team_id, domain=name
+            )
             listed(
                 domain,
                 "failed",

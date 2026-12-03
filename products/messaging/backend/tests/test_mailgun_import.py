@@ -617,7 +617,7 @@ class TestMailgunImport(_MailgunTestCase):
         )
         # Its MX record sits on the label PostHog would pick for bounces.
         next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "news.example.com")["state"] = "active"
-        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "acme.example.com")["state"] = "unverified"
+        next(d for d in self.mailgun.data["us"]["domains"] if d["name"] == "acme.example.com")["is_disabled"] = True
 
         check = check_domain_setup(self.team.id, str(self.organization.id), "mailgun", FULL_KEY, {"region": "both"})
         run = self._run(["domains", "domain_setup"])
@@ -625,6 +625,8 @@ class TestMailgunImport(_MailgunTestCase):
         assert list(check.fits) == ["mg.example.com", "news.example.com"]
         assert run.steps == ["domain_setup"]
         assert run.progress["domain_setup"]["counts"] == {"created": 2, "not_verified": 1, "sandbox": 1, "ready": 1}
+        acme = next(item for item in run.progress["domain_setup"]["items"] if item["label"] == "acme.example.com")
+        assert acme["notes"][0] == "Mailgun has disabled this domain, so it wasn't added."
         assert sorted(
             (call.args[0], call.kwargs["mail_from_subdomain"]) for call in create_ses_domain.call_args_list
         ) == [("mg.example.com", "feedback"), ("news.example.com", "bounce")]

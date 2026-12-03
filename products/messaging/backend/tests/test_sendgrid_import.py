@@ -358,6 +358,9 @@ class TestSendGridImport(BaseTest):
             },
         ]
 
+        # Two per page, so the two authentications of example.com land on different pages.
+        self._patch("products.messaging.backend.provider_imports.sendgrid.DOMAIN_PAGE_SIZE", 2)
+
         check = check_domain_setup(self.team.id, str(self.organization.id), "sendgrid", FULL_KEY)
         run = self._run(["domains", "domain_setup"])
 

@@ -69,6 +69,7 @@ from products.messaging.backend.provider_imports.domain_setup import (
     plan_domain_setup,
     record_label,
     save_domain_setup,
+    sender_url,
     senders_by_domain,
 )
 from products.messaging.backend.provider_imports.emails import exact_email, normalized_email
@@ -461,9 +462,9 @@ class SendGridImportProvider(ImportProvider):
                 case "senders":
                     yield from _fetch_senders(client, context, resume, fingerprint)
                 case "domains":
-                    yield from _fetch_domains(client, context, resume, fingerprint, _save_domains)
+                    yield from _fetch_domains(client, context, resume, fingerprint)
                 case "domain_setup":
-                    yield from _fetch_domains(client, context, resume, fingerprint, _save_domain_setup)
+                    yield _domain_setup_page(client, context)
                 case _:
                     raise UnknownImportStep(f"SendGrid has no import step named {step}.")
 
@@ -1748,27 +1749,24 @@ def _fetch_domains(
     context: ImportContext,
     resume: StepCheckpoint | None,
     fingerprint: str,
-    save: Callable[[ImportContext, list[dict[str, Any]]], SavedPage],
 ) -> Iterator[ImportPage]:
     offset = int(resume["offset"]) if resume and "offset" in resume else 0
     for page in client.offset_pages("/v3/whitelabel/domains", offset=offset, page_size=DOMAIN_PAGE_SIZE):
         offset += len(page.data)
         yield ImportPage(
             processed=len(page.data),
-            save=partial(save, context, page.data),
+            save=partial(_save_domains, context, page.data),
             checkpoint={"key": fingerprint, "offset": offset} if page.next_position is not None else None,
         )
 
 
 def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
-    senders_by_domain: dict[str, list[IntegrationRecord]] = {}
-    for sender in IntegrationManager.email.credentials.list(context.team_id):
-        senders_by_domain.setdefault(str(sender.config.get("domain", "")).lower(), []).append(sender)
+    by_domain = senders_by_domain(context.team_id)
     counts: Counter[str] = Counter()
     items: list[ImportItem] = []
     for domain in domains:
         name = str(domain.get("domain") or "")
-        senders = senders_by_domain.get(name.lower(), [])
+        senders = by_domain.get(name.lower(), [])
         ready = any(sender.config.get("verified") for sender in senders)
         counts["ready" if ready else "needs_setup"] += 1
         notes: list[str] = []
@@ -1790,11 +1788,21 @@ def _save_domains(context: ImportContext, domains: list[dict[str, Any]]) -> Save
             ImportItem(
                 label=name,
                 status="listed",
-                url=f"/workflows/channels/email/{senders[0].id}" if senders else "/workflows/channels",
+                url=sender_url(senders),
                 notes=tuple(notes),
             )
         )
     return SavedPage(imported=0, counts=dict(counts), items=tuple(items))
+
+
+def _domain_setup_page(client: SendGridClient, context: ImportContext) -> ImportPage:
+    # One page for every domain, because SendGrid can list one domain on two pages and they must merge.
+    domains = [
+        domain
+        for page in client.offset_pages("/v3/whitelabel/domains", page_size=DOMAIN_PAGE_SIZE)
+        for domain in page.data
+    ]
+    return ImportPage(processed=len(domains), save=partial(_save_domain_setup, context, domains))
 
 
 def _save_domain_setup(context: ImportContext, domains: list[dict[str, Any]]) -> SavedPage:
