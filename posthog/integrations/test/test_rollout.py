@@ -3,7 +3,7 @@ from typing import Any
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
 from parameterized import parameterized
 from posthoganalytics import FeatureFlagResult
@@ -13,8 +13,12 @@ from posthog.integrations import rollout
 from posthog.integrations.rollout import (
     ALL_KINDS,
     DUAL_WRITE_FLAG,
+    SHADOW_READ_FLAG,
+    SHADOW_READ_OFF,
     RolloutUnavailable,
+    ShadowReadSettings,
     TeamGone,
+    cached_shadow_read_settings,
     confirmed_dual_write_kinds,
     dual_write_enabled,
     dual_write_kinds,
@@ -23,6 +27,9 @@ from posthog.integrations.rollout import (
     fresh_dual_write_enabled,
     require_team_kinds,
     reset_caches,
+    shadow_read_enabled,
+    shadow_read_off_everywhere,
+    shadow_read_settings,
 )
 from posthog.models import Team
 
@@ -312,6 +319,322 @@ class TestDualWriteRollout(BaseTest):
 
         assert confirmed_dual_write_kinds([self.team.id]) == {self.team.id: None}
         assert dual_write_kinds(self.team.id) == frozenset()
+
+
+class TestShadowReadRollout(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        reset_caches()
+        self.addCleanup(reset_caches)
+
+    def _flags(
+        self,
+        shadow_read: Any = None,
+        dual_write: Any = None,
+        definitions: list[dict[str, Any]] | None = None,
+    ) -> MagicMock:
+        outcomes = {SHADOW_READ_FLAG: shadow_read, DUAL_WRITE_FLAG: dual_write}
+
+        def evaluate(flag: str, _distinct_id: str, **_kwargs: Any) -> FeatureFlagResult | None:
+            outcome = outcomes[flag]
+            if isinstance(outcome, list):
+                outcome = outcome.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        mock = MagicMock(side_effect=evaluate)
+        for name, value in (
+            ("setup", MagicMock(return_value=MagicMock(disabled=False))),
+            ("get_feature_flag_result", mock),
+            ("feature_flag_definitions", MagicMock(return_value=definitions)),
+        ):
+            patcher = patch.object(rollout.posthoganalytics, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return mock
+
+    def _shadow_flag_calls(self, evaluate: MagicMock) -> int:
+        return sum(1 for call in evaluate.call_args_list if call.args[0] == SHADOW_READ_FLAG)
+
+    @parameterized.expand(
+        [
+            ("dict", {"kinds": ["slack", "github"]}, ShadowReadSettings(kinds=frozenset({"slack", "github"}))),
+            ("json_string", '{"kinds": ["slack"]}', ShadowReadSettings(kinds=frozenset({"slack"}))),
+            ("json_bytes", b'{"kinds": ["slack"]}', ShadowReadSettings(kinds=frozenset({"slack"}))),
+            ("wildcard", {"kinds": ["*"]}, ShadowReadSettings(kinds=frozenset({ALL_KINDS}))),
+            ("wildcard_with_other_kinds", {"kinds": ["slack", "*"]}, ShadowReadSettings(kinds=frozenset({ALL_KINDS}))),
+            ("empty_kinds", {"kinds": []}, ShadowReadSettings(kinds=frozenset())),
+            ("no_payload", None, SHADOW_READ_OFF),
+            ("sample_percent_missing", {"kinds": ["slack"]}, ShadowReadSettings(kinds=frozenset({"slack"}))),
+            (
+                "sample_percent_minimum",
+                {"kinds": ["slack"], "sample_percent": 1},
+                ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=1),
+            ),
+            (
+                "sample_percent_middle_in_json_string",
+                '{"kinds": ["slack"], "sample_percent": 25}',
+                ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=25),
+            ),
+            (
+                "sample_percent_maximum",
+                {"kinds": ["slack"], "sample_percent": 100},
+                ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=100),
+            ),
+        ]
+    )
+    def test_payload_sets_settings(self, _name: str, payload: Any, expected: ShadowReadSettings) -> None:
+        self._flags(shadow_read=_flag_result(payload))
+
+        with self.assertNoLogs(level="WARNING"):
+            assert shadow_read_settings(self.team.id) == expected
+
+    @parameterized.expand(
+        [
+            ("sample_percent_zero", {"kinds": ["slack"], "sample_percent": 0}),
+            ("sample_percent_negative", {"kinds": ["slack"], "sample_percent": -5}),
+            ("sample_percent_above_maximum", {"kinds": ["slack"], "sample_percent": 101}),
+            ("sample_percent_string", {"kinds": ["slack"], "sample_percent": "50"}),
+            ("sample_percent_float", {"kinds": ["slack"], "sample_percent": 50.0}),
+            ("sample_percent_none", {"kinds": ["slack"], "sample_percent": None}),
+            ("sample_percent_bool", {"kinds": ["slack"], "sample_percent": True}),
+            ("sample_percent_list", {"kinds": ["slack"], "sample_percent": [50]}),
+            ("sample_percent_zero_in_json_string", '{"kinds": ["slack"], "sample_percent": 0}'),
+            ("malformed_json", '{"kinds": ["slack"'),
+            ("list_payload", ["slack"]),
+            ("missing_kinds_key", {"sample_percent": 50}),
+            ("kind_not_string", {"kinds": ["slack", 1]}),
+        ]
+    )
+    def test_malformed_payload_gives_no_kinds_and_one_warning(self, _name: str, payload: Any) -> None:
+        self._flags(shadow_read=_flag_result(payload))
+
+        with self.assertLogs(level="WARNING") as logs:
+            assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+            assert shadow_read_enabled(self.team.id, "slack") is False
+        malformed = [line for line in logs.output if "integrations_service_rollout_payload_malformed" in line]
+        assert len(malformed) == 1
+        assert SHADOW_READ_FLAG in malformed[0]
+        assert len(logs.output) == 1
+
+    @parameterized.expand(
+        [
+            ("both_hold_the_kind", {"kinds": ["slack"]}, {"kinds": ["slack"]}, True),
+            ("dual_write_lacks_the_kind", {"kinds": ["slack"]}, {"kinds": ["github"]}, False),
+            ("dual_write_flag_off", {"kinds": ["slack"]}, None, False),
+            ("shadow_read_lacks_the_kind", {"kinds": ["github"]}, {"kinds": ["slack"]}, False),
+            ("shadow_read_flag_off", None, {"kinds": ["slack"]}, False),
+            ("shadow_read_wildcard", {"kinds": ["*"]}, {"kinds": ["slack"]}, True),
+            ("dual_write_wildcard", {"kinds": ["slack"]}, {"kinds": ["*"]}, True),
+            ("both_wildcard", {"kinds": ["*"]}, {"kinds": ["*"]}, True),
+            ("shadow_read_sampled", {"kinds": ["slack"], "sample_percent": 1}, {"kinds": ["slack"]}, True),
+        ]
+    )
+    def test_enabled_needs_both_flags(
+        self,
+        _name: str,
+        shadow_payload: dict[str, Any] | None,
+        dual_write_payload: dict[str, Any] | None,
+        expected: bool,
+    ) -> None:
+        self._flags(
+            shadow_read=_flag_result(shadow_payload, enabled=shadow_payload is not None),
+            dual_write=_flag_result(dual_write_payload, enabled=dual_write_payload is not None),
+        )
+
+        assert shadow_read_enabled(self.team.id, "slack") is expected
+
+    def test_false_result_with_payload_reads_off(self) -> None:
+        self._flags(
+            shadow_read=_flag_result({"kinds": ["*"]}, enabled=False), dual_write=_flag_result({"kinds": ["*"]})
+        )
+
+        assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert shadow_read_enabled(self.team.id, "slack") is False
+
+    def test_cached_settings_read_only_the_cache(self) -> None:
+        evaluate = self._flags(
+            shadow_read=_flag_result({"kinds": ["slack"], "sample_percent": 10}),
+            dual_write=_flag_result({"kinds": ["slack"]}),
+        )
+        evaluate.side_effect = AssertionError("cached_shadow_read_settings must not call the SDK")
+
+        with self.assertNumQueries(0):
+            assert cached_shadow_read_settings(self.team.id) is None
+        evaluate.assert_not_called()
+
+    def test_cached_settings_return_a_warm_value(self) -> None:
+        evaluate = self._flags(
+            shadow_read=_flag_result({"kinds": ["slack"], "sample_percent": 10}),
+            dual_write=_flag_result({"kinds": ["github"]}),
+        )
+        dual_write_kinds(self.team.id)
+        assert cached_shadow_read_settings(self.team.id) is None
+
+        expected = ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=10)
+        assert shadow_read_settings(self.team.id) == expected
+        evaluate.side_effect = AssertionError("cached_shadow_read_settings must not call the SDK")
+
+        with self.assertNumQueries(0):
+            assert cached_shadow_read_settings(self.team.id) == expected
+            assert shadow_read_settings(self.team.id) == expected
+
+    @parameterized.expand(
+        [
+            ("raised_exception", RuntimeError("flag service down"), [{"key": SHADOW_READ_FLAG, "active": True}]),
+            ("no_result_for_active_flag", None, [{"key": SHADOW_READ_FLAG, "active": True}]),
+            ("no_result_definitions_not_loaded", None, None),
+        ]
+    )
+    def test_failed_evaluation_reads_off_and_is_not_cached(
+        self, _name: str, failure: Exception | None, definitions: list[dict[str, Any]] | None
+    ) -> None:
+        evaluate = self._flags(
+            shadow_read=[failure, _flag_result({"kinds": ["slack"]})],
+            definitions=definitions,
+        )
+        errors_before = _flag_errors()
+
+        with self.assertLogs(level="WARNING") as logs:
+            assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert _flag_errors() == errors_before + 1
+        assert SHADOW_READ_FLAG in "\n".join(logs.output)
+        assert "flag service down" not in "\n".join(logs.output)
+        assert cached_shadow_read_settings(self.team.id) is None
+
+        assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"slack"}))
+        assert self._shadow_flag_calls(evaluate) == 2
+
+    @parameterized.expand(
+        [
+            ("flag_missing", []),
+            ("only_the_dual_write_flag", [{"key": DUAL_WRITE_FLAG, "active": True}]),
+            ("flag_deleted", [{"key": SHADOW_READ_FLAG, "active": True, "deleted": True}]),
+            ("flag_disabled", [{"key": SHADOW_READ_FLAG, "active": False}]),
+        ]
+    )
+    def test_undefined_flag_reads_off_and_is_cached(self, _name: str, definitions: list[dict[str, Any]]) -> None:
+        evaluate = self._flags(shadow_read=[None, _flag_result({"kinds": ["slack"]})], definitions=definitions)
+        errors_before = _flag_errors()
+
+        with self.assertNoLogs(level="WARNING"):
+            assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert cached_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert self._shadow_flag_calls(evaluate) == 1
+        assert _flag_errors() == errors_before
+
+    def test_disabled_sdk_reads_off_and_is_cached(self) -> None:
+        assert rollout.posthoganalytics.setup().disabled
+
+        with self.assertNoLogs(level="WARNING"):
+            assert shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+        assert cached_shadow_read_settings(self.team.id) == SHADOW_READ_OFF
+
+    def test_missing_team_reads_off(self) -> None:
+        evaluate = self._flags(shadow_read=_flag_result({"kinds": ["*"]}), dual_write=_flag_result({"kinds": ["*"]}))
+
+        assert shadow_read_settings(MISSING_TEAM_ID) == SHADOW_READ_OFF
+        assert shadow_read_enabled(MISSING_TEAM_ID, "slack") is False
+        evaluate.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("definitions_not_loaded", None, False),
+            ("flag_missing", [], True),
+            ("only_the_dual_write_flag", [{"key": DUAL_WRITE_FLAG, "active": True}], True),
+            ("flag_deleted", [{"key": SHADOW_READ_FLAG, "active": True, "deleted": True}], True),
+            ("flag_disabled", [{"key": SHADOW_READ_FLAG, "active": False}], True),
+            ("flag_enabled", [{"key": SHADOW_READ_FLAG, "active": True}], False),
+            (
+                "flag_enabled_dual_write_disabled",
+                [{"key": SHADOW_READ_FLAG, "active": True}, {"key": DUAL_WRITE_FLAG, "active": False}],
+                False,
+            ),
+        ]
+    )
+    def test_off_everywhere_reads_the_local_definitions(
+        self, _name: str, definitions: list[dict[str, Any]] | None, expected: bool
+    ) -> None:
+        evaluate = self._flags(definitions=definitions)
+
+        with self.assertNumQueries(0):
+            assert shadow_read_off_everywhere() is expected
+        evaluate.assert_not_called()
+
+    def test_off_everywhere_is_false_when_the_definitions_fail(self) -> None:
+        self._flags()
+
+        with patch.object(rollout.posthoganalytics, "feature_flag_definitions", side_effect=RuntimeError("boom")):
+            with self.assertLogs(level="WARNING"):
+                assert shadow_read_off_everywhere() is False
+
+    @parameterized.expand(
+        [
+            (flag, region, expected_region)
+            for flag in (DUAL_WRITE_FLAG, SHADOW_READ_FLAG)
+            for region, expected_region in (("US", "US"), ("EU", "EU"), (None, None), ("", None))
+        ]
+    )
+    def test_evaluation_carries_the_region(self, flag: str, region: str | None, expected_region: str | None) -> None:
+        evaluate = self._flags(
+            shadow_read=_flag_result({"kinds": ["slack"]}), dual_write=_flag_result({"kinds": ["slack"]})
+        )
+
+        with override_settings(CLOUD_DEPLOYMENT=region):
+            if flag == DUAL_WRITE_FLAG:
+                dual_write_kinds(self.team.id)
+            else:
+                shadow_read_settings(self.team.id)
+
+        evaluate.assert_called_once()
+        expected_properties = {"team_id": str(self.team.id)}
+        if expected_region is not None:
+            expected_properties["region"] = expected_region
+        assert evaluate.call_args.args == (flag, str(self.team.uuid))
+        assert evaluate.call_args.kwargs["person_properties"] == expected_properties
+        assert evaluate.call_args.kwargs["groups"] == {
+            "organization": str(self.team.organization_id),
+            "project": str(self.team.id),
+        }
+
+    def test_flags_have_separate_caches(self) -> None:
+        evaluate = self._flags(
+            shadow_read=_flag_result({"kinds": ["github"]}), dual_write=_flag_result({"kinds": ["slack"]})
+        )
+
+        assert dual_write_kinds(self.team.id) == frozenset({"slack"})
+        assert shadow_read_settings(self.team.id) == ShadowReadSettings(kinds=frozenset({"github"}))
+        assert dual_write_kinds(self.team.id) == frozenset({"slack"})
+        assert evaluate.call_count == 2
+
+    def test_reset_caches_clears_both_flags(self) -> None:
+        self._flags(shadow_read=_flag_result({"kinds": ["slack"]}), dual_write=_flag_result({"kinds": ["slack"]}))
+        shadow_read_settings(self.team.id)
+        dual_write_kinds(self.team.id)
+
+        reset_caches()
+
+        assert cached_shadow_read_settings(self.team.id) is None
+        assert rollout._cache.get(self.team.id) is None
+
+
+class TestShadowReadSettings(SimpleTestCase):
+    @parameterized.expand([("zero", 0), ("negative", -1), ("above_maximum", 101)])
+    def test_refuses_a_sample_percent_out_of_range(self, _name: str, sample_percent: int) -> None:
+        with self.assertRaises(ValueError):
+            ShadowReadSettings(kinds=frozenset({"slack"}), sample_percent=sample_percent)
+
+    @parameterized.expand(
+        [
+            ("listed_kind", frozenset({"slack"}), "slack", True),
+            ("unlisted_kind", frozenset({"slack"}), "github", False),
+            ("wildcard", frozenset({ALL_KINDS}), "github", True),
+            ("no_kinds", frozenset(), "slack", False),
+        ]
+    )
+    def test_includes(self, _name: str, kinds: frozenset[str], kind: str, expected: bool) -> None:
+        assert ShadowReadSettings(kinds=kinds).includes(kind) is expected
 
 
 class TestExpiringKinds(SimpleTestCase):

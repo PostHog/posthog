@@ -355,6 +355,34 @@ A team with only tombstones in the service is not in the flag check without `--t
 
 A purge is idempotent, so you can run it again at any time.
 
+### Flag targeting
+
+`rollout.py` evaluates each flag for a team with the team's organization and project groups.
+It also sends a `region` person property from `CLOUD_DEPLOYMENT` (for example `US` or `EU`).
+Without `CLOUD_DEPLOYMENT`, it sends no `region`.
+Every region evaluates the flags against one PostHog project, and team ids are not unique across regions.
+So in production, target organization UUIDs, and add a `region` condition when a release must stay in one region.
+Never target team ids.
+
+### Shadow reads
+
+The `integrations-service-shadow-read` flag selects the teams and kinds whose reads also go to the service for a comparison.
+The caller always gets the Django result.
+The payload is `{"kinds": ["slack"], "sample_percent": 100}`:
+
+- `kinds` is a list of kinds. `"*"` means every kind.
+- `sample_percent` is an integer from 1 to 100. It is 100 when the payload has no `sample_percent`.
+- Any other `sample_percent` (0, 101, a string, a float, `null`) makes the payload malformed. A malformed payload gives no kinds and one warning log line.
+
+A team shadow reads a kind only when the dual-write flag also holds the kind for the team.
+`shadow_read_enabled(team_id, kind)` checks both flags.
+`shadow_read_settings(team_id)` returns the kinds and the sample percent of the shadow-read flag only.
+`cached_shadow_read_settings(team_id)` reads only the 60-second cache, and returns None on a miss. It makes no SDK call and no query.
+`shadow_read_off_everywhere()` reads only the loaded local flag definitions.
+A failed evaluation is not cached, as for the dual-write flag.
+
+To roll back shadow reads for a kind, remove the kind from the shadow-read flag payload.
+
 ## Metrics
 
 `observability.py` records Prometheus metrics for every operation.
