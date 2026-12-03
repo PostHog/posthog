@@ -38,7 +38,7 @@ class TestMaterializationEligibilityTool(BaseTest):
         assert "match no view" not in content
 
     def test_a_project_id_opens_the_page_under_that_project(self) -> None:
-        response = self.client.get(TOOL_PATH, {"team": self.team.pk, "saved_query_ids": str(self.view.id)})
+        response = self.client.get(TOOL_PATH, {"team": str(self.team.pk), "saved_query_ids": str(self.view.id)})
 
         assert response.status_code == 307
         assert response["Location"] == f"{self._project_path()}?saved_query_ids={self.view.id}"
