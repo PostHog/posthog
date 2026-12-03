@@ -1110,11 +1110,6 @@
     "task_queues": "BILLING_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "replay-count-metrics",
-    "product": "session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "replay-vision-alert-check",
     "product": "replay_vision",
     "task_queues": "REPLAY_VISION_TASK_QUEUE"

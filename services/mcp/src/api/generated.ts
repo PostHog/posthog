@@ -47894,6 +47894,78 @@ export namespace Schemas {
       in_app?: boolean;
     }
 
+    /**
+     * * `chunk_not_uploaded` - Source map not uploaded
+     * * `no_source_map_linked` - Script links no source map
+     * * `file_not_reachable` - Script or source map not reachable
+     * * `invalid_source_map` - Source map URL returns something else
+     * * `too_large_to_fetch` - Too large to fetch
+     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+     * * `mapping_not_uploaded` - Mapping file not uploaded
+     * * `dsym_not_uploaded` - dSYM not uploaded
+     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
+     */
+    export type MissingSymbolsReasonEnum = typeof MissingSymbolsReasonEnum[keyof typeof MissingSymbolsReasonEnum];
+
+
+    export const MissingSymbolsReasonEnum = {
+      ChunkNotUploaded: 'chunk_not_uploaded',
+      NoSourceMapLinked: 'no_source_map_linked',
+      FileNotReachable: 'file_not_reachable',
+      InvalidSourceMap: 'invalid_source_map',
+      TooLargeToFetch: 'too_large_to_fetch',
+      BundleNotInjected: 'bundle_not_injected',
+      MappingNotUploaded: 'mapping_not_uploaded',
+      DsymNotUploaded: 'dsym_not_uploaded',
+      DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
+    } as const;
+
+    /**
+     * * `javascript` - JavaScript
+     * * `java` - Android
+     * * `native` - iOS and native
+     */
+    export type SymbolsPlatformEnum = typeof SymbolsPlatformEnum[keyof typeof SymbolsPlatformEnum];
+
+
+    export const SymbolsPlatformEnum = {
+      Javascript: 'javascript',
+      Java: 'java',
+      Native: 'native',
+    } as const;
+
+    export interface ErrorTrackingMissingSymbolsReason {
+      /** Why the frames miss symbols, as a code. Each code maps to one kind of setup gap.
+       *
+       * * `chunk_not_uploaded` - Source map not uploaded
+       * * `no_source_map_linked` - Script links no source map
+       * * `file_not_reachable` - Script or source map not reachable
+       * * `invalid_source_map` - Source map URL returns something else
+       * * `too_large_to_fetch` - Too large to fetch
+       * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+       * * `mapping_not_uploaded` - Mapping file not uploaded
+       * * `dsym_not_uploaded` - dSYM not uploaded
+       * * `debug_symbols_not_uploaded` - Debug symbols not uploaded */
+      reason: MissingSymbolsReasonEnum;
+      /** The platform of the frames. 'javascript' frames need source maps, 'java' (Android) frames need mapping files, and 'native' (iOS and native) frames need debug symbols.
+       *
+       * * `javascript` - JavaScript
+       * * `java` - Android
+       * * `native` - iOS and native */
+      platform: SymbolsPlatformEnum;
+      /** How many in-app frames miss symbols for this reason. */
+      frames: number;
+    }
+
+    export interface ErrorTrackingIssueMissingSymbols {
+      /** How many in-app frames stay minified or unsymbolicated until the symbols are uploaded. */
+      frames: number;
+      /** How many in-app frames the stack traces of the event have. */
+      in_app_frames: number;
+      /** Why the frames miss symbols, most frames first. */
+      reasons: ErrorTrackingMissingSymbolsReason[];
+    }
+
     export interface ErrorTrackingLatestRelease {
       /** Release version. */
       version?: string;
@@ -48038,6 +48110,8 @@ export namespace Schemas {
       function?: string | null;
       /** Top in_app application frame. */
       top_in_app_frame?: ErrorTrackingTopFrame;
+      /** In-app frames of the latest event in dateRange that stay minified or unsymbolicated until the project uploads source maps, mapping files or debug symbols. Absent when no in-app frame misses symbols. */
+      missing_symbols?: ErrorTrackingIssueMissingSymbols;
       /** Latest release metadata. */
       latest_release?: ErrorTrackingLatestRelease;
       /** Release metadata from the issue's first event, found near first_seen and not limited by dateRange. Compare it with latest_release to see which release introduced the issue. Absent when the first event has no release metadata. */
@@ -53077,6 +53151,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum = typeof ExperimentHealthFindingActionKindEnum[keyof typeof ExperimentHealthFindingActionKindEnum];
 
@@ -53093,6 +53168,7 @@ export namespace Schemas {
       EndExperiment: 'end_experiment',
       FreezeExposure: 'freeze_exposure',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     /**
@@ -54223,6 +54299,7 @@ export namespace Schemas {
       AdjustDistribution: 'adjust_distribution',
       UseFirstSeenVariant: 'use_first_seen_variant',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     export type ExperimentExposureHealthFindingCode = typeof ExperimentExposureHealthFindingCode[keyof typeof ExperimentExposureHealthFindingCode];
@@ -80169,32 +80246,6 @@ export namespace Schemas {
       created_at: string | null;
     }
 
-    /**
-     * * `chunk_not_uploaded` - Source map not uploaded
-     * * `no_source_map_linked` - Script links no source map
-     * * `file_not_reachable` - Script or source map not reachable
-     * * `invalid_source_map` - Source map URL returns something else
-     * * `too_large_to_fetch` - Too large to fetch
-     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
-     * * `mapping_not_uploaded` - Mapping file not uploaded
-     * * `dsym_not_uploaded` - dSYM not uploaded
-     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
-     */
-    export type MissingSymbolsReasonEnum = typeof MissingSymbolsReasonEnum[keyof typeof MissingSymbolsReasonEnum];
-
-
-    export const MissingSymbolsReasonEnum = {
-      ChunkNotUploaded: 'chunk_not_uploaded',
-      NoSourceMapLinked: 'no_source_map_linked',
-      FileNotReachable: 'file_not_reachable',
-      InvalidSourceMap: 'invalid_source_map',
-      TooLargeToFetch: 'too_large_to_fetch',
-      BundleNotInjected: 'bundle_not_injected',
-      MappingNotUploaded: 'mapping_not_uploaded',
-      DsymNotUploaded: 'dsym_not_uploaded',
-      DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
-    } as const;
-
     export interface MissingSymbolsIssue {
       /** The issue ID. */
       id: string;
@@ -80302,20 +80353,6 @@ export namespace Schemas {
       /** A recent exception whose stack trace contains these frames, or null when none was found. */
       example_exception: MissingSymbolsExampleException | null;
     }
-
-    /**
-     * * `javascript` - JavaScript
-     * * `java` - Android
-     * * `native` - iOS and native
-     */
-    export type SymbolsPlatformEnum = typeof SymbolsPlatformEnum[keyof typeof SymbolsPlatformEnum];
-
-
-    export const SymbolsPlatformEnum = {
-      Javascript: 'javascript',
-      Java: 'java',
-      Native: 'native',
-    } as const;
 
     export interface MissingSymbolsExamples {
       /** The platform the examples are for.
@@ -111234,44 +111271,6 @@ export namespace Schemas {
       version?: number | null;
     }
 
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
-    }
-
-    export interface ProposedMetric {
-      /** Proposed metric name. */
-      name: string;
-      /** What the proposed metric counts. */
-      description: string;
-      /** Proposed HogQL definition. */
-      definition: string;
-      /** Recurring measures that this proposal merges. */
-      measures: number;
-      /** Distinct people across the measures, without scouts. */
-      people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the most-built measure in the proposal, as on a measure. */
-      built: number;
-      /** The saved charts with the most people. */
-      charts: ChartSource[];
-      /** Saved charts that are not listed in charts. */
-      other_charts: number;
-      /** Web app areas that ran it outside a saved chart. */
-      surfaces: SurfaceSource[];
-      /** Agent use, or null when no agent ran it. */
-      agents: AgentSource | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
-    }
-
     /**
      * The settings the run started with, by setting key.
      */
@@ -130687,6 +130686,86 @@ export namespace Schemas {
       delivery_config?: DeliveryConfig;
     }
 
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface SuggestedMetric {
+      /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
+      key: string;
+      /**
+         * Drafted metric name, or null when the measure has no draft.
+         * @nullable
+         */
+      name: string | null;
+      /**
+         * Readable description of the measure. Null for a proposal, which merges measures.
+         * @nullable
+         */
+      measure: string | null;
+      /** What the drafted metric counts. Empty when the measure has no draft. */
+      description: string;
+      /** Drafted HogQL definition. A measure without a draft shows one query that computes it. Empty when the drafter named a proposal but wrote no definition. */
+      sql: string;
+      /** Recurring measures that the row merges. 1 for a single measure. */
+      measures: number;
+      /** slice: a catalog metric computes the measure without the extra filters. uncovered: no catalog metric computes it.
+       *
+       * * `covered` - Covered
+       * * `slice` - Slice
+       * * `uncovered` - Uncovered */
+      outcome: ShapeOutcomeEnum;
+      /**
+         * The catalog metric that computes the measure, for a slice.
+         * @nullable
+         */
+      matched_metric_id: string | null;
+      /** Distinct people who wrote the measures or created a chart of them, directly or through an agent. Without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** Saved charts that ran the queries and that the reader may open, most people first. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran the queries outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent use was counted. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity and the people who built or viewed the measures. A higher score ranks first. 0 on scans before the score existed. */
+      priority: number;
+    }
+
+    export interface SuggestedMetricsPage {
+      /** Start of the scanned window. */
+      window_start: string;
+      /** End of the scanned window. */
+      window_end: string;
+      /**
+         * When the scan finished.
+         * @nullable
+         */
+      computed_at: string | null;
+      /** Rows that the reader may see and that match the search, across all pages. At most 70. */
+      count: number;
+      /** The rows of this page, highest rank first. */
+      results: SuggestedMetric[];
+      /**
+         * Why the scan step that builds the list failed, or null when it did not fail.
+         * @nullable
+         */
+      failure_reason: string | null;
+    }
+
     /**
      * * `trace` - trace
      * * `event` - event
@@ -136632,51 +136711,6 @@ export namespace Schemas {
       passkeys_enabled_for_2fa: boolean;
     }
 
-    export interface UncoveredGroup {
-      /** Stable ID of the measure the queries compute. */
-      fingerprint_digest: string;
-      /** Readable description of the measure. */
-      measure: string;
-      /** covered: a catalog metric computes it. slice: a catalog metric computes it without the extra filters. uncovered: no catalog metric computes it.
-       *
-       * * `covered` - Covered
-       * * `slice` - Slice
-       * * `uncovered` - Uncovered */
-      outcome: ShapeOutcomeEnum;
-      /**
-         * The matching catalog metric, for covered and slice.
-         * @nullable
-         */
-      matched_metric_id: string | null;
-      /** People who wrote the measure or created a chart of it, directly or through an agent. Without scouts. */
-      distinct_people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the measure, plus one per chart, notebook query or canvas query. */
-      built: number;
-      /** One query that computes the measure. */
-      sample_sql: string;
-      /**
-         * Proposed metric name, when one was drafted.
-         * @nullable
-         */
-      draft_name: string | null;
-      /**
-         * Proposed metric description, when one was drafted.
-         * @nullable
-         */
-      draft_description: string | null;
-      /**
-         * Proposed HogQL definition, when one was drafted.
-         * @nullable
-         */
-      draft_definition: string | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity and the people who built or viewed the measure. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
-    }
-
     export interface UnquarantineQuery {
       /**
          * Snapshot identifier to unquarantine
@@ -137005,11 +137039,6 @@ export namespace Schemas {
          */
       metric_runs: MetricRunCounts[] | null;
       /**
-         * Agent queries that re-derived a metric. Null until judged.
-         * @nullable
-         */
-      adjusted_runs: AdjustedRun[] | null;
-      /**
          * Agent session topics. Null until grouped.
          * @nullable
          */
@@ -137021,16 +137050,6 @@ export namespace Schemas {
          * @nullable
          */
       table_sources: TableSource[] | null;
-      /**
-         * Recurring query shapes and their catalog outcome. Null until grouped.
-         * @nullable
-         */
-      uncovered: UncoveredGroup[] | null;
-      /**
-         * Proposed metrics with their sources. Null until drafted.
-         * @nullable
-         */
-      proposed_metrics: ProposedMetric[] | null;
       /** Sections whose scan step failed. Each one stays null, and the others keep their results. */
       failed_sections: SectionFailure[];
     }
@@ -137059,7 +137078,7 @@ export namespace Schemas {
       computed_at: string | null;
       /** When the scan started. */
       created_at: string;
-      /** The scan result, one key per section. */
+      /** The scan result, one key per section. The suggested metrics and the usage of each metric have their own endpoints. */
       payload: UsageSnapshotPayload;
       /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
       hidden_topics: number;
@@ -150488,6 +150507,25 @@ export namespace Schemas {
      * Only relationships involving this table on either side.
      */
     table_name?: string;
+    };
+
+    export type DataCatalogUsageSuggestedMetricsRetrieveParams = {
+    /**
+     * Rows on the page.
+     * @minimum 1
+     * @maximum 70
+     */
+    limit?: number;
+    /**
+     * Rows to skip before the page.
+     * @minimum 0
+     */
+    offset?: number;
+    /**
+     * Text that the name, the measure or the description must contain. The match ignores case.
+     * @maxLength 200
+     */
+    search?: string;
     };
 
     export type DataDeletionRequestsListParams = {

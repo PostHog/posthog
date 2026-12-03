@@ -89,4 +89,4 @@ replay_vision.0161_backfill_replayscannersweepstate
 # Writes or corrects each refreshed scanner's admission budget row, one batch per transaction so the
 # scanner row locks are held briefly. Each batch derives its rows from the scanner rows it locks, which
 # stay the source of truth, so a re-run after a partial failure rewrites only rows that differ.
-replay_vision.0168_backfill_replayvisionadmissionbudget
+replay_vision.0170_backfill_replayvisionadmissionbudget
