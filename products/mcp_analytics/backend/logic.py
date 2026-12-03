@@ -269,7 +269,7 @@ WITH (
 
 _PAGE_SESSIONS_FILTER = """AND timestamp >= tupleElement(page_sessions, 1)
         AND timestamp <= tupleElement(page_sessions, 2)
-        AND has(tupleElement(page_sessions, 3), $session_id)"""
+        AND $session_id IN tupleElement(page_sessions, 3)"""
 
 _PAGE_IS_ERROR_SQL = f"{_IS_ERROR_SQL},"
 _PAGE_ERROR_CALLS_SQL = f", {_ERROR_CALLS_SQL}"
