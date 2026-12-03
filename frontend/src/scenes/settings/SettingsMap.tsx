@@ -27,6 +27,7 @@ import { OrganizationMembershipLevel } from 'lib/constants'
 import { PersonalPosthogConnections } from 'lib/integrations/PosthogConnect'
 import { userHasAccess } from 'lib/utils/accessControlUtils'
 import { retryImport } from 'lib/utils/retryImport'
+import { ChunkLoadErrorBoundary } from 'scenes/ChunkLoadErrorBoundary'
 import { DefaultMinimumDetectableEffect } from 'scenes/experiments/DefaultMinimumDetectableEffect'
 import { GitHub, GitLab, Linear, Slack } from 'scenes/integrations/definitions'
 import { AgentPersonalInstructionsSettings } from 'scenes/settings/environment/AgentPersonalInstructionsSettings'
@@ -1643,9 +1644,11 @@ export const SETTINGS_MAP: SettingSection[] = [
                 title: 'Code access',
                 description: 'Connect GitHub so agents can read repositories and open pull requests.',
                 component: (
-                    <Suspense fallback={<Spinner />}>
-                        <SelfDrivingCodeAccessSetting />
-                    </Suspense>
+                    <ChunkLoadErrorBoundary>
+                        <Suspense fallback={<Spinner />}>
+                            <SelfDrivingCodeAccessSetting />
+                        </Suspense>
+                    </ChunkLoadErrorBoundary>
                 ),
                 keywords: ['github', 'repositories', 'repo routing', 'code access'],
             },

@@ -93,6 +93,7 @@ from posthog.domain_connect import (
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.event_usage import report_user_action
+from posthog.exceptions import Conflict
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.fuzzy_search import fuzzy_filter
 from posthog.integrations import (
@@ -169,12 +170,15 @@ from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
     DenyWorkloadAccessToken,
+    OrganizationAdminWritePermissions,
     TeamMemberAccessPermission,
     TeamMemberLightManagementPermission,
     TeamMemberStrictManagementPermission,
     TimeSensitiveActionPermission,
+    get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
+    scopes_caller_lacks,
 )
 from posthog.rate_limit import EmailSenderCreateThrottle, GitHubRepositoryRefreshThrottle, PushTokenImportThrottle
 from posthog.tasks.email import send_integration_access_request
@@ -1970,6 +1974,32 @@ class IntegrationViewSet(
         if self.action == "create" and self.request.data.get("kind") == "email":
             return [EmailSenderCreateThrottle(), *super().get_throttles()]
         return super().get_throttles()
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        from products.signals.backend.facade.github_identity import (  # noqa: PLC0415
+            GitHubRoleSourceBusy,
+            guard_github_role_source_disconnect,
+        )
+
+        instance = self.get_object()
+        try:
+            with guard_github_role_source_disconnect(self.team.organization_id, instance) as removes_role_source:
+                if removes_role_source:
+                    if (
+                        get_authenticator_scoped_team_ids(request.successful_authenticator)
+                        or scopes_caller_lacks(request, ["organization:write"])
+                        or not OrganizationAdminWritePermissions().has_permission(request, self)
+                    ):
+                        raise PermissionDenied(
+                            "Only organization admins can disconnect GitHub while it manages role memberships."
+                        )
+                    recent_auth = TimeSensitiveActionPermission()
+                    if not recent_auth.has_permission(request, self):
+                        self.permission_denied(request, message=recent_auth.message, code=recent_auth.code)
+                self.perform_destroy(instance)
+        except GitHubRoleSourceBusy as exc:
+            raise Conflict(str(exc)) from exc
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def perform_destroy(self, instance: IntegrationRecord) -> None:
         # Check before the teardown below, which revokes grants at the provider. The delete at the end

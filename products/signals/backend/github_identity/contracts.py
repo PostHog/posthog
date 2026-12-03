@@ -22,6 +22,13 @@ class GitHubMemberMappingStatus(LabeledStrEnum):
     UNMATCHED = "unmatched", "Unmatched"
 
 
+class GitHubIdentitySyncStatus(LabeledStrEnum):
+    IDLE = "idle", "Idle"
+    RUNNING = "running", "Running"
+    SUCCEEDED = "succeeded", "Succeeded"
+    FAILED = "failed", "Failed"
+
+
 class RoleSyncActionMode(LabeledStrEnum):
     ONCE = "once", "Sync once"
     AUTO = "auto", "Keep in sync"

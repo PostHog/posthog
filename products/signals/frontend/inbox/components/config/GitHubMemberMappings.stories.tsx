@@ -69,7 +69,24 @@ function Block({
             '/api/organizations/:organization_id/members/': { count: MEMBERS.length, results: MEMBERS, next: null },
             '/api/projects/:team_id/signals/github_identity/': failLoad
                 ? [500, { detail: 'Server error' }]
-                : { mappings, sync_status: 'idle' },
+                : ({ request }) => {
+                      const params = new URL(request.url).searchParams
+                      const query = (params.get('search') ?? '').toLowerCase()
+                      const matches = mappings.filter((row) =>
+                          [row.github_login, row.user_email, row.user_first_name, row.user_last_name].some((value) =>
+                              value?.toLowerCase().includes(query)
+                          )
+                      )
+                      const offset = Number(params.get('offset'))
+                      return [
+                          200,
+                          {
+                              count: matches.length,
+                              mappings: matches.slice(offset, offset + Number(params.get('limit'))),
+                              sync_status: 'idle',
+                          },
+                      ]
+                  },
         },
     })
     return (

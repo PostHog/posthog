@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 
 import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
-import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
+import { PaginationControl, type PaginationManual, usePagination } from 'lib/lemon-ui/PaginationControl'
 
 export function GitHubMappingList<T>({
     items,
@@ -12,6 +12,7 @@ export function GitHubMappingList<T>({
     retry,
     emptyMessage,
     notice,
+    paginationOptions,
     children,
 }: {
     items: T[]
@@ -20,10 +21,11 @@ export function GitHubMappingList<T>({
     loading: boolean
     retry?: () => void
     emptyMessage: ReactNode
+    paginationOptions?: PaginationManual
     notice?: ReactNode
     children?: ReactNode
 }): JSX.Element {
-    const pagination = usePagination(items, { pageSize: 10, useUrl: false })
+    const pagination = usePagination(items, paginationOptions ?? { pageSize: 10, useUrl: false })
     if (loading) {
         return <LemonSkeleton className="h-8 w-full rounded" />
     }

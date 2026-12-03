@@ -213,7 +213,9 @@ def test_readonly_request_takes_priority_over_full_credential_path(
         ctx, task=MagicMock(), actor_user=None, repository=repository, has_repo=has_repo
     )
 
-    mock_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories)
+    mock_readonly.assert_called_once_with(
+        ctx.team_id, repositories=ctx.repositories, github_integration_id=ctx.github_integration_id
+    )
     assert token == ("READONLY_TOKEN" if token_available else "")
     mock_state.assert_called_once_with(ctx.run_id, updates={"github_read_access_available": token_available})
     mock_full.assert_not_called()

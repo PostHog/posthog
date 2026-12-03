@@ -177,6 +177,7 @@ import type {
     SignalsActivitySummaryVersionsRetrieveParams,
     SignalsAnomaliesInsightRetrieveParams,
     SignalsAnomaliesSearchRetrieveParams,
+    SignalsGithubIdentityListParams,
     SignalsMonthlyUsageParams,
     SignalsProcessingListParams,
     SignalsReportArtefactsListParams,
@@ -461,8 +462,20 @@ export const signalsConfigCreate = async (
     })
 }
 
-export const getSignalsGithubIdentityListUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/signals/github_identity/`
+export const getSignalsGithubIdentityListUrl = (projectId: string, params?: SignalsGithubIdentityListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/github_identity/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/github_identity/`
 }
 
 /**
@@ -471,9 +484,10 @@ export const getSignalsGithubIdentityListUrl = (projectId: string) => {
  */
 export const signalsGithubIdentityList = async (
     projectId: string,
+    params?: SignalsGithubIdentityListParams,
     options?: RequestInit
 ): Promise<GitHubMemberMappingListResponseApi> => {
-    return apiMutator<GitHubMemberMappingListResponseApi>(getSignalsGithubIdentityListUrl(projectId), {
+    return apiMutator<GitHubMemberMappingListResponseApi>(getSignalsGithubIdentityListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

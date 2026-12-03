@@ -5,11 +5,33 @@ reuse them instead of redefining local copies.
 """
 
 import json
+from functools import cached_property
 from typing import Any
 
 from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.fields import empty
+
+
+class OrganizationAdminCharField(serializers.CharField):
+    @cached_property
+    def _can_read(self) -> bool:
+        from posthog.permissions import (  # noqa: PLC0415
+            OrganizationAdminReadPermissions,
+            get_authenticator_scoped_team_ids,
+        )
+
+        view = self.context.get("view")
+        return bool(
+            view
+            and not get_authenticator_scoped_team_ids(view.request.successful_authenticator)
+            and OrganizationAdminReadPermissions().has_permission(view.request, view)
+        )
+
+    def get_attribute(self, instance: object) -> str | None:
+        if self._can_read:
+            return super().get_attribute(instance)
+        return None if self.allow_null else ""
 
 
 class OptionalBooleanField(serializers.BooleanField):

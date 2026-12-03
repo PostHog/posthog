@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.db.models.signals import post_save
 from django.utils import timezone
 
@@ -33,14 +34,24 @@ def external_role_reference_conflict_field(error: IntegrityError) -> str | None:
     }.get(constraint or "")
 
 
-def lock_external_role_reference_for_edit(*, organization_id: UUID, reference_id: UUID, updated_at: datetime) -> None:
-    """Hold the validated revision until the caller's edit transaction commits."""
-    if (
-        not RoleExternalReference.objects.select_for_update()
-        .filter(organization_id=organization_id, id=reference_id, updated_at=updated_at)
-        .exists()
-    ):
+def prepare_external_role_reference_edit(
+    *, organization_id: UUID, reference_id: UUID, updated_at: datetime, detach_source: bool
+) -> None:
+    row = (
+        RoleExternalReference.objects.select_for_update()
+        .select_related("role")
+        .filter(
+            organization_id=organization_id,
+            role__organization_id=organization_id,
+            id=reference_id,
+            updated_at=updated_at,
+        )
+        .first()
+    )
+    if row is None:
         raise ExternalRoleSyncConflictError()
+    if detach_source and row.sync_mode == contracts.RoleSyncMode.AUTO:
+        _reconcile_role_memberships(row.role, ())
 
 
 def valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
@@ -90,14 +101,27 @@ def list_external_role_references(
     *,
     organization_id: UUID | str,
     provider: str | None = "github",
+    provider_organization_id: str | None = None,
 ) -> list[contracts.ExternalRoleReference]:
     qs = RoleExternalReference.objects.filter(organization_id=organization_id).select_related("role")
     if provider is not None:
         qs = qs.filter(provider=provider)
+    if provider_organization_id is not None:
+        qs = qs.filter(provider_organization_id__iexact=provider_organization_id)
     return [
         _to_external_role_reference_dto(row)
         for row in qs.order_by("provider", "provider_organization_id", "provider_role_slug", "id")
     ]
+
+
+def has_active_external_role_source(*, organization_id: UUID, provider: str, provider_organization_id: str) -> bool:
+    return RoleExternalReference.objects.filter(
+        organization_id=organization_id,
+        provider=provider,
+        provider_organization_id__iexact=provider_organization_id,
+        sync_mode=contracts.RoleSyncMode.AUTO,
+        orphaned_at__isnull=True,
+    ).exists()
 
 
 def get_external_role_reference(
@@ -115,22 +139,46 @@ def get_external_role_reference(
     return _to_external_role_reference_dto(row)
 
 
-def _clear_orphaned_slug(
+@transaction.atomic
+def refresh_moved_external_role_slugs(
     *,
-    organization_id: UUID | str,
+    organization_id: UUID,
     provider: str,
     provider_organization_id: str,
-    slug: str | None,
-    provider_role_id: str,
+    slugs_by_provider_role_id: Mapping[str, str],
+    synced_at: datetime,
 ) -> None:
-    if slug:
-        RoleExternalReference.objects.filter(
-            organization_id=organization_id,
-            provider=provider,
-            provider_organization_id__iexact=provider_organization_id,
-            provider_role_slug__iexact=slug,
-            orphaned_at__isnull=False,
-        ).exclude(provider_role_id__iexact=provider_role_id).update(provider_role_slug=None, updated_at=timezone.now())
+    scope = RoleExternalReference.objects.filter(
+        organization_id=organization_id, provider=provider, provider_organization_id__iexact=provider_organization_id
+    )
+    rows = list(
+        scope.select_for_update()
+        .filter(provider_role_id__in=slugs_by_provider_role_id, updated_at__lte=synced_at)
+        .filter(Q(last_synced_at__isnull=True) | Q(last_synced_at__lte=synced_at))
+        .order_by("pk")
+    )
+    if not rows:
+        return
+    scope.filter(pk__in=[row.pk for row in rows]).update(provider_role_slug=None)
+    now = timezone.now()
+    for row in rows:
+        row.provider_role_slug = _available_external_role_slug(row, slugs_by_provider_role_id[row.provider_role_id])
+        row.updated_at = now
+    scope.bulk_update(rows, ["provider_role_slug", "updated_at"])
+
+
+def _available_external_role_slug(row: RoleExternalReference, slug: str | None) -> str | None:
+    if slug is None:
+        return None
+    holders = RoleExternalReference.objects.filter(
+        organization_id=row.organization_id,
+        provider=row.provider,
+        provider_organization_id__iexact=row.provider_organization_id,
+        provider_role_slug__iexact=slug,
+    ).exclude(pk=row.pk)
+    holders.filter(orphaned_at__isnull=False).update(provider_role_slug=None, updated_at=timezone.now())
+    # A partial inventory can omit the team that still holds this slug in PostHog.
+    return None if holders.exists() else slug
 
 
 def propose_external_role_reference(
@@ -149,14 +197,7 @@ def propose_external_role_reference(
         with transaction.atomic():
             if not Role.objects.select_for_update().filter(organization_id=organization_id, id=role_id).exists():
                 return False
-            _clear_orphaned_slug(
-                organization_id=organization_id,
-                provider=provider,
-                provider_organization_id=provider_organization_id,
-                slug=provider_role_slug,
-                provider_role_id=provider_role_id,
-            )
-            RoleExternalReference.objects.create(
+            row = RoleExternalReference(
                 organization_id=organization_id,
                 role_id=role_id,
                 provider=provider,
@@ -168,6 +209,9 @@ def propose_external_role_reference(
                 match_reason=match_reason,
                 last_synced_at=synced_at,
             )
+            if provider_role_slug and _available_external_role_slug(row, provider_role_slug) is None:
+                return False
+            row.save(force_insert=True)
     except IntegrityError as error:
         if external_role_reference_conflict_field(error) is not None:
             return False
@@ -214,28 +258,23 @@ def refresh_external_role_reference(
         or (row.orphaned_at and row.orphaned_at >= synced_at)
     ):
         return False
-    _clear_orphaned_slug(
-        organization_id=organization_id,
-        provider=row.provider,
-        provider_organization_id=row.provider_organization_id,
-        slug=provider_role_slug,
-        provider_role_id=provider_role_id,
-    )
-    row.provider_role_id = provider_role_id
-    row.provider_role_slug = provider_role_slug
-    row.provider_role_name = provider_role_name
-    row.orphaned_at = None
+    metadata = {
+        "provider_role_id": provider_role_id,
+        "provider_role_slug": (
+            _available_external_role_slug(row, provider_role_slug)
+            if row.provider_role_slug != provider_role_slug
+            else row.provider_role_slug
+        ),
+        "provider_role_name": provider_role_name,
+        "orphaned_at": None,
+    }
+    changed = [field for field, value in metadata.items() if getattr(row, field) != value]
+    for field in changed:
+        setattr(row, field, metadata[field])
     row.last_synced_at = synced_at
-    row.save(
-        update_fields=[
-            "provider_role_id",
-            "provider_role_slug",
-            "provider_role_name",
-            "orphaned_at",
-            "last_synced_at",
-            "updated_at",
-        ]
-    )
+    if changed:
+        changed.append("updated_at")
+    row.save(update_fields=["last_synced_at", *changed])
     if row.sync_mode == contracts.RoleSyncMode.AUTO:
         _reconcile_role_memberships(row.role, desired_user_ids)
     return True
@@ -251,7 +290,11 @@ def set_external_role_sync(
     synced_at: datetime | None,
 ) -> contracts.ExternalRoleReference:
     row = _lock_current_reference(organization_id, reference)
-    if row is None or row.updated_at != reference.updated_at:
+    if (
+        row is None
+        or row.updated_at != reference.updated_at
+        or (desired_user_ids is not None and row.last_synced_at != reference.last_synced_at)
+    ):
         raise ExternalRoleSyncConflictError()
     row.sync_mode = sync_mode
     if synced_at is not None:
@@ -284,6 +327,7 @@ def mark_external_role_references_orphaned(
         id__in=reference_ids,
         orphaned_at__isnull=True,
     )
+    candidates = candidates.filter(Q(last_synced_at__isnull=True) | Q(last_synced_at__lte=stamp))
     rows = list(candidates.select_related("role").select_for_update().order_by("role_id", "pk"))
     for row in rows:
         if row.sync_mode == contracts.RoleSyncMode.AUTO:

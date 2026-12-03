@@ -55,7 +55,10 @@ function Block({
                     },
                 ],
             },
-            '/api/projects/:id/signals/github_identity/': () => [200, { mappings: [], sync_status: syncStatus }],
+            '/api/projects/:id/signals/github_identity/': () => [
+                200,
+                { count: 0, mappings: [], sync_status: syncStatus },
+            ],
             '/api/organizations/:id/roles/options/': { results: roles },
             '/api/organizations/:id/role_external_references/': failLoad
                 ? [500, { detail: 'Internal error' }]

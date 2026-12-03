@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from contextlib import ExitStack
 from dataclasses import replace
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -16,6 +17,7 @@ from billiard.exceptions import SoftTimeLimitExceeded
 from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
+from posthog.integrations import IntegrationRecord
 from posthog.models.github_integration_base import GitHubIntegrationError
 from posthog.models.integration import GitHubIntegration
 from posthog.models.team import Team
@@ -24,6 +26,7 @@ from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import ExternalRoleReference, RoleSyncMode
 from products.signals.backend.github_identity.contracts import GitHubIdentitySyncOutcome, RoleSyncActionMode
 from products.signals.backend.github_identity.oauth_sync import (
+    github_role_source_lock,
     integration_lacks_members_permission,
     load_live_oauth_identities,
     org_github_integrations,
@@ -40,13 +43,12 @@ from products.signals.backend.github_identity.sandbox_matcher import (
 )
 from products.signals.backend.models import GitHubMemberMapping
 from products.signals.backend.quota import self_driving_quota_gate
-from products.signals.backend.temporal.agentic import resolve_user_id_for_team
+from products.signals.backend.temporal.agentic import resolve_acting_user_id_for_team
 
 logger = structlog.get_logger(__name__)
 
 GITHUB_PROVIDER = "github"
-SANDBOX_EVALUATION_COOLDOWN = timedelta(hours=24)
-SANDBOX_EVALUATION_COOLDOWN_SECONDS = int(SANDBOX_EVALUATION_COOLDOWN.total_seconds())
+SANDBOX_EVALUATION_COOLDOWN_SECONDS = 23 * 60 * 60
 UNMATCHED_EVALUATION_COOLDOWN = timedelta(days=7)
 _TEAM_PAGE_SIZE = 100
 _MAX_TEAM_PAGES = 20
@@ -72,7 +74,6 @@ class _PartitionedTeams:
 class _OrgSandboxEvaluation:
     proposed_members: int = 0
     team_resolutions: Sequence[TeamRoleResolution] = ()
-    ran_sandbox: bool = False
     failed: bool = False
 
 
@@ -92,18 +93,23 @@ def mark_org_sandbox_evaluated(organization_id: UUID | str, github_org: str) -> 
     cache.set(sandbox_cooldown_cache_key(organization_id, github_org), "1", timeout=SANDBOX_EVALUATION_COOLDOWN_SECONDS)
 
 
-def _list_raw_github_org_teams(github: GitHubIntegration) -> tuple[list[Mapping[str, object]], bool]:
-    raw_teams: list[Mapping[str, object]] = []
-    for page_number in range(_MAX_TEAM_PAGES):
+def _list_github_org_teams(github: GitHubIntegration, github_org: str) -> tuple[list[GitHubTeamSnapshot], bool]:
+    teams: list[GitHubTeamSnapshot] = []
+    complete = True
+    for page_number in range(1, _MAX_TEAM_PAGES + 1):
         github._wait_for_budget()
-        page, has_more = github.list_teams(limit=_TEAM_PAGE_SIZE, offset=page_number * _TEAM_PAGE_SIZE)
-        raw_teams.extend(page)
-        if not has_more or not page:
-            return raw_teams, not has_more
-    return raw_teams, False
+        page = github.list_team_page(page=page_number, per_page=_TEAM_PAGE_SIZE)
+        parsed = [team for entry in page if (team := _listed_team(github_org, entry)) is not None]
+        teams.extend(parsed)
+        complete = complete and len(parsed) == len(page)
+        if len(page) < _TEAM_PAGE_SIZE:
+            return teams, complete
+    return teams, False
 
 
-def _listed_team(github_org: str, entry: Mapping[str, object]) -> GitHubTeamSnapshot | None:
+def _listed_team(github_org: str, entry: object) -> GitHubTeamSnapshot | None:
+    if not isinstance(entry, dict):
+        return None
     raw_slug, team_id = entry.get("slug"), entry.get("id")
     slug = raw_slug.strip().lower() if isinstance(raw_slug, str) else ""
     if not slug or not isinstance(team_id, int) or team_id <= 0:
@@ -157,9 +163,7 @@ def _fetch_github_org_team_snapshots(
     checkpoint = cache.get(progress_key) if progress_key else None
     if checkpoint is None:
         started_at = timezone.now()
-        raw_teams, complete = _list_raw_github_org_teams(github)
-        teams = [team for raw in raw_teams if (team := _listed_team(github_org, raw)) is not None]
-        complete = complete and len(teams) == len(raw_teams)
+        teams, complete = _list_github_org_teams(github, github_org)
         processed: dict[str, GitHubTeamSnapshot | None] = {}
     else:
         started_at, teams, complete, processed = checkpoint
@@ -208,6 +212,15 @@ def _persist_member_resolutions(
     return proposed_count
 
 
+def _has_stable_github_team_id(ref: ExternalRoleReference) -> bool:
+    # Older Settings rows used the slug as a placeholder, including when that slug was all digits.
+    return (
+        ref.provider_role_id.isascii()
+        and ref.provider_role_id.isdecimal()
+        and (ref.last_synced_at is not None or ref.provider_role_id != ref.provider_role_slug)
+    )
+
+
 def find_matching_external_role_reference(
     team: GitHubTeamSnapshot,
     references: Sequence[ExternalRoleReference],
@@ -219,11 +232,11 @@ def find_matching_external_role_reference(
     ]
     team_id_lc = team.provider_role_id.lower()
     for ref in eligible:
-        if ref.provider_role_id.strip().lower() == team_id_lc:
+        if _has_stable_github_team_id(ref) and ref.provider_role_id == team_id_lc:
             return ref
     slug_lc = team.slug.lower()
     for ref in eligible:
-        if ref.provider_role_id.isdigit() and team.provider_role_id.isdigit():
+        if _has_stable_github_team_id(ref):
             continue
         if ref.provider_role_slug and ref.provider_role_slug.strip().lower() == slug_lc:
             return ref
@@ -385,10 +398,9 @@ def _run_sandbox_matching_for_org(
     if team is None or self_driving_quota_gate(team).enforced:
         return _OrgSandboxEvaluation()
 
-    try:
-        user_id = resolve_user_id_for_team(team_id, github=github)
-    except RuntimeError:
-        logger.warning("signals.github_identity.missing_sandbox_user", team_id=team_id, exc_info=True)
+    user_id = resolve_acting_user_id_for_team(team_id, github=github)
+    if user_id is None:
+        logger.warning("signals.github_identity.missing_sandbox_user", team_id=team_id)
         return _OrgSandboxEvaluation(failed=True)
     roles = access_control_api.list_organization_roles(organization_id=organization_id)
     existing_mappings = {
@@ -418,6 +430,9 @@ def _run_sandbox_matching_for_org(
         login: visible_member_ids.intersection(row.rejected_organization_member_ids or ())
         for login, row in existing_mappings.items()
     }
+    if not unlinked_members and not candidate_roles:
+        return _OrgSandboxEvaluation()
+    mark_org_sandbox_evaluated(organization_id, github_org)
     sandbox_result = resolve_github_identity_in_sandbox(
         user_id=user_id,
         organization_id=organization_id,
@@ -443,11 +458,9 @@ def _run_sandbox_matching_for_org(
         resolutions=sandbox_result.member_resolutions,
         evaluated_at=now,
     )
-    ran_sandbox = bool(unlinked_members or candidate_roles)
     return _OrgSandboxEvaluation(
         proposed_members=proposed_members,
         team_resolutions=sandbox_result.team_resolutions,
-        ran_sandbox=ran_sandbox,
     )
 
 
@@ -467,13 +480,9 @@ def evaluate_and_reconcile_org(
 ) -> GitHubIdentitySyncOutcome:
     """Reconcile external role references and optionally invoke the sandbox matcher."""
     now = snapshot_started_at
-    references = [
-        ref
-        for ref in access_control_api.list_external_role_references(
-            organization_id=organization_id, provider=GITHUB_PROVIDER
-        )
-        if ref.provider_organization_id.lower() == github_org.lower()
-    ]
+    references = access_control_api.list_external_role_references(
+        organization_id=organization_id, provider=GITHUB_PROVIDER, provider_organization_id=github_org
+    )
     partitioned = _partition_teams_by_reference(listed_teams, references)
     unmapped_teams = [team for team in snapshots if team.provider_role_id not in partitioned.matched_ref_by_team_id]
     orphaned_references = (
@@ -498,6 +507,21 @@ def evaluate_and_reconcile_org(
         else _OrgSandboxEvaluation()
     )
 
+    moved_slugs = {
+        ref.provider_role_id: team.slug
+        for team in listed_teams
+        if (ref := partitioned.matched_ref_by_team_id.get(team.provider_role_id))
+        and _has_stable_github_team_id(ref)
+        and ref.provider_role_slug != team.slug
+    }
+    if moved_slugs:
+        access_control_api.refresh_moved_external_role_slugs(
+            organization_id=organization_id,
+            provider=GITHUB_PROVIDER,
+            provider_organization_id=github_org,
+            slugs_by_provider_role_id=moved_slugs,
+            synced_at=now,
+        )
     updated_roles = sum(
         sync_matched_team_reference(organization_id=organization_id, team=team, reference=ref, synced_at=now)
         for team in snapshots
@@ -509,8 +533,6 @@ def evaluate_and_reconcile_org(
         resolutions=sandbox_eval.team_resolutions,
         synced_at=now,
     )
-    if sandbox_eval.ran_sandbox:
-        mark_org_sandbox_evaluated(organization_id, github_org)
     return GitHubIdentitySyncOutcome(
         verified_members=verified_members,
         proposed_members=sandbox_eval.proposed_members,
@@ -558,6 +580,15 @@ def sync_organization_github_identity(
     return replace(result, skipped_missing_members_permission=fetched.unavailable_rosters)
 
 
+def _require_github_role_source(org_id: UUID, github_org: str) -> IntegrationRecord:
+    record = org_github_integrations(org_id).get(github_org)
+    if record is None or integration_lacks_members_permission(record):
+        raise ExternalRoleSyncUnavailableError(
+            "No connected GitHub installation with organization Members: Read permission was found for this team."
+        )
+    return record
+
+
 def _fetch_reference_roster(
     org_id: UUID,
     ref: ExternalRoleReference,
@@ -568,15 +599,10 @@ def _fetch_reference_roster(
         raise ExternalRoleSyncUnavailableError("This GitHub team was deleted on GitHub and cannot be synced.")
 
     github_org = ref.provider_organization_id.strip().lower()
-    if not ref.provider_role_id.isascii() or not ref.provider_role_id.isdecimal():
+    if not _has_stable_github_team_id(ref):
         raise ExternalRoleSyncUnavailableError("Refresh GitHub teams to sync this team by its numeric ID.")
 
-    record = org_github_integrations(org_id).get(github_org)
-    if record is None or integration_lacks_members_permission(record):
-        raise ExternalRoleSyncUnavailableError(
-            "No connected GitHub installation with organization Members: Read permission was found for this team."
-        )
-
+    record = _require_github_role_source(org_id, github_org)
     seed_verified_oauth_member_mappings(org_id)
     github = GitHubIntegration(record, source="signals_github_identity", priority=Priority.NORMAL)
     members_resp = github.list_team_members_by_id(int(ref.provider_role_id))
@@ -608,11 +634,16 @@ def apply_role_external_reference_sync(
         )
 
     roster = _fetch_reference_roster(org_id, ref)
-    with transaction.atomic():
-        return access_control_api.set_external_role_sync(
-            organization_id=org_id,
-            reference=ref,
-            sync_mode=RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL,
-            desired_user_ids=_trusted_user_ids(org_id, roster),
-            synced_at=timezone.now(),
-        )
+    github_org = ref.provider_organization_id.strip().lower()
+    with ExitStack() as guard:
+        if mode == RoleSyncActionMode.AUTO:
+            guard.enter_context(github_role_source_lock(org_id, github_org))
+            _require_github_role_source(org_id, github_org)
+        with transaction.atomic():
+            return access_control_api.set_external_role_sync(
+                organization_id=org_id,
+                reference=ref,
+                sync_mode=RoleSyncMode.AUTO if mode == RoleSyncActionMode.AUTO else RoleSyncMode.MANUAL,
+                desired_user_ids=_trusted_user_ids(org_id, roster),
+                synced_at=timezone.now(),
+            )

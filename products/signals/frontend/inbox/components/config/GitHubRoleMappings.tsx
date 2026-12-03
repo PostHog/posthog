@@ -27,7 +27,8 @@ function RoleSyncActions({ row, savingReason }: { row: GitHubRoleMappingRow; sav
     const { applyReferenceSync } = useActions(githubRoleMappingsLogic)
     const modes: RoleSyncActionModeEnumApi[] =
         row.sync_mode === 'auto' ? ['manual'] : row.orphaned_at ? [] : ['once', 'auto']
-    const needsRefresh = !/^\d+$/.test(row.provider_role_id)
+    const needsRefresh =
+        !/^\d+$/.test(row.provider_role_id) || (!row.last_synced_at && row.provider_role_id === row.provider_role_slug)
     return (
         <>
             {modes.map((mode) => (
@@ -185,7 +186,7 @@ function RoleMappingList(): JSX.Element {
 }
 
 export function GitHubRoleMappings(): JSX.Element {
-    const { githubIntegrations, syncOutcomeLoading, syncStatus, isAdminOrOwner } = useValues(githubRoleMappingsLogic)
+    const { syncOutcomeLoading, syncStatus, isAdminOrOwner } = useValues(githubRoleMappingsLogic)
     const { syncGithubTeams } = useActions(githubRoleMappingsLogic)
     const running = syncStatus === 'running'
     const failed = syncStatus === 'failed'
@@ -193,7 +194,7 @@ export function GitHubRoleMappings(): JSX.Element {
         <div className="flex flex-col gap-2 border-t border-primary pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <h4 className="m-0 text-xs font-semibold text-default">GitHub team role sync</h4>
-                {isAdminOrOwner && (failed || githubIntegrations.length > 0) && (
+                {isAdminOrOwner && (
                     <LemonButton
                         size="xsmall"
                         type="secondary"

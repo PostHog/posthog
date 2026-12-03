@@ -59,6 +59,7 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
         github_team_id=github_team_id,
         github_team_slug=github_team_slug,
         github_team_name=github_team_name,
+        refresh_ancestors=action == "edited" or "parent" not in team_data or team_data["parent"] is not None,
     )
 
 

@@ -1064,6 +1064,32 @@ class GitHubIntegrationBase:
             raise ValueError(f"GitHub integration account name is not a string: {name}")
         return name
 
+    def list_team_page(self, *, page: int, per_page: int) -> list[object]:
+        organization = self.organization()
+        response = self._installation_authenticated_get(
+            f"https://api.github.com/orgs/{organization}/teams?page={page}&per_page={per_page}",
+            endpoint="/orgs/{org}/teams",
+        )
+        if response is None or response.status_code != 200:
+            logger.warning(
+                "GitHubIntegration: list_teams failed",
+                integration_id=self.integration.id,
+                organization=organization,
+                status_code=response.status_code if response is not None else None,
+            )
+            raise GitHubIntegrationError("GitHubIntegration: list_teams failed")
+
+        body = response.json()
+        if not isinstance(body, list):
+            logger.warning(
+                "GitHubIntegration: list_teams invalid payload",
+                integration_id=self.integration.id,
+                organization=organization,
+            )
+            raise GitHubIntegrationError("GitHubIntegration: list_teams invalid payload")
+
+        return body
+
     def list_teams(self, *, search: str = "", limit: int = 100, offset: int = 0) -> tuple[list[dict[str, Any]], bool]:
         """List GitHub teams for the integration account organization with bounded API calls."""
         account = self.integration.config.get("account", {})
@@ -1092,28 +1118,7 @@ class GitHubIntegrationBase:
         teams: list[dict[str, Any]] = []
 
         for page in range(first_page, last_page + 1):
-            response = self._installation_authenticated_get(
-                f"https://api.github.com/orgs/{organization}/teams?page={page}&per_page={per_page}",
-                endpoint="/orgs/{org}/teams",
-            )
-            if response is None or response.status_code != 200:
-                logger.warning(
-                    "GitHubIntegration: list_teams failed",
-                    integration_id=self.integration.id,
-                    organization=organization,
-                    status_code=response.status_code if response is not None else None,
-                )
-                raise GitHubIntegrationError("GitHubIntegration: list_teams failed")
-
-            body = response.json()
-            if not isinstance(body, list):
-                logger.warning(
-                    "GitHubIntegration: list_teams invalid payload",
-                    integration_id=self.integration.id,
-                    organization=organization,
-                )
-                raise GitHubIntegrationError("GitHubIntegration: list_teams invalid payload")
-
+            body = self.list_team_page(page=page, per_page=per_page)
             for team in body:
                 if not isinstance(team, dict):
                     continue

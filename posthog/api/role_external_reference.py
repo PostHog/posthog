@@ -9,6 +9,7 @@ from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.fields import OrganizationAdminCharField
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.scoped_related_fields import OrgScopedPrimaryKeyRelatedField
 from posthog.api.shared import UserBasicSerializer
@@ -25,6 +26,18 @@ class OrganizationRoleScopedPrimaryKeyRelatedField(OrgScopedPrimaryKeyRelatedFie
     scope_field = "organization"
 
 
+def _prepare_reference_edit(instance: RoleExternalReference, *, detach_source: bool) -> None:
+    try:
+        access_control_api.prepare_external_role_reference_edit(
+            organization_id=instance.organization_id,
+            reference_id=instance.id,
+            updated_at=instance.updated_at,
+            detach_source=detach_source,
+        )
+    except access_control_api.ExternalRoleSyncConflictError as error:
+        raise serializers.ValidationError(str(error)) from error
+
+
 class RoleExternalReferenceSerializer(serializers.ModelSerializer):
     created_by = UserBasicSerializer(read_only=True, allow_null=True)
     role = OrganizationRoleScopedPrimaryKeyRelatedField(
@@ -32,12 +45,9 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
         help_text="PostHog role UUID this external role maps to.",
     )
 
-    match_reason = serializers.SerializerMethodField(
-        allow_null=True, help_text="Matching evidence for organization admins and owners."
+    match_reason = OrganizationAdminCharField(
+        read_only=True, allow_null=True, help_text="Matching evidence for organization admins and owners."
     )
-
-    def get_match_reason(self, reference: RoleExternalReference) -> str | None:
-        return reference.match_reason if self.context["view"].user_access_control.is_organization_admin else None
 
     class Meta:
         model = RoleExternalReference
@@ -83,20 +93,19 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
         }
 
     def update(self, instance: RoleExternalReference, validated_data: dict[str, Any]) -> RoleExternalReference:
-        try:
-            access_control_api.lock_external_role_reference_for_edit(
-                organization_id=instance.organization_id, reference_id=instance.id, updated_at=instance.updated_at
-            )
-        except access_control_api.ExternalRoleSyncConflictError as error:
-            raise serializers.ValidationError(str(error)) from error
-        if any(
+        binding_changed = any(
             key in validated_data and validated_data[key] != getattr(instance, key)
             for key in ("role", "provider", "provider_organization_id", "provider_role_id")
-        ):
+        )
+        _prepare_reference_edit(instance, detach_source=binding_changed)
+        if binding_changed:
             validated_data.update(
                 sync_mode=RoleSyncMode.MANUAL, match_reason=None, last_synced_at=None, orphaned_at=None
             )
-        return super().update(instance, validated_data)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save(update_fields=[*validated_data, "updated_at"])
+        return instance
 
     def create(self, validated_data: dict[str, Any]) -> RoleExternalReference:
         validated_data["organization"] = self.context["view"].organization
@@ -167,6 +176,11 @@ class RoleExternalReferenceViewSet(
     serializer_class = RoleExternalReferenceSerializer
     queryset = RoleExternalReference.objects.select_related("created_by", "role").all()
     permission_classes = [OrganizationAdminWritePermissions, TimeSensitiveActionPermission]
+
+    @transaction.atomic
+    def perform_destroy(self, instance: RoleExternalReference) -> None:
+        _prepare_reference_edit(instance, detach_source=True)
+        super().perform_destroy(instance)
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         if self.action == "list":

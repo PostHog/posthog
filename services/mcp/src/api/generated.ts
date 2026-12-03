@@ -61414,6 +61414,22 @@ export namespace Schemas {
     }
 
     /**
+     * * `idle` - Idle
+     * * `running` - Running
+     * * `succeeded` - Succeeded
+     * * `failed` - Failed
+     */
+    export type GitHubIdentitySyncStatusEnum = typeof GitHubIdentitySyncStatusEnum[keyof typeof GitHubIdentitySyncStatusEnum];
+
+
+    export const GitHubIdentitySyncStatusEnum = {
+      Idle: 'idle',
+      Running: 'running',
+      Succeeded: 'succeeded',
+      Failed: 'failed',
+    } as const;
+
+    /**
      * * `pending` - Pending
      * * `approved` - Approved
      * * `unidentified` - Unidentified
@@ -61580,32 +61596,18 @@ export namespace Schemas {
       readonly updated_at: string;
     }
 
-    /**
-     * * `idle` - idle
-     * * `running` - running
-     * * `succeeded` - succeeded
-     * * `failed` - failed
-     */
-    export type GitHubMemberMappingListResponseSyncStatusEnum = typeof GitHubMemberMappingListResponseSyncStatusEnum[keyof typeof GitHubMemberMappingListResponseSyncStatusEnum];
-
-
-    export const GitHubMemberMappingListResponseSyncStatusEnum = {
-      Idle: 'idle',
-      Running: 'running',
-      Succeeded: 'succeeded',
-      Failed: 'failed',
-    } as const;
-
     export interface GitHubMemberMappingListResponse {
+      /** Total number of visible mappings matching the search. */
+      readonly count: number;
       /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
       readonly mappings: readonly GitHubMemberMapping[];
       /** Status of the latest requested GitHub sync.
        *
-       * * `idle` - idle
-       * * `running` - running
-       * * `succeeded` - succeeded
-       * * `failed` - failed */
-      readonly sync_status: GitHubMemberMappingListResponseSyncStatusEnum;
+       * * `idle` - Idle
+       * * `running` - Running
+       * * `succeeded` - Succeeded
+       * * `failed` - Failed */
+      readonly sync_status: GitHubIdentitySyncStatusEnum;
       /** True while a background GitHub identity and role sync is running for this organization. */
       readonly sync_in_progress: boolean;
     }
@@ -160038,6 +160040,22 @@ export namespace Schemas {
       Number45: 45,
       Number90: 90,
     } as const;
+
+    export type SignalsGithubIdentityListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 200
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Search by GitHub login, member name, or email.
+     */
+    search?: string;
+    };
 
     export type SignalsProcessingListParams = {
     /**

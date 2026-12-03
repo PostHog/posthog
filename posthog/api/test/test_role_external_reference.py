@@ -1,9 +1,10 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.models.organization import Organization, OrganizationMembership
+from posthog.service_accounts.operations import create_service_account
 
 from products.access_control.backend.facade import api as access_control_api
 from products.access_control.backend.facade.contracts import RoleSyncMode
@@ -221,7 +222,46 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
         response = self.client.delete(f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_b.id}/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
+    def test_roster_refresh_preserves_mapping_revision_and_fences_old_rosters(self) -> None:
+        reference = access_control_api.get_external_role_reference(
+            organization_id=self.org_a.id, reference_id=self.ref_a.pk
+        )
+        read_at = reference.updated_at + timedelta(seconds=1)
+        assert access_control_api.refresh_external_role_reference(
+            organization_id=self.org_a.id,
+            reference=reference,
+            provider_role_id=reference.provider_role_id,
+            provider_role_slug=reference.provider_role_slug,
+            provider_role_name=reference.provider_role_name,
+            desired_user_ids=[],
+            synced_at=read_at,
+        )
+        self.ref_a.refresh_from_db()
+        assert self.ref_a.updated_at == reference.updated_at
+        assert self.ref_a.last_synced_at == read_at
+        with self.assertRaises(access_control_api.ExternalRoleSyncConflictError):
+            access_control_api.set_external_role_sync(
+                organization_id=self.org_a.id,
+                reference=reference,
+                sync_mode=RoleSyncMode.AUTO,
+                desired_user_ids=[self.user.pk],
+                synced_at=read_at,
+            )
+
+    @parameterized.expand([(RoleSyncMode.AUTO,), (RoleSyncMode.MANUAL,), (RoleSyncMode.PROPOSED,)])
+    def test_deleting_a_reference_revokes_only_its_managed_human_grants(self, mode: RoleSyncMode) -> None:
+        self.ref_a.sync_mode = mode
+        self.ref_a.save(update_fields=["sync_mode"])
+        self.role_a.members.add(self.user, through_defaults={"organization_member": self.organization_membership})
+        service = create_service_account(self.org_a, name="Maintenance")
+        self.role_a.members.add(service.user, through_defaults={"organization_member": service})
+        response = self.client.delete(f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.pk}/")
+        assert response.status_code == status.HTTP_204_NO_CONTENT
+        assert self.role_a.members.filter(pk=self.user.pk).exists() == (mode != RoleSyncMode.AUTO)
+        assert self.role_a.members.filter(pk=service.user_id).exists()
+
     def test_repointing_role_resets_sync_state_and_clears_match_reason(self) -> None:
+        self.role_a.members.add(self.user, through_defaults={"organization_member": self.organization_membership})
         other_role = Role.objects.create(name="Role A2", organization=self.org_a)
         self.ref_a.sync_mode = RoleSyncMode.AUTO
         self.ref_a.match_reason = "Matched from CODEOWNERS."
@@ -253,3 +293,4 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
         self.ref_a.refresh_from_db()
         self.assertEqual(self.ref_a.role_id, other_role.id)
         self.assertFalse(other_role.members.exists())
+        self.assertFalse(self.role_a.members.exists())

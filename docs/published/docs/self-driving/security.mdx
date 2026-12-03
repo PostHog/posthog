@@ -39,7 +39,9 @@ In **Settings → Self-driving → Code access**, you can see which GitHub usern
 
 When AI data processing is enabled and Self-driving quota is available, Self-driving uses repository history and CODEOWNERS to suggest matches. Existing team links can sync without AI. Members can confirm their own GitHub username for lookup. To use a mapping for role membership, the member must connect their personal GitHub account or an organization admin or owner must approve the mapping. Both methods link the member to a GitHub account ID, so a username change preserves the link.
 
-Organization admins and owners create roles in **Organization settings → Roles**. In **Code access**, they can link an existing role to a GitHub team. **Sync once** sets the role’s human members to the linked members on the GitHub roster. **Keep in sync** also applies future roster changes. If GitHub deletes a team or you disconnect its last organization installation, the automatically synced role loses its human members. The role and its service accounts stay in place.
+Organization admins and owners create roles in **Organization settings → Roles**. In **Code access**, they can link an existing role to a GitHub team. **Sync once** sets the role’s human members to the linked members on the GitHub roster. **Keep in sync** also applies future roster changes. **Pause sync** keeps the current members. Service accounts keep their role memberships through all sync operations. Manage them separately in **Organization settings → Roles**.
+
+Removing an active team link or pointing it at a different role clears the former role’s human members. The same happens if GitHub deletes the team or its last connected installation goes away. Only an organization admin or owner can disconnect the last installation that manages a role from PostHog.
 
 ## GitHub permissions
 

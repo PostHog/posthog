@@ -80,22 +80,23 @@ describe('githubRoleMappingsLogic', () => {
         let deletedIds: string[] = []
         let reference: RoleExternalReferenceApi
         let syncStatus = 'idle'
+        let pollErrors: number[]
 
         beforeEach(() => {
             appliedPayloads = []
             createdPayloads = []
             deletedIds = []
             syncStatus = 'idle'
+            pollErrors = []
             reference = makeReference()
             useMocks({
                 get: {
-                    '/api/projects/:team_id/signals/github_identity/': () => [
-                        200,
-                        {
-                            mappings: [],
-                            sync_status: syncStatus,
-                        },
-                    ],
+                    '/api/projects/:team_id/signals/github_identity/': () => {
+                        const error = pollErrors.shift()
+                        return error
+                            ? [error, { detail: 'Could not load mappings' }]
+                            : [200, { count: 0, mappings: [], sync_status: syncStatus }]
+                    },
                     '/api/projects/:team_id/integrations/': {
                         count: 1,
                         results: [
@@ -173,15 +174,14 @@ describe('githubRoleMappingsLogic', () => {
             expect(appliedPayloads).toEqual([{ reference_id: 'ref-1', mode: 'auto', updated_at: reference.updated_at }])
             expect(logic.values.rows[0].sync_mode).toBe('auto')
 
-            logic.actions.setDraftTeamHandle('@posthog/team-workflows')
+            logic.actions.setDraftTeamHandle('@posthog/1234')
             logic.actions.setDraftRoleId('role-2')
             logic.actions.addManualMapping()
             await expectLogic(logic).toFinishAllListeners()
-            expect(createdPayloads).toHaveLength(1)
-            expect(logic.values.rows.map((row) => row.handle)).toEqual([
-                '@posthog/team-cymbal',
-                '@posthog/team-workflows',
+            expect(createdPayloads).toEqual([
+                expect.objectContaining({ provider_role_id: '@posthog/1234', provider_role_slug: '1234' }),
             ])
+            expect(logic.values.rows.map((row) => row.handle)).toEqual(['@posthog/1234', '@posthog/team-cymbal'])
             expect(logic.values.draftTeamHandle).toBe('')
 
             const createdRow = logic.values.rows.find((row) => row.id === 'ref-created')!
@@ -202,10 +202,18 @@ describe('githubRoleMappingsLogic', () => {
             logic.actions.syncGithubTeams()
             await expectLogic(logic).toFinishAllListeners()
             expect(logic.values.syncStatus).toBe('running')
-            syncStatus = 'succeeded'
+            pollErrors = [500]
             logic.actions.pollBackgroundSync()
             await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.syncStatus).toBe('running')
+
+            syncStatus = 'succeeded'
+            reference = makeReference({ provider_role_slug: 'discovered' })
+            pollErrors = [503]
+            logic.actions.loadMappings()
+            await expectLogic(logic).toFinishAllListeners()
             expect(logic.values.syncStatus).toBe('succeeded')
+            expect(logic.values.rows[0].handle).toBe('@posthog/discovered')
         })
     })
 })

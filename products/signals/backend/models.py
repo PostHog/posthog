@@ -5066,7 +5066,7 @@ class GitHubMemberMapping(ModelActivityMixin, UUIDModel):
         ]
         indexes = [
             models.Index(
-                fields=["organization", "organization_member"],
+                fields=["organization_member", "organization"],
                 name="sig_gh_mem_map_member_idx",
             ),
             models.Index(

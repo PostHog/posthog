@@ -6,13 +6,15 @@ from uuid import UUID
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Q, QuerySet
-from django.db.models.functions import Lower
+from django.db.models import Case, Q, QuerySet, Value, When
+from django.db.models.functions import Concat, Lower
 from django.utils import timezone
 
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.paging import Page, PageRequest
+from posthog.queryset_paging import select_page
 
 from products.access_control.backend.facade.api import list_external_role_references
 from products.access_control.backend.facade.contracts import ExternalRoleReference, RoleSyncMode
@@ -186,16 +188,6 @@ def likely_role(
     ).get(team_name)
 
 
-def _status_priority(status: str) -> int:
-    if status == GitHubMemberMapping.Status.VERIFIED:
-        return 0
-    if status == GitHubMemberMapping.Status.CONFIRMED:
-        return 1
-    if status == GitHubMemberMapping.Status.PROPOSED:
-        return 2
-    return 3
-
-
 def _to_likely_member(row: GitHubMemberMapping) -> LikelyMember | None:
     membership = row.organization_member
     if membership is None:
@@ -299,22 +291,6 @@ def likely_member(
     ).get(cleaned)
 
 
-def _backfill_oauth_github_logins(org_id: UUID, missing_user_ids: set[int]) -> dict[int, LikelyGitHubLogin]:
-    backfilled: dict[int, LikelyGitHubLogin] = {}
-    for identity in load_live_oauth_identities(org_id, user_ids=missing_user_ids):
-        user = identity.membership.user
-        backfilled[user.id] = LikelyGitHubLogin(
-            user_id=user.id,
-            user_uuid=user.uuid,
-            organization_member_id=identity.membership.id,
-            github_login=identity.github_login,
-            status=IdentityMatchStatus.VERIFIED,
-            confidence=1.0,
-            reason="Linked via GitHub OAuth.",
-        )
-    return backfilled
-
-
 def likely_github_logins(
     user_ids: Collection[int],
     *,
@@ -329,26 +305,32 @@ def likely_github_logins(
     if org_id is None or not wanted_ids:
         return {}
 
-    resolved = _backfill_oauth_github_logins(org_id, wanted_ids)
-    rows = (
+    identities = load_live_oauth_identities(org_id, user_ids=wanted_ids)
+    candidates = [identity.github_login for identity in identities]
+    missing = wanted_ids.difference(identity.membership.user_id for identity in identities)
+    candidates.extend(
         _reviewed_mapping_candidates(org_id, include_proposed, min_confidence)
-        .filter(organization_member__user_id__in=wanted_ids.difference(resolved))
+        .filter(organization_member__user_id__in=missing)
         .order_by("status", "-confidence", "id")
+        .values_list("github_login", flat=True)
     )
-    for row in rows:
-        membership = row.organization_member
-        if membership is None or membership.user_id in resolved:
+    members = likely_members(
+        candidates, organization_id=org_id, include_proposed=include_proposed, min_confidence=min_confidence
+    )
+    resolved: dict[int, LikelyGitHubLogin] = {}
+    for login in candidates:
+        member = members.get(login.lower())
+        if member is None or member.user_id not in wanted_ids or member.user_id in resolved:
             continue
-        resolved[membership.user_id] = LikelyGitHubLogin(
-            user_id=membership.user_id,
-            user_uuid=membership.user.uuid,
-            organization_member_id=membership.id,
-            github_login=row.github_login.lower(),
-            status=IdentityMatchStatus(row.status),
-            confidence=row.confidence,
-            reason=row.reason,
+        resolved[member.user_id] = LikelyGitHubLogin(
+            user_id=member.user_id,
+            user_uuid=member.user_uuid,
+            organization_member_id=member.organization_member_id,
+            github_login=member.github_login,
+            status=member.status,
+            confidence=member.confidence,
+            reason=member.reason,
         )
-
     return resolved
 
 
@@ -399,15 +381,31 @@ def list_github_member_mappings(
     *,
     organization_id: UUID | str,
     visible_membership_ids: set[str] | None,
-) -> list[GitHubMemberMappingRecord]:
-    org_id = UUID(str(organization_id))
-    qs = GitHubMemberMapping.objects.filter(organization_id=org_id).select_related("organization_member__user")
-    qs = qs.exclude(status=GitHubMemberMapping.Status.UNMATCHED)
+    page: PageRequest,
+    search: str = "",
+) -> Page[GitHubMemberMappingRecord]:
+    rows = GitHubMemberMapping.objects.filter(organization_id=organization_id).exclude(
+        status=GitHubMemberMapping.Status.UNMATCHED
+    )
     if visible_membership_ids is not None:
-        qs = qs.filter(organization_member_id__in=visible_membership_ids)
-    rows = list(qs)
-    rows.sort(key=lambda r: (_status_priority(r.status), r.github_login.lower(), str(r.id)))
-    return [to_member_mapping_record(row) for row in rows]
+        rows = rows.filter(organization_member_id__in=visible_membership_ids)
+    if term := search.strip():
+        rows = rows.alias(
+            member_name=Concat(
+                "organization_member__user__first_name", Value(" "), "organization_member__user__last_name"
+            )
+        ).filter(
+            Q(github_login__icontains=term.removeprefix("@") or term)
+            | Q(organization_member__user__email__icontains=term)
+            | Q(member_name__icontains=term)
+        )
+    priority = Case(
+        When(status=GitHubMemberMapping.Status.VERIFIED, then=0),
+        When(status=GitHubMemberMapping.Status.CONFIRMED, then=1),
+        default=2,
+    )
+    ordered = rows.select_related("organization_member__user").order_by(priority, Lower("github_login"), "pk")
+    return select_page(ordered, page).map(to_member_mapping_record)
 
 
 def _resolve_role_sync_account_id(organization_id: UUID, login: str) -> int:

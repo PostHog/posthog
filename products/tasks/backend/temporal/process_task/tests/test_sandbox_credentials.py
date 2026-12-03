@@ -1,5 +1,5 @@
-import os
 import subprocess
+from pathlib import Path
 
 import pytest
 from unittest.mock import MagicMock, patch
@@ -92,6 +92,20 @@ class TestSetGitRemoteToken:
 
 
 class TestClearGithubEnvFromGitlabSandbox:
+    @pytest.fixture(autouse=True)
+    def isolate_credential_sources(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        sandbox_home = tmp_path / "home"
+        sandbox_home.mkdir()
+        monkeypatch.setenv("HOME", str(sandbox_home))
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(sandbox_home / ".config"))
+        monkeypatch.setenv("GH_CONFIG_DIR", str(sandbox_home / ".config" / "gh"))
+        monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(sandbox_home / ".gitconfig"))
+        monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "gitconfig"))
+        monkeypatch.setattr(
+            "products.tasks.backend.temporal.process_task.sandbox_credentials.SANDBOX_SYSTEM_GIT_CONFIG",
+            str(tmp_path / "gitconfig"),
+        )
+
     def test_clears_github_remotes_and_preserves_gitlab(self, tmp_path):
         github = tmp_path / "old" / "repo"
         gitlab = tmp_path / "new" / "repo"
@@ -201,12 +215,10 @@ class TestClearGithubEnvFromGitlabSandbox:
         def execute(command, **kwargs):
             if command.startswith("chmod "):
                 return _ok()
-            env = {**os.environ, "HOME": str(tmp_path / "home")}
-            result = subprocess.run(command, shell=True, capture_output=True, text=True, env=env)
+            result = subprocess.run(command, shell=True, capture_output=True, text=True)
             return ExecutionResult(stdout=result.stdout, stderr=result.stderr, exit_code=result.returncode)
 
         sandbox.execute.side_effect = execute
-        (tmp_path / "home").mkdir()
         with (
             patch(
                 "products.tasks.backend.temporal.process_task.sandbox_credentials.DEFAULT_SANDBOX_WORKING_DIR",
@@ -411,7 +423,9 @@ class TestGitHubSandboxCredential:
         ):
             outcome = GitHubSandboxCredential().refresh(sandbox, ctx, MagicMock(repository_integration_id=None))
 
-        resolve_readonly.assert_called_once_with(ctx.team_id, repositories=ctx.repositories)
+        resolve_readonly.assert_called_once_with(
+            ctx.team_id, repositories=ctx.repositories, github_integration_id=ctx.github_integration_id
+        )
         resolve_full.assert_not_called()
         assert outcome.refreshed is True
         assert b"ghs_readonly" in sandbox.write_file.call_args.args[1]

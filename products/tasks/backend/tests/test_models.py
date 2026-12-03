@@ -19,7 +19,7 @@ from django.utils import timezone as django_timezone
 from parameterized import parameterized
 
 from posthog.models import Integration, Organization, Team
-from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED
+from posthog.models.integration import ERROR_TOKEN_REFRESH_FAILED, GitHubIntegration
 from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.models.user import User
@@ -61,6 +61,10 @@ from products.tasks.backend.models import (
 )
 from products.tasks.backend.run_options import run_options_record
 from products.tasks.backend.task_profiles import USER
+from products.tasks.backend.temporal.process_task.utils import (
+    READONLY_SANDBOX_GITHUB_PERMISSIONS,
+    get_readonly_github_token,
+)
 
 SCOUT_PROFILE = get_task_profile("signals.scout")
 SIGNAL_REPORT_PROFILE = get_task_profile("signals.custom_agent")
@@ -618,6 +622,43 @@ class TestTask(TestCase):
         self.assertEqual(task.github_integration_id, integration.id)
         state = TaskRun.objects.get(id=mock_execute_workflow.call_args.kwargs["run_id"]).state
         self.assertEqual(state["repositories"], ["posthog/posthog", "posthog/posthog-js"])
+
+    def test_selected_installation_is_used_for_readonly_sandbox_credentials(self) -> None:
+        Integration.objects.create(
+            team=self.team, kind="github", integration_id="351", config={"account": {"name": "first-org"}}
+        )
+        selected = Integration.objects.create(
+            team=self.team, kind="github", integration_id="352", config={"account": {"name": "second-org"}}
+        )
+        user = User.objects.create(email="owner@example.com")
+        task = Task.create_and_run(
+            team=self.team,
+            title="Match GitHub identities",
+            description="Match members for the selected installation.",
+            profile=get_task_profile("signals.github_identity"),
+            user_id=user.id,
+            repositories=["second-org/api"],
+            selected_github_integration_id=selected.id,
+            start_workflow=False,
+        )
+
+        task.refresh_from_db()
+        self.assertEqual(task.github_integration_id, selected.id)
+        with patch.object(
+            GitHubIntegration, "mint_scoped_installation_token", autospec=True, return_value="example-token"
+        ) as mint:
+            token = get_readonly_github_token(
+                self.team.id, task.repositories, github_integration_id=task.github_integration_id
+            )
+            self.assertEqual(token, "example-token")
+            installation, permissions = mint.call_args.args
+            self.assertEqual(installation.integration.id, selected.id)
+            self.assertEqual(permissions, READONLY_SANDBOX_GITHUB_PERMISSIONS)
+            self.assertEqual(mint.call_args.kwargs["repositories"], ["api"])
+            other_team = Team.objects.create(organization=self.organization, name="Unconnected project")
+            self.assertIsNone(
+                get_readonly_github_token(other_team.id, task.repositories, github_integration_id=selected.id)
+            )
 
     @parameterized.expand(
         [

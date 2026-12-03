@@ -1,8 +1,17 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
-from unittest.mock import Mock, call, patch
+import time_machine
+from unittest.mock import Mock, patch
 
+from django.test import override_settings
+
+from celery import Task
+from celery.canvas import Signature
 from celery.exceptions import Retry
 
 from posthog.egress.github.transport import GitHubRateLimitError
@@ -11,6 +20,17 @@ from posthog.models.integration import GitHubIntegration
 from products.signals.backend.github_identity import service, triggers
 from products.signals.backend.github_identity.contracts import GitHubIdentitySyncOutcome
 from products.signals.backend.tasks import sync_organization_github_identity_task as sync_task
+
+
+@contextmanager
+def queued_github_syncs(task: Task = sync_task) -> Iterator[list[Signature]]:
+    jobs: list[Signature] = []
+
+    def enqueue(**options: Any) -> None:
+        jobs.append(task.signature(**options))
+
+    with patch.object(task, "apply_async", new=enqueue):
+        yield jobs
 
 
 def test_mapping_changes_coalesce_until_read_and_queue_again_during_the_read() -> None:
@@ -27,51 +47,40 @@ def test_mapping_changes_coalesce_until_read_and_queue_again_during_the_read() -
     with (
         patch.object(triggers, "org_github_integrations", return_value={"example": Mock()}),
         patch.object(triggers, "integration_lacks_members_permission", return_value=False),
-        patch.object(sync_task, "apply_async") as publish,
+        queued_github_syncs() as jobs,
         patch.object(service, "sync_organization_github_identity", side_effect=change_during_the_run),
     ):
         assert queue()
         assert not queue()
-        first = publish.call_args.kwargs
-        sync_task.apply(kwargs=first["kwargs"], task_id=first["task_id"]).get()
-        assert publish.call_count == 2
+        (first,) = jobs
+        first.apply().get()
+        assert len(jobs) == 2
 
 
 def test_manual_sync_tracks_all_providers_and_survives_an_overlapping_job() -> None:
     org_id = uuid4()
-    with (
-        patch.object(triggers, "seed_verified_oauth_member_mappings") as seed,
-        patch.object(
-            triggers, "org_github_integrations", return_value={"first": Mock(), "second": Mock()}
-        ) as enumerate_integrations,
-        patch.object(triggers, "integration_lacks_members_permission", return_value=False),
-        patch.object(sync_task, "apply_async") as publish,
-    ):
+    with queued_github_syncs() as jobs:
+        with (
+            patch.object(triggers, "org_github_integrations", return_value={"first": Mock(), "second": Mock()}),
+            patch.object(triggers, "integration_lacks_members_permission", return_value=False),
+        ):
+            triggers.request_on_demand_organization_github_identity_sync(organization_id=org_id)
         triggers.request_on_demand_organization_github_identity_sync(organization_id=org_id)
-        triggers.request_on_demand_organization_github_identity_sync(organization_id=org_id)
-    seed.assert_not_called()
-    enumerate_integrations.assert_called_once()
-    first, second = [job.kwargs["kwargs"] for job in publish.call_args_list]
-    assert (first["github_org"], second["github_org"]) == ("first", "second")
-    with (
-        triggers.org_sync_lock(str(org_id)),
-        patch.object(sync_task, "retry", side_effect=Retry()) as retry,
-        patch.object(service, "sync_organization_github_identity") as run,
-        pytest.raises(Retry),
-    ):
-        sync_task.run(**first)
-    retry.assert_called_once()
-    run.assert_not_called()
+    first, second = jobs
+    assert (first.kwargs["github_org"], second.kwargs["github_org"]) == ("first", "second")
+    with triggers.org_sync_lock(str(org_id)), pytest.raises(Retry) as busy:
+        first.apply(throw=True)
+    assert busy.value.when == 30
     with patch.object(
         service, "sync_organization_github_identity", return_value=GitHubIdentitySyncOutcome(verified_members=0)
     ):
-        sync_task.run(**first)
+        first.apply().get()
     assert triggers.get_org_sync_status(org_id) == "running"
     with (
         patch.object(service, "sync_organization_github_identity", side_effect=RuntimeError("worker failed")),
         pytest.raises(RuntimeError, match="worker failed"),
     ):
-        sync_task.run(**second)
+        second.apply(throw=True)
     assert triggers.get_org_sync_status(org_id) == "failed"
     with pytest.raises(triggers.GitHubIdentitySyncThrottled):
         triggers.request_on_demand_organization_github_identity_sync(organization_id=org_id)
@@ -79,27 +88,39 @@ def test_manual_sync_tracks_all_providers_and_survives_an_overlapping_job() -> N
 
 def test_rate_limit_resumes_with_the_denied_roster() -> None:
     github = Mock(spec=GitHubIntegration)
-    github.list_teams.return_value = ([{"id": 11, "slug": "one"}, {"id": 12, "slug": "two"}], False)
-    roster = {"success": True, "logins": [], "member_ids_by_login": {}}
-    github.list_team_members_by_id.side_effect = [roster, GitHubRateLimitError("limited", retry_after=90), roster]
+    github.list_team_page.return_value = [{"id": 11, "slug": "one"}, {"id": 12, "slug": "two"}]
+    first_roster = {"success": True, "logins": ["alice"], "member_ids_by_login": {"alice": 101}}
+    github.list_team_members_by_id.side_effect = [first_roster, GitHubRateLimitError("limited", retry_after=90)]
     key = f"signals:github_identity:test_progress:{uuid4()}"
     partial = service._fetch_github_org_team_snapshots(github, "example", key)
     assert isinstance(partial.retry_error, GitHubRateLimitError)
     assert [team.provider_role_id for team in partial.snapshots] == ["11"]
     assert [team.provider_role_id for team in partial.listed_teams] == ["11", "12"]
+    github.list_team_page.return_value = []
+    available_rosters = {12: {"success": True, "logins": ["bob"], "member_ids_by_login": {"bob": 102}}}
+    github.list_team_members_by_id.side_effect = available_rosters.__getitem__
     result = service._fetch_github_org_team_snapshots(github, "example", key)
-    assert result.snapshots is not None
-    assert [team.provider_role_id for team in result.snapshots] == ["11", "12"]
-    assert github.list_team_members_by_id.call_args_list == [call(11), call(12), call(12)]
-    assert github.list_teams.call_count == 1
+    assert [(team.provider_role_id, team.member_logins) for team in result.snapshots] == [
+        ("11", ("alice",)),
+        ("12", ("bob",)),
+    ]
     assert github._wait_for_budget.call_count == 4
 
 
 def test_webhook_retries_after_github_budget_resets() -> None:
     with (
         patch.object(triggers, "reconcile_webhook_team", side_effect=GitHubRateLimitError("limited", retry_after=120)),
-        patch.object(sync_task, "retry", side_effect=Retry()) as retry,
-        pytest.raises(Retry),
+        pytest.raises(Retry) as retry,
     ):
-        sync_task.run(organization_id=str(uuid4()), github_org="example", team_id="10")
-    assert retry.call_args.kwargs["countdown"] == 120
+        sync_task.apply(kwargs={"organization_id": str(uuid4()), "github_org": "example", "team_id": "10"}, throw=True)
+    assert retry.value.when == 120
+
+
+@override_settings(CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}})
+def test_daily_discovery_cooldown_expires_before_the_next_schedule() -> None:
+    org_id = uuid4()
+    with time_machine.travel("2026-01-01T03:24:00Z", tick=False) as clock:
+        service.mark_org_sandbox_evaluated(org_id, "example")
+        assert service.is_org_sandbox_on_cooldown(org_id, "example")
+        clock.shift(timedelta(hours=23, minutes=59))
+        assert not service.is_org_sandbox_on_cooldown(org_id, "example")

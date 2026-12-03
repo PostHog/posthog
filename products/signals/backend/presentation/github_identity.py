@@ -14,16 +14,20 @@ from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
 
+from posthog.api.fields import OrganizationAdminCharField
+from posthog.api.pagination import FacadeLimitOffsetPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
+from posthog.egress.github.transport import GitHubRateLimitError
+from posthog.egress.transport.transport import EgressBudgetExhausted
 from posthog.models.user import User
 from posthog.permissions import APIScopePermission, TimeSensitiveActionPermission, get_authenticator_scoped_team_ids
 
 from products.access_control.backend.facade.api import ExternalRoleReferenceNotFoundError, ExternalRoleSyncConflictError
 from products.access_control.backend.facade.subject_access_control import restricted_visible_membership_ids
 from products.signals.backend.facade.github_identity import (
+    GitHubIdentitySyncStatus,
     GitHubMemberMappingNotFoundError,
-    GitHubMemberMappingRecord,
     GitHubMemberMappingStatus,
     InvalidGitHubMemberMappingError,
     RoleSyncActionMode,
@@ -94,14 +98,9 @@ class GitHubMemberMappingSerializer(serializers.Serializer):
         read_only=True,
         help_text="Confidence score between 0.0 and 1.0.",
     )
-    reason = serializers.SerializerMethodField(help_text="Matching evidence for organization admins and owners.")
-
-    def get_reason(self, record: GitHubMemberMappingRecord) -> str:
-        view = self.context["view"]
-        if get_authenticator_scoped_team_ids(view.request.successful_authenticator):
-            return ""
-        return record.reason if view.user_access_control.is_organization_admin else ""
-
+    reason = OrganizationAdminCharField(
+        read_only=True, help_text="Matching evidence for organization admins and owners."
+    )
     last_evaluated_at = serializers.DateTimeField(
         allow_null=True,
         read_only=True,
@@ -115,13 +114,14 @@ class GitHubMemberMappingSerializer(serializers.Serializer):
 
 @extend_schema_serializer(many=False)
 class GitHubMemberMappingListResponseSerializer(serializers.Serializer):
+    count = serializers.IntegerField(read_only=True, help_text="Total number of visible mappings matching the search.")
     mappings = GitHubMemberMappingSerializer(
         many=True,
         read_only=True,
         help_text="GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`).",
     )
     sync_status = serializers.ChoiceField(
-        choices=["idle", "running", "succeeded", "failed"],
+        choices=GitHubIdentitySyncStatus.choices,
         read_only=True,
         help_text="Status of the latest requested GitHub sync.",
     )
@@ -189,8 +189,13 @@ def _parse_uuid_pk(raw: object) -> UUID:
 class GitHubIdentityScopePermission(APIScopePermission):
     def check_team_and_org_permissions(self, request: Request, view: object) -> None:
         super().check_team_and_org_permissions(request, view)
-        if request.method not in SAFE_METHODS and get_authenticator_scoped_team_ids(request.successful_authenticator):
-            raise PermissionDenied("Use an organization-wide credential to change GitHub mappings.")
+        if get_authenticator_scoped_team_ids(request.successful_authenticator):
+            raise PermissionDenied("Use an organization-wide credential to access GitHub mappings.")
+
+
+class GitHubMemberMappingPagination(FacadeLimitOffsetPagination):
+    default_limit = 50
+    max_limit = 200
 
 
 class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
@@ -204,12 +209,12 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     ]
     scope_object = "inbox"
     requires_resource_level_access = True
-    pagination_class = None
+    pagination_class = GitHubMemberMappingPagination
 
-    def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str] | None:
-        if self.action in ("create", "destroy", "confirm", "reject", "sync", "apply_role_sync"):
-            return ["inbox:write", "organization:write"]
-        return None
+    def dangerously_get_required_scopes(self, request: Request, view: object) -> list[str]:
+        if request.method in SAFE_METHODS:
+            return ["inbox:read", "organization:read"]
+        return ["inbox:write", "organization:write"]
 
     def _require_org_admin(self, request: Request) -> UUID:
         org_id = self.organization.id
@@ -221,6 +226,7 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
     @extend_schema(
         summary="List GitHub member mappings for the organization",
         description="Return verified, confirmed, and proposed GitHub handle to PostHog member mappings.",
+        parameters=[OpenApiParameter("search", str, description="Search by GitHub login, member name, or email.")],
         responses={200: GitHubMemberMappingListResponseSerializer},
         operation_id="signals_github_identity_list",
     )
@@ -228,15 +234,22 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         from products.signals.backend.facade.github_identity_sync import get_org_sync_status  # noqa: PLC0415
 
         org_id = self.organization.id
-        records = list_github_member_mappings(
-            organization_id=org_id,
-            visible_membership_ids=restricted_visible_membership_ids(self.organization, cast(User, request.user)),
-        )
         sync_status = get_org_sync_status(org_id)
+        paginator = cast(GitHubMemberMappingPagination, self.paginator)
+        page = paginator.read_facade_page(
+            request,
+            lambda page: list_github_member_mappings(
+                organization_id=org_id,
+                visible_membership_ids=restricted_visible_membership_ids(self.organization, cast(User, request.user)),
+                search=request.query_params.get("search", ""),
+                page=page,
+            ),
+        )
         payload = {
-            "mappings": records,
+            "count": page.count,
+            "mappings": page.results,
             "sync_status": sync_status,
-            "sync_in_progress": sync_status == "running",
+            "sync_in_progress": sync_status == GitHubIdentitySyncStatus.RUNNING,
         }
         return Response(GitHubMemberMappingListResponseSerializer(payload, context=self.get_serializer_context()).data)
 
@@ -399,6 +412,8 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             403: OpenApiResponse(response=GitHubIdentityErrorSerializer),
             404: OpenApiResponse(response=GitHubIdentityErrorSerializer),
             409: OpenApiResponse(response=GitHubIdentityErrorSerializer),
+            429: OpenApiResponse(response=GitHubIdentityErrorSerializer),
+            503: OpenApiResponse(response=GitHubIdentityErrorSerializer),
         },
         operation_id="signals_github_identity_apply_role_sync_create",
     )
@@ -425,4 +440,13 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
             return Response({"detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         except ExternalRoleSyncUnavailableError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        except GitHubRateLimitError as exc:
+            from posthog.api.integration import github_rate_limited_response  # noqa: PLC0415
+
+            return github_rate_limited_response(exc)
+        except EgressBudgetExhausted:
+            return Response(
+                {"detail": "GitHub is temporarily unavailable. Try again shortly."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
         return Response(status=status.HTTP_204_NO_CONTENT)

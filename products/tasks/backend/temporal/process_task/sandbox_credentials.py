@@ -56,6 +56,7 @@ DEFAULT_REFRESH_INTERVAL_SECONDS: float = 20 * 60
 CREDENTIAL_SANDBOX_EXEC_TIMEOUT_SECONDS = 15
 GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS = 60
 DEFAULT_SANDBOX_HOME = "/root"
+SANDBOX_SYSTEM_GIT_CONFIG = "/etc/gitconfig"
 
 
 def github_refresh_interval_seconds(token: str) -> float:
@@ -461,7 +462,7 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
         for xdg_dir in xdg_dirs:
             add_config(os.path.join(xdg_dir, "git", "config"))
             credential_files.add(os.path.join(xdg_dir, "git", "credentials"))
-        add_config("/etc/gitconfig")
+        add_config(sys.argv[4])
         for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
             value = persisted_env.get(name) or os.environ.get(name)
             if value and value != "/dev/null":
@@ -526,7 +527,8 @@ def clear_github_remotes_from_sandbox(sandbox: "SandboxBase") -> bool:
     """)
     command = (
         f"/usr/bin/python3 -I -c {shlex.quote(script)} "
-        f"{shlex.quote(DEFAULT_SANDBOX_WORKING_DIR)} {shlex.quote(ENV_FILE)} {shlex.quote(DEFAULT_SANDBOX_HOME)}"
+        f"{shlex.quote(DEFAULT_SANDBOX_WORKING_DIR)} {shlex.quote(ENV_FILE)} {shlex.quote(DEFAULT_SANDBOX_HOME)} "
+        f"{shlex.quote(SANDBOX_SYSTEM_GIT_CONFIG)}"
     )
     result = sandbox.execute(command, timeout_seconds=GITHUB_REMOTE_SCRUB_TIMEOUT_SECONDS)
     if result.exit_code != 0:
@@ -840,7 +842,9 @@ class GitHubSandboxCredential:
         # repositories decide what the sandbox can read, never what it can write. Re-mint the same
         # read-only grant instead; best-effort like the original.
         if ctx.github_read_access:
-            token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
+            token = get_readonly_github_token(
+                ctx.team_id, repositories=ctx.repositories, github_integration_id=ctx.github_integration_id
+            )
             if token and _loop_owner_credentials_revoked(task, ctx.state):
                 token = None
             if token:

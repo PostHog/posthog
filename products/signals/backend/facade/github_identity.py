@@ -8,7 +8,7 @@ never invoke GitHub APIs or LLMs on the request path.
 from __future__ import annotations
 
 from products.signals.backend.github_identity.contracts import (
-    GitHubMemberMappingRecord as GitHubMemberMappingRecord,
+    GitHubIdentitySyncStatus as GitHubIdentitySyncStatus,
     GitHubMemberMappingStatus as GitHubMemberMappingStatus,
     IdentityMatchStatus as IdentityMatchStatus,
     LikelyGitHubLogin as LikelyGitHubLogin,
@@ -32,6 +32,10 @@ from products.signals.backend.github_identity.lookup import (
     upsert_manual_member_mapping as upsert_manual_member_mapping,
     user_can_manage_organization_github_identity as user_can_manage_organization_github_identity,
 )
+from products.signals.backend.github_identity.oauth_sync import (
+    GitHubRoleSourceBusy as GitHubRoleSourceBusy,
+    guard_github_role_source_disconnect as guard_github_role_source_disconnect,
+)
 
 
 def enqueue_github_identity_webhook(
@@ -42,6 +46,7 @@ def enqueue_github_identity_webhook(
     github_team_id: int,
     github_team_slug: str,
     github_team_name: str,
+    refresh_ancestors: bool = True,
 ) -> None:
     from products.signals.backend.tasks import process_github_identity_webhook_task  # noqa: PLC0415
 
@@ -52,4 +57,5 @@ def enqueue_github_identity_webhook(
         github_team_id=github_team_id,
         github_team_slug=github_team_slug,
         github_team_name=github_team_name,
+        refresh_ancestors=refresh_ancestors,
     )

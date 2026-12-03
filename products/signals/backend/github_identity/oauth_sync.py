@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, TextField
+from django.db.models import Exists, F, OuterRef, Q, TextField
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Lower
 from django.utils import timezone
@@ -12,11 +13,13 @@ from django.utils import timezone
 from social_django.models import UserSocialAuth
 
 from posthog.dataclasses import frozen
-from posthog.integrations import CrossTeamFilter, IntegrationManager
+from posthog.integrations import SOURCE_MARKER_CONFIG_KEY, AuthType, CrossTeamFilter, IntegrationManager
 from posthog.integrations.contracts import IntegrationRecord
 from posthog.models import OrganizationMembership, Team
-from posthog.models.user_integration import UserIntegration
+from posthog.models.user_integration import NEEDS_REAUTHORIZATION_Q, UserIntegration
+from posthog.redis import get_client
 
+from products.access_control.backend.facade.api import ExternalRoleSyncConflictError, has_active_external_role_source
 from products.signals.backend.models import GitHubMemberMapping
 
 IDENTITY_PAGE_SIZE = 500
@@ -45,13 +48,13 @@ def integration_is_github_organization(record: IntegrationRecord) -> bool:
     return account_type != "User"
 
 
-def org_github_integrations(organization_id: UUID) -> dict[str, IntegrationRecord]:
+def org_github_integrations(organization_id: UUID, *, exclude_id: int | None = None) -> dict[str, IntegrationRecord]:
     team_ids = tuple(Team.objects.filter(organization_id=organization_id).values_list("id", flat=True))
     if not team_ids:
         return {}
     by_github_org: dict[str, IntegrationRecord] = {}
     for record in IntegrationManager.github.oauth.list_across_teams(CrossTeamFilter(team_ids=team_ids)):
-        if not integration_is_github_organization(record):
+        if record.id == exclude_id or not integration_is_github_organization(record):
             continue
         org_login = str(record.config["account"]["name"]).strip().lower()
         existing = by_github_org.get(org_login)
@@ -60,6 +63,47 @@ def org_github_integrations(organization_id: UUID) -> dict[str, IntegrationRecor
         ):
             by_github_org[org_login] = record
     return by_github_org
+
+
+class GitHubRoleSourceBusy(ExternalRoleSyncConflictError):
+    def __init__(self) -> None:
+        super().__init__("Another change to this GitHub role source is in progress. Try again shortly.")
+
+
+@contextmanager
+def github_role_source_lock(organization_id: UUID, github_org: str) -> Iterator[None]:
+    lock = get_client().lock(
+        f"signals:github_identity:source:{organization_id}:{github_org}", timeout=30 * 60, blocking=False
+    )
+    if not lock.acquire():
+        raise GitHubRoleSourceBusy()
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def guard_github_role_source_disconnect(organization_id: UUID, record: IntegrationRecord) -> Iterator[bool]:
+    if (
+        record.kind != "github"
+        or record.auth_type != AuthType.OAUTH
+        or SOURCE_MARKER_CONFIG_KEY in record.config
+        or not integration_is_github_organization(record)
+        or integration_lacks_members_permission(record)
+    ):
+        yield False
+        return
+    github_org = str(record.config["account"]["name"]).strip().lower()
+    # The first AUTO approval and every disconnect check the same source while holding this lock.
+    with github_role_source_lock(organization_id, github_org):
+        if not has_active_external_role_source(
+            organization_id=organization_id, provider="github", provider_organization_id=github_org
+        ):
+            yield False
+            return
+        alternative = org_github_integrations(organization_id, exclude_id=record.id).get(github_org)
+        yield alternative is None or integration_lacks_members_permission(alternative)
 
 
 def load_live_oauth_identities(
@@ -72,13 +116,23 @@ def load_live_oauth_identities(
     members = OrganizationMembership.objects.filter(organization_id=organization_id, user__is_active=True)
     if user_ids is not None:
         members = members.filter(user_id__in=user_ids)
-    personal = UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB).annotate(
-        login=Lower(KeyTextTransform("login", KeyTransform("github_user", "config"))),
-        account_id=KeyTextTransform("id", KeyTransform("github_user", "config")),
+    personal = (
+        UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB)
+        .exclude(NEEDS_REAUTHORIZATION_Q)
+        .exclude(sensitive_config={})
+        .annotate(
+            login=Lower(KeyTextTransform("login", KeyTransform("github_user", "config"))),
+            account_id=KeyTextTransform("id", KeyTransform("github_user", "config")),
+        )
+        .order_by(F("config__identity_verified_at").desc(nulls_last=True), "-created_at", "-pk")
     )
-    social = UserSocialAuth.objects.filter(provider="github").annotate(
-        login=Lower(KeyTextTransform("login", "extra_data")),
-        account_id=Coalesce(KeyTextTransform("id", "extra_data"), "uid", output_field=TextField()),
+    social = (
+        UserSocialAuth.objects.filter(provider="github")
+        .annotate(
+            login=Lower(KeyTextTransform("login", "extra_data")),
+            account_id=Coalesce(KeyTextTransform("id", "extra_data"), "uid", output_field=TextField()),
+        )
+        .order_by("pk")
     )
     if logins is not None or account_ids is not None:
         candidate = (
@@ -87,15 +141,15 @@ def load_live_oauth_identities(
             else Q(account_id__in=[str(account_id) for account_id in account_ids or ()])
         )
         members = members.filter(
-            Q(user_id__in=personal.filter(candidate).values("user_id"))
-            | Q(user_id__in=social.filter(candidate).values("user_id"))
+            Exists(personal.filter(candidate, user_id=OuterRef("user_id")))
+            | Exists(social.filter(candidate, user_id=OuterRef("user_id")))
         )
 
     members_by_user = {m.user_id: m for m in members.select_related("user").order_by("user_id")}
     by_user: dict[int, LiveOAuthMemberIdentity] = {}
     for source in (personal, social):
-        for user_id, login, account_id in (
-            source.filter(user_id__in=members_by_user).order_by("pk").values_list("user_id", "login", "account_id")
+        for user_id, login, account_id in source.filter(user_id__in=members_by_user).values_list(
+            "user_id", "login", "account_id"
         ):
             if not login or user_id in by_user:
                 continue
@@ -152,10 +206,13 @@ def seed_verified_oauth_member_mappings(organization_id: UUID) -> int:
                 row.status == GitHubMemberMapping.Status.CONFIRMED
                 and row.role_sync_approved_by_id is not None
                 and row.github_user_id is not None
-                and row.github_user_id != identity.github_user_id
             ):
-                # A new owner of the previous username cannot replace the original account's approval.
-                continue
+                if row.github_user_id != identity.github_user_id:
+                    # A new owner of the previous username cannot replace the original account's approval.
+                    continue
+                if row.organization_member_id == identity.membership.id:
+                    kept.append(row.pk)
+                    continue
             if (
                 row.github_login != login
                 or row.status != GitHubMemberMapping.Status.VERIFIED

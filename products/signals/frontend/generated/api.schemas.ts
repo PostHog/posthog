@@ -1202,15 +1202,15 @@ export interface GitHubMemberMappingApi {
 }
 
 /**
- * * `idle` - idle
- * * `running` - running
- * * `succeeded` - succeeded
- * * `failed` - failed
+ * * `idle` - Idle
+ * * `running` - Running
+ * * `succeeded` - Succeeded
+ * * `failed` - Failed
  */
-export type GitHubMemberMappingListResponseSyncStatusEnumApi =
-    (typeof GitHubMemberMappingListResponseSyncStatusEnumApi)[keyof typeof GitHubMemberMappingListResponseSyncStatusEnumApi]
+export type GitHubIdentitySyncStatusEnumApi =
+    (typeof GitHubIdentitySyncStatusEnumApi)[keyof typeof GitHubIdentitySyncStatusEnumApi]
 
-export const GitHubMemberMappingListResponseSyncStatusEnumApi = {
+export const GitHubIdentitySyncStatusEnumApi = {
     Idle: 'idle',
     Running: 'running',
     Succeeded: 'succeeded',
@@ -1218,15 +1218,17 @@ export const GitHubMemberMappingListResponseSyncStatusEnumApi = {
 } as const
 
 export interface GitHubMemberMappingListResponseApi {
+    /** Total number of visible mappings matching the search. */
+    readonly count: number
     /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
     readonly mappings: readonly GitHubMemberMappingApi[]
     /** Status of the latest requested GitHub sync.
      *
-     * * `idle` - idle
-     * * `running` - running
-     * * `succeeded` - succeeded
-     * * `failed` - failed */
-    readonly sync_status: GitHubMemberMappingListResponseSyncStatusEnumApi
+     * * `idle` - Idle
+     * * `running` - Running
+     * * `succeeded` - Succeeded
+     * * `failed` - Failed */
+    readonly sync_status: GitHubIdentitySyncStatusEnumApi
     /** True while a background GitHub identity and role sync is running for this organization. */
     readonly sync_in_progress: boolean
 }
@@ -14819,6 +14821,22 @@ export const SignalsAnomaliesSearchRetrieveViewedWithinDays = {
     Number45: 45,
     Number90: 90,
 } as const
+
+export type SignalsGithubIdentityListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 200
+     */
+    limit?: number
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number
+    /**
+     * Search by GitHub login, member name, or email.
+     */
+    search?: string
+}
 
 export type SignalsProcessingListParams = {
     /**

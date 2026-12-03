@@ -11,7 +11,7 @@ import { membersLogic } from '~/models/membersLogic'
 
 import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
 
-import { githubMemberMappingsLogic } from '../../logics/githubMemberMappingsLogic'
+import { MEMBER_MAPPING_PAGE_SIZE, githubMemberMappingsLogic } from '../../logics/githubMemberMappingsLogic'
 import { GitHubMappingList } from './GitHubMappingList'
 
 function MemberPicker({
@@ -196,8 +196,9 @@ function AddMemberMappingRow(): JSX.Element {
 }
 
 export function GitHubMemberMappings(): JSX.Element {
-    const { mappings, mappingsLoading, loadError, isAdminOrOwner } = useValues(githubMemberMappingsLogic)
-    const { loadMappings } = useActions(githubMemberMappingsLogic)
+    const { mappingPage, mappingPageLoading, page, search, loadError, isAdminOrOwner } =
+        useValues(githubMemberMappingsLogic)
+    const { loadMappings, setPage, setSearch } = useActions(githubMemberMappingsLogic)
 
     return (
         <div className="flex flex-col gap-2 border-t border-primary pt-3">
@@ -206,13 +207,33 @@ export function GitHubMemberMappings(): JSX.Element {
                 Members can confirm their own GitHub username. To grant role membership, sync requires a personal GitHub
                 OAuth connection or approval from an organization admin or owner.
             </p>
+            <LemonInput
+                type="search"
+                size="small"
+                aria-label="Search member mappings"
+                placeholder="Search name, email or login"
+                value={search}
+                onChange={setSearch}
+            />
             <GitHubMappingList
-                items={mappings ?? []}
+                items={[...(mappingPage?.mappings ?? [])]}
+                paginationOptions={{
+                    controlled: true,
+                    useUrl: false,
+                    pageSize: MEMBER_MAPPING_PAGE_SIZE,
+                    currentPage: page,
+                    entryCount: mappingPage?.count,
+                    onForward:
+                        page * MEMBER_MAPPING_PAGE_SIZE < (mappingPage?.count ?? 0)
+                            ? () => setPage(page + 1)
+                            : undefined,
+                    onBackward: page > 1 ? () => setPage(page - 1) : undefined,
+                }}
                 noun="member"
                 renderRow={(mapping) => <MemberMappingRow key={mapping.id} mapping={mapping} />}
-                loading={mappings === null && mappingsLoading}
-                retry={loadError ? loadMappings : undefined}
-                emptyMessage="No GitHub member mappings yet."
+                loading={!mappingPage && mappingPageLoading}
+                retry={loadError ? () => loadMappings() : undefined}
+                emptyMessage={search.trim() ? 'No matching GitHub members.' : 'No GitHub member mappings yet.'}
             >
                 {isAdminOrOwner && <AddMemberMappingRow />}
             </GitHubMappingList>

@@ -8,7 +8,7 @@ from dataclasses import field
 from uuid import UUID
 
 import structlog
-from asgiref.sync import async_to_sync
+from billiard.exceptions import SoftTimeLimitExceeded
 from pydantic import BaseModel, Field
 
 from posthog.dataclasses import frozen
@@ -25,6 +25,7 @@ from products.tasks.backend.facade.agents import CustomPromptSandboxContext, Mul
 from products.tasks.backend.facade.contracts import SessionFile
 from products.tasks.backend.facade.profiles import GithubAccess
 from products.tasks.backend.facade.repo_selection import REPO_SELECTION_DUMMY_REPOSITORY
+from products.tasks.backend.facade.sandbox import is_public_sandbox_repo
 
 logger = structlog.get_logger(__name__)
 
@@ -47,10 +48,10 @@ Do not modify files, create branches, push commits, open pull requests, or write
 
 ## Investigation workflow
 
-The organization's repositories are cloned in your workspace, and read-only `gh` CLI access is available.
+Use the cloned repositories listed in matching-inputs.json. When GitHub credentials are available, use read-only `gh` queries for the selected installation.
 
 1. Inspect ownership definitions in the cloned repository (`.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS`, `owners.yaml`, `products/*/product.yaml`) to see which paths and product areas each GitHub team and GitHub username owns.
-2. Inspect git history (`git shortlog -sne --since="180 days ago"` and path-scoped `git log` on relevant directories) to connect commit author names, emails, and code areas to PostHog members and roles.
+2. Inspect git history (`git shortlog -sne --since="180 days ago" HEAD` and path-scoped `git log` on relevant directories) to connect commit author names, emails, and code areas to PostHog members and roles.
 3. When a GitHub login's real name, email, or commit history is not clear from local git history alone, query read-only GitHub metadata with `gh api` (for example `gh api users/<login>` or `gh api "repos/<owner>/<repo>/commits?author=<login>&per_page=5"`). You may also check `gh api "repos/<owner>/<repo>/contributors?per_page=100"` to match active repository contributors who are not yet in a GitHub team.
 
 ## Matching rules
@@ -373,13 +374,16 @@ def _sandbox_context(
     *,
     team_id: int,
     user_id: int,
+    github_integration_id: int,
     repositories: tuple[str, ...],
 ) -> CustomPromptSandboxContext:
     runtime = resolve_agent_runtime(team_id, STEP_RESEARCH)
     sandbox_env_id = get_or_create_signals_sandbox_env(team_id, SIGNALS_GITHUB_IDENTITY_ENV_NAME, GITHUB_IDENTITY)
+    needs_github_token = any(not is_public_sandbox_repo(repo) for repo in repositories)
     return CustomPromptSandboxContext(
         team_id=team_id,
         user_id=user_id,
+        github_integration_id=github_integration_id if needs_github_token else None,
         repositories=repositories or (REPO_SELECTION_DUMMY_REPOSITORY,),
         sandbox_environment_id=sandbox_env_id,
         posthog_mcp_scopes=GITHUB_IDENTITY.mcp_scopes,
@@ -390,9 +394,9 @@ def _sandbox_context(
         service_tier=runtime.service_tier,
         disable_skills=True,
         disable_repo_hooks=True,
-        github_access=GithubAccess.READ,
-        github_read_access=True,
-        github_token_scope="read",
+        github_access=GithubAccess.READ if needs_github_token else GithubAccess.NONE,
+        github_read_access=needs_github_token,
+        github_token_scope="read" if needs_github_token else None,
         initial_permission_mode="full-access" if runtime.runtime_adapter == "codex" else "bypassPermissions",
         sandbox_timeout_seconds=SANDBOX_TIMEOUT_SECONDS,
     )
@@ -402,20 +406,21 @@ async def _execute_sandbox_identity_session(
     context: CustomPromptSandboxContext, matching_inputs: str
 ) -> GitHubIdentityAgentOutput:
     schema = GitHubIdentityAgentOutput.model_json_schema()
-    session, output = await MultiTurnSession.start(
-        prompt=f"{_SANDBOX_IDENTITY_PROMPT}\nRead the attached matching-inputs.json.\nOutput schema:\n{json.dumps(schema)}",
-        files=[SessionFile(name="matching-inputs.json", content=matching_inputs)],
-        context=context,
-        model=GitHubIdentityAgentOutput,
-        profile=GITHUB_IDENTITY,
-        step_name="github_identity",
-        ai_stage="custom_agent",
-        ai_agent_name="github_identity",
-        max_poll_seconds=SANDBOX_POLL_BUDGET_SECONDS,
-        json_retry_prompt=_JSON_RETRY_PROMPT,
-        output_schema=schema,
-    )
-    await asyncio.shield(session.end(status="completed"))
+    async with asyncio.timeout(SANDBOX_POLL_BUDGET_SECONDS):
+        session, output = await MultiTurnSession.start(
+            prompt=f"{_SANDBOX_IDENTITY_PROMPT}\nQuery matching-inputs.json with jq in small slices. Read only the entries needed for each match.\nOutput schema:\n{json.dumps(schema)}",
+            files=[SessionFile(name="matching-inputs.json", content=matching_inputs)],
+            context=context,
+            model=GitHubIdentityAgentOutput,
+            profile=GITHUB_IDENTITY,
+            step_name="github_identity",
+            ai_stage="custom_agent",
+            ai_agent_name="github_identity",
+            max_poll_seconds=SANDBOX_POLL_BUDGET_SECONDS,
+            json_retry_prompt=_JSON_RETRY_PROMPT,
+            output_schema=schema,
+        )
+        await asyncio.shield(session.end(status="completed"))
     return output
 
 
@@ -457,8 +462,12 @@ def resolve_github_identity_in_sandbox(
             candidate_roles=candidate_roles if need_team_eval else (),
             rejected_by_login=rejected_by_login,
         )
-        context = _sandbox_context(team_id=team_id, user_id=user_id, repositories=cloned_repos)
-        agent_output = async_to_sync(_execute_sandbox_identity_session)(context, matching_inputs)
+        context = _sandbox_context(
+            team_id=team_id, user_id=user_id, github_integration_id=github.integration.id, repositories=cloned_repos
+        )
+        agent_output = asyncio.run(_execute_sandbox_identity_session(context, matching_inputs))
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:
         logger.warning(
             "signals.github_identity.sandbox_agent_failed",

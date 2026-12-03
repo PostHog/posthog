@@ -14,7 +14,7 @@ export async function saveMappingChange<T>(
         captureInboxSettingsChanged({ setting, newValue, success: true, scope: 'team' })
         return result
     } catch (error) {
-        lemonToast.error(readableErrorMessage(error) || errorMessage)
+        lemonToast.error(readableErrorMessage(error) || errorMessage, { capturedMessage: errorMessage })
         captureInboxSettingsChanged({ setting, newValue, success: false, scope: 'team' })
     }
 }
