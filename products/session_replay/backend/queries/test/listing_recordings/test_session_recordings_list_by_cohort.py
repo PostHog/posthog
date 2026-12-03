@@ -15,6 +15,7 @@ from dateutil.relativedelta import relativedelta
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.log_entries import TRUNCATE_LOG_ENTRIES_TABLE_SQL
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
@@ -23,7 +24,6 @@ from products.session_replay.backend.queries.test.listing_recordings.test_utils 
     assert_query_matches_session_ids,
     create_event,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 @time_machine.travel("2021-01-01T13:46:23", tick=False)

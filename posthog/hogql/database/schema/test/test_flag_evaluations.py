@@ -73,6 +73,7 @@ from posthog.models.group.util import create_group
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.property import TableColumn
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.persons import add_distinct_id, create_group_type_mapping, create_person
 
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
@@ -86,7 +87,6 @@ from products.data_tools.backend.models.expression import DataWarehouseExpressio
 from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 from ee.clickhouse.materialized_columns.columns import materialize
 

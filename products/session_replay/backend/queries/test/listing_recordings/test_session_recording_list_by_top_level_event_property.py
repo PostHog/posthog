@@ -13,6 +13,7 @@ from posthog.clickhouse.log_entries import TRUNCATE_LOG_ENTRIES_TABLE_SQL
 from posthog.models import Element
 from posthog.models.team import Team
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
@@ -24,7 +25,6 @@ from products.session_replay.backend.queries.test.listing_recordings.test_utils 
     create_event,
     filter_recordings_by,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 @parameterized_class([{"allow_event_property_expansion": True}, {"allow_event_property_expansion": False}])

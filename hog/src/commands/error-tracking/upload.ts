@@ -1,6 +1,7 @@
 import { defineCommand } from '@/core/command'
-import { HogError } from '@/core/errors'
-import { select, upload } from '@/error-tracking/run'
+import { EXIT_USAGE, HogError } from '@/core/errors'
+import { removeMeta } from '@/error-tracking/jvm'
+import { jvmSourceRoots, select, upload } from '@/error-tracking/run'
 
 import {
     DRY_RUN_OPTION,
@@ -20,19 +21,31 @@ export default defineCommand({
     scopes: UPLOAD_SCOPES,
     notes: [
         "hog finds the artifacts in each path and detects their type from the files. A file it can't place, or one that two types could claim, is an error that names --kind.",
-        'Supported: JavaScript bundles with sourcemaps, maps the Hermes compiler composed, ProGuard or R8 mappings (mapping.txt), dSYM bundles, and ELF or Mach-O files with debug info.',
+        'Supported: JavaScript bundles with sourcemaps, maps the Hermes compiler composed, ProGuard or R8 mappings (mapping.txt), dSYM bundles, ELF or Mach-O files with debug info, and JVM source bundles.',
         'JavaScript bundles need a chunk ID first: run `hog error-tracking inject`, or use `hog error-tracking process` to do both.',
+        'Java and Kotlin sources upload as one bundle: run `hog error-tracking bundle` first, or use `hog error-tracking process` with --kind jvm to do both.',
     ].join('\n'),
     examples: [
         'hog error-tracking upload dist',
         'hog error-tracking upload app/build/outputs/mapping/release --map-id "$MAP_ID"',
         'hog et upload build/Build/Products/Release-iphoneos',
+        'hog et upload build/posthog --meta-out build/generated/posthog',
         'hog et upload --dry-run',
     ],
 
     async run({ args, options, ctx }) {
         const settings = await readOptions(options, ctx)
+        removeMeta(settings)
         const selection = await select(ctx, args.paths ?? [], settings)
+        const sourceRoots = jvmSourceRoots(selection)
+        if (sourceRoots.length > 0) {
+            throw new HogError(
+                'jvm_sources_not_bundled',
+                `${sourceRoots[0]!.path} holds JVM source files, and upload sends only the bundle made from them.`,
+                'Run `hog error-tracking bundle` on the folder first, or use `hog error-tracking process`, which does both.',
+                EXIT_USAGE
+            )
+        }
         if (selection.artifacts.length === 0) {
             throw new HogError(
                 'nothing_to_upload',

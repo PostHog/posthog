@@ -5,9 +5,9 @@ from posthog.test.base import BaseTest, ClickhouseTestMixin
 from django.utils import timezone
 
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.replay_vision.backend.queries.session_last_activity import fetch_session_last_activity
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 class TestFetchSessionLastActivity(ClickhouseTestMixin, BaseTest):

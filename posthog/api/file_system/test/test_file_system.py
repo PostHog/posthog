@@ -3587,6 +3587,52 @@ class TestFileSystemInputValidationAPI(APIBaseTest):
         self.assertEqual(FileSystem.objects.get(id=item_id).path, "Demo/Deep/Item")
         self.assertTrue(FileSystem.objects.filter(team=self.team, path="Demo/Deep", type="folder").exists())
 
+    @parameterized.expand(
+        [
+            ("rejects_a_taken_path", True, "Finance", status.HTTP_409_CONFLICT, ["Finance", "Growth", "Growth/Flag"]),
+            (
+                "renames_to_a_free_path",
+                True,
+                "Marketing",
+                status.HTTP_200_OK,
+                ["Finance", "Marketing", "Marketing/Flag"],
+            ),
+            ("merges_by_default", False, "Finance", status.HTTP_200_OK, ["Finance", "Finance/Flag"]),
+        ]
+    )
+    def test_move_folder_with_reject_merge(
+        self, _name: str, reject_merge: bool, new_path: str, expected_status: int, expected_paths: list[str]
+    ) -> None:
+        folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Finance", type="folder", created_by=self.user)
+
+        response = self.client.post(
+            f"{self.url}{folder.pk}/move/", {"new_path": new_path, "reject_merge": reject_merge}
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_409_CONFLICT:
+            self.assertEqual(response.json()["code"], "folder_exists")
+        self.assertEqual(
+            sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)), expected_paths
+        )
+
+    @patch("posthog.api.file_system.file_system.FileSystemViewSet._reject_folder_at", return_value=None)
+    def test_move_folder_with_reject_merge_rejects_a_path_taken_after_the_check(self, _mock: MagicMock) -> None:
+        folder = FileSystem.objects.create(team=self.team, path="Growth", type="folder", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Growth/Flag", type="feature_flag", created_by=self.user)
+        FileSystem.objects.create(team=self.team, path="Finance", type="folder", created_by=self.user)
+
+        response = self.client.post(f"{self.url}{folder.pk}/move/", {"new_path": "Finance", "reject_merge": True})
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT, response.json())
+        self.assertEqual(response.json()["code"], "folder_exists")
+        self.assertEqual(
+            sorted(FileSystem.objects.filter(team=self.team).values_list("path", flat=True)),
+            ["Finance", "Growth", "Growth/Flag"],
+        )
+
     def test_move_to_a_blank_path_is_rejected(self):
         item_id = self.client.post(self.url, {"path": "Start", "type": "doc"}).json()["id"]
 

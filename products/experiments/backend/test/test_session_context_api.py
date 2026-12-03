@@ -21,6 +21,7 @@ from posthog.models import Team, User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.rate_limit import SessionContextsBurstRateThrottle
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.facade.api import upsert_property_access_control
 from products.access_control.backend.facade.contracts import PropertyAccessLevel, UpsertPropertyAccessControlInput
@@ -34,7 +35,6 @@ from products.experiments.backend.session_context import _bounded_metadata_ids, 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 

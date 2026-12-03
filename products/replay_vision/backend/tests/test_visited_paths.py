@@ -7,6 +7,7 @@ from posthog.test.base import ClickhouseTestMixin
 from posthog.schema import RecordingsQuery
 
 from posthog.clickhouse.client import sync_execute
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
@@ -14,7 +15,6 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     estimate_scanner_session_volume,
 )
 from products.replay_vision.backend.queries.visited_paths import fetch_visited_paths
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 

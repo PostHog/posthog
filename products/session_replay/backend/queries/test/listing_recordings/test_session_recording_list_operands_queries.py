@@ -9,13 +9,13 @@ from parameterized import parameterized
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.log_entries import TRUNCATE_LOG_ENTRIES_TABLE_SQL
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 
 from products.session_replay.backend.queries.test.listing_recordings.test_utils import (
     assert_query_matches_session_ids,
     create_event,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 # the filter shape reported in #41687: two different events, the first carrying two of its own properties
 FLAG_CALLED_WITH_PROPERTIES = {

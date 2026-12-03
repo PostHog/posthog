@@ -18,6 +18,7 @@ from posthog.hogql import ast
 
 from posthog.clickhouse.client import sync_execute
 from posthog.models import User
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import create_person
 
@@ -38,7 +39,6 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     project_monthly_observations,
 )
 from products.session_replay.backend.queries.sub_queries.group_key_resolver import GROUP_KEY_RESOLUTION_MAX_SECONDS
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 _NOW = dt.datetime(2026, 5, 1, 12, 0, 0, tzinfo=dt.UTC)
 _FROZEN_TIME = _NOW.strftime("%Y-%m-%dT%H:%M:%SZ")

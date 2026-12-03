@@ -16,11 +16,11 @@ from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 class TestSessionRecordingsSharing(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest):

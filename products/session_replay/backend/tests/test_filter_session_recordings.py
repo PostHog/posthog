@@ -20,13 +20,13 @@ from posthog.schema import (
 from posthog.clickhouse.client import sync_execute
 from posthog.models import Organization, Team
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.session_replay.backend.max_tools import (
     FilterSessionRecordingsTool,
     FilterSessionRecordingsToolArgs,
     FilterSessionRecordingsWithEventNegationToolArgs,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 from ee.hogai.context.context import AssistantContextManager
 from ee.hogai.tool_errors import MaxToolRetryableError

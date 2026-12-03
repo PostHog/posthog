@@ -8,8 +8,7 @@ from psycopg.types.json import Jsonb
 from posthog.models import Person, Team
 from posthog.models.utils import UUIDT
 from posthog.persons_db import persons_db_connection
-
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 
 class DataGenerator:

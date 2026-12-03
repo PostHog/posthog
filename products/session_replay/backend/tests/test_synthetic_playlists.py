@@ -13,11 +13,11 @@ from posthog.models import Comment
 from posthog.models.event.sql import EVENTS_JSON_DATA_TABLE
 from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.session_replay.backend.models import SessionRecording, SessionRecordingPlaylist
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource, FrustrationSignalsPlaylistSource
 
 

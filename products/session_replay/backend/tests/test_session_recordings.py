@@ -36,12 +36,12 @@ from posthog.models import ActivityLog, Organization, PersonalAPIKey, User
 from posthog.models.event.util import format_clickhouse_timestamp
 from posthog.models.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.persons import create_person
 
 from products.session_replay.backend.api.session_recording_api import RecordingsListingResult
 from products.session_replay.backend.models import SessionRecording
 from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 class TestSessionRecordings(APIBaseTest, ClickhouseTestMixin, QueryMatchingTest):

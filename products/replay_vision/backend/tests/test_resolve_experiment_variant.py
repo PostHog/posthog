@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.persons import create_person
 
 from products.replay_vision.backend.error_kinds import IneligibleSessionKind
@@ -22,7 +23,6 @@ from products.replay_vision.backend.tests.helpers import (
     snapshot_for,
     update_experiment,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 FROZEN_NOW = "2026-01-10T20:00:00Z"
 BASE_TIME = datetime(2026, 1, 9, 10, 0, tzinfo=UTC)

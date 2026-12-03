@@ -20,6 +20,7 @@ from posthog.hogql_queries.paginators import HogQLCursorPaginator
 from posthog.models import User
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.session_recordings.sql.session_replay_event_sql import TRUNCATE_SESSION_REPLAY_EVENTS_TABLE_SQL
 from posthog.test.persons import add_distinct_id, create_person
 
@@ -46,7 +47,6 @@ from products.session_replay.backend.queries.test.listing_recordings.test_utils 
     assert_query_matches_session_ids,
     filter_recordings_by,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 FROZEN_NOW = "2021-08-21T20:00:00Z"
 BASE_TIME = datetime(2021, 8, 21, 10, 0, tzinfo=UTC)

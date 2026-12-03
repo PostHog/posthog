@@ -13,10 +13,10 @@ from posthog.schema import (
     IntervalType,
 )
 
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.test_journeys import journeys_for
 
 from products.product_analytics.backend.hogql_queries.funnels.test.test_funnel_persons import get_actors
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 funnels_query = FunnelsQuery(
     series=[

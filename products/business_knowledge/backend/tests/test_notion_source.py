@@ -11,6 +11,7 @@ from django.test import SimpleTestCase
 import responses
 from parameterized import parameterized
 
+from posthog.egress.notion.transport import NOTION_API_URL
 from posthog.integrations import IntegrationInUse, IntegrationManager
 
 from products.business_knowledge.backend import logic, notion
@@ -124,13 +125,24 @@ class TestNotionClient(SimpleTestCase):
 
     @responses.activate
     def test_rate_limited_request_waits_for_retry_after_then_succeeds(self) -> None:
-        url = f"{notion.NOTION_API_URL}/v1/blocks/page-1/children"
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
         responses.add(responses.GET, url, status=429, headers={"Retry-After": "300"})
         responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
 
         assert self.notion_client.page_markdown("page-1") == "Hello"
         assert 300.0 in self.sleeps
         assert responses.calls[0].request.headers["Authorization"] == f"Bearer {_TOKEN}"
+
+    @responses.activate
+    def test_sheds_past_the_http_retry_count_wait_for_the_budget_then_succeed(self) -> None:
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
+        responses.add(responses.GET, url, json={"results": [_block("paragraph", "Hello")], "has_more": False})
+        sheds = notion.NOTION_MAX_ATTEMPTS + 1
+
+        with patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[False] * sheds + [True]):
+            assert self.notion_client.page_markdown("page-1") == "Hello"
+        assert self.sleeps.count(notion.NOTION_BUDGET_WAIT_SECONDS) == sheds
+        assert len(responses.calls) == 1
 
     @parameterized.expand(
         [
@@ -140,7 +152,7 @@ class TestNotionClient(SimpleTestCase):
     )
     @responses.activate
     def test_refused_token_raises_auth_error_without_retry(self, status: int, message: str) -> None:
-        responses.add(responses.GET, f"{notion.NOTION_API_URL}/v1/users/me", status=status, json={})
+        responses.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", status=status, json={})
 
         with self.assertRaisesMessage(notion.NotionAuthError, message):
             self.notion_client.check_token()
@@ -148,7 +160,7 @@ class TestNotionClient(SimpleTestCase):
 
     @responses.activate
     def test_token_check_makes_one_attempt_and_never_waits(self) -> None:
-        responses.add(responses.GET, f"{notion.NOTION_API_URL}/v1/users/me", status=429, headers={"Retry-After": "60"})
+        responses.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", status=429, headers={"Retry-After": "60"})
 
         with self.assertRaises(notion.NotionError):
             self.notion_client.check_token()
@@ -164,7 +176,7 @@ class TestNotionClient(SimpleTestCase):
     )
     @responses.activate
     def test_token_check_returns_the_name_notion_gives(self, _name: str, body: dict[str, Any], expected: str) -> None:
-        responses.add(responses.GET, f"{notion.NOTION_API_URL}/v1/users/me", json=body)
+        responses.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", json=body)
 
         assert self.notion_client.check_token() == expected
 
@@ -178,7 +190,7 @@ class TestNotionClient(SimpleTestCase):
     @responses.activate
     def test_wait_that_would_pass_the_deadline_stops_the_client(self) -> None:
         client = notion.NotionClient(_TOKEN, deadline=100.0, sleep=self.sleeps.append, clock=lambda: 0.0)
-        url = f"{notion.NOTION_API_URL}/v1/blocks/page-1/children"
+        url = f"{NOTION_API_URL}/v1/blocks/page-1/children"
         responses.add(responses.GET, url, status=429, headers={"Retry-After": "300"})
 
         with self.assertRaises(notion.NotionDeadlineError):
@@ -190,7 +202,7 @@ class TestNotionClient(SimpleTestCase):
         client = notion.NotionClient(_TOKEN, max_page_bytes=200, sleep=self.sleeps.append, clock=lambda: 0.0)
         responses.add(
             responses.GET,
-            f"{notion.NOTION_API_URL}/v1/blocks/page-1/children",
+            f"{NOTION_API_URL}/v1/blocks/page-1/children",
             json={"results": [_block("paragraph", "x" * 500)], "has_more": False},
         )
 
@@ -201,7 +213,7 @@ class TestNotionClient(SimpleTestCase):
     def test_page_with_more_blocks_than_the_request_budget_is_refused(self) -> None:
         responses.add(
             responses.GET,
-            f"{notion.NOTION_API_URL}/v1/blocks/page-1/children",
+            f"{NOTION_API_URL}/v1/blocks/page-1/children",
             json={"results": [_block("paragraph", "Part")], "has_more": True, "next_cursor": "more"},
         )
 
@@ -217,7 +229,7 @@ class TestNotionClient(SimpleTestCase):
         def result(page_id: str, **extra: Any) -> dict[str, Any]:
             return {"id": page_id, "url": "", "last_edited_time": _OLD_EDIT, "properties": {}, **extra}
 
-        url = f"{notion.NOTION_API_URL}/v1/search"
+        url = f"{NOTION_API_URL}/v1/search"
         responses.add(
             responses.POST,
             url,
@@ -234,7 +246,7 @@ class TestNotionClient(SimpleTestCase):
 
     @responses.activate
     def test_block_that_notion_refuses_to_expand_keeps_the_rest_of_the_page(self) -> None:
-        base = f"{notion.NOTION_API_URL}/v1/blocks"
+        base = f"{NOTION_API_URL}/v1/blocks"
         synced = {"id": "synced-1", "type": "synced_block", "has_children": True, "synced_block": {}}
         responses.add(
             responses.GET,

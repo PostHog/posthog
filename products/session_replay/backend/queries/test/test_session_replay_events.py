@@ -11,6 +11,7 @@ from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
 
 from posthog.models import Team
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.session_replay.backend.models.session_recording import SessionRecording
 from products.session_replay.backend.queries.session_replay_events import (
@@ -19,7 +20,6 @@ from products.session_replay.backend.queries.session_replay_events import (
     get_latest_session_event_properties,
     uuidv7_session_lower_bound,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 class SessionReplayEventsQueries(ClickhouseTestMixin, APIBaseTest):

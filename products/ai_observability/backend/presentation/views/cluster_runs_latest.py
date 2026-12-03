@@ -33,8 +33,8 @@ class ClusterRunsLatestViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         operation_id="ai_observability_cluster_runs_latest_retrieve",
     )
     def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        """The newest scheduled run of the project's default traces clustering job, with its largest clusters, or
-        why there is none."""
+        """The newest scheduled run of the project's preferred enabled traces clustering job, with its largest
+        clusters, or why there is none."""
         tag_queries(feature=Feature.QUERY)
         user = request_user(request)
         try:

@@ -16,6 +16,7 @@ from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -43,7 +44,6 @@ from products.replay_vision.backend.tests.helpers import (
     mark_edited_and_swept,
     snapshot_for as _snapshot_for,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 RECENT_RECORDINGS_PROBE = "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings"
 

@@ -104,4 +104,53 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "settings": "Upload options the preset applies, such as folder, tags, and transformations.",
         },
     },
+    "tags": {
+        "description": "A tag in use on at least one asset, one row per tag and asset type.",
+        "docs_url": "https://cloudinary.com/documentation/admin_api#get_tags",
+        "columns": {
+            "resource_type": "Asset type the tag is used on: image, video, or raw.",
+            "tag": "Tag name.",
+        },
+    },
+    "metadata_fields": {
+        "description": "A structured metadata field definition, with its type, default value, validation, and allowed values.",
+        "docs_url": "https://cloudinary.com/documentation/admin_api#get_metadata_fields",
+        "columns": {
+            "external_id": "Unique, unchangeable identifier for the field.",
+            "type": "Value type: string, integer, date, enum, or set.",
+            "label": "Name shown for the field.",
+            "mandatory": "Whether a value must be given when an asset is uploaded or updated.",
+            "default_disabled": "Whether the field is turned off for new assets until a user or a metadata rule turns it on.",
+            "default_value": "Value the field takes when none is given.",
+            "validation": "Rules a value must pass, such as a minimum, a maximum, a length, or a pattern.",
+            "datasource": "For enum and set fields, the list of allowed values.",
+            "restrictions": "Whether the field is read-only or hidden in the UI, and whether it is excluded from search.",
+            "allow_dynamic_list_values": "Whether new values can be added to the list of allowed values when a value is set.",
+        },
+    },
+    "metadata_rules": {
+        "description": "A conditional metadata rule, which turns a metadata field or some of its values on when another field has a given value.",
+        "docs_url": "https://cloudinary.com/documentation/admin_api#get_metadata_rules",
+        "columns": {
+            "external_id": "Unique identifier for the rule.",
+            "metadata_field_id": "External ID of the metadata field the rule controls.",
+            "condition": "Condition on other metadata fields that makes the rule apply.",
+            "result": "What the rule does when its condition is met, such as turning on the field or some of its values.",
+            "condition_signature": "Identifier for the rule's condition.",
+            "state": "Whether the rule is active or inactive.",
+            "name": "Name of the rule.",
+        },
+    },
+    "people": {
+        "description": "A person that People Search found in images through facial recognition.",
+        "docs_url": "https://cloudinary.com/documentation/admin_api#get_all_people",
+        "columns": {
+            "id": "Unique identifier for the person.",
+            "name": "Name assigned to the person. Empty until someone names them.",
+            "status": "Whether the person is active or hidden from the People gallery.",
+            "created_at": "Date and time the person was first detected.",
+            "updated_at": "Date and time the person was last updated.",
+            "thumbnail": "Face crop that represents the person, with the source image and the face's bounding box.",
+        },
+    },
 }

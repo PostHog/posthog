@@ -22,6 +22,7 @@ from posthog.models import Organization, PersonalAPIKey, Team
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.user import User
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.settings import (
     OBJECT_STORAGE_ACCESS_KEY_ID,
     OBJECT_STORAGE_BUCKET,
@@ -47,7 +48,6 @@ from products.session_replay.backend.models.session_recording_playlist import (
     SessionRecordingPlaylist,
     SessionRecordingPlaylistViewed,
 )
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 from products.session_replay.backend.synthetic_playlists import ExpiringPlaylistSource
 
 TEST_BUCKET = "test_storage_bucket-ee.TestSessionRecordingPlaylist"

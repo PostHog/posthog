@@ -74,3 +74,11 @@ reason = "The other direction of the experiments to session_replay exception: se
 owners = ["team-replay", "team-experiments"]
 scope = "prod"
 review_by = 2027-03-01
+
+[[exception]]
+rule = "unjudged-imports"
+match = { "src.module" = "tools.test_runtime_test_selection", "dst.module" = "tools.runtime_test_map_plugin" }
+reason = "The recorder's tests import the pytest plugin they test. The plugin stays out of discovery because its audit hook makes wiring-watched unreadable. Exit: hoglint reads the plugin, and its exclusion goes."
+owners = ["team-devex"]
+scope = "test"
+review_by = 2027-03-01

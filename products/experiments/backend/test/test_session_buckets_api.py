@@ -17,6 +17,7 @@ from posthog.constants import AvailableFeature
 from posthog.models import Team, User
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.utils import uuid7
+from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.actions.backend.facade.testing import create_action
@@ -31,7 +32,6 @@ from products.experiments.backend.session_exposure import MAX_SESSION_DURATION_H
 from products.experiments.backend.test.utils import EXPERIMENT_EXPOSURE_EVENT_CUTOFF, override_exposure_event_cutoff
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 from ee.api.test.base import APILicensedTest
 

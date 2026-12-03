@@ -11,12 +11,12 @@ import posthog.uuidt
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("posthog", "1467_drop_team_secret_token_unique_indexes"),
+        ("posthog", "1468_tiktok_ads_ids_as_strings"),
         ("replay", "0005_drop_retired_session_summary_tables"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
-    # The tables keep their posthog_ names and stay where they are; posthog/1468 removes the old state.
+    # The tables keep their posthog_ names and stay where they are; posthog/1469 removes the old state.
     operations = [
         migrations.SeparateDatabaseAndState(
             state_operations=[
