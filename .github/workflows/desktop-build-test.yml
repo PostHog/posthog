@@ -539,7 +539,7 @@ jobs:
         # leaving it pointing at stale artifacts. Runs only for labeled PRs.
         needs: [build-macos, smoke-macos-x64, build-windows, build-linux]
         if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.build-macos.result != 'skipped' }}
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         permissions:
             issues: write

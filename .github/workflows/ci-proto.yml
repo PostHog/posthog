@@ -145,7 +145,7 @@ jobs:
         name: Lint and check proto compatibility (depot-ubuntu-22.04)
         needs: changes
         if: needs.changes.outputs.proto == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
         timeout-minutes: 5
 
         steps:
@@ -183,7 +183,7 @@ jobs:
         name: Check Python proto stubs are up to date (depot-ubuntu-22.04)
         needs: changes
         if: needs.changes.outputs.proto == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
         timeout-minutes: 10
 
         steps:
@@ -242,7 +242,7 @@ jobs:
         name: Check Node proto stubs are up to date (depot-ubuntu-22.04)
         needs: changes
         if: needs.changes.outputs.proto == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
         timeout-minutes: 10
 
         steps:

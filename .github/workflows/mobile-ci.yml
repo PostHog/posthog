@@ -100,7 +100,7 @@ jobs:
         name: Check mobile
         needs: changes
         if: needs.changes.outputs.mobile == 'true' || needs.changes.outputs.api_types == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 15
         env:
             # Reusable workflows keep the caller's name. Only the direct master
@@ -204,7 +204,7 @@ jobs:
         name: Check mobile replay bundle
         needs: changes
         if: needs.changes.outputs.replay_bundle == 'true' || needs.changes.outputs.replay_player == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 15
         steps:
             - name: Checkout

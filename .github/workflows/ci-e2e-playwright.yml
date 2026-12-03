@@ -68,7 +68,7 @@ env:
     # Django runs without DEBUG here, so it would default to the Kubernetes CDP address and every
     # call to the Node CDP API would fail. The plugins container publishes the API on this port.
     CDP_API_URL: http://localhost:6738
-    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
+    RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # npm's audit blocks the pnpm bootstrap. See .github/actions/pnpm-install for why.
     NPM_CONFIG_AUDIT: 'false'
     NPM_CONFIG_FUND: 'false'
@@ -111,7 +111,7 @@ jobs:
             actions: read
         # Merge-queue runs use Depot because GitHub-hosted runners queue for minutes at busy hours
         # and this job sits on the queue's required-check path. Other runs stay on free GitHub-hosted runners.
-        runs-on: ${{ github.event.pull_request.head.repo.fork == false && startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         # 7 not 5: the debounce step below sleeps up to 15s, so widen the budget to
         # keep ample headroom. A timeout here skips Playwright, which the aggregator
         # would count as a pass.
@@ -654,7 +654,7 @@ jobs:
         # dominates and the larger runner only buys vCPU minutes. See "Sizing the Playwright job" in
         # .agents/skills/authoring-ci-workflows/SKILL.md. Talk to #team-devex before changing the size or
         # the worker counts below; they are tuned against each other.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && (startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04-16' || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04-8core' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04-16' || 'depot-ubuntu-24.04-8') || 'ubuntu-24.04-8core' }}
         timeout-minutes: 45
         permissions:
             contents: read
@@ -1359,7 +1359,7 @@ jobs:
     capture-run-time:
         name: Capture run time
         # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         needs: [changes, select-specs, playwright, playwright_tests]
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
@@ -1445,7 +1445,7 @@ jobs:
         needs: [changes, playwright]
         name: Playwright tests pass
         # Same runner choice as `changes`.
-        runs-on: ${{ (github.repository_owner == 'PostHog' && (github.repository != 'PostHog/posthog' || (github.event.pull_request.head.repo.fork == false && startsWith(github.head_ref, 'trunk-merge/')))) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.repository_owner == 'PostHog' && (github.repository != 'PostHog/posthog' || (github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'trunk-merge/')))) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

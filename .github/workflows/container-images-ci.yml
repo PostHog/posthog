@@ -206,7 +206,7 @@ jobs:
     dagster_ml_build:
         needs: [changes, posthog_build]
         name: Build Dagster ML image
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 30
         permissions:
             id-token: write
