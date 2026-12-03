@@ -428,6 +428,9 @@ def finalize_run(
                 run_signal, job=job, schema=schema, delta_table_ref=delta_table_ref, internal_schema=internal_schema
             )
         if SCD2_PROJECTION in run_signal.projections:
+            # Publishing clears the run's staging, which a new owner may be reading after a long table post-load.
+            if verify_ownership is not None:
+                verify_ownership()
             # After the table's post-load, which moves the schema's sync bookkeeping only once the table is written.
             history_post_load = publish_history_projection(run_signal, job, schema)
             post_load_result = post_load_result or history_post_load
@@ -513,6 +516,8 @@ def complete_already_written_run(run_signal: ExportSignalMessage, verify_ownersh
             _refuse_incomplete_run(run_signal)
             job = ExternalDataJob.objects.prefetch_related("schema", "schema__source").get(id=run_signal.job_id)
             assert job.schema is not None
+            if verify_ownership is not None:
+                verify_ownership()
             publish_history_projection(run_signal, job, job.schema)
         # Post-load can run minutes (compaction, S3 prep) — re-check before
         # completion promotes the cursor and releases the lock under a new owner.
