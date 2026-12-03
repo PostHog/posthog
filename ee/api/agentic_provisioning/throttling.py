@@ -100,14 +100,15 @@ class RegionProxyThrottle(IPThrottle):
 
     def is_exhausted(self, request: HttpRequest) -> bool:
         # Reads the budget without spending it, so an address that already spent it is refused before a lookup.
+        num_requests, duration = self.parse_rate(self.rate)
         self.key = self.get_cache_key(cast(Request, request), cast(APIView, None))
-        if self.key is None:
+        if num_requests is None or duration is None or self.key is None:
             return False
         self.history = self.cache.get(self.key, [])
         self.now = self.timer()
-        while self.history and self.history[-1] <= self.now - self.duration:
+        while self.history and self.history[-1] <= self.now - duration:
             self.history.pop()
-        return len(self.history) >= self.num_requests
+        return len(self.history) >= num_requests
 
 
 class ClientRegistrationThrottle(BaseThrottle):
