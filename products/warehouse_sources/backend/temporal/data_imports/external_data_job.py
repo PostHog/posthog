@@ -1161,7 +1161,7 @@ class ExternalDataJobWorkflow(PostHogWorkflow):
         )
 
     @workflow.run
-    async def run(self, inputs: ExternalDataWorkflowInputs):
+    async def run(self, inputs: ExternalDataWorkflowInputs) -> None:
         assert inputs.external_data_schema_id is not None
 
         update_inputs = UpdateExternalDataJobStatusInputs(
