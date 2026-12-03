@@ -158,12 +158,16 @@ def devbox_secrets_push(workspace: str | None, hours: int, references_file: Path
     click.echo("On the box: devbox-secrets run -- <command>")
 
 
-def lend(
-    target: str, name: str, references: list[SecretReference], values: Mapping[str, str], *, hours: int
-) -> list[str]:
+def require_own_unshared_box(target: str, name: str) -> None:
     if not _targets_own_box(target):
         _fail("Lend secrets only to your own devbox.")
     _refuse_shared_box(name)
+
+
+def lend(
+    target: str, name: str, references: list[SecretReference], values: Mapping[str, str], *, hours: int
+) -> list[str]:
+    require_own_unshared_box(target, name)
     if any("\n" in value or "\r" in value for value in values.values()):
         _fail("Lend single-line values only.")
     resolved = _resolve(references) if references else ""

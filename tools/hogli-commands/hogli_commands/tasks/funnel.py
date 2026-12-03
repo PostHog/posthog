@@ -120,6 +120,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     if devbox_target is not None:
         coder.ensure_runtime_ready()
         devbox = _resolve_devbox(devbox_target)
+        secrets_lend.require_own_unshared_box(devbox_target, devbox)
     if state.devbox is not None and state.devbox != devbox:
         raise click.ClickException(f"Funnel is up for {state.devbox}: hogli tasks:funnel down")
     targets = _targets(devbox)

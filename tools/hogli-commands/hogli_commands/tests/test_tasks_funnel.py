@@ -334,6 +334,8 @@ def test_devbox_refuses_to_lend_to_a_shared_box(system: System) -> None:
 
     assert result.exit_code == 1
     assert system.lent == []
+    assert system.serve == {}
+    assert system.spawned == []
     assert not [argv for argv in system.argv if argv[0] == "ssh" and "tasks:setup" in argv[-1]]
 
 
