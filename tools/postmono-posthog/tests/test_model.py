@@ -62,7 +62,8 @@ def test_model_admits_what_the_backend_and_runtime_filters_start(built_model: Pa
         ("hoglint.toml", False, True),
         ("frontend/src/queries/schema.json", False, False),
         ("posthog/test/repo_invariants/test_x.py", False, False),
-        ("pytest_boot_gc.py", True, False),
+        ("pytest_boot_gc.py", False, True),
+        (".github/scripts/turbo-discover.js", False, True),
     ],
 )
 def test_model_classes_shared_and_run_all_files(built_model: Path, file: str, shared: bool, run_all: bool) -> None:

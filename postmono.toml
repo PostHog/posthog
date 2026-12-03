@@ -78,6 +78,8 @@ exclude = [
   "pyproject.toml", "uv.lock",
   "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**", "tools/hoglint/**",
   "posthog/test/repo_invariants/**", "posthog/temporal/workflow_catalog.json",
+  # [run_all] decisions below.
+  ".github/scripts/turbo-discover.js", "pytest_boot_gc.py", "tools/hogli-commands/hogli_commands/quarantine/**",
 ]
 # Reach triggers that stay [shared] changes: a quarantine edit already ran Django; the reach adds the lifted units.
 reach_too = [".test_quarantine.json"]
@@ -93,6 +95,10 @@ paths = [
   "common/**/*.py",
   # An input of ai_observability's turbo.json. That product is not isolated, so everything runs.
   "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**",
+  # The scheduler places every job the plan asks for, so a change to it runs everything.
+  ".github/scripts/turbo-discover.js",
+  # Every pytest run loads these (pytest.ini's `-p pytest_boot_gc`, the quarantine plugin), like conftest.py.
+  "pytest_boot_gc.py", "tools/hogli-commands/hogli_commands/quarantine/**",
 ]
 
 [[inputs]]
