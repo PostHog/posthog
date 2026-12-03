@@ -2919,6 +2919,11 @@ class TestPrinter(BaseTest):
                 "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",
             ),
             (
+                "scalar_subquery_alias",
+                "WITH (SELECT inner_events.timestamp FROM events AS inner_events LIMIT 1) AS cutoff SELECT event FROM events ORDER BY cutoff",
+                "ORDER BY cutoff ASC",
+            ),
+            (
                 "other_table",
                 "SELECT key FROM groups ORDER BY created_at DESC",
                 "ORDER BY groups.created_at DESC",

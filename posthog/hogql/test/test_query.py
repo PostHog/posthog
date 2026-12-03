@@ -2827,6 +2827,11 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                 "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
                 [("2024-01-02", 2), ("2024-01-01", 2)],
             ),
+            (
+                "scalar_subquery_alias",
+                "WITH (SELECT inner_events.timestamp FROM events AS inner_events LIMIT 1) AS cutoff SELECT toInt(properties.n) AS n FROM events ORDER BY cutoff, n",
+                [(1,), (1,), (3,), (3,)],
+            ),
         ]
     )
     def test_queries_that_cannot_sort_by_the_stored_timestamp_return_their_rows(

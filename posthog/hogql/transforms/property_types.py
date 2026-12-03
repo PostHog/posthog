@@ -177,6 +177,12 @@ _AI_STRING_AGGREGATES = frozenset({"any", "anylast", "argmax", "argmin", "max", 
 _AI_STRING_CONDITIONALS = frozenset({"if", "multiif", "_casewithexpression"})
 
 
+def _without_hidden_aliases(expr: ast.Expr) -> ast.Expr:
+    while isinstance(expr, ast.Alias) and expr.hidden:
+        expr = expr.expr
+    return expr
+
+
 class PropertySwapper(CloningVisitor):
     _RANGE_OPS: set[str] = {
         ast.CompareOperationOp.Gt,
@@ -773,19 +779,25 @@ class PropertySwapper(CloningVisitor):
         toTimeZone() changes how an instant is displayed, not the instant, so both sort the rows in the same order.
         With the stored column as the key, ClickHouse can skip data for `ORDER BY timestamp LIMIT n`, which it does
         not do through the wrapper.
+        An alias is replaced only when this query's own SELECT list defines it as a column. Any other alias, such as
+        a scalar subquery in WITH, can name a column of a table that this query does not read.
         """
-        expr = node.expr
-        while isinstance(expr, ast.Alias) and expr.hidden:
-            expr = expr.expr
+        expr = _without_hidden_aliases(node.expr)
         if isinstance(expr, ast.Call) and expr.name == "toTimeZone" and len(expr.args) == 2:
             field = expr.args[0]
         elif isinstance(expr, ast.Field) and isinstance(expr.type, ast.FieldAliasType):
-            alias_target = expr.type.type
-            while isinstance(alias_target, ast.FieldAliasType):
-                alias_target = alias_target.type
-            if not isinstance(alias_target, ast.FieldType):
+            alias = expr.type.alias
+            selected = next(
+                (
+                    _without_hidden_aliases(item.expr)
+                    for item in query.select
+                    if isinstance(item, ast.Alias) and item.alias == alias
+                ),
+                None,
+            )
+            if not (isinstance(selected, ast.Field) and isinstance(selected.type, ast.FieldType)):
                 return node
-            field = ast.Field(chain=[alias_target.name], type=alias_target)
+            field = ast.Field(chain=[selected.type.name], type=selected.type)
         else:
             return node
 
