@@ -251,49 +251,57 @@ describe('EmailStatusService', () => {
         ])
     })
 
-    it('drops and counts a refused send while the refused sends in flight are at their cap, and takes refusals again once a write settles', async () => {
-        const recipientsProduced: string[] = []
-        const settleWrites: (() => void)[] = []
-        const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
-            recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
-            return new Promise<void>((resolve) => settleWrites.push(resolve))
+    it.each([
+        ['Kafka acknowledges', true],
+        ['Kafka rejects', false],
+    ])(
+        'drops and counts a refused send while the refused sends in flight are at their cap, and takes refusals again once %s the held write',
+        async (_desc, acknowledged) => {
+            const recipientsProduced: string[] = []
+            const settleWrites: (() => void)[] = []
+            const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
+                recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
+                return new Promise<void>((resolve, reject) =>
+                    settleWrites.push(acknowledged ? resolve : () => reject(new Error('broker down')))
+                )
+            }
+            const service = new EmailStatusService(
+                { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
+                { EMAIL_STATUS_ENABLED: true },
+                10,
+                1
+            )
+            const refuse = (recipient: string): void =>
+                service.queueRefusedSend({
+                    teamId: 2,
+                    messageId: new UUIDT().toString(),
+                    recipient,
+                    functionId: 'flow-1',
+                    reason: 'transactional_email_paused',
+                    messageCreatedAt: undefined,
+                })
+            const failedBefore = await failedWrites('failed')
+            const queuedBefore = await failedWrites('queued')
+
+            refuse('first@example.com')
+            await service.flush()
+            refuse('second@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com'])
+            expect([await failedWrites('failed'), await failedWrites('queued')]).toEqual([
+                failedBefore + 1,
+                queuedBefore + 1,
+            ])
+
+            settleWrites[0]()
+            await new Promise((resolve) => setImmediate(resolve))
+            refuse('third@example.com')
+            await service.flush()
+
+            expect(recipientsProduced).toEqual(['first@example.com', 'third@example.com'])
         }
-        const service = new EmailStatusService(
-            { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
-            { EMAIL_STATUS_ENABLED: true },
-            10,
-            1
-        )
-        const refuse = (recipient: string): void =>
-            service.queueRefusedSend({
-                teamId: 2,
-                messageId: new UUIDT().toString(),
-                recipient,
-                functionId: 'flow-1',
-                reason: 'transactional_email_paused',
-                messageCreatedAt: undefined,
-            })
-        const failedBefore = await failedWrites('failed')
-        const queuedBefore = await failedWrites('queued')
-
-        refuse('first@example.com')
-        await service.flush()
-        refuse('second@example.com')
-        await service.flush()
-
-        expect(recipientsProduced).toEqual(['first@example.com'])
-        expect([await failedWrites('failed'), await failedWrites('queued')]).toEqual([
-            failedBefore + 1,
-            queuedBefore + 1,
-        ])
-
-        settleWrites[0]()
-        await new Promise((resolve) => setImmediate(resolve))
-        refuse('third@example.com')
-        await service.flush()
-
-        expect(recipientsProduced).toEqual(['first@example.com', 'third@example.com'])
-    })
+    )
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
         const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
