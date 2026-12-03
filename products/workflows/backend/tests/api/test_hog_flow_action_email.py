@@ -368,6 +368,21 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert response.status_code == 200, response.json()
         assert _stored_email_value(HogFlow.objects.get(pk=flow_id), from_draft=True)["subject"] == "Draft subject"
 
+    @patch(RENDER_PATH, return_value=RENDERED_HTML)
+    def test_mcp_patch_without_an_ab_test_ignores_a_dangling_staged_edge(self, _mock_render):
+        flow_id = self._create_flow(status="active")
+        flow = HogFlow.objects.get(pk=flow_id)
+        flow.draft = {
+            "actions": flow.actions,
+            "edges": [*flow.edges, {"from": "action_1", "to": "gone", "type": "continue"}],
+        }
+        flow.save(update_fields=["draft"])
+
+        response = self._patch_email(flow_id, {"email_patch": {"subject": "Draft subject"}})
+
+        assert response.status_code == 200, response.json()
+        assert _stored_email_value(HogFlow.objects.get(pk=flow_id), from_draft=True)["subject"] == "Draft subject"
+
     @parameterized.expand([("active", False), ("disabled", True)])
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_design_ops_compose_on_a_drafted_design(self, _name, disabled, _mock_render):

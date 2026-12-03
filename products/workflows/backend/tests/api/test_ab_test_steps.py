@@ -87,6 +87,16 @@ class TestABTestSteps(APIBaseTest):
                 "Expected an object of filters",
             ),
             (
+                "goal_event_filters_false",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": False}]})),
+                "Expected an object of filters",
+            ),
+            (
+                "goal_event_with_an_empty_selector",
+                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [{}]}}]})),
+                "needs a goal",
+            ),
+            (
                 "goal_event_naming_nothing",
                 _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {}}]})),
                 "needs a goal",
@@ -110,8 +120,13 @@ class TestABTestSteps(APIBaseTest):
                 ),
                 "needs a goal",
             ),
-            ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "add index 1"),
-            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "add index 1"),
+            ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "fix index 1"),
+            (
+                "second_control_edge",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0})),
+                "one 'branch' edge per arm",
+            ),
+            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
             ("personless_trigger", _graph("schedule"), "always have a person"),
         ]
     )

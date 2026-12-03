@@ -1498,11 +1498,18 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
+def _ab_test_goal_entry_names_a_target(entry: dict) -> bool:
+    # An event selector with no id matches every event, which would count all activity as a conversion.
+    filters = entry.get("filters") or {}
+    events = filters.get("events") or []
+    return bool(filters.get("actions") or any(isinstance(event, dict) and event.get("id") for event in events))
+
+
 def _refuse_untargeted_ab_test_goal(config: dict[str, Any], strict: bool) -> None:
     goal = config.get("goal")
     if goal is not None:
         # Compiling can empty an entry, such as a person-updates one that named events, and the next save would drop it.
-        goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
+        goal["events"] = [entry for entry in goal["events"] if _ab_test_goal_entry_names_a_target(entry)]
     # The web builder autosaves a conversion test before its goal is picked, so only a strict save needs one.
     if strict:
         refuse_empty_conversion_goal(config)
@@ -3100,8 +3107,8 @@ class HogFlowConversionEventFiltersField(serializers.JSONField):
     # Schema-typed as HogFunctionFilters for codegen, but runtime-lenient: drafts may hold invalid
     # filters, and HogFlowSerializer.validate compiles/validates these with draft leniency.
     def to_internal_value(self, data: Any) -> Any:
-        # An empty value targets nothing, and the conversion compile drops its entry.
-        if data and not isinstance(data, dict):
+        # An empty list targets nothing, and the conversion compile drops its entry.
+        if data != [] and not isinstance(data, dict):
             raise serializers.ValidationError("Expected an object of filters.")
         return super().to_internal_value(data)
 
@@ -7121,9 +7128,10 @@ class HogFlowViewSet(
             )
             if sender == "sandbox":
                 provision_sandbox_sender(self.team, cast(User, request.user))
+            stages_ab_test = any(action.get("type") == AB_TEST_ACTION_TYPE for action in new_actions)
             return self._validate_locked_content(
-                # The draft's edges stand in for the live ones, so its steps are checked against its own wiring.
-                dataclasses.replace(state, edges=base_edges),
+                # A staged A/B step is checked against the draft's own wiring, as the live edges lack its arms.
+                dataclasses.replace(state, edges=base_edges) if stages_ab_test else state,
                 {"actions": new_actions},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),

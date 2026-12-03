@@ -1,3 +1,4 @@
+from collections import Counter
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -96,17 +97,17 @@ def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, A
     if not steps:
         return
     step_ids = {action.get("id") for action in actions}
-    wired = {
+    wired = Counter(
         (edge.get("from"), edge.get("index"))
         for edge in edges
         if edge.get("type") == "branch" and edge.get("to") in step_ids
-    }
+    )
     for step in steps:
-        missing = [str(index) for index in range(AB_TEST_ARM_COUNT) if (step.get("id"), index) not in wired]
+        missing = [str(index) for index in range(AB_TEST_ARM_COUNT) if wired[(step.get("id"), index)] != 1]
         if missing:
             raise serializers.ValidationError(
                 {
-                    "edges": f"A/B test '{step.get('id')}' needs one 'branch' edge per arm: add index {', '.join(missing)}."
+                    "edges": f"A/B test '{step.get('id')}' needs one 'branch' edge per arm, to a step: fix index {', '.join(missing)}."
                 }
             )
     if not ab_test_trigger_has_person(trigger):
