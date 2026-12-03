@@ -27,7 +27,7 @@ class EvaluationActivityResult(TypedDict, total=False):
     - `applicable` is set only when `allows_na=True`.
     - `skipped` and `skip_reason` are set only on the skip path (e.g. errored source trace).
     - `model`, `provider`, `key_id`, `is_byok`, and the `*_tokens` fields come from the LLM
-      judge success path. The skip path omits `model`/`provider` so downstream cost
+      judge success path. `judge_method` is set only on that path, after the judge picks a route. The skip path omits `model`/`provider` so downstream cost
       attribution doesn't credit phantom calls, and `execute_hog_eval_activity` (whose
       output also flows into `emit_evaluation_event_activity`) omits model and token fields.
     - `sentiment_*` fields are set for successful sentiment evaluations (the skip path
@@ -53,6 +53,7 @@ class EvaluationActivityResult(TypedDict, total=False):
     key_id: NotRequired[str | None]
     model: NotRequired[str]
     provider: NotRequired[str]
+    judge_method: NotRequired[Literal["llm", "decision"]]
     applicable: NotRequired[bool]
     skipped: NotRequired[bool]
     skip_reason: NotRequired[str]

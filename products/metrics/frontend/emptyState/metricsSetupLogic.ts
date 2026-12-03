@@ -1,6 +1,5 @@
 import posthog from 'posthog-js'
 
-import { isFeatureFlagGatedError } from 'lib/api-error'
 import { createSetupDetectionLogic } from 'lib/components/ProductEmptyState/setupDetectionLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { retryWithBackoff } from 'lib/utils/async'
@@ -40,32 +39,21 @@ export const metricsSetupLogic = createSetupDetectionLogic({
         if (!teamId) {
             return 'unknown'
         }
-        try {
-            const response = await retryWithBackoff(() => metricsHasMetricsRetrieve(String(teamId)), {
-                maxAttempts: 3,
-            })
-            if (response.hasDerivedSources) {
-                // Exposure for the derived series experiment: both variants reach this point only when the
-                // team has spans or logs to derive series from. posthog-js reports each flag value once per session.
-                posthog.getFeatureFlag(FEATURE_FLAGS.METRICS_DERIVED_SERIES)
-            }
-            hasIngestedMetrics = response.hasMetrics
-            derivedOnly = !response.hasMetrics && response.hasDerivedMetrics
-            if (response.hasMetrics) {
-                return 'has-data'
-            }
-            // The test variant charts derived series, so it skips the setup screen.
-            return response.hasDerivedMetrics ? 'has-data' : 'needs-setup'
-        } catch (error) {
-            // The alpha enrollment has not reached the server yet: it arrives as an ingested
-            // person property, so a user who just turned the feature preview on is still denied
-            // for a few seconds. That is not a detection failure worth an error toast - report
-            // `unknown` and let the next poll answer.
-            if (isFeatureFlagGatedError(error)) {
-                return 'unknown'
-            }
-            throw error
+        const response = await retryWithBackoff(() => metricsHasMetricsRetrieve(String(teamId)), {
+            maxAttempts: 3,
+        })
+        if (response.hasDerivedSources) {
+            // Exposure for the derived series experiment: both variants reach this point only when the
+            // team has spans or logs to derive series from. posthog-js reports each flag value once per session.
+            posthog.getFeatureFlag(FEATURE_FLAGS.METRICS_DERIVED_SERIES)
         }
+        hasIngestedMetrics = response.hasMetrics
+        derivedOnly = !response.hasMetrics && response.hasDerivedMetrics
+        if (response.hasMetrics) {
+            return 'has-data'
+        }
+        // The test variant charts derived series, so it skips the setup screen.
+        return response.hasDerivedMetrics ? 'has-data' : 'needs-setup'
     },
     onDetected: (status) => {
         if (status === 'has-data' && derivedOnly) {

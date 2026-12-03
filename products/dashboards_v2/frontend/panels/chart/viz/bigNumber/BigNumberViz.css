@@ -1,0 +1,18 @@
+.BigNumberViz {
+    display: flex;
+    flex: 1 1 0%;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 0;
+    overflow: hidden;
+    container-type: size;
+}
+
+.BigNumberViz__value {
+    font-size: max(1.5rem, min(70cqh, calc(170cqw / var(--chars))));
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    white-space: nowrap;
+}

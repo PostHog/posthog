@@ -100,6 +100,7 @@ from products.signals.backend.facade.mcp_intents import buffer_mcp_intent
 from .auth import PersonalAPIKeyAuthentication
 
 logger = structlog.get_logger(__name__)
+oidc_logger = structlog.get_logger("posthog.auth.oidc")
 
 # A finished request that grew the worker's RSS by at least this many MiB is logged as
 # `request_memory_growth`. Tunable via env so the threshold can be tightened/relaxed in
@@ -1763,6 +1764,16 @@ class SocialAuthExceptionMiddleware:
         # Only handle exceptions on OAuth callback URLs
         if not request.path.startswith("/complete/") and not request.path.startswith("/login/"):
             return None
+
+        if request.path == "/complete/oidc/" and isinstance(
+            exception, (AuthException, ValidationError, requests.RequestException)
+        ):
+            oidc_logger.info(
+                "oidc_callback_failed",
+                failure_type=type(exception).__name__,
+                identity_provider_config_id=request.session.get("oidc_config_id"),
+                organization_id=request.session.get("oidc_organization_id"),
+            )
 
         # Handle AuthCanceled (user cancelled OAuth flow)
         if isinstance(exception, AuthCanceled):

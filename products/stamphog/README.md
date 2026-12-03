@@ -49,10 +49,11 @@ Retrieving one run also returns the reviewer's reasoning, the same text stamphog
 A project member can also ask for a review directly, by creating a review run (`POST code_review/approvals/runs/`, or the `code-review-approvals-runs-create` MCP tool), and then poll the run for its verdict.
 The request replaces the trigger label, so it works in label mode.
 Every other rule still applies: drafts, closed PRs, bot-authored PRs, PRs from outside the repository, and PRs whose author lacks write access are refused.
-A request for a commit that auto-approval already reviewed returns that review, with one exception.
+A request for a commit that auto-approval already reviewed returns that review, with two exceptions.
 After a refusal, a request reviews the same commit again when people changed what the reviewer reads: they edited the title or description, answered in the discussion or a review, or resolved or reopened a review thread.
 Comments from bots don't count, and evidence that a review of the commit already saw starts no new review.
 A commit gets at most three of these reviews. After that, push a change to get another review.
+After a refusal on migrations alone, a request reviews the same commit again, at most three times, because a re-run of the `Migration risk` check can lift the refusal.
 A bot-authored PR is reviewed only when the repository names that bot under `bot_authors` in its policy, and then only when a pinned attestation vouches for every file in it.
 
 A repository can also let a clean PostHog Review run start a review, with the `review_on_clean_external_review` switch on the repo config API (off by default, `manager` level to change, reset when a placeholder row binds).
@@ -176,6 +177,7 @@ A repository may list under `bot_authors` the bots whose PRs stamphog reviews, e
 A matching PR skips the bot-author refusal, the review mode and the write-permission check, because the policy entry replaces them.
 Every other gate stays, and one more applies.
 An attestation that pins its publisher must vouch for every file in the PR, so a bot can only land the kinds of change a pinned check proves.
+An entry may also name `attestations`, which limits that bot to those proofs.
 An entry pins its publisher through an `issuer` manifest, the file in which the publisher lists the default-branch paths it runs from, or through a `publisher_files` list in the policy.
 A check that pins neither proves nothing for a bot, because its marker does not name the PR it proved.
 That proof is also the PR's independent assurance, because a bot has no reviewer and no owning team.
@@ -199,10 +201,14 @@ It is read from the default branch too, so a PR cannot redirect its own digest.
 ## Broadcast: asking people to review
 
 `@posthog stamp --allow-broadcast [note]`, or a review request with `allow_broadcast: true`, asks Stamphog for a review and opens a broadcast request for the pull request.
-A manager turns it on per repository with `broadcast_enabled` and a Slack channel on the repo config API (`manager` level to change, reset when a placeholder row binds).
+A manager turns it on for the whole project with `broadcast_enabled` and a Slack channel in the project settings (`code_review/approvals/project_settings/`, `manager` level to change).
+Every repository follows the project while its own `broadcast_enabled` is null, the default.
+A repository with `broadcast_enabled: false` stays out, and one with `true` uses its own channel from the repo config API (`manager` level too, reset when a placeholder row binds).
 If Stamphog approves, or approval retention keeps its approval over a push, nothing is posted.
-If Stamphog refuses, escalates, is gated or fails, one message goes to the channel, with an "I'll take a look" button.
-That message changes as the pull request does: a person's approval of the current head, a push that makes it stale, a later Stamphog approval, a merge or a close.
+If Stamphog refuses, escalates, is gated or fails, one message goes to the channel, with an "I'll take a look" button that also opens the pull request.
+That message changes as the pull request does: a person's approval, its dismissal or a later request for changes, a later Stamphog approval, a merge or a close.
+A push leaves a person's approval standing, as GitHub does, unless the repository dismisses stale reviews.
+The message also carries 👀 while somebody is looking and ✅ while the request is approved. A merge or a close keeps the reactions it had.
 Each pull request has at most one active request, so asking again returns it.
 When the requester caused two or more messages in the last 7 days, the message says so, such as "5th this week". It matches the requester by PostHog account, Slack user or GitHub login, counts only messages that were posted, and keeps the number it was posted with.
 The note is shown in Slack only, because pull request comments are public.
@@ -210,6 +216,7 @@ The note is shown in Slack only, because pull request comments are public.
 A person can also post a pull request link as a new message in the repository's Broadcast channel, for example when the pull request is too big for Stamphog.
 Stamphog starts no review for it.
 The PostHog Slack app posts the request's message, with its "I'll take a look" button, as a reply in the thread of that post, and the reply follows the pull request like any other request's message.
+The post itself carries 👀 while somebody looks at one of its pull requests, and ✅ only once every one is approved or merged, because the channel shows the post and not its thread.
 Each distinct pull request link counts, up to five per post, and only a member of the project who could ask with `@posthog stamp` gets an answer.
 If the pull request already has an active request, the reply links to that request's message.
 If Stamphog already approved the current commit, the reply says so and nobody is asked.
@@ -251,7 +258,7 @@ A comment names the cut owners and why.
   - After an attested run, a verdict on the live head that is not an approval and that stamphog does not review again, or an approval retraction on the same head that starts no review, routes the live head in full unless the PR still keeps a reviewer.
 - `fallback`: owners are requested only when stamphog does not approve. If stamphog will not review the head (reviews disabled, a draft, a bot the policy does not name, an untrusted author, or label mode without the trigger label and with the clean-review switch off), routing runs at once, like `always`. Otherwise the head waits for the verdict:
   - An approval requests only the pinned owners of that head that no earlier routing of the PR requested, and says so in the comment. When there are none, it requests nobody. The cut step still judges every owner, so the run log shows who full routing would have asked: an owner the model kept is `not_requested`, an owner it cut is `cut` with the reason. The comment names no cuts.
-  - With the clean-review switch on, a head waits for the silent review that a clean PostHog Review run starts. A verdict the silent review withholds from the PR still routes, like a visible one, and the routing comment never names the verdict. A withheld WAIT routes in full, because nothing reviews the head again.
+  - With the clean-review switch on, a head waits for the silent review that a clean PostHog Review run starts. A verdict the silent review withholds from the PR still routes, like a visible one, and the routing comment never names the verdict. A withheld WAIT routes in full. Only a reported attestation check, such as Migration risk, reviews the head again, and routing does not wait for it.
   - When PostHog Review finds something, fails, or starts no automatic review of the head, it tells stamphog (`facade/tasks.py::queue_routing_after_external_review`). A PR that still waits on that head then routes in full with the `external_review` trigger, unless the live head has a stamphog review or the trigger label. When the author pushed since, before or after the opening event, the live head routes, because a push starts no silent review. A silent review that a gate refuses (author below write, untrusted author, a moved head, and so on) reports the same way. The report can arrive before the opening event saves its waiting record, so a report that finds no record tries again a minute later, like a routing task that finds another task's claim.
   - A WAIT keeps waiting, because stamphog reviews again later. A WAIT on a head that was not waiting starts waiting there. A visible WAIT on a head that got only its pinned owners waits there again, because its review dismissed the approval before it ran, and the safety net routes the head in full unless a later verdict does.
   - Any other outcome (refused, escalate, gated, failed) routes in full.

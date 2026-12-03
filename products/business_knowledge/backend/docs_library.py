@@ -17,12 +17,12 @@ import structlog
 
 from posthog.ph_client import feature_enabled_or_false
 
-from .facade.contracts import DocsPage
+from .facade.contracts import DocsLibrarySearch, DocsPage
 
 logger = structlog.get_logger(__name__)
 
 DOCS_LIBRARY_FLAG = "docs-search-business-knowledge-library"
-DOCS_LIBRARY_TIMEOUT = httpx.Timeout(4.0, connect=2.0)
+DOCS_LIBRARY_TIMEOUT = httpx.Timeout(10.0, connect=2.0)
 DOCS_LIBRARY_RESULT_LIMIT = 10
 # Every customer reads what the library returns. A source that someone adds to the library by mistake
 # can hold internal pages, so a result on any other host is dropped. Subdomains are not accepted,
@@ -133,12 +133,13 @@ async def fetch_docs_library_pages(query: str, *, transport: httpx.AsyncBaseTran
 
 async def search_docs_library(
     query: str, *, organization_id: str, transport: httpx.AsyncBaseTransport | None = None
-) -> list[DocsPage]:
-    """Pages for `query` from the docs library. An empty list tells the caller to use its other docs search."""
+) -> DocsLibrarySearch:
+    """Pages for `query` from the docs library. No pages tells the caller to use its other docs search."""
     if not is_docs_library_configured() or not has_docs_library_feature_flag(organization_id):
-        return []
+        return DocsLibrarySearch(outcome="off", pages=[])
     if time.monotonic() < _throttled_until:
-        return []
+        return DocsLibrarySearch(outcome="throttled", pages=[])
+    started = time.monotonic()
     try:
         pages = await fetch_docs_library_pages(query, transport=transport)
     except Exception as error:
@@ -148,8 +149,10 @@ async def search_docs_library(
             "docs_library_search_failed",
             error_type=type(error).__name__,
             status_code=getattr(response, "status_code", None),
+            elapsed_seconds=round(time.monotonic() - started, 2),
         )
-        return []
+        return DocsLibrarySearch(outcome="failed", pages=[])
     if not pages:
         logger.info("docs_library_search_empty")
-    return pages
+        return DocsLibrarySearch(outcome="empty", pages=[])
+    return DocsLibrarySearch(outcome="found", pages=pages)

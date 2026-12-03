@@ -29,9 +29,19 @@ const spec = (title: string): DashboardDocument => ({
 })
 
 const board = (version: number, title: string): Board => ({
+    id: '00000000-0000-0000-0000-000000000001',
     uid: 'b1',
     version,
     managed_by: 'native',
+    title,
+    tags: [],
+    folder: '',
+    template_id: null,
+    template_version: null,
+    created_at: '2026-01-01T00:00:00Z',
+    created_by_id: null,
+    last_modified_at: '2026-01-01T00:00:00Z',
+    last_modified_by_id: null,
     spec: spec(title),
 })
 
@@ -51,6 +61,12 @@ describe('savedDashboardLogic', () => {
     })
 
     afterEach(() => logic?.unmount())
+
+    const until = async (done: () => boolean): Promise<void> => {
+        while (!done()) {
+            await new Promise((resolve) => setTimeout(resolve, 0))
+        }
+    }
 
     const useBoard = (respond: (save: Save) => [number, unknown]): void => {
         let stored: Board = {
@@ -178,9 +194,25 @@ describe('savedDashboardLogic', () => {
 
         retitle('Mine, edited')
         logic.unmount()
-        await new Promise((resolve) => setTimeout(resolve, 0))
+        await until(() => saves.length === 1)
 
         expect(saves.map((save) => save.spec.title)).toEqual(['Mine, edited'])
+    })
+
+    it('saves an edit made during a save when the scene closes before that save returns', async () => {
+        useBoard((save) => [200, { ...board(save.base_version + 1, save.spec.title), spec: save.spec }])
+        await expectLogic(logic).toFinishAllListeners()
+
+        retitle('First')
+        await expectLogic(logic).toDispatchActions(['saveStarted'])
+        retitle('Second')
+        logic.unmount()
+        await until(() => saves.length === 2)
+
+        expect(saves.map((save) => [save.base_version, save.spec.title])).toEqual([
+            [1, 'First'],
+            [2, 'Second'],
+        ])
     })
 
     it('makes a board managed outside PostHog read-only', async () => {
@@ -190,6 +222,8 @@ describe('savedDashboardLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.disabledReasonFor('moveTile')).toContain('managed outside PostHog')
+        logic.actions.openDashboard({ ...logic.values.dashboard!, title: 'Imported' })
+        expect(logic.values.dashboard!.title).toBe('Mine')
     })
 
     it.each([

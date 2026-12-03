@@ -169,7 +169,10 @@ export class ConditionalBranchHandler implements ActionHandler {
             conditionResult = await checkConditions(
                 invocation,
                 conditionalAction,
-                this.createMemberCohortIdsLoader(invocation),
+                this.createMemberCohortIdsLoader(
+                    invocation,
+                    cohortIdsInConditions(conditionalAction.config.conditions)
+                ),
                 action.type === 'wait_until_condition' && action.config.max_wait_duration
                     ? { maxWaitDuration: action.config.max_wait_duration }
                     : undefined
@@ -220,14 +223,17 @@ export class ConditionalBranchHandler implements ActionHandler {
      * Memoized so one lookup covers every cohort condition in the action. Person-less
      * invocations (warehouse rows, account audiences) are non-members of everything.
      */
-    private createMemberCohortIdsLoader(invocation: CyclotronJobInvocationHogFlow): () => Promise<number[]> {
+    private createMemberCohortIdsLoader(
+        invocation: CyclotronJobInvocationHogFlow,
+        cohortIds: number[] | undefined
+    ): () => Promise<number[]> {
         let loaded: Promise<number[]> | undefined
         return () => {
             if (!loaded) {
                 const personUuid = invocation.person?.id ?? invocation.state.personId
                 loaded = personUuid
                     ? this.cohortMembershipRepository
-                          .getMemberCohortIds(invocation.hogFlow.team_id, personUuid)
+                          .getMemberCohortIds(invocation.hogFlow.team_id, personUuid, cohortIds)
                           .catch((error) => {
                               throw new CohortMembershipLookupFailedError(error)
                           })
@@ -271,22 +277,63 @@ function retryOrFailCohortLookup(
 // Operation.CALL_GLOBAL from @posthog/hogvm, which is a const enum and can't be imported
 // under isolatedModules
 const CALL_GLOBAL = 2
+const INTEGER = 33 // Operation.INTEGER
 
 // Scans the compiled bytecode so expression-authored inCohort(...) calls count too. Matches the
 // call encoding [CALL_GLOBAL, name, argCount] rather than the bare name: string constants and
 // property chains put their text in the same flat array, and a stray match here would couple an
 // unrelated condition's run to the behavioral cohorts DB.
-function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
-    const bytecode = (condition.filters as HogFunctionFilters | null | undefined)?.bytecode
-    if (!Array.isArray(bytecode)) {
-        return false
+// A validated cohort compiles to [INTEGER, id, STRING, 'cohort_ids', GET_GLOBAL, 1, CALL_GLOBAL, name, 2]. The id
+// must also be a cohort the properties name, since an operand can mimic that shape; anything else reads every cohort.
+function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | undefined {
+    const cohortIds = new Set<number>()
+    for (const condition of conditions) {
+        const filters = condition.filters as HogFunctionFilters | null | undefined
+        const bytecode = filters?.bytecode
+        if (!Array.isArray(bytecode)) {
+            continue
+        }
+        const propertyCohortIds = cohortIdsInProperties([filters?.properties, filters?.events, filters?.actions])
+        for (const [index, op] of bytecode.entries()) {
+            if (
+                (op === 'inCohort' || op === 'notInCohort') &&
+                bytecode[index - 1] === CALL_GLOBAL &&
+                typeof bytecode[index + 1] === 'number'
+            ) {
+                const cohortId = bytecode[index - 6]
+                if (
+                    bytecode[index - 7] !== INTEGER ||
+                    !Number.isSafeInteger(cohortId) ||
+                    bytecode[index - 4] !== 'cohort_ids' ||
+                    !propertyCohortIds.has(cohortId)
+                ) {
+                    return undefined
+                }
+                cohortIds.add(cohortId)
+            }
+        }
     }
-    return bytecode.some(
-        (op, index) =>
-            (op === 'inCohort' || op === 'notInCohort') &&
-            bytecode[index - 1] === CALL_GLOBAL &&
-            typeof bytecode[index + 1] === 'number'
-    )
+    return [...cohortIds]
+}
+
+// Mirrors filter_cohort_ids in products/cdp/backend/filters.py, the ids Django validates for a condition.
+const COHORT_FILTER_TYPES = new Set<unknown>(['cohort', 'static-cohort', 'precalculated-cohort', 'dynamic-cohort'])
+
+function cohortIdsInProperties(properties: unknown, cohortIds = new Set<number>()): Set<number> {
+    if (Array.isArray(properties)) {
+        properties.forEach((property) => cohortIdsInProperties(property, cohortIds))
+    } else if (properties && typeof properties === 'object') {
+        const node = properties as { type?: unknown; value?: unknown; values?: unknown; properties?: unknown }
+        if (COHORT_FILTER_TYPES.has(node.type) && (typeof node.value === 'number' || typeof node.value === 'string')) {
+            cohortIds.add(Number(node.value))
+        }
+        cohortIdsInProperties([node.values, node.properties], cohortIds)
+    }
+    return cohortIds
+}
+
+function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
+    return cohortIdsInConditions([condition])?.length !== 0
 }
 
 // Django can rewrite these without an edit, so they stay out of the condition hash.

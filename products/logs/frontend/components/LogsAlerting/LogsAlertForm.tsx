@@ -2,7 +2,7 @@ import { useActions, useValues } from 'kea'
 import { useCallback, useMemo } from 'react'
 
 import { IconInfo } from '@posthog/icons'
-import { LemonInput, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
+import { LemonInput, LemonSegmentedButton, LemonSelect, LemonSwitch } from '@posthog/lemon-ui'
 
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
@@ -129,7 +129,7 @@ export function LogsAlertFilters({ filterError }: { filterError?: string }): JSX
 }
 
 export function LogsAlertTrigger(): JSX.Element {
-    const { alertForm } = useValues(logsAlertFormLogic)
+    const { alertForm, sendResolvedDisabledReason } = useValues(logsAlertFormLogic)
     const { timezone } = useValues(teamLogic)
     const { setAlertFormValue } = useActions(logsAlertFormLogic)
     const enabledAdvancedOptionsCount = countEnabledAdvancedOptions(alertForm)
@@ -219,7 +219,10 @@ export function LogsAlertTrigger(): JSX.Element {
                     help={
                         <div className="flex flex-col gap-1">
                             <span>Set to 0 for no minimum.</span>
-                            <span>The alert notifies once when it starts firing, and once when it resolves.</span>
+                            <span>
+                                The alert notifies once when it starts firing, and once when it resolves if resolve
+                                notifications are on.
+                            </span>
                             <span>It does not re-notify unless it resolves and then fires again.</span>
                             <span>
                                 Cooldown sets the minimum time between notifications. No notifications are sent during
@@ -240,6 +243,15 @@ export function LogsAlertTrigger(): JSX.Element {
                         />
                         <span className="text-sm">minutes</span>
                     </div>
+                </LemonField.Pure>
+                <LemonField.Pure help="Turn this off to get a message only when the alert fires. Incident destinations like PagerDuty still close their incidents.">
+                    <LemonSwitch
+                        checked={alertForm.sendResolved}
+                        onChange={(checked) => setAlertFormValue('sendResolved', checked)}
+                        disabledReason={sendResolvedDisabledReason}
+                        label="Notify when the alert resolves"
+                        bordered
+                    />
                 </LemonField.Pure>
                 <QuietHoursFields
                     scheduleRestriction={alertForm.scheduleRestriction}

@@ -154,10 +154,11 @@ tools:
             by dashboard viewers. Put concise, user-facing copy in `body`. Put context for consistent future updates in
             `agent_context`, such as Data Catalog metric names, data sources, tile-specific query assumptions, caveats,
             or editing guidance. PostHog's Data Catalog is the semantic layer. Before you reference a reusable metric,
-            call metric-list and metric-describe. If no governed definition exists, use data-catalog-metric-create
-            instead of writing the definition in `agent_context`. Authenticated dashboard APIs return agent context;
-            shared and exported dashboards omit it. After substantial visual changes, check the final saved dashboard
-            once if browser access is already available. Skip browser checks for small edits.
+            call metric-list with search set to the measure's key terms, then metric-describe. If no governed definition
+            exists, use data-catalog-metric-create instead of writing the definition in `agent_context`. Authenticated
+            dashboard APIs return agent context; shared and exported dashboards omit it. After substantial visual
+            changes, check the final saved dashboard once if browser access is already available. Skip browser checks
+            for small edits.
     dashboard-delete:
         operation: dashboards_destroy
         enabled: true

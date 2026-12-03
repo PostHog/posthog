@@ -38,6 +38,11 @@ export function ImpactFunnel({
                         </span>
                         <StepValue step={step} />
                         <StepShare step={step} />
+                        {step.note && (
+                            <Explained detail={step.noteDetail} className="text-xs text-secondary">
+                                {step.note}
+                            </Explained>
+                        )}
                     </li>
                 )
             })}

@@ -117,6 +117,8 @@ class MaterializedPropertySource:
     has_bloom_filter_index: bool = False
     has_bloom_filter_lower_index: bool = False
     json_column: str | None = None
+    # Set from the group definition. When true, a value read from the map prints its `key_<key>` subcolumn.
+    reads_key_subcolumn: bool = False
 
 
 def _unwrap_to_table_type(field_type: ast.FieldType) -> ast.TableType | None:
@@ -280,8 +282,15 @@ def resolve_property_group_source(
     table_name = table_type.table.to_printed_clickhouse(context)
     if context.uses_new_events_schema() and table_name in ("events", DISTRIBUTED_EVENTS_JSON_TABLE):
         return None
-    for group_column in property_groups.get_property_group_columns(table_name, field.name, property_name):
-        return MaterializedPropertySource(kind="property_group", column=group_column, is_nullable=True)
+    for group_column, definition in property_groups.get_property_group_definitions(
+        table_name, field.name, property_name
+    ):
+        return MaterializedPropertySource(
+            kind="property_group",
+            column=group_column,
+            is_nullable=True,
+            reads_key_subcolumn=definition.reads_key_subcolumn,
+        )
     return None
 
 
@@ -399,7 +408,7 @@ def _materialized_head_expr(
 ) -> ast.Expr | None:
     """The read for the top-level key (chain[0]) from a backing column: a property-group map lookup, or a scrubbed column."""
     if source.kind == "property_group":
-        # has(map, key) ? map[key] : null — guard the map read so a missing key returns NULL, not the map's '' default.
+        # has(map, key) ? <value of key> : NULL. The guard makes a missing key return NULL, not the map's '' default.
         has_field = _synthetic_column_field(field_type, source.column, is_nullable=True)
         get_field = _synthetic_column_field(field_type, source.column, is_nullable=True)
         if has_field is None or get_field is None:
@@ -408,7 +417,7 @@ def _materialized_head_expr(
             name="if",
             args=[
                 ast.Call(name="has", args=[has_field, ast.Constant(value=first_key)]),
-                ast.ArrayAccess(array=get_field, property=ast.Constant(value=first_key)),
+                _group_map_value(source, get_field, first_key),
                 ast.Constant(value=None),
             ],
         )
@@ -582,34 +591,51 @@ def feature_flag_variant_read(value: ast.Expr) -> ast.Expr:
     return _call("multiIf", [*branches, value])
 
 
-def _feature_flag_map_subcolumn(
-    feature_flags: ast.JsonSubcolumnAccess, subcolumn: str, subcolumn_type: ast.ConstantType
-) -> ast.JsonSubcolumnAccess:
-    """A subcolumn of the flags map, for a read of one flag.
+def _map_key_subcolumn_value(map_expr: ast.Expr, key: str, keys: Sequence[str] = ()) -> ast.Call:
+    """The value a map stores for `key`, read from its `key_<key>` subcolumn, or '' when the map has no such key.
 
-    A function over the map, such as `has(map, key)` or `map[key]`, reads every flag of every row. ClickHouse
+    `keys` is the JSON path from `map_expr` to the map, empty when `map_expr` is the map column itself.
+    """
+    value = _map_subcolumn(map_expr, keys, f"key_{key}", ast.StringType(nullable=False))
+    # The subcolumn is LowCardinality(String). The cast keeps the String type of `map[key]` and its UInt8 comparisons.
+    return ast.Call(name="accurateCast", args=[value, _sentinel("String")], type=ast.StringType(nullable=False))
+
+
+def _group_map_value(source: MaterializedPropertySource, map_field: ast.Expr, key: str) -> ast.Expr:
+    """The value a property-group map stores for `key`, typed non-nullable String, or '' when the map has no such key."""
+    if source.reads_key_subcolumn:
+        return _map_key_subcolumn_value(map_field, key)
+    return ast.ArrayAccess(array=map_field, property=_const(key), type=ast.StringType(nullable=False))
+
+
+def _map_subcolumn(
+    map_expr: ast.Expr, keys: Sequence[str], subcolumn: str, subcolumn_type: ast.ConstantType
+) -> ast.JsonSubcolumnAccess:
+    """A subcolumn of a map, for a read of one key.
+
+    A function over the map, such as `has(map, key)` or `map[key]`, reads every key of every row. ClickHouse
     rewrites such a function to a subcolumn read only for a query on a MergeTree table, and every HogQL query reads
     the Distributed table, where neither the initiator nor the shards run that rewrite. Only a subcolumn named in the
-    SQL keeps the read to one flag.
+    SQL keeps the read to one key.
     """
     return ast.JsonSubcolumnAccess(
-        expr=clone_expr(feature_flags.expr),
-        keys=list(feature_flags.keys),
+        expr=clone_expr(map_expr),
+        keys=list(keys),
         map_subcolumn=subcolumn,
         type=subcolumn_type,
     )
 
 
 def _feature_flag_present(feature_flags: ast.JsonSubcolumnAccess, key: str) -> ast.Call:
-    names = _feature_flag_map_subcolumn(feature_flags, "keys", ast.ArrayType(item_type=ast.StringType(nullable=False)))
+    names = _map_subcolumn(
+        feature_flags.expr, feature_flags.keys, "keys", ast.ArrayType(item_type=ast.StringType(nullable=False))
+    )
     return _call("has", [names, _const(key)])
 
 
 def _stored_feature_flag(feature_flags: ast.JsonSubcolumnAccess, key: str) -> ast.Call:
     """The value the flags map stores for `key`, or '' when the map has no such flag."""
-    value = _feature_flag_map_subcolumn(feature_flags, f"key_{key}", ast.StringType(nullable=False))
-    # The subcolumn is LowCardinality(String), so the cast keeps the String of `map[key]` and UInt8 comparisons.
-    return ast.Call(name="accurateCast", args=[value, _sentinel("String")], type=ast.StringType(nullable=False))
+    return _map_key_subcolumn_value(feature_flags.expr, key, feature_flags.keys)
 
 
 def _feature_flag_value_read(feature_flags: ast.JsonSubcolumnAccess, key: str) -> ast.Expr:
@@ -1172,13 +1198,13 @@ class _OptimizableProperty:
         """`has(map_column, key)` — true when the property group contains the key (uses the keys bloom-filter index)."""
         return _call("has", [self.bare_column(), _const(self.key)])
 
-    def group_value(self) -> ast.ArrayAccess:
-        """`map_column[key]`, typed non-nullable String — the property's value from the group map.
+    def group_value(self) -> ast.Expr:
+        """The property's value from the group map (`map_column[key]` or its subcolumn), typed non-nullable String.
 
         A missing key reads as the '' default, never SQL NULL; the non-nullable type keeps `equals(map[key], v)` out of
         an `ifNull` wrapper so the values bloom-filter index still applies.
         """
-        return ast.ArrayAccess(array=self.bare_column(), property=_const(self.key), type=ast.StringType(nullable=False))
+        return _group_map_value(self.source, self.bare_column(), self.key)
 
 
 class ClickHousePropertyResolver(GroupedClauseTracker, CloningVisitor):
