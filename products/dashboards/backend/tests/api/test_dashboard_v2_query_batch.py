@@ -1529,6 +1529,7 @@ class TestResolveQuery(SimpleTestCase):
             self.assertFalse(serializer.is_valid())
             self.assertIn(error_field, serializer.errors)
         else:
+            assert applied is not None
             self.assertTrue(serializer.is_valid(), serializer.errors)
             self.assertEqual(dict(serializer.validated_data), {"type": "cohort", "key": "id", **applied})
 
