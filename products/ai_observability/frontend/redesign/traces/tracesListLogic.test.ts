@@ -24,7 +24,7 @@ const LIST_PATH = urls.aiObservabilityTraces()
 const COUNTS = { total: 3, errors: 1, feedback: 0 }
 const FIRST_PAGE = makeTraceListPage(['trace-a', 'trace-b'], { counts: COUNTS, nextCursor: 'cursor-2' })
 const SECOND_PAGE = makeTraceListPage(['trace-c'])
-const FIRST_PAGE_PARAMS = { date_from: '-7d', filter_test_accounts: 'false', limit: '50' }
+const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }
 const SEARCH_FLAG = FEATURE_FLAGS.LLM_OBSERVABILITY_TRACE_SEARCH
 const MODEL_FILTER: AnyPropertyFilter = {
     key: '$ai_model',
@@ -104,6 +104,26 @@ describe('tracesListLogic', () => {
         expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, properties: JSON.stringify([MODEL_FILTER]), view: 'errors' }])
     })
 
+    it('sends the first scope in the url it accepts', async () => {
+        await mountAt(`${LIST_PATH}?tool=search_docs&person=p1`)
+
+        expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, person_id: 'p1' }])
+    })
+
+    it('drops the pages and reads page one without the scope once it is cleared', async () => {
+        await mountAt(`${LIST_PATH}?error=a%25b%0Ac`)
+        expect(requests).toEqual([{ ...FIRST_PAGE_PARAMS, error: 'a%b\nc' }])
+        logic.actions.showNextPage()
+        await expectLogic(logic).toFinishAllListeners()
+
+        filtersLogic().actions.clearScope()
+        expect(logic.values).toMatchObject({ items: [], state: 'loading', pageIndex: 0 })
+
+        await expectLogic(logic).toFinishAllListeners()
+        expect(requests.at(-1)).toEqual(FIRST_PAGE_PARAMS)
+        expect(router.values.location.search).toEqual('')
+    })
+
     it('reads a page it has not shown yet and keeps the pages it has', async () => {
         await mountAt(LIST_PATH)
 
@@ -130,8 +150,8 @@ describe('tracesListLogic', () => {
         ],
         [
             'the date range',
-            () => shellScopeLogic.actions.setDateRange('-24h', null),
-            { ...FIRST_PAGE_PARAMS, date_from: '-24h' },
+            () => shellScopeLogic.actions.setDateRange('-7d', null),
+            { ...FIRST_PAGE_PARAMS, date_from: '-7d' },
         ],
         [
             "the shell's test accounts switch",
@@ -289,6 +309,7 @@ describe('tracesListLogic', () => {
         ['a search is on', 'trace_search=invoice', 'empty-filtered'],
         ['a quick filter is on', 'view=errors', 'empty-filtered'],
         ['test accounts are filtered out', 'filter_test_accounts=true', 'empty-filtered'],
+        ['a scope is on', 'tool=search_docs', 'empty-filtered'],
     ])('shows an empty first page as %s', async (_name, query, state) => {
         answer = () => [200, makeTraceListPage([])]
 
@@ -316,7 +337,7 @@ describe('tracesListLogic', () => {
                 {
                     rows_wait_ms: expect.any(Number),
                     row_count: 2,
-                    date_from: '-7d',
+                    date_from: '-24h',
                     quick_filter: null,
                     searched: false,
                 },

@@ -32,6 +32,9 @@ class K6CloudSource(ResumableSource[K6CloudSourceConfig, K6CloudResumeConfig]):
     codebase_detection = detect(env=("^(K6_CLOUD|K6CLOUD)_",))
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
+    # The version of the resource endpoints. The `test_run_metrics` and `test_run_labels` tables call
+    # `/cloud/v5`, because k6 serves its metrics API only on v5:
+    # https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/metrics/
     supported_versions = ("v6",)
     default_version = "v6"
     api_docs_url = "https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/"
@@ -106,12 +109,14 @@ Create a Personal API token (or use a Grafana Stack API token) and find your sta
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only test_runs carries incremental fields, so build_endpoint_schemas marks exactly it
-        # incremental/append (matching the endpoint's `created_after` server-side filter).
+        # test_runs filters on `created_after` itself; the per-run metrics and labels tables apply
+        # the same filter to their `test_runs` listing. Their lookback reads recent runs again, so
+        # they must merge: an append would add those rows again on each sync.
         return build_endpoint_schemas(
             ENDPOINTS,
             INCREMENTAL_FIELDS,
             names,
+            merge_only=("test_run_metrics", "test_run_labels"),
             should_sync_default={name: cfg.should_sync_default for name, cfg in K6_CLOUD_ENDPOINTS.items()},
         )
 
@@ -155,4 +160,6 @@ Create a Personal API token (or use a Grafana Stack API token) and find your sta
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,
+            should_use_incremental_field=inputs.should_use_incremental_field,
+            incremental_field=inputs.incremental_field,
         )

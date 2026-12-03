@@ -257,7 +257,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                 { key: 'design', label: 'Design', content: editor, keepMounted: true },
                 impact &&
                     !!transactionalHogFlowId &&
-                    impactTab(transactionalHogFlowId, { alwaysSensitive: !!originalTemplate.sensitive }),
+                    impactTab(transactionalHogFlowId, {
+                        sensitive: originalTemplate.sensitive ? 'every-send' : 'none',
+                    }),
                 ...(transactionalHogFlowId
                     ? [
                           {
@@ -315,7 +317,9 @@ export function MessageTemplate(props: MessageTemplateSceneLogicProps): JSX.Elem
                                             <p className="text-secondary text-sm m-0 mt-1">
                                                 For emails with login codes or reset links. PostHog keeps no copy of
                                                 what each email contained, turns link click tracking off by default, and
-                                                records only the site address when click tracking is on.
+                                                records only the site address when click tracking is on. With the
+                                                project's link tracking also on, links to your sending domain without a
+                                                query can still get the run tag, so Impact can count their sessions.
                                             </p>
                                         </div>
                                     </div>

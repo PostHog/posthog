@@ -41,7 +41,7 @@ export const ContentAutopilotEngineTable = ({ engines }: { engines: EngineRow[] 
                 render: (_, { citation_rate }) => <ContentAutopilotRateBar rate={citation_rate} />,
             },
             {
-                title: 'Position',
+                title: 'Citation position',
                 key: 'avg_position',
                 align: 'right',
                 tooltip: POSITION_DESCRIPTION,

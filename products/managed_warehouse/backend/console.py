@@ -32,7 +32,9 @@ MANAGED_WAREHOUSE = Owner(name="Managed warehouse", crest="managed-warehouse")
 
 
 class EnableBackfillForm(forms.Form):
-    team_id = forms.IntegerField(label="Team ID", min_value=1, help_text="The team must belong to this organization.")
+    team_id = forms.IntegerField(
+        label="Project ID", min_value=1, help_text="The project must belong to this organization."
+    )
     schema_name = forms.CharField(
         help_text=(
             "Lowercase letters, numbers and underscores. Must be unique within the organization's warehouse. "
@@ -44,7 +46,7 @@ class EnableBackfillForm(forms.Form):
 
 class ProvisionForm(forms.Form):
     team_id = forms.IntegerField(
-        label="First team ID", min_value=1, help_text="The team must belong to this organization."
+        label="First project ID", min_value=1, help_text="The project must belong to this organization."
     )
     database_name = forms.CharField(
         help_text=(
@@ -54,7 +56,7 @@ class ProvisionForm(forms.Form):
     )
     schema_name = forms.CharField(
         help_text=(
-            "The team's schema in the warehouse. Lowercase letters, numbers and underscores. The schema name "
+            "The project's schema in the warehouse. Lowercase letters, numbers and underscores. The schema name "
             "cannot be changed later."
         )
     )
@@ -62,7 +64,7 @@ class ProvisionForm(forms.Form):
         label="Internal testing",
         required=False,
         help_text=(
-            "Loads the team's existing data in the background. Keep the managed-warehouse-trino-query flag off "
+            "Loads the project's existing data in the background. Keep the managed-warehouse-trino-query flag off "
             "while testing, and turn it on to give the customer access to the loaded warehouse."
         ),
     )
@@ -134,13 +136,13 @@ def preview_provision(request: HttpRequest, obj: Model, form: forms.Form) -> Pag
             Notice(
                 text=(
                     "This calls the control plane to create the warehouse, then saves its connection record and "
-                    "the first team's row. Where no control plane is configured, it saves nothing."
+                    "the first project's row. Where no control plane is configured, it saves nothing."
                 )
             ),
             Table(
                 columns=("Setting", "Value"),
                 rows=(
-                    Row(cells=(Cell(text="First team"), Cell(text=f"{preview.team_name} ({data['team_id']})"))),
+                    Row(cells=(Cell(text="First project"), Cell(text=f"{preview.team_name} ({data['team_id']})"))),
                     Row(cells=(Cell(text="Connection host"), Cell(text=preview.host, mono=True))),
                     Row(cells=(Cell(text="Schema name"), Cell(text=data["schema_name"], mono=True))),
                     Row(cells=(Cell(text="Internal testing"), Cell(text="Yes" if data["internal_only"] else "No"))),
@@ -168,7 +170,7 @@ def provision(request: HttpRequest, obj: Model, form: forms.Form | None) -> Http
     login = outcome.login
     blocks: list[Notice | Table | Secret] = [
         Notice(
-            text=f"Provisioned a managed warehouse for this organization, with team {data['team_id']} as its first team."
+            text=f"Provisioned a managed warehouse for this organization, with project {data['team_id']} as its first project."
         ),
     ]
     if data["internal_only"]:
@@ -335,7 +337,7 @@ class ManagedWarehousePanel(Panel):
             form_class=ProvisionForm,
             preview=preview_provision,
             description=(
-                "Calls the control plane to create this organization's managed warehouse with its first team, like "
+                "Calls the control plane to create this organization's managed warehouse with its first project, like "
                 "the in-product provision. The organization's feature flag is not required. The result page shows "
                 "the root password once."
             ),
@@ -355,7 +357,7 @@ class ManagedWarehousePanel(Panel):
             form_class=ReasonForm,
             description=(
                 f"Calls the control plane to tear down this organization's managed warehouse on {server.host}. "
-                "The control plane team rows are removed."
+                "The control plane project rows are removed."
             ),
             undo_hint="This cannot be undone. The connection record stays in Django admin. Delete it there if needed.",
         )
@@ -368,16 +370,16 @@ class ManagedWarehousePanel(Panel):
             *_view_translation_operations(get_view_translation_summary(obj.pk)),
             Operation(
                 key="enable-backfill",
-                label="Enable backfill for a team",
+                label="Enable backfill for a project",
                 handler=enable_backfill,
                 danger=True,
                 form_class=EnableBackfillForm,
                 description=(
-                    "Onboards another team onto this organization's warehouse with its own schema and enables "
+                    "Onboards another project onto this organization's warehouse with its own schema and enables "
                     "backfill for it, like the in-product onboarding. The organization's feature flag is not "
                     "required."
                 ),
-                undo_hint="This cannot be undone here. The team keeps its schema, and the schema name is permanent.",
+                undo_hint="This cannot be undone here. The project keeps its schema, and the schema name is permanent.",
             ),
             deprovision_operation,
         ]
@@ -401,8 +403,8 @@ class TrinoCompileCheckPanel(Panel):
                 key="start",
                 label="Start Trino compile check",
                 handler=check_trino_compile,
-                description="Compiles the team's saved queries to Trino SQL in a background task. "
-                "The team sees nothing.",
+                description="Compiles the project's saved queries to Trino SQL in a background task. "
+                "The customer sees nothing.",
                 form_class=CheckTrinoCompileForm,
             )
         ]
@@ -438,7 +440,7 @@ for old_path, title in (
         title=title,
         url="/admin/console/",
         note=(
-            "It is on the Managed warehouse panel of each organization's page. Look up a team of the "
+            "It is on the Managed warehouse panel of each organization's page. Look up a project of the "
             "organization, then open its organization."
         ),
     )

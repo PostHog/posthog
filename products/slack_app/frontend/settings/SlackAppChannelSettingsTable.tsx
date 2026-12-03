@@ -17,6 +17,7 @@ import { slackAppSettingsLogic } from './slackAppSettingsLogic'
 import { slackChannelLabel } from './slackChannelLabel'
 
 const QUESTION_MODE_TAGS: Record<SlackChannelQuestionModeEnumApi, string> = {
+    auto: 'Answers automatically',
     ask: 'Asks before answering',
     never: '@-mentions only',
 }
@@ -35,6 +36,18 @@ function ChannelSettingTags({ channel }: { channel: SlackAppChannelSettingsApi }
             {channel.untagged_question_mode ? (
                 <LemonTag>{QUESTION_MODE_TAGS[channel.untagged_question_mode]}</LemonTag>
             ) : null}
+        </div>
+    )
+}
+
+function ChannelApproval({ channel }: { channel: SlackAppChannelSettingsApi }): JSX.Element {
+    if (!channel.approved_at) {
+        return <div className="text-warning text-xs">Not approved yet</div>
+    }
+    return (
+        <div className="text-secondary text-xs">
+            Approved{channel.approved_by_name ? ` by ${channel.approved_by_name}` : ''}{' '}
+            <TZLabel time={channel.approved_at} />
         </div>
     )
 }
@@ -96,6 +109,9 @@ export function SlackAppChannelSettingsTable({ integration }: { integration: Int
                                         <div className="text-secondary text-xs">
                                             Changed by {channel.updated_by_name} <TZLabel time={channel.updated_at} />
                                         </div>
+                                    ) : null}
+                                    {slackChannel?.is_ext_shared && !slackChannel.is_private_without_access ? (
+                                        <ChannelApproval channel={channel} />
                                     ) : null}
                                 </div>
                             )

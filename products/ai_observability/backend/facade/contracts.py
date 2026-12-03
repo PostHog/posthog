@@ -819,6 +819,37 @@ class TracePullRequestLookup(Contract):
     )
 
 
+MAX_DISTRIBUTED_TRACE_CANDIDATES: Final = 20
+_DISTRIBUTED_TRACE_ID_DESCRIPTION: Final = (
+    "The distributed trace, as lowercase hex. Tracing stores at least one span of it."
+)
+
+
+class DistributedTraceLink(Contract):
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+
+
+class StepDistributedTraceLink(Contract):
+    node_id: str = Field(description="The tree node of the step: its event uuid.")
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+    span_id: str | None = Field(
+        description="The step's span in that trace, as lowercase hex. Null when the step sent no valid span id."
+    )
+
+
+class TraceDistributedTraces(Contract):
+    trace: DistributedTraceLink | None = Field(
+        description="The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else "
+        "its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer "
+        "cannot view Tracing."
+    )
+    steps: list[StepDistributedTraceLink] = Field(
+        description=f"One link per step whose distributed trace Tracing stores, in time order. At most "
+        f"{MAX_DISTRIBUTED_TRACE_CANDIDATES} distinct traces are checked per AI trace: the AI trace's own, its trace "
+        "event's, then its steps' by time."
+    )
+
+
 TraceExportStatus = Literal["pending", "complete", "failed"]
 TRACE_EXPORT_STATUSES: tuple[TraceExportStatus, ...] = get_args(TraceExportStatus)
 

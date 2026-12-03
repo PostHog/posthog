@@ -27,17 +27,23 @@ def list_stale_scanner_estimates_activity() -> list[RefreshScannerEstimateInputs
     """
     now = timezone.now()
     stale = (
-        Q(estimated_at__isnull=True)
-        | Q(enabled=True, estimated_at__lt=now - ESTIMATE_STALE_AFTER)
-        | Q(enabled=False, estimated_at__lt=now - DISABLED_ESTIMATE_STALE_AFTER)
+        Q(sweep_state__estimated_at__isnull=True)
+        | Q(enabled=True, sweep_state__estimated_at__lt=now - ESTIMATE_STALE_AFTER)
+        | Q(enabled=False, sweep_state__estimated_at__lt=now - DISABLED_ESTIMATE_STALE_AFTER)
     )
     # A recent failed attempt is skipped, and a never-computed estimate sorts by that attempt rather
     # than unconditionally first, so one always-failing scanner can't hog the head of every batch.
-    backoff = Q(estimate_attempted_at__isnull=True) | Q(estimate_attempted_at__lt=now - ESTIMATE_RETRY_BACKOFF)
+    backoff = Q(sweep_state__estimate_attempted_at__isnull=True) | Q(
+        sweep_state__estimate_attempted_at__lt=now - ESTIMATE_RETRY_BACKOFF
+    )
     with bounded_queries(LIST_STALE_ESTIMATES_TIMEOUT):
         rows = list(
-            ReplayScanner.objects.filter(stale, backoff)
-            .order_by("-enabled", Coalesce("estimated_at", "estimate_attempted_at").asc(nulls_first=True))
+            # A scanner with no sweep-state row would read as never estimated and take the first slot of every run.
+            ReplayScanner.objects.filter(stale, backoff, sweep_state__isnull=False)
+            .order_by(
+                "-enabled",
+                Coalesce("sweep_state__estimated_at", "sweep_state__estimate_attempted_at").asc(nulls_first=True),
+            )
             .values_list("id", "team_id")[:ESTIMATES_MAX_PER_RUN]
         )
     return [RefreshScannerEstimateInputs(scanner_id=scanner_id, team_id=team_id) for scanner_id, team_id in rows]
