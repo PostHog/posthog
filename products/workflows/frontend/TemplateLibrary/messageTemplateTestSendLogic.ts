@@ -106,11 +106,11 @@ export interface messageTemplateTestSendLogicMeta {
         emailIntegrations: (integrations: IntegrationType[] | null) => IntegrationType[]
         usesTestSender: (
             integrations: IntegrationType[] | null,
-            canAdoptSandbox: any,
-            suspensionStatus: any,
+            canAdoptSandbox: boolean,
+            suspensionStatus: EmailSendingSuspensionStatusApi | null,
             template: MessageTemplate,
             currentTeamId: number | null,
-            currentProjectId: any
+            currentProjectId: number | null
         ) => boolean
         senderIntegrationId: (
             senderIntegrationIdOverride: number | null,
@@ -122,7 +122,7 @@ export interface messageTemplateTestSendLogicMeta {
             template: MessageTemplate,
             recipientEmail: string,
             senderIntegrationId: number | null,
-            usesTestSender: any
+            usesTestSender: boolean
         ) => string | undefined
     }
 }
