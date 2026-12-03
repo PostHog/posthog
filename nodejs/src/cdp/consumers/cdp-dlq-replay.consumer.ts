@@ -146,6 +146,7 @@ export class CdpDlqReplayConsumer extends CdpConsumerBase<PluginsServerConfig> {
             deadLetterService: this.buildFailures,
         })
         this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
+            consumerName: this.name,
             hogFlowManager: this.hogFlowManager,
             hogFlowExecutor: this.hogFlowExecutor,
             hogWatcher: this.hogWatcher,

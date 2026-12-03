@@ -100,6 +100,7 @@ export class CdpEventsConsumer<
             deadLetterService: this.deadLetterService,
         })
         this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
+            consumerName: this.name,
             hogFlowManager: this.hogFlowManager,
             hogFlowExecutor: this.hogFlowExecutor,
             hogWatcher: this.hogWatcher,
@@ -358,7 +359,11 @@ export class CdpEventsConsumer<
         teamId: number,
         gates: Map<number, EventNameGate>
     ): Promise<TeamWithEventNameGate | null> {
-        const work = await this.loadTeamWork(teamId, this.hogTypes, EVENT_HOG_FLOW_TRIGGER_TYPES)
+        const work = await this.loadTeamWork(
+            teamId,
+            this.hogTypes,
+            this.hogFlowPipeline.triggerTypesToLoad(EVENT_HOG_FLOW_TRIGGER_TYPES)
+        )
         if (!work) {
             return null
         }

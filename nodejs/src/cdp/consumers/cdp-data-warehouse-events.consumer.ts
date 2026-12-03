@@ -68,6 +68,7 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
             valkeyShadow: this.valkeyShadow,
         })
         this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
+            consumerName: this.name,
             hogFlowManager: this.hogFlowManager,
             hogFlowExecutor: this.hogFlowExecutor,
             hogWatcher: this.hogWatcher,

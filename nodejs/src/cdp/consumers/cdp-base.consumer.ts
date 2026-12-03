@@ -40,7 +40,7 @@ import { SegmentDestinationExecutorService } from '../services/segment-destinati
 import { CdpUsageReporterService } from '../services/usage/cdp-usage-reporter.service'
 import { HogFunctionType, HogFunctionTypeType } from '../types'
 
-/** `hogFlows` holds only the trigger types asked for; `hasHogFlows` counts a flow of any trigger type. */
+/** `hogFlows` holds only the trigger types asked for, if any; `hasHogFlows` counts a flow of any trigger type. */
 export type TeamWork = { team: Team; hogFunctions: HogFunctionType[]; hogFlows: HogFlow[]; hasHogFlows: boolean }
 
 export type CdpConsumerBaseConfig = CdpCoreServicesConfig &
@@ -147,7 +147,7 @@ export abstract class CdpConsumerBase<TConfig extends CdpConsumerBaseConfig = Cd
     protected async loadTeamWork(
         teamId: TeamId,
         hogTypes: HogFunctionTypeType[],
-        hogFlowTriggerTypes: readonly HogFlowTriggerType[]
+        hogFlowTriggerTypes: readonly HogFlowTriggerType[] | undefined
     ): Promise<TeamWork | null> {
         const loaded = await this.loadTeamWithHogFunctionsAndFlowIds(teamId, hogTypes)
         if (!loaded) {

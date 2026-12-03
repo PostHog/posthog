@@ -1,4 +1,5 @@
 import { DateTime } from 'luxon'
+import { Counter } from 'prom-client'
 
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { instrumentFn, instrumented } from '~/common/tracing/tracing-utils'
@@ -8,6 +9,7 @@ import { captureException } from '~/common/utils/posthog'
 import { RedisV2 } from '../../common/redis/redis-v2'
 import { KeyedRateLimitRequest, KeyedRateLimiterService } from '../../common/services/keyed-rate-limiter.service'
 import { QuotaLimiting } from '../../common/services/quota-limiting.service'
+import { Team } from '../../types'
 import { CdpValkeyShadowPools } from '../cdp-services'
 import { counterRateLimited } from '../consumers/metrics'
 import {
@@ -31,9 +33,23 @@ export interface HogFlowInvocationPipelineConfig {
     CDP_RATE_LIMITER_BUCKET_SIZE: number
     CDP_RATE_LIMITER_REFILL_RATE: number
     CDP_RATE_LIMITER_TTL: number
+    CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: boolean
 }
 
+const counterHogFlowInvocationsTriggered = new Counter({
+    name: 'cdp_hog_flow_invocations_triggered_total',
+    help: 'Workflow runs a consumer started, after rate limits, quotas and masking. Compare before and after CDP_HOGFLOW_LOAD_ONLY_RUNNABLE goes on.',
+    labelNames: ['consumer', 'trigger_type'],
+})
+
+const counterHogFlowsSkippedByTriggerType = new Counter({
+    name: 'cdp_hog_flows_skipped_by_trigger_type_total',
+    help: 'Active workflows a batch did not load because the consumer does not run their trigger type. Stays at zero while CDP_HOGFLOW_LOAD_ONLY_RUNNABLE is off.',
+    labelNames: ['consumer'],
+})
+
 export interface HogFlowInvocationPipelineDeps {
+    consumerName: string
     hogFlowManager: HogFlowManagerService
     hogFlowExecutor: HogFlowExecutorService
     hogWatcher: HogWatcherService
@@ -72,6 +88,33 @@ export class HogFlowInvocationPipeline {
         this.hogRateLimiterMirror = new KeyedRateLimiterService(rateLimiterConfig, deps.valkeyShadow.writer)
     }
 
+    /** `undefined` when the switch is off, so the manager loads every active flow as before. */
+    public triggerTypesToLoad(triggerTypes: readonly HogFlowTriggerType[]): readonly HogFlowTriggerType[] | undefined {
+        return this.config.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE ? triggerTypes : undefined
+    }
+
+    public async loadHogFlowsForTeams(
+        teamIds: Team['id'][],
+        triggerTypes: readonly HogFlowTriggerType[]
+    ): Promise<Record<Team['id'], HogFlow[]>> {
+        const toLoad = this.triggerTypesToLoad(triggerTypes)
+        if (!toLoad) {
+            return await this.deps.hogFlowManager.getHogFlowsForTeams(teamIds)
+        }
+        const [hogFlowsByTeam, allIdsByTeam] = await Promise.all([
+            this.deps.hogFlowManager.getHogFlowsForTeams(teamIds, toLoad),
+            this.deps.hogFlowManager.getHogFlowIdsForTeams(teamIds),
+        ])
+        const skipped = teamIds.reduce(
+            (sum, teamId) => sum + (allIdsByTeam[teamId]?.length ?? 0) - (hogFlowsByTeam[teamId]?.length ?? 0),
+            0
+        )
+        if (skipped > 0) {
+            counterHogFlowsSkippedByTriggerType.labels({ consumer: this.deps.consumerName }).inc(skipped)
+        }
+        return hogFlowsByTeam
+    }
+
     public async buildInvocations(
         invocationGlobals: HogFunctionInvocationGlobals[],
         options: {
@@ -103,7 +146,7 @@ export class HogFlowInvocationPipeline {
         release: (persisted?: CyclotronJobInvocation[]) => Promise<void>
     }> {
         const teamsToLoad = [...new Set(invocationGlobals.map((x) => x.project.id))]
-        const hogFlowsByTeam = await this.deps.hogFlowManager.getHogFlowsForTeams(teamsToLoad, options.triggerTypes)
+        const hogFlowsByTeam = await this.loadHogFlowsForTeams(teamsToLoad, options.triggerTypes)
         const eligibilityFn = options.eligibilityFn
 
         const possibleInvocations = (
@@ -268,6 +311,9 @@ export class HogFlowInvocationPipeline {
         const triggeredInvocationsMetrics: MinimalAppMetric[] = []
 
         notMaskedInvocations.forEach((item) => {
+            counterHogFlowInvocationsTriggered
+                .labels({ consumer: this.deps.consumerName, trigger_type: item.hogFlow.trigger?.type ?? 'unknown' })
+                .inc()
             triggeredInvocationsMetrics.push({
                 team_id: item.teamId,
                 app_source_id: item.functionId,

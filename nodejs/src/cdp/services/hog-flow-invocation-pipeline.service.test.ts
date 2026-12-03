@@ -17,6 +17,7 @@ const config = {
     CDP_RATE_LIMITER_BUCKET_SIZE: 100,
     CDP_RATE_LIMITER_REFILL_RATE: 10,
     CDP_RATE_LIMITER_TTL: 60,
+    CDP_HOGFLOW_LOAD_ONLY_RUNNABLE: false,
 }
 
 function makeHogFlowInvocation(hogFlowId = 'flow-1', overrides: { billable_action_types?: string[] } = {}) {
@@ -87,6 +88,7 @@ describe('HogFlowInvocationPipeline', () => {
         workflowsActivationReporter = { report: jest.fn() }
 
         pipeline = new HogFlowInvocationPipeline(config, {
+            consumerName: 'test',
             hogFlowManager,
             hogFlowExecutor,
             hogWatcher,

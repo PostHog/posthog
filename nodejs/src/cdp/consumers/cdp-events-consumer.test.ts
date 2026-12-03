@@ -1291,6 +1291,40 @@ describe('hog flow processing', () => {
             expect(invocations).toHaveLength(0)
         })
 
+        it.each([
+            [false, ['event', 'webhook']],
+            [true, ['event']],
+        ])(
+            'with CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s loads the flows of trigger types %j',
+            async (loadOnlyRunnable, expected) => {
+                hub.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE = loadOnlyRunnable
+                const eventFlow = await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({ trigger: { type: 'event', filters: {} } })
+                        .build()
+                )
+                const webhookFlow = await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({ trigger: { type: 'webhook', template_id: 'test', inputs: {} } })
+                        .build()
+                )
+                const idsByType: Record<string, string> = { event: eventFlow.id, webhook: webhookFlow.id }
+
+                const flowsByTeam = await (processor as any)['hogFlowPipeline'].loadHogFlowsForTeams(
+                    [team.id],
+                    ['event']
+                )
+
+                expect(flowsByTeam[team.id].map((flow: HogFlow) => flow.id).sort()).toEqual(
+                    expected.map((type) => idsByType[type]).sort()
+                )
+            }
+        )
+
         it('should not create hog flow invocations with webhook triggers', async () => {
             const hogFlow = new FixtureHogFlowBuilder()
                 .withTeamId(team.id)
@@ -1844,42 +1878,46 @@ describe('hog flow processing', () => {
     })
 
     describe('push open tracking', () => {
-        it('emits a push_opened app-metric for a $push_notification_opened event, attributed to its workflow', async () => {
-            const flow = await _insertHogFlow(
-                hub.postgres,
-                new FixtureHogFlowBuilder()
-                    .withTeamId(team.id)
-                    .withSimpleWorkflow({ trigger: { type: 'batch', filters: { properties: [] } } })
-                    .build()
-            )
+        it.each([false, true])(
+            'emits a push_opened app-metric for a $push_notification_opened event, attributed to its workflow (CDP_HOGFLOW_LOAD_ONLY_RUNNABLE=%s)',
+            async (loadOnlyRunnable) => {
+                hub.CDP_HOGFLOW_LOAD_ONLY_RUNNABLE = loadOnlyRunnable
+                const flow = await _insertHogFlow(
+                    hub.postgres,
+                    new FixtureHogFlowBuilder()
+                        .withTeamId(team.id)
+                        .withSimpleWorkflow({ trigger: { type: 'batch', filters: { properties: [] } } })
+                        .build()
+                )
 
-            const globals = createHogExecutionGlobals({
-                project: { id: team.id } as any,
-                event: {
-                    uuid: 'push-open-uuid',
-                    event: '$push_notification_opened',
-                    properties: {
-                        $notification_workflow_id: flow.id,
-                        $notification_invocation_id: 'inv-open-1',
-                        $notification_action_id: 'push_step_1',
-                    },
-                } as any,
-            })
+                const globals = createHogExecutionGlobals({
+                    project: { id: team.id } as any,
+                    event: {
+                        uuid: 'push-open-uuid',
+                        event: '$push_notification_opened',
+                        properties: {
+                            $notification_workflow_id: flow.id,
+                            $notification_invocation_id: 'inv-open-1',
+                            $notification_action_id: 'push_step_1',
+                        },
+                    } as any,
+                })
 
-            const { backgroundTask } = await processor.processBatch([globals])
-            await backgroundTask
+                const { backgroundTask } = await processor.processBatch([globals])
+                await backgroundTask
 
-            const pushOpened = mockProducerObserver
-                .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
-                .filter((m: any) => m.value.metric_name === 'push_opened')
-            expect(pushOpened).toHaveLength(1)
-            expect(pushOpened[0].value).toMatchObject({
-                app_source: 'hog_flow',
-                app_source_id: flow.id,
-                instance_id: 'push_step_1',
-                metric_name: 'push_opened',
-                count: 1,
-            })
-        })
+                const pushOpened = mockProducerObserver
+                    .getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+                    .filter((m: any) => m.value.metric_name === 'push_opened')
+                expect(pushOpened).toHaveLength(1)
+                expect(pushOpened[0].value).toMatchObject({
+                    app_source: 'hog_flow',
+                    app_source_id: flow.id,
+                    instance_id: 'push_step_1',
+                    metric_name: 'push_opened',
+                    count: 1,
+                })
+            }
+        )
     })
 })
