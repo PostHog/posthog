@@ -8,6 +8,9 @@ The server's bearer token comes from ``MCP_EVAL_SERVER_TOKEN`` so it never appea
 process list. An ``Authorization`` header passed with ``--header`` takes precedence. Against
 PostHog's own server, pin the project with ``--header 'x-posthog-project-id: <id>'``, because
 PostHog keeps the active project per token, so one trial's project switch moves the others.
+
+``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
+``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
 """
 
 import os
@@ -25,6 +28,7 @@ import anthropic
 from products.mcp_analytics.backend.agent_evals.runner import (
     Effort,
     RunConfig,
+    UnknownTools,
     describe_failure,
     format_run_summary,
     quiet_transport_logs,
@@ -46,6 +50,9 @@ class Command(BaseCommand):
             "--header", action="append", default=[], help="Extra request header as 'Name: value'. Repeatable."
         )
         parser.add_argument("--only", action="append", default=[], help="Run only this scenario id. Repeatable.")
+        parser.add_argument(
+            "--tool", action="append", default=[], help="Offer the agent only this tool. Repeatable; default is all."
+        )
         parser.add_argument("--trials", type=int, default=3)
         parser.add_argument("--concurrency", type=int, default=4)
         parser.add_argument("--model", default="claude-opus-5-5")
@@ -60,6 +67,10 @@ class Command(BaseCommand):
         for name in ("trials", "concurrency", "max_turns"):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name.replace('_', '-')} must be a positive integer")
+
+        tools = cast(list[str], options["tool"])
+        if not all(name.strip() for name in tools):
+            raise CommandError("--tool must name a tool")
 
         scenario_file = load_scenarios(cast(Path, options["scenarios"]))
         only = cast(list[str], options["only"])
@@ -77,12 +88,15 @@ class Command(BaseCommand):
             model=cast(str, options["model"]),
             effort=cast(Effort | None, options["effort"]),
             max_turns=cast(int, options["max_turns"]),
+            tool_allowlist=tuple(tools) or None,
         )
         try:
             with quiet_transport_logs():
                 report = asyncio.run(
                     run_agent_evals(config, anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY))
                 )
+        except UnknownTools as unknown_tools:
+            raise CommandError(str(unknown_tools)) from None
         except Exception as unreachable:
             # Only the catalog session raises here; every trial failure stays inside its trial.
             raise CommandError(f"could not list the server's tools: {describe_failure(unreachable, config)}") from None
