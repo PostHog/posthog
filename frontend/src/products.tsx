@@ -948,7 +948,7 @@ export const productConfiguration: Record<string, any> = {
         description: 'Add properties to your people and groups from a data warehouse table.',
         iconType: 'data_warehouse',
     },
-    DashboardV2: { name: 'Dashboard v2', projectBased: true },
+    DashboardV2: { name: 'Dashboard v2', projectBased: true, activityScope: ActivityScope.DASHBOARD },
     DashboardV2List: { name: 'Dashboards v2', projectBased: true },
     DataCatalog: {
         projectBased: true,

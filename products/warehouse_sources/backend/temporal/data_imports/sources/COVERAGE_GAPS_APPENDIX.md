@@ -3600,7 +3600,7 @@ Note: The source targets the PMS API v1.2 (base https://api.cloudbeds.com/api/v1
 
 ## Cloudinary — gaps
 
-Today (9): `folders`, `images`, `last_access_report_resources`, `raw_files`, `subfolders`, `transformations`, `upload_presets`, `usage`, `videos`
+Today (13): `folders`, `images`, `last_access_report_resources`, `metadata_fields`, `metadata_rules`, `people`, `raw_files`, `subfolders`, `tags`, `transformations`, `upload_presets`, `usage`, `videos`
 
 Diffed against: <https://cloudinary.com/documentation/admin_api.md>
 
@@ -3613,13 +3613,13 @@ Note: The official Admin API index, linked reference pages, and Python SDK GET m
 
 Re-audited 2026-11-19 against: <https://cloudinary.com/documentation/admin_api.md>
 
-- [ ] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium)
-- [ ] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium)
-- [ ] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low)
+- [x] `Tags (GET /v1_1/{cloud_name}/tags/{resource_type})` — List of all tags in use per resource type, for tag inventory next to the asset tables (medium). Added as `tags`, one row per tag and resource type (image, video, raw), full refresh.
+- [x] `Metadata fields (GET /v1_1/{cloud_name}/metadata_fields)` — Definitions of structured metadata fields and their allowed values, to read the metadata carried on assets (medium). Added as `metadata_fields`, full refresh.
+- [x] `People (GET /v1_1/{cloud_name}/people)` — People detected by facial recognition, with names and timestamps (low). Added as `people` (`name_status=all`), full refresh; needs the People Search add-on.
 - [ ] `Collections (GET /v2/asset_management/{cloud_name}/collections)` — Asset collections in the Collections API, for organizing and sharing analysis (low)
 - [ ] `Streaming profiles (GET /v1_1/{cloud_name}/streaming_profiles)` — Built-in and custom adaptive streaming profiles used for video delivery (low)
 - [ ] `Upload mappings (GET /v1_1/{cloud_name}/upload_mappings)` — Folder to remote URL mappings for auto-upload (low)
-- [ ] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low)
+- [x] `Metadata rules (GET /v1_1/{cloud_name}/metadata_rules)` — Rules that set dependencies between metadata fields and options (low). Added as `metadata_rules`, full refresh.
 
 Note (2026-11-19): Read the Admin API index and the per-group .md pages (tags, metadata_fields, metadata_rules, people, streaming_profiles, upload_mappings, triggers, config) and the Collections API spec. Excluded triggers (notification config), config, ping, folder role operations, resource search and by-tag, by-folder or by-context filtered views of resources we already sync, and all write routes. Collections is an Assets Enterprise feature on a different base path (api.cloudinary.com/v2/asset_management). The existing appendix items are not repeated.
 
@@ -3712,10 +3712,10 @@ Note: Coda has been rebranded to Superhuman Docs, but the OpenAPI spec is still 
 
 Re-audited 2026-11-19 against: <https://coda.io/apis/v1/openapi.json>
 
-- [ ] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium)
-- [ ] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low)
-- [ ] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low)
-- [ ] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low)
+- [x] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium) — synced as `page_content` (plain text, canvas pages only; embed and sync pages have no content elements)
+- [x] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low) — synced as `categories`, keyed on `name` (the only field)
+- [x] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low) — synced as `pack_formula_analytics`, fanned out over the Packs that `/analytics/packs` returns
+- [x] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low) — synced as `packs`
 - [ ] `Pack reviews (GET /packs/{packId}/reviews)` — Ratings and reviews of published Packs, for Pack makers (low)
 
 Note (2026-11-19): Parsed the current OpenAPI spec (v1.7.0) and listed all GET routes against the synced tables. Excluded single-record GETs, summary scalars already skipped, mutation and export status, link resolution, ACL search, custom domain routes, Pack source code, diff, OAuth and listing draft routes, and the Go tenant agent log routes (a separate agent product with its own IDs). Page content needs a fan-out per page and is paged with pageToken. Pack routes only return data for Pack makers.
@@ -3798,7 +3798,7 @@ Re-audited 2026-11-19 against <https://docs.codemagic.io/sitemap.xml>: no new ga
 
 ## Codescene — **thin**
 
-Today (11): `Analyses`, `AuthorStatistics`, `BranchStatistics`, `CommitActivity`, `Commits`, `Components`, `DeltaAnalyses`, `Files`, `Issues`, `Projects`, `TechnicalDebt`
+Today (15): `ActiveAuthors`, `Analyses`, `AuthorStatistics`, `BranchStatistics`, `CommitActivity`, `Commits`, `Components`, `CoverageGateOutcomes`, `DeltaAnalyses`, `Files`, `Issues`, `LanguageExperience`, `PrSafeguardOutcomes`, `Projects`, `TechnicalDebt`
 
 Diffed against: <https://docs.enterprise.codescene.io/latest/integrations/rest-api.html>
 
@@ -3810,12 +3810,12 @@ Diffed against: <https://docs.enterprise.codescene.io/latest/integrations/rest-a
 - [x] `projects/{project-id}/analyses/latest/commit-activity` — commit activity time series for delivery-rate dashboards (medium)
 - [x] `projects/{project-id}/analyses/latest/branch-statistics` — per-branch stats for branching-strategy and lead-time analysis (medium)
 - [x] `projects/{project-id}/delta-analyses` — per-PR delta analyses - the state/transition history of quality per change (medium)
-- [ ] `code-coverage/projects/{project-id}/gate-results/outcomes` — coverage quality-gate pass/fail outcomes over a date range (medium)
-- [ ] `code-health/projects/{project-id}/safeguards/pr/outcomes` — PR safeguard outcomes, the enforcement signal teams report on (medium)
-- [ ] `active-authors` — authoritative author roster; a lookup table for the author ids appearing in analyses (medium)
-- [ ] `projects/{project-id}/analyses/latest/experience/languages` — author language experience, used for knowledge-risk and bus-factor reporting (low)
+- [x] `code-coverage/projects/{project-id}/gate-results/outcomes` — coverage quality-gate pass/fail outcomes over a date range (medium)
+- [x] `code-health/projects/{project-id}/safeguards/pr/outcomes` — PR safeguard outcomes, the enforcement signal teams report on (medium)
+- [x] `active-authors` — authoritative author roster; a lookup table for the author ids appearing in analyses (medium)
+- [x] `projects/{project-id}/analyses/latest/experience/languages` — author language experience, used for knowledge-risk and bus-factor reporting (low)
 
-Note: Static endpoint list; no dynamic table discovery in products/warehouse_sources/sources/codescene/settings.py (hardcoded CODESCENE_ENDPOINTS). The v2 API exposes ~100 paths; PostHog covers 11. The per-analysis tables still read the 'latest' analysis only, but `Analyses` now carries the run history so an analysis id can be pinned.
+Note: Static endpoint list; no dynamic table discovery in products/warehouse_sources/sources/codescene/settings.py (hardcoded CODESCENE_ENDPOINTS). The v2 API exposes ~100 paths; PostHog covers 15. The per-analysis tables still read the 'latest' analysis only, but `Analyses` now carries the run history so an analysis id can be pinned.
 
 ## Cody — adequate
 
