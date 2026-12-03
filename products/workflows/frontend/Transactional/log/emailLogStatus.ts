@@ -46,6 +46,7 @@ const REASON_TEXT: Record<string, string> = {
     transactional_email_paused: "This email's workflow was disabled or archived",
     sandbox_recipient_not_member:
         "The PostHog test sender only sends to your organization members' verified email addresses",
+    sender_not_verified: 'No verified sender in this project could send this email',
     recipient_unreachable: "The recipient's address can't receive email",
     missing_recipient: 'The send had no recipient address',
     recipient_opted_out: 'The recipient opted out',
@@ -72,6 +73,7 @@ const REASON_FILTER_OPTIONS: Partial<Record<EmailDeliveryStatusEnumApi, { value:
         { value: 'sending_suspended', label: 'Sending suspended' },
         { value: 'transactional_email_paused', label: 'Workflow disabled' },
         { value: 'sandbox_recipient_not_member', label: 'Not a verified member' },
+        { value: 'sender_not_verified', label: 'No verified sender' },
         { value: 'provider_error', label: 'Provider error' },
         { value: 'provider_rejected', label: 'Refused by the provider' },
     ],

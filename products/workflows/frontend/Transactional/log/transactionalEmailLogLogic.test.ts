@@ -163,6 +163,7 @@ describe('transactionalEmailLogLogic', () => {
         ['page=4', '150', 'sending_paused'],
         ['page=0', '0', 'transactional_email_paused'],
         ['page=abc', '0', 'sandbox_recipient_not_member'],
+        ['page=2', '50', 'sender_not_verified'],
     ])('reads filters from a shared link with %s at offset %s and the %s reason', async (pageParam, offset, reason) => {
         logic.actions.setFilters({ search: 'ada' })
         await expectLogic(logic).toFinishAllListeners()

@@ -362,7 +362,9 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert [r["recipient"] for r in response.json()["results"]] == ["bob@example.com"]
 
-    @parameterized.expand([("transactional_email_paused",), ("sandbox_recipient_not_member",)])
+    @parameterized.expand(
+        [("transactional_email_paused",), ("sandbox_recipient_not_member",), ("sender_not_verified",)]
+    )
     def test_finds_a_refused_send_by_its_reason_and_leaves_out_other_failures(self, _flag, reason):
         self._send(20, "bob@example.com", [("failed", 1, "provider_error")])
         self._send(10, "refused@example.com", [("failed", 0, reason)])
