@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react'
+
 type MenuActionBase = {
     /**
      * Stable, so a panel type's `menuActions` or a host's `tileActions`, `tilePlacementActions` and `dashboardActions` can
@@ -35,6 +37,10 @@ type MenuActionBase = {
      * menu itself. Null shows a crossed-out swatch, for no color.
      */
     swatch?: string | null
+    /** Called only while the submenu is open. A `choice` submenu whose choices all have one shows them as a grid. */
+    preview?: () => ReactNode
+    /** The choices shown first. Every choice also sits in a submenu named after its `section`. */
+    featured?: { label: string; keys: () => string[] }
     /** Set on a swatch row to end it with a swatch that opens a field for any hex color. */
     customColor?: { value: string | null; onPick: (hex: string) => void }
     /** Picking it leaves the menu open, for a choice someone may want to compare with the next one. */

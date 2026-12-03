@@ -1,0 +1,48 @@
+.PreviewChoices {
+    display: grid;
+    grid-template-columns: repeat(2, 9rem);
+    gap: 0.25rem;
+    padding: 0.25rem;
+}
+
+.PreviewChoices__item {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    padding: 0.25rem;
+    font-size: var(--text-sm);
+    line-height: var(--text-sm--line-height);
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+}
+
+.PreviewChoices__item[data-highlighted] {
+    background-color: var(--fill-hover);
+}
+
+.PreviewChoices__item[aria-checked='true'] {
+    background-color: var(--fill-selected);
+}
+
+.PreviewChoices__preview {
+    position: relative;
+    display: block;
+    height: 5.5rem;
+    overflow: hidden;
+    pointer-events: none;
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+}
+
+.PreviewChoices__item[aria-checked='true'] .PreviewChoices__preview {
+    outline: 2px solid var(--foreground);
+    outline-offset: -1px;
+}
+
+.PreviewChoices__label {
+    overflow: hidden;
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

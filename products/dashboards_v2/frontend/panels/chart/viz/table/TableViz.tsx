@@ -1,11 +1,13 @@
 import './TableViz.css'
 
-import { useMemo } from 'react'
+import { useContext, useMemo } from 'react'
 
 import { DataTable, type DataTableProps } from '@posthog/quill-components'
 
 import type { DataFrame } from '../../../../query/queryTypes'
+import { PanelHostContext } from '../../../core/panelHostContext'
 import { categoriesFromFrames, largestFirst } from '../../data/frameShapes'
+import { shortTimeFormat } from '../../data/shortTimeFormat'
 import type { NoOptions } from '../../vizTypes'
 
 type Row = Record<string, unknown>
@@ -27,7 +29,21 @@ function numberColumn(key: string, header: string, format: Intl.NumberFormat): C
     }
 }
 
-function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows: Row[] } {
+function timeColumn(key: string, header: string, format: (time: unknown) => string): ColumnDef<Row> {
+    return {
+        accessorKey: key,
+        header,
+        cell: ({ getValue }: { getValue: () => unknown }) => {
+            const value = getValue()
+            return value === null || value === undefined ? '' : format(value)
+        },
+    }
+}
+
+function tableFromFrames(
+    frames: DataFrame[],
+    timezone: string | undefined
+): { columns: ColumnDef<Row>[]; rows: Row[] } {
     const first = frames[0]
     const hasField = (type: string): boolean => !!first?.fields.some((field) => field.type === type)
     // Series results are summed per series. A query's own table, even one of only numbers, keeps its columns.
@@ -59,11 +75,20 @@ function tableFromFrames(frames: DataFrame[]): { columns: ColumnDef<Row>[]; rows
             )
         })
     return {
-        columns: first.fields.map((field, index) =>
-            field.type === 'number'
+        columns: first.fields.map((field, index) => {
+            const format =
+                field.type === 'time'
+                    ? shortTimeFormat(
+                          rows.map((row) => row[index]).filter((value) => value !== null && value !== undefined),
+                          timezone
+                      )
+                    : undefined
+            return field.type === 'number'
                 ? numberColumn(String(index), field.name, NUMBER)
-                : { accessorKey: String(index), header: field.name }
-        ),
+                : format
+                  ? timeColumn(String(index), field.name, format)
+                  : { accessorKey: String(index), header: field.name }
+        }),
         rows,
     }
 }
@@ -78,7 +103,8 @@ function seriesHeader(frames: DataFrame[]): string {
 }
 
 export function TableViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
-    const { columns, rows } = useMemo(() => tableFromFrames(frames), [frames])
+    const { timezone } = useContext(PanelHostContext)
+    const { columns, rows } = useMemo(() => tableFromFrames(frames, timezone), [frames, timezone])
     return (
         <DataTable
             columns={columns}

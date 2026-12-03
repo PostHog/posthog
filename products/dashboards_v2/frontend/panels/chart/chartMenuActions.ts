@@ -4,7 +4,7 @@ import type { MenuAction } from '../../menu/menuAction'
 import type { PanelMenuContext } from '../core/panelDefinition'
 import { CLICK_MENU, CLICK_NONE, type ChartClickAction } from './chartClick'
 import type { ChartConfig } from './chartSpec'
-import type { VizSpec } from './vizTypes'
+import { VIZ_GROUPS, type VizSpec } from './vizTypes'
 
 type Options = Record<string, unknown>
 
@@ -90,11 +90,17 @@ function clickChoiceAction(
     }
 }
 
+function byGroup(vizTypes: VizSpec[]): VizSpec[] {
+    const rank = (viz: VizSpec): number => (viz.group ? VIZ_GROUPS.indexOf(viz.group) : VIZ_GROUPS.length)
+    return [...vizTypes].sort((a, b) => rank(a) - rank(b))
+}
+
 export function chartMenuActions(
     vizTypes: VizSpec[],
     context: PanelMenuContext<ChartConfig>,
     clickActions: ChartClickAction[] = [],
-    defaultClick?: string
+    defaultClick?: string,
+    previews?: { of: (viz: VizSpec) => MenuAction['preview']; suggested: () => string[] }
 ): MenuAction[] {
     const { panel, setConfig, disabledReason } = context
     const current = vizTypes.find((viz) => viz.type === panel.config.viz.type)
@@ -106,12 +112,15 @@ export function chartMenuActions(
             label: 'Chart type',
             dataAttr: 'dashboard-v2-chart-type',
             disabledReason,
-            submenu: vizTypes.map((viz) => ({
+            featured: previews && { label: 'Suggested', keys: previews.suggested },
+            submenu: byGroup(vizTypes).map((viz) => ({
                 key: viz.type,
                 label: viz.label,
                 dataAttr: `dashboard-v2-chart-type-${viz.type}`,
                 disabledReason,
                 checked: viz.type === panel.config.viz.type,
+                section: viz.group ?? 'Other',
+                preview: previews?.of(viz),
                 onSelect: () => setConfig({ ...panel.config, viz: { type: viz.type } }),
             })),
         },

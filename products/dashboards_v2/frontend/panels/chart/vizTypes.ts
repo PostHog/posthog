@@ -10,11 +10,17 @@ export const NO_OPTIONS = z.strictObject({})
 
 export type NoOptions = z.infer<typeof NO_OPTIONS>
 
+export const VIZ_GROUPS = ['Time series', 'Total value', 'Breakdown', 'Distribution', 'Flow'] as const
+
+export type VizGroup = (typeof VIZ_GROUPS)[number]
+
 /** One kind of chart, without its component, so code outside the browser can load it. */
 export type VizSpec<Options = unknown> = {
     /** Matches `config.viz.type` on the charts it draws. */
     type: string
     label: string
+    /** Where it sits in the chart type menu. Left out, it sits under "Other", last. */
+    group?: VizGroup
     size: PanelSize
     /** The shape of `config.viz.options`. Missing options are `{}`. */
     optionsSchema: z.ZodType<Options>
