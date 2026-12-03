@@ -187,6 +187,7 @@ Without them it gets `DjangoBackend` and one info log line.
 - It signs a token for each request (`_ops_for` names the operations), with EdDSA (Ed25519). The private key comes from the file at `CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH`, read once per process. `CREDENTIALS_SERVICE_URL` is the service address. A single-ref call names exactly that ref, and each token has one owner. A cross-team token has none.
 - A plain read of the service returns no secrets. A team read gets the secrets of its rows from `POST /resolve`, and keeps them in memory for at most 60 seconds, never past the expiry of the access token. A write in the same process clears the entry. A write in another process can stay hidden for up to 60 seconds.
 - `list_across_teams` returns rows without secrets. A read of their secrets raises `IntegrationServiceError`. Read the row with `get`.
+- `without_secrets()` returns a backend on the same transport whose `find`, `list` and `get_by_external_id` return rows without secrets and never call `POST /resolve`. With `max_rows`, a read that lists rows raises `ServiceRowLimitExceeded` at the first row past the limit. The shadow reads across teams use it.
 - `change_external_id` and `refresh_access_token` raise `NotImplementedError` until the service has routes for them.
 - It maps each service error code to an SDK exception. A code with no SDK exception raises `IntegrationServiceError`. A transport failure or a key service failure raises `IntegrationServiceUnavailable`.
 
@@ -380,6 +381,7 @@ The payload is `{"kinds": ["slack"], "sample_percent": 100}`:
 A team shadow reads a kind only when the dual-write flag also holds the kind for the team.
 `shadow_read_enabled(team_id, kind)` checks both flags.
 `shadow_read_settings(team_id)` returns the kinds and the sample percent of the shadow-read flag only.
+`shadow_read_settings_for_teams(team_ids)` does the same for many teams, with one `Team` query for the teams that are not cached.
 `cached_shadow_read_settings(team_id)` reads only the 60-second cache, and returns None on a miss. It makes no SDK call and no query.
 `shadow_read_off_everywhere()` reads only the loaded local flag definitions.
 A failed evaluation is not cached, as for the dual-write flag.
@@ -389,7 +391,8 @@ To roll back shadow reads for a kind, remove the kind from the shadow-read flag 
 
 `ShadowReadBackend` (`backend/shadow_backend.py`) wraps `DjangoBackend` and does the shadow reads.
 It shadows `get`, `get_many`, and `find`, `list`, `exists` and `count` with a `team_id`.
-Every other operation goes to Django only: the writes, the reads across teams, the token refresh and the repository cache.
+It also shadows the reads across teams. See "Reads across teams" below.
+Every other operation goes to Django only: the writes, `find` without a `team_id`, `count_by_external_ids`, the token refresh and the repository cache.
 The caller gets the Django result, or the Django error.
 `IntegrationNotFound` from Django is a result too, and the caller still gets the error.
 
@@ -431,6 +434,46 @@ Limits, per process:
 | Token bucket                      | 6 reads a minute, burst 3                             |
 | Worker queue                      | 100 jobs, one service request at a time               |
 | Result size                       | 50 rows                                               |
+
+#### Reads across teams
+
+The wrapper also shadows these reads:
+
+- `list`, `exists` and `count` without a `team_id`: with `team_ids`, or for every team.
+- `get_by_external_id`.
+- `list_across_teams`. A paged read (`after_id` or `limit` set) is not shadowed and counts nothing.
+
+These reads differ from the team reads:
+
+- The flags gate (team, kind) pairs. A list read covers each named kind for each team of its Django rows and each team that the read names. So a row of a named kind that only the service holds still counts.
+- Step 2 on the caller thread stops only when the cached flag values of every pair lack the kind. The caller thread reads at most 201 rows of the result.
+- The job evaluates both flags for the teams of the pairs, with one `Team` query for each flag on a cold cache (60-second cache). It counts `dual_write_off` once for each kind that the shadow-read flag holds for a team and the dual-write flag does not.
+- The job removes the rows of a pair that is not enrolled on both flags from both sides before the compare. When no pair is left, the job counts nothing.
+- A row only in the service, of a team that is not in the pairs, leaves the compare.
+- The job replays the read with its scope narrowed to the enrolled kinds. It sends one request for each group of kinds that share the same enrolled teams.
+- `list_across_teams`, and `list`, `exists` and `count` with `team_ids`, name only the enrolled teams of the group in the replay. The service route stays the same.
+- A read by external id (`get_by_external_id`, and a `list` of every team by external id) sends the enrolled teams as `team_id`. A `list` of every team with a config filter sends them as `team_ids` of `list_across_teams`. The job still drops any service row of a pair that is not enrolled.
+- One sample decision covers the whole read. It uses the lowest `sample_percent` of the enrolled teams.
+- `exists` and `count` are shadowed only when the read names its kinds and its teams (`team_ids`), and every (team, kind) pair is enrolled. A read of every team or of every kind is not shadowed.
+- `get_by_external_id` is shadowed only when Django finds the row. A Django not-found names no team, so no flag can gate it.
+- A read that does not name its kinds is not shadowed, because the service reads across teams only for named kinds.
+- A read that includes source rows (`with_source_rows()`) is not shadowed, as for the team reads: the service refuses it for a token that names kinds.
+- The compare uses the metadata, the config, `errors` and the external id. It never reads or compares a secret: the wrapper does not read `sensitive_config` of the Django rows, and the shadow backend does not call `POST /resolve`.
+- A deployment without a policy entry for the service op of the read gets 403 and counts `forbidden`. The `integrations_shadow_read_failed` log line names the operation, the service op (`read_by_external_id`, `list_across_teams` or `read`) and the kinds.
+
+Limits of the reads across teams, per process:
+
+| Limit        | Value                                                                                                       |
+| ------------ | ----------------------------------------------------------------------------------------------------------- |
+| Row limiter  | Once per 60 minutes per operation, scope and filter, in a limiter of its own. Team lists count in any order |
+| Token bucket | The same bucket as the team reads                                                                           |
+| Result size  | 200 rows, 200 (team, kind) pairs, and a `count` of 200                                                      |
+| Service rows | 200 rows. The shadow stops reading pages at the next row                                                    |
+| Teams        | 20 teams per read. The job evaluates the flags of at most 20 teams                                          |
+
+A larger read counts `skipped_large` after both flag gates on the worker, and makes no service request.
+When the service returns more than 200 rows for a read, the job counts `skipped_large` and compares nothing. The limit counts every row that the service sends, also rows that the auth type filter of the client drops.
+A read that the token bucket refuses keeps no limiter interval, so the next read of the same filter can try again.
 
 Outcomes of `integrations_shadow_read_total`:
 
