@@ -382,15 +382,26 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
-    it('sends no notice when a path prefix pushes even the smallest form over the guidance text cap', () => {
+    it('names the key settings without the link when a path prefix pushes every linked form over the guidance text cap', () => {
         const origin = `http://${LONGEST_HOSTNAME}:65535`
+        const prefix = `/${'prefix/'.repeat(400)}`
         const notice = sendFromCodeNotice(codeSendFromSandbox, {
             id: LARGEST_PROJECT_ID,
-            url: `${origin}/${'prefix/'.repeat(20)}project/${LARGEST_PROJECT_ID}`,
+            url: `${origin}${prefix}project/${LARGEST_PROJECT_ID}`,
             apiToken: PROJECT_TOKEN,
         })
 
-        expect(notice).toBe('')
+        expect(notice.length).toBeLessThanOrEqual(2000)
+        expect(notice).not.toContain(prefix)
+        for (const fact of [
+            `- App origin: ${origin}`,
+            'AppHost: the app origin',
+            `the app origin/api/projects/${LARGEST_PROJECT_ID}/messaging/send/email/`,
+            'in the project settings under Project secret API keys, preset Send transactional email',
+            'Go: also feature_flag:read',
+        ]) {
+            expect(notice).toContain(fact)
+        }
     })
 
     it.each([

@@ -36,16 +36,19 @@ interface NoticeForm {
     sentValues: boolean
     compact: boolean
     tokenInSettings: boolean
+    keyLink: boolean
 }
 
+const UNLINKED_FORM: NoticeForm = { sentValues: false, compact: true, tokenInSettings: true, keyLink: false }
 const FORMS: NoticeForm[] = [
-    { sentValues: true, compact: false, tokenInSettings: false },
-    { sentValues: true, compact: true, tokenInSettings: false },
-    { sentValues: false, compact: true, tokenInSettings: false },
-    { sentValues: false, compact: true, tokenInSettings: true },
+    { sentValues: true, compact: false, tokenInSettings: false, keyLink: true },
+    { sentValues: true, compact: true, tokenInSettings: false, keyLink: true },
+    { sentValues: false, compact: true, tokenInSettings: false, keyLink: true },
+    { sentValues: false, compact: true, tokenInSettings: true, keyLink: true },
 ]
 
 const KEY_LINK_ORIGIN = "the key link's origin"
+const APP_ORIGIN = 'the app origin'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null
@@ -109,17 +112,19 @@ function fieldsLine(send: QueuedSend): string {
 function notice(send: QueuedSend, project: SendProject, form: NoticeForm): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
-    const sendOrigin = form.compact ? KEY_LINK_ORIGIN : appOrigin
+    const originName = form.keyLink ? KEY_LINK_ORIGIN : APP_ORIGIN
+    const sendOrigin = form.compact ? originName : appOrigin
     return [
         lead(send),
         'Facts',
         ...sendFacts(send, form),
+        ...(form.keyLink ? [] : [`- App origin: ${appOrigin}`]),
         ...hostFacts(host, host === appOrigin ? appOrigin : null).map((line) =>
-            form.compact ? line.replace(appOrigin, KEY_LINK_ORIGIN) : line
+            form.compact ? line.replace(appOrigin, originName) : line
         ),
         `- PostHog project token: ${(!form.tokenInSettings && project.apiToken) || 'shown in the project settings'}`,
         SECRET_KEY_FACT,
-        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Keep it out of git, browsers and this chat.`,
+        `  A project admin creates it ${form.keyLink ? `at ${project.url}/settings/project-secret-api-keys?preset=transactional_email` : 'in the project settings under Project secret API keys, preset Send transactional email'}. Keep it out of git, browsers and this chat.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
         `   Deno or Supabase Edge: POST JSON to ${sendOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
@@ -133,5 +138,6 @@ function notice(send: QueuedSend, project: SendProject, form: NoticeForm): strin
 }
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
-    return FORMS.map((form) => notice(send, project, form)).find((text) => text.length <= MAX_NOTICE_LENGTH) ?? ''
+    const fitting = FORMS.map((form) => notice(send, project, form)).find((text) => text.length <= MAX_NOTICE_LENGTH)
+    return fitting ?? notice(send, project, UNLINKED_FORM)
 }
