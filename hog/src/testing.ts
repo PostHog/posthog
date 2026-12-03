@@ -50,18 +50,19 @@ export interface FakeRuntimeOptions {
     // Answers to prompts, in the order hog asks them. A prompt with no answer left fails the test.
     answers?: string[]
     // Answers every API request. Without it, requests fail with HTTP 500. A string body is sent
-    // as is, for JSON that JSON.stringify can't produce, and bytes are sent as they are.
+    // as is, for JSON that JSON.stringify can't produce, and bytes are sent as they are. A reply with
+    // `delayMs` arrives that much later on the fake clock, unless the request is aborted first.
     respond?: (
         url: string,
         body: unknown,
         authorization: string | null,
         headers: Headers
-    ) => { status: number; body: unknown; headers?: Record<string, string> }
+    ) => { status: number; body: unknown; headers?: Record<string, string>; delayMs?: number }
     telemetryToken?: string
     sendTelemetryInBackground?: (body: string) => Promise<boolean>
     // The MCP tool catalog `hog api` loads, or a function that builds it from the catalog hog downloaded.
     // Without it, loading the catalog fails the test.
-    apiTools?: ApiToolLibrary | ((options: ApiToolLibraryOptions) => ApiToolLibrary)
+    apiTools?: ApiToolLibrary | ((options: ApiToolLibraryOptions) => ApiToolLibrary | Promise<ApiToolLibrary>)
     // Builds the skills library `hog skills read` loads. Without it, loading the skills fails the test.
     skills?: (options: SkillsLibraryOptions) => SkillsLibrary
     // Items already in the keychain, by name.
@@ -220,6 +221,10 @@ export function fakeRuntime(options: FakeRuntimeOptions = {}): FakeRuntime {
             const reply = options.respond?.(url, body, headers.get('authorization'), headers) ?? {
                 status: 500,
                 body: { detail: 'no fake response' },
+            }
+            if (reply.delayMs !== undefined) {
+                await clock.sleep(reply.delayMs, init?.signal ?? undefined)
+                init?.signal?.throwIfAborted()
             }
             const text =
                 reply.status === 304

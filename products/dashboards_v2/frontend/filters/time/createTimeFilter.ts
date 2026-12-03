@@ -22,7 +22,6 @@ export function createTimeFilter({ presets, timezone }: TimeFilterOptions = {}):
         createElement(TimeRangePicker, {
             value: value ?? filter.config.default,
             onChange,
-            onClear: value ? () => onChange(undefined) : undefined,
             presets,
             timezone,
             defaultOpen,

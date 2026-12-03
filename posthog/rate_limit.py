@@ -766,6 +766,17 @@ class CopyFlagsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
     rate = "300/hour"
 
 
+# One delete_in_projects call deletes a flag in up to 50 projects, so it gets its own budget.
+class DeleteFlagInProjectsBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_burst"
+    rate = "60/minute"
+
+
+class DeleteFlagInProjectsSustainedRateThrottle(PersonalApiKeyOrUserRateThrottle):
+    scope = "delete_flag_in_projects_sustained"
+    rate = "300/hour"
+
+
 class _TeamBucketRateThrottle(PersonalApiKeyOrUserRateThrottle):
     """One bucket per project regardless of auth method, for endpoints whose cost has to be capped
     project-wide rather than per credential.
@@ -2337,8 +2348,23 @@ class EmailSenderCreateThrottle(PersonalApiKeyOrUserRateThrottle):
     def get_cache_key(self, request, view):
         organization_id = self.safely_get_organization_id_from_view(view)
         if organization_id:
-            return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
+            return self.organization_key(organization_id)
         return super().get_cache_key(request, view)
+
+    def allow_for_organization(self, organization_id: str) -> bool:
+        """Count a sender created outside a request, such as by an import, against the same budget."""
+        assert self.num_requests is not None and self.duration is not None
+        self.key = self.organization_key(organization_id)
+        self.history = self.cache.get(self.key, [])
+        self.now = self.timer()
+        while self.history and self.history[-1] <= self.now - self.duration:
+            self.history.pop()
+        if len(self.history) >= self.num_requests:
+            return False
+        return self.throttle_success()
+
+    def organization_key(self, organization_id: str) -> str:
+        return self.cache_format % {"scope": self.scope, "ident": f"organization_{organization_id}"}
 
 
 class PostHogConnectionForwardThrottle(PersonalApiKeyOrUserRateThrottle):

@@ -48,6 +48,7 @@ from products.wizard.backend.logic.workers.service import (
     clone_repository,
     create_git_repository_handoff,
     destroy_worker,
+    discover_apps,
     execute_wizard,
     measure_worker_usage,
     prepare_local_wizard,
@@ -375,6 +376,50 @@ def test_execute_wizard_uses_selected_program(
     assert "--registry=https://registry.npmjs.org" in command
     assert command.index("npm ") < command.index(f"cd {request.workspace_path}")
     assert "wizard-secret" not in command
+
+
+@pytest.mark.parametrize(
+    ("results", "expected"),
+    [
+        pytest.param(
+            [_execution_result(), _execution_result(stdout='{"selection": null}')],
+            {"selection": None},
+            id="reads the result file",
+        ),
+        pytest.param(
+            [_execution_result(exit_code=1, stderr='phw-error: {"code": "PHW_DETECT_INCOMPLETE"}')],
+            "PHW_DETECT_INCOMPLETE",
+            id="fails with the wizard's own error",
+        ),
+        pytest.param([_execution_result(), _execution_result(stdout='{"selection": ')], None, id="cut result"),
+        pytest.param([_execution_result(), _execution_result(exit_code=1)], None, id="no result file"),
+        pytest.param([_execution_result(exit_code=124)], WizardWorkerTimeoutError, id="timed out"),
+    ],
+)
+@patch("products.wizard.backend.logic.workers.service.get_sandbox_class")
+def test_discover_apps_returns_the_result_or_fails(
+    get_sandbox_class: MagicMock, results: list[SimpleNamespace], expected: object
+) -> None:
+    request = WizardExecutionRequest(
+        sandbox_id="worker-id",
+        workspace_path="/tmp/workspace/repos/posthog/posthog",
+        team_id=7,
+        wizard_version="3.1.0",
+        program_command=(),
+    )
+    sandbox = get_sandbox_class.return_value.get_by_id.return_value
+    sandbox.execute.side_effect = results
+
+    if isinstance(expected, dict):
+        assert discover_apps(request) == expected
+        assert "--discovery-only" in sandbox.execute.call_args_list[0].args[0]
+    elif expected is WizardWorkerTimeoutError:
+        with pytest.raises(WizardWorkerTimeoutError):
+            discover_apps(request)
+    else:
+        with pytest.raises(WizardWorkerExecutionError) as error:
+            discover_apps(request)
+        assert (error.value.wizard_error.code if error.value.wizard_error else None) == expected
 
 
 @patch("products.wizard.backend.logic.workers.service.get_sandbox_class")

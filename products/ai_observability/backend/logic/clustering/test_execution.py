@@ -9,7 +9,7 @@ from posthog.models import Organization, Team
 from products.ai_observability.backend.models.clustering_config import ClusteringConfig
 from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
-from .eligibility import _skip_list_cache
+from .eligibility_queries import _skip_list_cache
 from .execution import is_current_job
 from .scope import scope_key
 

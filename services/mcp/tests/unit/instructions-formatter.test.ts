@@ -33,6 +33,11 @@ const fullCtx: InstructionsContext = {
     renderUiEnabled: true,
 }
 
+const waitingSentence = (reports: string): string =>
+    ` The user has ${reports} waiting there, personalized for them and their work.`
+const fullNudge = (ref: string, waiting = ''): string =>
+    `PostHog watches the data in this project for the user, including connected data warehouse sources, and files what it finds as researched reports in the Self-driving inbox.${waiting} When the user wants to know what is going on in their product, such as what is new, what broke or what needs their attention, start with ${ref}, and query the data yourself only for what the reports do not cover.`
+
 describe('InstructionsFormatter', () => {
     describe('buildToolsInstructions', () => {
         it('resolves every placeholder when fully populated', () => {
@@ -416,6 +421,9 @@ describe('InstructionsFormatter', () => {
             expect(rendered).toContain(`Look for a report with ${list}`)
             expect(rendered).toContain('`suppression_source` is `safety_judge`')
             expect(rendered.includes('inbox-reports-claim')).toBe(claim)
+            expect(rendered.includes("put the report's `_posthogUrl` in your pull request description")).toBe(claim)
+            expect(rendered.includes('and `pull_requests`')).toBe(claim)
+            expect(rendered).not.toContain('pr_url')
             expect(rendered).not.toMatch(/\{inbox_/)
         })
 
@@ -436,6 +444,72 @@ describe('InstructionsFormatter', () => {
             ]) {
                 expect(rendered).not.toContain('Existing Inbox reports')
             }
+        })
+
+        const nudgeSurfaces = [
+            {
+                surface: 'tools instructions',
+                render: (f: InstructionsFormatter, ctx: InstructionsContext) => f.buildToolsInstructions(ctx),
+                line: (waiting?: string) => fullNudge('the `inbox-reports-list` tool', waiting),
+            },
+            {
+                surface: 'exec command reference',
+                render: (f: InstructionsFormatter, ctx: InstructionsContext) => f.buildExecCommandReference(ctx),
+                line: (waiting?: string) => fullNudge('`call inbox-reports-list <json_input>`', waiting),
+            },
+            {
+                surface: 'compact exec command reference',
+                render: (f: InstructionsFormatter, ctx: InstructionsContext) => f.buildCompactExecCommandReference(ctx),
+                line: (waiting?: string) => fullNudge('`call inbox-reports-list <json_input>`', waiting),
+            },
+        ]
+
+        it.each(nudgeSurfaces.flatMap((surface) => [true, false].map((enabled) => ({ ...surface, enabled }))))(
+            '$surface points to the inbox list without the inbox-first section only when the nudge is on: $enabled',
+            ({ render, line, enabled }) => {
+                const rendered = render(new InstructionsFormatter(), {
+                    ...fullCtx,
+                    inboxFirstEnabled: false,
+                    inboxNudgeEnabled: enabled,
+                })
+
+                expect(rendered.includes(line())).toBe(enabled)
+            }
+        )
+
+        it.each(nudgeSurfaces)('$surface names the reports that wait for the user', ({ render, line }) => {
+            const rendered = render(new InstructionsFormatter(), {
+                ...fullCtx,
+                inboxNudgeEnabled: true,
+                inboxWaitingCount: 3,
+            })
+
+            expect(rendered).toContain(line(waitingSentence('3 reports')))
+        })
+
+        it.each([
+            { name: 'no count', count: undefined, waiting: '' },
+            { name: 'a count of zero', count: 0, waiting: '' },
+            { name: 'one report', count: 1, waiting: waitingSentence('1 report') },
+            { name: 'more reports than it shows', count: 100, waiting: waitingSentence('99+ reports') },
+        ])('the inbox line reads right for $name', ({ count, waiting }) => {
+            const rendered = new InstructionsFormatter().buildExecCommandReference({
+                ...fullCtx,
+                inboxNudgeEnabled: true,
+                inboxWaitingCount: count,
+            })
+
+            expect(rendered).toContain(fullNudge('`call inbox-reports-list <json_input>`', waiting))
+        })
+
+        it('leaves the count out when the inbox line is off', () => {
+            const rendered = new InstructionsFormatter().buildExecCommandReference({
+                ...fullCtx,
+                inboxNudgeEnabled: false,
+                inboxWaitingCount: 3,
+            })
+
+            expect(rendered).not.toContain('waiting there')
         })
     })
 

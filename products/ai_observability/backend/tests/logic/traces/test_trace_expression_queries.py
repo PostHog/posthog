@@ -30,6 +30,7 @@ from products.ai_observability.backend.logic.traces.trace_expression_queries imp
     trace_latency,
     trace_person_id,
     trace_session_id,
+    trace_slow,
 )
 
 CASES_PATH = Path(__file__).parents[4] / "shared" / "trace_expression_cases.json"
@@ -120,6 +121,12 @@ class TestTraceExpressionQueries(ClickhouseTestMixin, BaseTest):
         seed(self.team, case["events"])
 
         assert self._windowed(layout, trace_latency) == [(case["latency"],)] * len(case["events"])
+
+    @parameterized.expand([(name, case, layout) for name, case, layout in case_on_each_layout() if "slow" in case])
+    def test_trace_slow_cases(self, _name: str, case: dict[str, Any], layout: str) -> None:
+        seed(self.team, case["events"])
+
+        assert self._grouped(layout, trace_slow) == [(case["slow"],)]
 
     @parameterized.expand(case_on_each_layout())
     def test_trace_errored_cases(self, _name: str, case: dict[str, Any], layout: str) -> None:
