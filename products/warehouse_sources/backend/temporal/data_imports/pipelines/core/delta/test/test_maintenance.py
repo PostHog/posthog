@@ -30,6 +30,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.del
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import (
     _COMPACT_RATIO_SAMPLE_FILES,
+    _PK_INDEX_GC_SLOT,
     COMPACT_MAX_BINS_PER_COMMIT,
     COMPACT_OFFSET_OVERFLOW_RETRIES,
     DEFAULT_COMPACT_TARGET_SIZE_BYTES,
@@ -1253,32 +1254,43 @@ class TestVacuumIfDue:
         assert any(message.startswith("pk_index_gc: failed") for message in warnings) is warned
 
     @pytest.mark.asyncio
-    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum(self) -> None:
-        table = MagicMock()
-        table.version = MagicMock(side_effect=[150, 152])
-        maintenance = _make_maintenance(table)
-        logger = make_logger()
-        maintenance._logger = logger
+    async def test_a_slow_pk_index_gc_does_not_hold_the_vacuum_or_start_another(self) -> None:
+        def due_table() -> MagicMock:
+            table = MagicMock()
+            table.version = MagicMock(side_effect=[150, 152])
+            return table
+
+        first, second = _make_maintenance(due_table()), _make_maintenance(due_table())
+        first_logger, second_logger = make_logger(), make_logger()
+        first._logger, second._logger = first_logger, second_logger
         release = threading.Event()
         handle = MagicMock()
         handle.pk_index_gc.side_effect = lambda **_: release.wait(10)
         try:
             with (
-                patch.object(maintenance, "_vacuum", new=AsyncMock(return_value=3)),
+                patch.object(DeltaMaintenance, "_vacuum", new=AsyncMock(return_value=3)),
                 patch(f"{_MAINTENANCE_MODULE}.posthoganalytics"),
                 patch(f"{_MAINTENANCE_MODULE}.capture_exception") as capture,
                 patch(f"{_MAINTENANCE_MODULE}._has_pk_index_segments", return_value=True),
                 patch(f"{_MAINTENANCE_MODULE}.PK_INDEX_GC_TIMEOUT_SECONDS", 0.05),
-                patch.object(deltalite.DeltaLiteTable, "open", return_value=handle),
+                patch.object(deltalite.DeltaLiteTable, "open", return_value=handle) as open_handle,
             ):
-                decision = await maintenance.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+                first_decision = await first.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
+                second_decision = await second.vacuum_if_due(_watermarks(40, 1, 1), _CADENCE)
         finally:
             release.set()
+            # The timed-out GC still holds the slot until its thread returns.
+            assert _PK_INDEX_GC_SLOT.acquire(timeout=10)
+            _PK_INDEX_GC_SLOT.release()
 
-        assert decision is not None and decision.watermarks.version == 152
+        for decision in (first_decision, second_decision):
+            assert decision is not None and decision.watermarks.version == 152
         capture.assert_not_called()
-        warnings = [call.args[0] for call in logger.awarning.call_args_list]
-        assert any(message.startswith("pk_index_gc: still running") for message in warnings)
+        open_handle.assert_called_once()
+        first_warnings = [call.args[0] for call in first_logger.awarning.call_args_list]
+        assert any(message.startswith("pk_index_gc: still running") for message in first_warnings)
+        second_infos = [call.args[0] for call in second_logger.ainfo.call_args_list]
+        assert "pk_index_gc: skipped, another GC still runs in this process" in second_infos
 
     @pytest.mark.asyncio
     async def test_no_table(self):

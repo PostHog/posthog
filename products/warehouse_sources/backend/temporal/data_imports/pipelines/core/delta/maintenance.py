@@ -4,8 +4,10 @@ import time
 import asyncio
 import datetime as dt
 import resource
+import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from django.conf import settings
@@ -125,6 +127,10 @@ COMPACT_MAX_BINS_PER_COMMIT = 16
 PK_INDEX_GC_MIN_AGE_HOURS = 24
 # deltalite's GC has no work limit, so maintenance stops waiting for it after this long.
 PK_INDEX_GC_TIMEOUT_SECONDS = 120
+# A GC cannot be stopped once it runs, so a process runs one at a time, on its own thread, and a vacuum
+# that finds the slot taken skips GC. The loader's shared executor never holds a GC.
+_PK_INDEX_GC_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pk-index-gc")
+_PK_INDEX_GC_SLOT = threading.Lock()
 # deltalite's `pkindex::FORMAT_DIR`, relative to the table root.
 PK_INDEX_SEGMENT_DIR = "_deltalite_pk_index/v1"
 
@@ -753,6 +759,7 @@ class DeltaMaintenance:
         A table without segments costs one listing. GC runs in every mode, so segments from before a
         rollback to `off` still go. It opens its own handle, outside the write cache: a GC that passes
         the timeout keeps running in its thread, and must not hold a handle that the next upsert needs.
+        While it runs, every other GC in the process skips.
         """
         try:
             import deltalite  # noqa: PLC0415 - keeps deltalite off the import path of processes that never use it
@@ -763,13 +770,24 @@ class DeltaMaintenance:
         try:
             uri = await self._table.get_table_uri()
             storage_options = self._table.get_storage_options()
+            if not _PK_INDEX_GC_SLOT.acquire(blocking=False):
+                await self._logger.ainfo("pk_index_gc: skipped, another GC still runs in this process")
+                return
 
             def _run() -> dict[str, Any]:
-                return deltalite.DeltaLiteTable.open(uri, storage_options).pk_index_gc(
-                    min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
-                )
+                try:
+                    return deltalite.DeltaLiteTable.open(uri, storage_options).pk_index_gc(
+                        min_age_hours=PK_INDEX_GC_MIN_AGE_HOURS
+                    )
+                finally:
+                    _PK_INDEX_GC_SLOT.release()
 
-            gc_stats = await asyncio.wait_for(asyncio.to_thread(_run), timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
+            try:
+                running = asyncio.get_running_loop().run_in_executor(_PK_INDEX_GC_EXECUTOR, _run)
+            except BaseException:
+                _PK_INDEX_GC_SLOT.release()
+                raise
+            gc_stats = await asyncio.wait_for(running, timeout=PK_INDEX_GC_TIMEOUT_SECONDS)
         except TimeoutError:
             await self._logger.awarning(
                 f"pk_index_gc: still running after {PK_INDEX_GC_TIMEOUT_SECONDS}s, the next vacuum continues it"
