@@ -928,9 +928,8 @@ CACHES["aeo_prompt_suggestions"] = {
     "LOCATION": REDIS_URL,
 }
 
-# A provisioning partner redeems an auth code, a consent state or a deep link in its next request, often within a
-# second of the mint. A lagging replica reports the new value as missing, which turns a valid code into invalid_grant
-# or forwards the request to the other region, so read from the writer.
+# A provisioning partner redeems an auth code, a consent state or a deep link within seconds of the mint. A lagging
+# replica reports it as missing, which fails the request or forwards it to the other region, so read from the writer.
 CACHES["provisioning"] = {
     **CACHES["default"],
     "LOCATION": REDIS_URL,

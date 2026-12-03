@@ -122,7 +122,6 @@ def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> Non
     primary_only = {**lagging["default"], "LOCATION": settings.REDIS_URL}
     test.enterContext(override_settings(CACHES={**settings.CACHES, **lagging, PROVISIONING_CACHE_ALIAS: primary_only}))
     test.addCleanup(_delete_lagging_replica_keys)
-    # A code or token that reads as missing gets forwarded to the other region, so any forward fails the test.
     test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
     test.enterContext(
         patch(f"{region_proxy_module}.requests.request", side_effect=AssertionError("forwarded to the other region"))
