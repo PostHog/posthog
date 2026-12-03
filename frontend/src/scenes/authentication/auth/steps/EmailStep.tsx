@@ -29,7 +29,7 @@ import { signupLogic } from '../signupLogic'
  */
 export function EmailStep(): JSX.Element {
     const { login, generalError } = useValues(loginLogic)
-    const { step, entry } = useValues(authLogic)
+    const { step } = useValues(authLogic)
     const { submitEmailStep } = useActions(authLogic)
     const { signupEmail } = useValues(signupLogic)
 
@@ -72,7 +72,7 @@ export function EmailStep(): JSX.Element {
             </form>
             {step === 'login' && <LoginSignupLink />}
             <EmailStepSocialButtons />
-            {(step === 'login' || entry === 'login') && <LoginHelpLink />}
+            <LoginHelpLink />
             <JoinOrganizationHint />
         </AuthSceneCard>
     )
