@@ -537,3 +537,35 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
         assert secret not in exported
         assert key_id not in exported
         assert session_token not in exported
+
+
+async def test_copy_redacts_aws_keys_echoed_in_error_message(redshift_config, setup_postgres_test_db):
+    key_id = "AKIAFAKEKEYID"
+    secret = "fake-secret-access-key-for-error-test"
+    session_token = "fake-session-token-for-error-test"
+    client = RedshiftClient(
+        user=redshift_config["user"],
+        password=redshift_config["password"],
+        host=redshift_config["host"],
+        port=redshift_config["port"],
+        database=redshift_config["database"],
+        ssl_mode="prefer",
+    )
+    echoed = psycopg.errors.InternalError_(f"S3 error, context: {key_id} {secret} {session_token}")
+    async with client.connect():
+        with (
+            mock.patch.object(psycopg.AsyncCursor, "execute", side_effect=echoed),
+            pytest.raises(psycopg.Error) as exc_info,
+        ):
+            await client.acopy_from_s3_bucket(
+                table_name="events",
+                parquet_fields=["uuid"],
+                schema_name=redshift_config["schema"],
+                s3_bucket="bucket",
+                manifest_key="manifest.json",
+                authorization=AWSCredentials(
+                    aws_access_key_id=key_id, aws_secret_access_key=secret, aws_session_token=session_token
+                ),
+            )
+
+    assert str(exc_info.value) == "S3 error, context: *** *** ***"

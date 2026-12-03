@@ -572,6 +572,20 @@ class RedshiftClient(PostgreSQLClient):
         # AWS keys. A cursor built directly is not traced. The span below records no query text and no error
         # message, because libpq adds the query line to the message of an error with a position. Such an error
         # is re-raised with a message built from its diag fields, as callers and the activity span record it.
+        # The message of every error is also redacted, because its free-form diag fields can quote the query,
+        # and the message reaches worker logs and the run's latest_error, which project users can read.
+        secrets: list[str] = []
+        if isinstance(authorization, AWSCredentials):
+            secrets = [
+                secret
+                for secret in (
+                    authorization.aws_access_key_id,
+                    authorization.aws_secret_access_key,
+                    authorization.aws_session_token,
+                )
+                if secret
+            ]
+
         async with self.connection.transaction():
             async with psycopg.AsyncCursor(self.connection) as cursor:
                 try:
@@ -593,13 +607,15 @@ class RedshiftClient(PostgreSQLClient):
                             await cursor.execute(copy_query)
                         except BaseException as err:
                             span.set_status(trace.StatusCode.ERROR, type(err).__name__)
-                            if isinstance(err, psycopg.Error) and err.diag.statement_position:
-                                parts = [
-                                    err.diag.message_primary,
-                                    err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
-                                    err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
-                                ]
-                                err.args = ("\n".join(part for part in parts if part), *err.args[1:])
+                            if isinstance(err, psycopg.Error):
+                                if err.diag.statement_position:
+                                    parts = [
+                                        err.diag.message_primary,
+                                        err.diag.message_detail and f"DETAIL:  {err.diag.message_detail}",
+                                        err.diag.message_hint and f"HINT:  {err.diag.message_hint}",
+                                    ]
+                                    err.args = ("\n".join(part for part in parts if part), *err.args[1:])
+                                err.args = (_redact(str(err), secrets), *err.args[1:])
                             raise
                 except psycopg.errors.InternalError_ as err:
                     msg_detail = err.diag.message_detail
@@ -620,6 +636,12 @@ class RedshiftClient(PostgreSQLClient):
 
                         raise StringLimitExceededError(column, table_name, schema_name)
                     raise
+
+
+def _redact(message: str, secrets: list[str]) -> str:
+    for secret in secrets:
+        message = message.replace(secret, "***")
+    return message
 
 
 def redshift_default_fields() -> list[BatchExportField]:
