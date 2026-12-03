@@ -16,6 +16,9 @@ from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClie
 
 NOTION_API_URL = "https://api.notion.com"
 
+# Every token check shares this scope, so checks of unstored tokens draw on one budget and one label set.
+TOKEN_CHECK_SCOPE = "token_check"
+
 type NotionJSON = str | int | float | bool | None | list[NotionJSON] | dict[str, NotionJSON]
 
 
@@ -51,7 +54,7 @@ def notion_request(
     json_body: dict[str, NotionJSON] | None = None,
     session: requests.Session | None = None,
     stream: bool = False,
-    scoped: bool = True,
+    token_check: bool = False,
 ) -> requests.Response:
     """Send one gated request to ``NOTION_API_URL + path``, for example ``/v1/search``.
 
@@ -61,10 +64,10 @@ def notion_request(
 
     The request never follows a redirect, because the token header would go to the redirect target.
 
-    Pass ``scoped=False`` when the token is a candidate PostHog has not stored yet. Each scope keeps
-    its metric series for the life of the process, so scoping a probe with a rejected token would let
-    repeated attempts grow the registry without a bound. Such a call is recorded under an empty scope
-    and draws on no connection budget.
+    Pass ``token_check=True`` when the token is a candidate PostHog has not stored yet. The call then
+    uses ``TOKEN_CHECK_SCOPE`` instead of the token's fingerprint: a scope keeps its metric series for
+    the life of the process, so a fingerprint per rejected token would grow the registry without a
+    bound. All token checks share that one budget.
     """
     if not path.startswith("/v1/"):
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
@@ -73,7 +76,7 @@ def notion_request(
         f"{NOTION_API_URL}{path}",
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
-        scope=scope_fingerprint(token) if scoped else None,
+        scope=TOKEN_CHECK_SCOPE if token_check else scope_fingerprint(token),
         priority=priority,
         params=params,
         json=json_body,

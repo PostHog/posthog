@@ -1,5 +1,7 @@
 import uuid
 
+from unittest.mock import patch
+
 from django.test import SimpleTestCase, override_settings
 
 import requests
@@ -11,6 +13,7 @@ from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.notion.limiter import notion_connection_key
 from posthog.egress.notion.transport import (
     NOTION_API_URL,
+    TOKEN_CHECK_SCOPE,
     NotionEgressBudgetExhausted,
     notion_request,
     notion_retry_after_seconds,
@@ -46,6 +49,19 @@ def _request_count(status_code: str) -> float:
 
 def _children_path(block_id: str) -> str:
     return f"/v1/blocks/{block_id}/children"
+
+
+def _check_token(token: str) -> requests.Response:
+    return notion_request(
+        "GET",
+        "/v1/users/me",
+        token=token,
+        notion_version="2026-03-11",
+        source="test",
+        priority=Priority.NORMAL,
+        timeout=5,
+        token_check=True,
+    )
 
 
 def _get_children(token: str, block_id: str = _BLOCK_ID) -> requests.Response:
@@ -126,25 +142,21 @@ class TestNotionTransport(SimpleTestCase):
 
             assert len(notion.calls) == 2
 
-    @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=1)
-    def test_an_unscoped_token_probe_skips_the_budget_and_mints_no_scope(self) -> None:
+    def test_token_checks_share_one_fixed_scope_for_the_gate_and_the_label(self) -> None:
         token = f"ntn_{uuid.uuid4().hex}"
-        with responses.RequestsMock() as notion:
+        with (
+            responses.RequestsMock() as notion,
+            patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[True, False]) as consume,
+        ):
             notion.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", status=401, json={"object": "error"})
 
-            for _ in range(2):
-                notion_request(
-                    "GET",
-                    "/v1/users/me",
-                    token=token,
-                    notion_version="2026-03-11",
-                    source="test",
-                    priority=Priority.NORMAL,
-                    timeout=5,
-                    scoped=False,
-                )
+            _check_token(token)
+            with self.assertRaises(NotionEgressBudgetExhausted):
+                _check_token(f"ntn_{uuid.uuid4().hex}")
 
-            assert len(notion.calls) == 2
+            assert len(notion.calls) == 1
+        assert [call.args[0] for call in consume.call_args_list] == [TOKEN_CHECK_SCOPE, TOKEN_CHECK_SCOPE]
+        assert TOKEN_CHECK_SCOPE in _notion_label_values()
         assert scope_fingerprint(token) not in _notion_label_values()
 
     @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=7)

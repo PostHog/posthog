@@ -242,7 +242,7 @@ class NotionClient:
             "GET",
             "/v1/users/me",
             priority=Priority.NORMAL,
-            scoped=False,
+            token_check=True,
             max_attempts=1,
             timeout=NOTION_TOKEN_CHECK_TIMEOUT_SECONDS,
         )
@@ -334,7 +334,7 @@ class NotionClient:
         path: str,
         *,
         priority: Priority,
-        scoped: bool,
+        token_check: bool,
         params: dict[str, Any] | None,
         json_body: dict[str, Any] | None,
         timeout: float,
@@ -348,7 +348,7 @@ class NotionClient:
                     notion_version=NOTION_API_VERSION,
                     source="business_knowledge",
                     priority=priority,
-                    scoped=scoped,
+                    token_check=token_check,
                     params=params,
                     json_body=json_body,
                     timeout=timeout,
@@ -356,6 +356,9 @@ class NotionClient:
                     stream=True,
                 )
             except NotionEgressBudgetExhausted:
+                # The token check runs inside an API request, so it fails rather than sleep.
+                if token_check:
+                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
                 self._wait(NOTION_BUDGET_WAIT_SECONDS)
         raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
 
@@ -365,7 +368,7 @@ class NotionClient:
         path: str,
         *,
         priority: Priority,
-        scoped: bool = True,
+        token_check: bool = False,
         json_body: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         max_attempts: int = NOTION_MAX_ATTEMPTS,
@@ -376,7 +379,13 @@ class NotionClient:
             self._pace()
             try:
                 response = self._send_when_admitted(
-                    method, path, priority=priority, scoped=scoped, params=params, json_body=json_body, timeout=timeout
+                    method,
+                    path,
+                    priority=priority,
+                    token_check=token_check,
+                    params=params,
+                    json_body=json_body,
+                    timeout=timeout,
                 )
             except requests.exceptions.InvalidHeader:
                 # The token cannot go in a header, so no retry can succeed.

@@ -10,10 +10,11 @@ Business knowledge stores one token per source and claims syncs per team, so two
 `notion_request` keys the gate on `scope_fingerprint(token)`, so those syncs draw on one budget, and a rotated token gets a new key.
 The same fingerprint is the `scope` label on `egress_api_requests_total`, so the counter keeps one hashed series set per connected token.
 
-The token check is the exception and passes `scoped=False`.
+The token check is the exception and passes `token_check=True`.
 It probes Notion with a token the customer just typed in, which PostHog stores only if the check passes.
-A scope keeps its series for the life of the process, so scoping that probe would let repeated attempts with rejected tokens grow the registry without a bound.
-The check records under an empty scope and draws on no budget.
+A scope keeps its series for the life of the process, so a fingerprint per rejected token would grow the registry without a bound.
+Every token check uses the fixed scope `token_check` instead, so all checks share one budget and one label set.
+A shed check fails at once, because it runs inside an API request.
 
 Notion also meters every connection of a workspace on a separate shared limit.
 The key covers the connection limit only, because the workspace limit also counts traffic from connections that PostHog never sees.
