@@ -2991,11 +2991,12 @@ class Resolver(CloningVisitor):
             array.type = array.type.get_child(node.property.value, self.context)
             # A key read through a subquery column is narrowed only when a hidden alias wraps it, as `visit_field` wraps
             # `properties.key`. The HogQL pass names result columns, so it keeps the bare field and its column name.
-            # A read with a position in its chain stays bare, so its subquery keeps the blob.
+            # A read with a position in its chain stays bare, so its subquery keeps the blob. So does a read of the
+            # empty key, because an alias cannot have an empty name.
             if (
                 self.dialect != "hogql"
                 and isinstance(array.type, ast.PropertyType)
-                and all(isinstance(key, str) for key in array.type.chain)
+                and all(isinstance(key, str) and key for key in array.type.chain)
             ):
                 property_alias = "__".join(str(s) for s in array.type.chain)
                 return ast.Alias(
