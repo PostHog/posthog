@@ -88,6 +88,8 @@ const testScenes: Record<string, () => any> = {
     ScoutTrials: sceneImport,
     ReplayVision: sceneImport,
     [Scene.ProjectFiles]: sceneImport,
+    [Scene.Onboarding]: sceneImport,
+    [Scene.ProjectHomepage]: sceneImport,
     [Scene.Surveys]: (): any => Promise.reject(new Error('scene import failed')),
     [Scene.Cohorts]: (): any => ({ scene: { component: Component, logic: failingLogic } }),
     [Scene.Experiments]: (): any =>
@@ -751,6 +753,33 @@ describe('sceneLogic', () => {
         } finally {
             window.POSTHOG_APP_CONTEXT = priorAppContext
         }
+    })
+
+    it.each([
+        ['test keeps the page open', 'test', urls.eventDefinitions(), urls.eventDefinitions()],
+        ['test sends a push to onboarding to the homepage', 'test', urls.onboarding(), urls.projectHomepage()],
+    ] as const)('skip-onboarding experiment: %s', async (_name, variant, target, expectedRoute) => {
+        logic.unmount()
+        initKeaTests(true, {
+            ...MOCK_DEFAULT_TEAM,
+            ingested_event: false,
+            completed_snippet_onboarding: false,
+            has_completed_onboarding_for: {},
+        })
+        await expectLogic(teamLogic).toDispatchActions(['loadCurrentTeamSuccess'])
+        featureFlagLogic.mount()
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SKIP_ONBOARDING], {
+            [FEATURE_FLAGS.SKIP_ONBOARDING]: variant,
+        })
+        logic = sceneLogic.build({ scenes: testScenes })
+        logic.mount()
+
+        router.actions.push(target)
+        await expectLogic(logic).delay(1)
+
+        expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
+            removeProjectIdIfPresent(expectedRoute)
+        )
     })
 
     it.each([

@@ -249,6 +249,17 @@ function isFirstProjectWithoutData(user: UserType): boolean {
     )
 }
 
+// The flag is read only where control would get onboarding, so both variants log exposure at the same point.
+// The bare /onboarding path counts too: signup, email verification and new organizations push it directly.
+function isOnboardingSkippedByExperiment(user: UserType, pathname: string, featureFlags: FeatureFlagsSet): boolean {
+    return (
+        isFirstProjectWithoutData(user) &&
+        !isOnboardingRedirectSuppressed(user) &&
+        (!isOnboardingNotRequiredForPath(pathname) || removeProjectIdIfPresent(pathname) === urls.onboarding()) &&
+        featureFlags[FEATURE_FLAGS.SKIP_ONBOARDING] === 'test'
+    )
+}
+
 export function isOnboardingNotRequiredForPath(pathname: string): boolean {
     const path = removeProjectIdIfPresent(pathname)
     return pathPrefixesOnboardingNotRequiredFor.some((prefix) => path.startsWith(prefix))
@@ -1081,6 +1092,15 @@ export const sceneLogic = kea<sceneLogicType>([
                                 router.actions.replace(urls.projectCreateFirst())
                                 return
                             }
+                        }
+                    } else if (
+                        isOnboardingSkippedByExperiment(user, router.values.location.pathname, values.featureFlags)
+                    ) {
+                        // The test variant of `skip-onboarding` opens the app instead. It runs before the
+                        // redirect below, so no other onboarding flag is read for these users.
+                        if (removeProjectIdIfPresent(router.values.location.pathname) === urls.onboarding()) {
+                            router.actions.replace(urls.projectHomepage())
+                            return
                         }
                     } else if (
                         // Or redirect to onboarding in case we detect people have to do onboarding for their first project
