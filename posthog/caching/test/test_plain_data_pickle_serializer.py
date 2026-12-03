@@ -46,6 +46,7 @@ class TestPlainDataPickleSerializer(SimpleTestCase):
         LOADED_CALLS.clear()
         planted = PickleSerializer({}).dumps(_RunsCodeWhenLoaded())
 
-        with self.assertRaises(ValueError):
+        with self.assertRaises(ValueError) as refused:
             PlainDataPickleSerializer({}).loads(planted)
         self.assertEqual(LOADED_CALLS, [])
+        self.assertNotIn("_record_load", str(refused.exception))

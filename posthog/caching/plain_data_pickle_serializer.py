@@ -7,7 +7,7 @@ from django_redis.serializers.pickle import PickleSerializer
 
 class _DenyAllUnpickler(pickle.Unpickler):
     def find_class(self, module: str, name: str) -> NoReturn:
-        raise ValueError(f"cache value must not reference {module}.{name}")
+        raise ValueError("cache value must not reference any class")
 
 
 class PlainDataPickleSerializer(PickleSerializer):
