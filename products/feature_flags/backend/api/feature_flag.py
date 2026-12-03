@@ -747,15 +747,14 @@ def raise_if_flag_has_dependents(
 def _describe_flags(
     flags: list[FeatureFlag], visible: Optional[Callable[[list[FeatureFlag]], list[FeatureFlag]]] = None
 ) -> str:
-    """Name the flags the caller can read. Flags they cannot read count toward "more" but are never named."""
-    shown = (visible(flags) if visible else flags)[:5]
-    hidden = len(flags) - len(shown)
-    if not shown:
-        return f"{hidden} flag{'s' if hidden != 1 else ''} you don't have access to"
-    names = ", ".join(f"{f.key} (ID: {f.id})" for f in shown)
-    if hidden:
-        names += f", and {hidden} more"
-    return names
+    """Name the flags the caller can read, without naming or counting the ones they cannot."""
+    readable = visible(flags) if visible else flags
+    names = [f"{f.key} (ID: {f.id})" for f in readable[:5]]
+    if len(readable) > 5:
+        names.append(f"and {len(readable) - 5} more")
+    if len(readable) < len(flags):
+        names.append("other flags you don't have access to")
+    return ", ".join(names)
 
 
 DEPENDENCY_RUNTIME_MISMATCH = "dependency_runtime_mismatch"
@@ -6092,10 +6091,12 @@ class FeatureFlagViewSet(
             # Check for dependent flags
             dependent_flags = dependent_flags_map.get(flag_id, [])
             if dependent_flags:
-                shown = self._visible_flags(dependent_flags)[:3]
-                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in shown]
-                if len(dependent_flags) > len(shown):
-                    dependent_flag_names.append(f"{len(dependent_flags) - len(shown)} more you don't have access to")
+                readable = self._visible_flags(dependent_flags)
+                dependent_flag_names = [f"{f.key} (ID: {f.id})" for f in readable[:3]]
+                if len(readable) > 3:
+                    dependent_flag_names.append(f"and {len(readable) - 3} more")
+                if len(readable) < len(dependent_flags):
+                    dependent_flag_names.append("other flags you don't have access to")
                 errors.append(
                     {
                         "id": flag_id,

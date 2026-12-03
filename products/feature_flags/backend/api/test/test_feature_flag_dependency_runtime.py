@@ -240,9 +240,22 @@ class TestFeatureFlagDependencyRuntime(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert "secret_dependent_key" not in str(response.json())
         assert f"ID: {hidden.id}" not in str(response.json())
-        assert "1 flag you don't have access to" in response.json()["detail"]
+        assert "other flags you don't have access to" in response.json()["detail"]
+        assert "1 flag" not in response.json()["detail"]
         target.refresh_from_db()
         assert target.active and not target.deleted
+
+    def test_bulk_delete_does_not_name_or_count_unreadable_dependents(self) -> None:
+        target = self._flag("readable_target", "all")
+        self._hidden_flag_as_member("secret_dependent_key", "all", filters=_depends_on(target.id))
+
+        response = self.client.post(f"/api/projects/{self.team.id}/feature_flags/bulk_delete/", {"ids": [target.id]})
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        reason = response.json()["errors"][0]["reason"]
+        assert "secret_dependent_key" not in reason
+        assert reason.endswith("other flags you don't have access to")
+        assert "more" not in reason
 
     def test_enabling_does_not_name_an_unreadable_disabled_dependency(self) -> None:
         hidden = self._hidden_flag_as_member("secret_disabled_key", "all", active=False)
