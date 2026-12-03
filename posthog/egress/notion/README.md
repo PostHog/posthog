@@ -13,8 +13,9 @@ The same fingerprint is the `scope` label on `egress_api_requests_total`, so the
 The token check is the exception and passes `token_check=True`.
 It probes Notion with a token the customer just typed in, which PostHog stores only if the check passes.
 A scope keeps its series for the life of the process, so a fingerprint per rejected token would grow the registry without a bound.
-Every token check uses the fixed scope `token_check` instead, so all checks share one budget and one label set.
-A shed check fails at once, because it runs inside an API request.
+One fixed scope for all checks would instead let a caller who submits bogus tokens spend the check budget of every tenant.
+So the check passes no scope, like GitLab's integration probe: it records under an empty scope and draws on no budget.
+The per-key throttle on creating a Notion source bounds how often it runs.
 
 Notion also meters every connection of a workspace on a separate shared limit.
 The key covers the connection limit only, because the workspace limit also counts traffic from connections that PostHog never sees.

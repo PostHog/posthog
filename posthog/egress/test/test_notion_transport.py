@@ -13,7 +13,6 @@ from posthog.egress.limiter.policies import Priority, resolve_policy
 from posthog.egress.notion.limiter import notion_connection_key
 from posthog.egress.notion.transport import (
     NOTION_API_URL,
-    TOKEN_CHECK_SCOPE,
     NotionEgressBudgetExhausted,
     notion_request,
     notion_retry_after_seconds,
@@ -142,21 +141,18 @@ class TestNotionTransport(SimpleTestCase):
 
             assert len(notion.calls) == 2
 
-    def test_token_checks_share_one_fixed_scope_for_the_gate_and_the_label(self) -> None:
+    def test_a_token_check_draws_on_no_budget_and_mints_no_scope(self) -> None:
         token = f"ntn_{uuid.uuid4().hex}"
         with (
             responses.RequestsMock() as notion,
-            patch("posthog.egress.notion.transport.consume_notion_sync", side_effect=[True, False]) as consume,
+            patch("posthog.egress.notion.transport.consume_notion_sync", return_value=False) as consume,
         ):
             notion.add(responses.GET, f"{NOTION_API_URL}/v1/users/me", status=401, json={"object": "error"})
 
             _check_token(token)
-            with self.assertRaises(NotionEgressBudgetExhausted):
-                _check_token(f"ntn_{uuid.uuid4().hex}")
 
             assert len(notion.calls) == 1
-        assert [call.args[0] for call in consume.call_args_list] == [TOKEN_CHECK_SCOPE, TOKEN_CHECK_SCOPE]
-        assert TOKEN_CHECK_SCOPE in _notion_label_values()
+        consume.assert_not_called()
         assert scope_fingerprint(token) not in _notion_label_values()
 
     @override_settings(NOTION_EGRESS_PER_MINUTE_BUDGET=7)

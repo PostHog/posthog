@@ -356,9 +356,6 @@ class NotionClient:
                     stream=True,
                 )
             except NotionEgressBudgetExhausted:
-                # The token check runs inside an API request, so it fails rather than sleep.
-                if token_check:
-                    raise NotionError(NOTION_UNAVAILABLE_MESSAGE) from None
                 self._wait(NOTION_BUDGET_WAIT_SECONDS)
         raise NotionError(NOTION_UNAVAILABLE_MESSAGE)
 

@@ -16,9 +16,6 @@ from posthog.egress.transport.transport import EgressBudgetExhausted, EgressClie
 
 NOTION_API_URL = "https://api.notion.com"
 
-# Every token check shares this scope, so checks of unstored tokens draw on one budget and one label set.
-TOKEN_CHECK_SCOPE = "token_check"
-
 type NotionJSON = str | int | float | bool | None | list[NotionJSON] | dict[str, NotionJSON]
 
 
@@ -65,9 +62,9 @@ def notion_request(
     The request never follows a redirect, because the token header would go to the redirect target.
 
     Pass ``token_check=True`` when the token is a candidate PostHog has not stored yet. The call then
-    uses ``TOKEN_CHECK_SCOPE`` instead of the token's fingerprint: a scope keeps its metric series for
-    the life of the process, so a fingerprint per rejected token would grow the registry without a
-    bound. All token checks share that one budget.
+    passes no scope, records under an empty one and draws on no budget, like GitLab's integration
+    probe. A fingerprint per rejected token would grow the metric registry without a bound, and one
+    fixed scope would let a caller who submits bogus tokens spend every tenant's check budget.
     """
     if not path.startswith("/v1/"):
         raise ValueError(f"Notion API path must start with /v1/, got {path!r}")
@@ -76,7 +73,7 @@ def notion_request(
         f"{NOTION_API_URL}{path}",
         source=source,
         headers={"Authorization": f"Bearer {token}", "Notion-Version": notion_version},
-        scope=TOKEN_CHECK_SCOPE if token_check else scope_fingerprint(token),
+        scope=None if token_check else scope_fingerprint(token),
         priority=priority,
         params=params,
         json=json_body,

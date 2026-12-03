@@ -167,16 +167,6 @@ class TestNotionClient(SimpleTestCase):
         assert len(responses.calls) == 1
         assert self.sleeps == []
 
-    @responses.activate
-    def test_token_check_shed_by_the_budget_fails_without_waiting(self) -> None:
-        with (
-            patch("posthog.egress.notion.transport.consume_notion_sync", return_value=False),
-            self.assertRaisesMessage(notion.NotionError, notion.NOTION_UNAVAILABLE_MESSAGE),
-        ):
-            self.notion_client.check_token()
-        assert len(responses.calls) == 0
-        assert self.sleeps == []
-
     @parameterized.expand(
         [
             ("workspace_name", {"name": "Docs bot", "bot": {"workspace_name": " Acme "}}, "Acme"),
