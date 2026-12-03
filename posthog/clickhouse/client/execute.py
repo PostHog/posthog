@@ -7,7 +7,7 @@ import traceback
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from enum import StrEnum
-from functools import lru_cache, partial
+from functools import lru_cache
 from time import perf_counter
 from typing import Any, Optional, TypedDict, Union
 
@@ -25,7 +25,6 @@ from posthog.api_queries_budget import API_QUERIES_BUDGET_ERRORS_COUNTER, QueryC
 from posthog.clickhouse.client.connection import (
     MAX_QUERY_SIZE_BYTES,
     ClickHouseUser,
-    ProxyClient,
     QuerySummary,
     Workload,
     get_client_from_pool,
@@ -374,7 +373,6 @@ def sync_execute(
     external_tables: Optional[list[ClickHouseExternalTable]] = None,
     send_receive_timeout: Optional[int] = None,
     sanitize_errors: bool = False,
-    return_insert_count: bool = False,
 ):
     """
     Executes a synchronous query on the ClickHouse database based on predefined workloads and tags.
@@ -413,7 +411,6 @@ def sync_execute(
     external_tables (Optional[list[ClickHouseExternalTable]]): Query-scoped external data tables
         sent alongside the query instead of inlined.
     sanitize_errors (bool): Remove database error details before failures reach tracing.
-    return_insert_count (bool): Require the row count from a synchronous INSERT SELECT.
 
     Returns:
     Union[List[Tuple], int, None]: The result of the query. For select queries, it returns a list of
@@ -570,15 +567,6 @@ def sync_execute(
         **core_settings,
         "log_comment": query_log_tags.to_json(),
     }
-    if return_insert_count:
-        # The local Distributed sink on older ClickHouse versions reports each row twice (ClickHouse/ClickHouse#106361).
-        settings.update(
-            prefer_localhost_replica=0,
-            async_insert=0,
-            distributed_foreground_insert=1,
-            parallel_distributed_insert_select=0,
-            skip_unavailable_shards=0,
-        )
     start_time = perf_counter()
     budgeted_query_info: Optional[Any] = None
 
@@ -600,11 +588,8 @@ def sync_execute(
             # the queue wait.
             execute_start_time = perf_counter()
             query_stats.notify_query_started()
-            execute = client.execute
-            if return_insert_count and isinstance(client, ProxyClient):
-                execute = partial(execute, return_insert_count=True)
             try:
-                result = execute(
+                result = client.execute(
                     prepared_sql,
                     params=prepared_args,
                     settings=settings,
@@ -622,7 +607,7 @@ def sync_execute(
             if (
                 "INSERT INTO" in prepared_sql
                 and hasattr(client, "last_query")
-                and (return_insert_count or client.last_query.progress.written_rows > 0)
+                and client.last_query.progress.written_rows > 0
             ):
                 result = client.last_query.progress.written_rows
     except Exception as e:

@@ -131,7 +131,6 @@ from products.cohorts.backend.cohort_enablement import (
     turn_realtime_on,
     turn_realtime_on_for_included_cohorts,
 )
-from products.cohorts.backend.facade.api import cohort_definition_update_fields
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import (
     COHORT_REALTIME_SWITCH_FIELDS,
@@ -2908,7 +2907,13 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
         populate_from_query = (
             not deleted_state and cohort.is_static and parsed_csv is None and bool(validated_data.get("query"))
         )
-        update_fields = cohort_definition_update_fields()
+        # The row was read when the request started. Writing the realtime switch or a stamp from it would undo a
+        # turn-on, a turn-off or a finalizer stamp that committed since. save() still writes the stamps an edit clears.
+        update_fields = [
+            field.name
+            for field in Cohort._meta.concrete_fields
+            if not field.primary_key and field.name not in COHORT_REALTIME_SWITCH_FIELDS
+        ]
         with transaction.atomic():
             # Judged in the save's transaction, under the lock turn-ons take, so no other turn-on or edit takes a slot
             # between the count and the save. A restore cancels its pending deletion in the same transaction, so a
@@ -2924,7 +2929,7 @@ class CohortSerializer(SearchMatchTypeSerializerMixin, serializers.ModelSerializ
             if is_deletion_change and deleted_state is False:
                 AsyncDeletion.objects.filter(
                     deletion_type=DeletionType.Cohort_full,
-                    key__startswith=f"{cohort.pk}_",
+                    key__startswith=f"{cohort.pk}_{cohort.version}",  # We target this _prefix_, so all teams are covered
                 ).delete()
             if import_from_csv or populate_from_query:
                 self._claim_static_population(cohort, "csv" if import_from_csv else "query")

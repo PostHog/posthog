@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Literal, Optional, TypedDict, Union, cast
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import UUID
 
 from django.conf import settings
 from django.contrib.postgres.indexes import GinIndex
@@ -36,7 +36,6 @@ from posthog.schema_enums import ProductKey
 from posthog.settings.base_variables import TEST
 
 from products.cohorts.backend.models.backfill import CohortBackfillKind
-from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.leaf_shape import (
     FilterShapeHashes,
     extract_behavioral_leaf_shape_hash,
@@ -786,77 +785,11 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             is_calculating=False
         )
 
-    def _calculation_history_id(self, requested_version: int, snapshot_version: int) -> UUID:
-        return uuid5(NAMESPACE_URL, f"posthog/cohort/{self.pk}/request/{requested_version}/snapshot/{snapshot_version}")
-
-    def _owns_calculation_version(self, requested_version: int) -> bool:
-        if self.pending_version is None or self.pending_version <= requested_version:
-            return True
-        return CohortCalculationHistory.objects.filter(
-            pk=self._calculation_history_id(requested_version, self.pending_version), cohort=self, team_id=self.team_id
-        ).exists()
-
-    def _interrupt_calculation_attempt(self, requested_version: int, *, will_retry: bool) -> None:
-        from products.cohorts.backend.models.util import CohortErrorCode, get_friendly_error_message
-
-        if self.pending_version is not None:
-            CohortCalculationHistory.objects.filter(
-                pk=self._calculation_history_id(requested_version, self.pending_version),
-                cohort=self,
-                team_id=self.team_id,
-                finished_at__isnull=True,
-            ).update(
-                finished_at=timezone.now(),
-                error_code=CohortErrorCode.INTERRUPTED,
-                error=get_friendly_error_message(CohortErrorCode.INTERRUPTED, will_retry=will_retry),
-            )
-
-    @classmethod
-    @transaction.atomic
-    def record_calculation_start_failure(cls, cohort_id: int, requested_version: int) -> None:
-        current = cls.objects.filter(pk=cohort_id, is_calculating=True).only("pending_version", "team_id").first()
-        if current is not None and current._owns_calculation_version(requested_version):
-            updated = cls.objects.filter(
-                pk=cohort_id, pending_version=current.pending_version, is_calculating=True
-            ).update(is_calculating=False, errors_calculating=F("errors_calculating") + 1, last_error_at=timezone.now())
-            if updated:
-                current._interrupt_calculation_attempt(requested_version, will_retry=False)
-
-    @transaction.atomic
-    def claim_calculation_attempt(self, requested_version: int, *, retries: int) -> CohortCalculationHistory | None:
-        locked = (
-            Cohort.objects.select_for_update()
-            .only("version", "pending_version", "team_id")
-            .get(pk=self.pk, team_id=self.team_id)
-        )
-        if locked.version is not None and locked.version >= requested_version:
-            return None
-        snapshot_version = requested_version + retries
-        if not locked._owns_calculation_version(requested_version) or (locked.pending_version or 0) > snapshot_version:
-            return None
-
-        # Celery preserves the retry number on redelivery. The same attempt must claim the same snapshot.
-        history, created = CohortCalculationHistory.objects.get_or_create(
-            pk=self._calculation_history_id(requested_version, snapshot_version),
-            team_id=self.team_id,
-            cohort=self,
-            defaults={"filters": self.properties.to_dict() if self.properties.values else {}},
-        )
-        if not created:
-            return None
-        if retries:
-            locked._interrupt_calculation_attempt(requested_version, will_retry=True)
-        if locked.pending_version != snapshot_version:
-            Cohort.objects.filter(pk=self.pk, team_id=self.team_id).update(pending_version=snapshot_version)
-        self.pending_version = snapshot_version
-        return history
-
     def calculate_people_ch(
         self,
         pending_version: int,
         *,
         initiating_user_id: Optional[int] = None,
-        calculation_history: CohortCalculationHistory | None = None,
         will_retry: Optional[Callable[[Exception], bool]] = None,
     ) -> None:
         """
@@ -887,9 +820,7 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
         starting_errors_calculating = self.errors_calculating or 0
         retry_pending = False
         try:
-            count = recalculate_cohortpeople(
-                self, pending_version, initiating_user_id=initiating_user_id, calculation_history=calculation_history
-            )
+            count = recalculate_cohortpeople(self, pending_version, initiating_user_id=initiating_user_id)
             self.count = count
 
             # Clear cohort_type if count exceeds the realtime threshold
@@ -902,10 +833,9 @@ class Cohort(FileSystemSyncMixin, RootTeamMixin, models.Model):
             version_update_fields: dict[str, Any] = {"version": pending_version, "count": count}
             if cohort_type_cleared:
                 version_update_fields["cohort_type"] = None
-            publication = Cohort.objects.filter(pk=self.pk)
-            if calculation_history is not None:
-                publication = publication.filter(pending_version=pending_version)
-            publication.filter(Q(version__lt=pending_version) | Q(version__isnull=True)).update(**version_update_fields)
+            Cohort.objects.filter(pk=self.pk).filter(Q(version__lt=pending_version) | Q(version__isnull=True)).update(
+                **version_update_fields
+            )
 
             self.last_calculation = timezone.now()
             self.errors_calculating = 0

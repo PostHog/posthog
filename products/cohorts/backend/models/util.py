@@ -915,13 +915,7 @@ def get_static_cohort_size(
     return count_cohort_members(team_id=team_id, cohort_id=cohort_id, consistency=consistency)
 
 
-def recalculate_cohortpeople(
-    cohort: Cohort,
-    pending_version: int,
-    *,
-    initiating_user_id: Optional[int],
-    calculation_history: CohortCalculationHistory | None = None,
-) -> int:
+def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]) -> int:
     """
     Recalculate cohort people for all environments of the project.
     NOTE: Currently, this only returns the count for the team where the cohort was created. Instead, it should return for all teams.
@@ -931,14 +925,10 @@ def recalculate_cohortpeople(
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT, cohort_id=cohort.id)
     if initiating_user_id:
         tag_queries(user_id=initiating_user_id)
-    if calculation_history is not None:
-        tag_queries(team_id=cohort.team_id)
-        count_by_team_id[cohort.team_id] = _recalculate_cohortpeople_for_team(
-            cohort, pending_version, cohort.team, history=calculation_history
-        )
-        relevant_teams = relevant_teams.exclude(pk=cohort.team_id)
     for team in relevant_teams:
         tag_queries(team_id=team.id)
+        # The count of a dynamic cohort is the number of rows its insert wrote. A second query that counts the
+        # rows can reach a replica that has not received them yet, and the cohort then publishes a count of 0.
         count = _recalculate_cohortpeople_for_team(cohort, pending_version, team)
         if cohort.is_static:
             count = get_static_cohort_size(cohort_id=cohort.id, team_id=team.id)
@@ -947,15 +937,12 @@ def recalculate_cohortpeople(
     return count_by_team_id[cohort.team_id]
 
 
-def _recalculate_cohortpeople_for_team(
-    cohort: Cohort, pending_version: int, team: Team, *, history: CohortCalculationHistory | None = None
-) -> int:
+def _recalculate_cohortpeople_for_team(cohort: Cohort, pending_version: int, team: Team) -> int:
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT, name="recalculate_cohortpeople_for_team_hogql")
 
-    if history is None:
-        history = CohortCalculationHistory.objects.create(
-            team=team, cohort=cohort, filters=cohort.properties.to_dict() if cohort.properties.values else {}
-        )
+    history = CohortCalculationHistory.objects.create(
+        team=team, cohort=cohort, filters=cohort.properties.to_dict() if cohort.properties.values else {}
+    )
 
     try:
         result = _recalculate_cohortpeople_for_team_hogql(cohort, pending_version, team, history)
@@ -1014,7 +1001,8 @@ def _recalculate_cohortpeople_for_team_hogql(
         cohort_query, hogql_context = hogql_cohort_subquery_sql(cohort, team=team, bypass_warehouse_access_control=True)
         cohort_params = hogql_context.values
 
-    # Group the final member IDs so the insert's written row count is the distinct cohort size.
+    # Group the member IDs so that the number of rows the insert writes is the number of distinct people.
+    # A static cohort takes its count from the static cohort table, so its insert is not grouped.
     recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(
         cohort_filter=cohort_query, group_by="" if cohort.is_static else "GROUP BY id"
     )
@@ -1056,7 +1044,6 @@ def _recalculate_cohortpeople_for_team_hogql(
             workload=Workload.OFFLINE,
             ch_user=ClickHouseUser.COHORTS,
             team_id=team.id,
-            return_insert_count=not cohort.is_static,
         )
 
     result, query_end_time = run_cohort_query(
@@ -1066,6 +1053,7 @@ def _recalculate_cohortpeople_for_team_hogql(
         query=recalculate_cohortpeople_sql,
     )
 
+    # sync_execute returns the number of rows an insert wrote, or an empty list when it wrote none.
     count = 0 if result == [] else result
     history.finished_at = query_end_time
     history.count = count

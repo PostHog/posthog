@@ -23,7 +23,6 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.api.monitoring import Feature
 from posthog.clickhouse import query_tagging
-from posthog.clickhouse.client.connection import ClickHouseInsertReceiptError
 from posthog.clickhouse.query_tagging import QueryTags, update_tags
 from posthog.errors import CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled
 from posthog.exceptions_capture import capture_exception
@@ -100,7 +99,6 @@ STATIC_POPULATION_RETRYABLE_RPC_CODES = frozenset(
 # the shared tuple leaves it out.
 COHORT_RECALCULATION_TRANSIENT_ERRORS = (
     *CH_TRANSIENT_ERRORS,
-    ClickHouseInsertReceiptError,
     CHQueryErrorQueryWasCancelled,
     OperationalError,
     InterfaceError,
@@ -511,9 +509,7 @@ def enqueue_cohorts_to_calculate(parallel_count: int) -> None:
         logger.exception("failed_to_update_cohort_metrics", error=str(e))
 
 
-def increment_version_and_enqueue_calculate_cohort(
-    cohort: Cohort, *, initiating_user: Optional[User], run_inline: bool = False
-) -> bool:
+def increment_version_and_enqueue_calculate_cohort(cohort: Cohort, *, initiating_user: Optional[User]) -> bool:
     """
     Returns False if dependency resolution failed and only `cohort` itself was enqueued instead
     of its full dependency chain, so callers that need to (e.g. the staff recalculate endpoint)
@@ -544,7 +540,7 @@ def increment_version_and_enqueue_calculate_cohort(
             capture_exception()
             # Fall back to calculating just this cohort without dependencies
             logger.warning("cohort_fallback_to_single_calculation", cohort_id=cohort.id)
-            _run_single_cohort_calculation(cohort, initiating_user, run_inline=run_inline)
+            _enqueue_single_cohort_calculation(cohort, initiating_user)
             return False
 
         # Create a chain of tasks to ensure sequential execution.
@@ -555,12 +551,6 @@ def increment_version_and_enqueue_calculate_cohort(
         for cohort_id in sorted_cohort_ids:
             current_cohort = seen_cohorts_cache.get(cohort_id)
             if current_cohort and not current_cohort.is_static:
-                if run_inline:
-                    if prepared_cohort_ids:
-                        time.sleep(2)
-                    _run_single_cohort_calculation(current_cohort, initiating_user, run_inline=True)
-                    prepared_cohort_ids.append(current_cohort.id)
-                    continue
                 _prepare_cohort_for_calculation(current_cohort)
                 prepared_cohort_ids.append(current_cohort.id)
                 task = calculate_cohort_ch.si(
@@ -583,12 +573,11 @@ def increment_version_and_enqueue_calculate_cohort(
                 raise
     else:
         logger.info("cohort_has_no_dependencies", cohort_id=cohort.id)
-        _run_single_cohort_calculation(cohort, initiating_user, run_inline=run_inline)
+        _enqueue_single_cohort_calculation(cohort, initiating_user)
 
     return True
 
 
-@transaction.atomic
 def _prepare_cohort_for_calculation(cohort: Cohort) -> None:
     """
     Prepare cohort for calculation by incrementing version and setting calculating state.
@@ -606,11 +595,9 @@ def _prepare_cohort_for_calculation(cohort: Cohort) -> None:
     cohort.refresh_from_db()
 
 
-def _run_single_cohort_calculation(cohort: Cohort, initiating_user: Optional[User], *, run_inline: bool) -> None:
+def _enqueue_single_cohort_calculation(cohort: Cohort, initiating_user: Optional[User]) -> None:
+    """Helper function to enqueue a single cohort for calculation"""
     _prepare_cohort_for_calculation(cohort)
-    if run_inline:
-        calculate_cohort_ch(cohort.id, cohort.pending_version, initiating_user.id if initiating_user else None)
-        return
     try:
         calculate_cohort_ch.delay(
             cohort.id,
@@ -645,19 +632,13 @@ def calculate_cohort_ch(
         posthoganalytics.tag("feature", Feature.COHORT.value)
         posthoganalytics.tag("cohort_id", cohort_id)
 
-        calculation_history = None
-        requested_version = pending_version
         try:
             cohort: Cohort = Cohort.objects.get(pk=cohort_id)
 
-            if cohort.is_static:
-                skip = cohort.pending_version is not None and pending_version < cohort.pending_version
-            else:
-                calculation_history = cohort.claim_calculation_attempt(requested_version, retries=self.request.retries)
-                skip = calculation_history is None
-            if skip:
+            # Skip calculation if this version is now obsolete (superseded by newer save)
+            if cohort.pending_version and pending_version < cohort.pending_version:
                 logger.info(
-                    "cohort_calculation_skipped_obsolete_or_duplicate",
+                    "cohort_calculation_skipped_obsolete",
                     cohort_id=cohort_id,
                     task_version=pending_version,
                     current_pending_version=cohort.pending_version,
@@ -677,10 +658,6 @@ def calculate_cohort_ch(
             if self.request.id:
                 tags.celery_task_id = self.request.id
             update_tags(tags)
-
-            if calculation_history is not None:
-                assert cohort.pending_version is not None
-                pending_version = cohort.pending_version
         except Exception as err:
             # Recalculation never started - calculate_people_ch's own bookkeeping (which handles
             # is_calculating/errors_calculating for failures during recalculation) never ran either.
@@ -688,10 +665,25 @@ def calculate_cohort_ch(
             # stranded "in flight" until the hourly reset_stuck_cohorts job, which would then charge
             # it an errors_calculating increment for a recalculation that never actually ran.
             if _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)):
-                from products.cohorts.backend.facade.api import record_calculation_start_failure
-
+                # pending_version guard extends _safe_reset_calculating_state with a null leg: never
+                # clear the flag out from under a newer calculation that superseded this one. A null
+                # pending_version means nothing newer is queued, so it clears too.
+                #
+                # errors_calculating and last_error_at are stamped alongside because they are the
+                # only brakes on re-enqueueing: last_error_at drives the exponential backoff and
+                # errors_calculating drives the MAX_ERRORS_CALCULATING cutoff. Clearing
+                # is_calculating without them would make a cohort failing here eligible again every
+                # cycle, forever. A later successful run resets both in calculate_people_ch.
                 save_recovery_bookkeeping(
-                    lambda: record_calculation_start_failure(cohort_id=cohort_id, requested_version=requested_version),
+                    lambda: Cohort.objects.filter(
+                        Q(pending_version__lte=pending_version) | Q(pending_version__isnull=True),
+                        pk=cohort_id,
+                        is_calculating=True,
+                    ).update(
+                        is_calculating=False,
+                        errors_calculating=F("errors_calculating") + 1,
+                        last_error_at=timezone.now(),
+                    ),
                     cohort_id=cohort_id,
                 )
             raise
@@ -699,7 +691,10 @@ def calculate_cohort_ch(
         cohort.calculate_people_ch(
             pending_version,
             initiating_user_id=initiating_user_id,
-            calculation_history=calculation_history,
+            # calculate_people_ch charges errors_calculating in its own except block and cannot see
+            # the retry machinery above it. Without this it would charge one increment per attempt,
+            # so a single fully-failed run would push a cohort most of the way to the
+            # MAX_ERRORS_CALCULATING cutoff that permanently drops it from recalculation.
             will_retry=lambda err: not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)),
         )
 

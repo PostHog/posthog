@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from posthog.test.base import BaseTest, _create_event, _create_person, flush_persons_and_events
-from unittest.mock import MagicMock, patch
+from unittest.mock import DEFAULT, MagicMock, patch
 
 from django.db import DEFAULT_DB_ALIAS, OperationalError
 from django.test import SimpleTestCase, override_settings
@@ -32,17 +32,13 @@ from posthog.exceptions import (
     ClickHouseQuerySizeExceeded,
     ClickHouseQueryTimeOut,
 )
-from posthog.models import Team
 from posthog.models.event.new_events_schema import events_read_settings
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.person.sql import INSERT_PERSON_STATIC_COHORT, PERSON_STATIC_COHORT_TABLE
 from posthog.settings import CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
-from posthog.tasks.calculate_cohort import calculate_cohort_ch
-from posthog.test.persons import create_person
 
 from products.cohorts.backend.models.calculation_history import CohortCalculationHistory
 from products.cohorts.backend.models.cohort import Cohort, CohortOrEmpty
-from products.cohorts.backend.models.sql import GET_COHORTPEOPLE_BY_COHORT_ID
 from products.cohorts.backend.models.util import (
     COHORT_QUERY_TIMEOUT_SECONDS,
     COHORT_STATS_COLLECTION_DELAY_SECONDS,
@@ -605,6 +601,29 @@ class TestCohortUtils(BaseTest):
             {"team_id": self.team.id, "cohort_id": cohort.id},
         )
         self.assertEqual((written, rows), (1, [(member,)]))
+
+    def test_recalculation_publishes_the_row_count_of_its_own_insert(self) -> None:
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_1"], properties={"plan": "paid"})
+        _create_person(team_id=self.team.pk, distinct_ids=["paid_2"], properties={"plan": "paid"})
+        _create_person(team_id=self.team.pk, distinct_ids=["free"], properties={"plan": "free"})
+        flush_persons_and_events()
+        cohort = _create_cohort(
+            team=self.team,
+            name="paid",
+            groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}],
+        )
+
+        def lagging_replica(query: str, *args: object, **kwargs: object) -> object:
+            reads_members = query.lstrip().startswith("SELECT") and "FROM cohortpeople" in query
+            return [(0,)] if reads_members else DEFAULT
+
+        with patch(
+            "products.cohorts.backend.models.util.sync_execute", wraps=sync_execute, side_effect=lagging_replica
+        ):
+            cohort.calculate_people_ch(pending_version=0)
+
+        cohort.refresh_from_db()
+        self.assertEqual(cohort.count, 2)
 
     def test_copy_to_postgres_rereads_until_it_has_seen_the_rows_it_wrote(self):
         cohort = _create_cohort(team=self.team, name="test_cohort", groups=[], is_static=True)
@@ -1959,113 +1978,6 @@ class TestGetFriendlyErrorMessage(SimpleTestCase):
         message = get_friendly_error_message("some_unknown_code")
         assert message is not None
         self.assertIn("an error occurred", message.lower())
-
-
-class TestCohortCalculationCount(BaseTest):
-    CLASS_DATA_LEVEL_SETUP = False
-
-    def test_failed_start_closes_the_single_reserved_attempt(self) -> None:
-        cohort = Cohort.objects.create(team=self.team, pending_version=1, is_calculating=True)
-        attempt = cohort.claim_calculation_attempt(1, retries=0)
-        assert attempt is not None
-        duplicate = cohort.claim_calculation_attempt(1, retries=0)
-        self.assertIsNone(duplicate)
-
-        Cohort.record_calculation_start_failure(cohort.pk, 1)
-        cohort.refresh_from_db()
-        attempt.refresh_from_db()
-        self.assertFalse(cohort.is_calculating)
-        self.assertEqual(cohort.errors_calculating, 1)
-        self.assertEqual(attempt.error_code, CohortErrorCode.INTERRUPTED)
-        self.assertIsNotNone(attempt.finished_at)
-        self.assertEqual(attempt.error, get_friendly_error_message(CohortErrorCode.INTERRUPTED, will_retry=False))
-
-    def test_duplicate_initial_delivery_preserves_published_membership(self) -> None:
-        cohort = Cohort.objects.create(
-            team=self.team,
-            pending_version=1,
-            groups=[{"properties": [{"key": "plan", "value": "paid", "type": "person"}]}],
-        )
-        original = create_person(team=self.team, properties={"plan": "paid"})
-        calculate_cohort_ch.apply(args=(cohort.pk, 1), throw=True)
-        create_person(team=self.team, properties={"plan": "paid"})
-        calculate_cohort_ch.apply(args=(cohort.pk, 1), throw=True)
-
-        cohort.refresh_from_db()
-        members = sync_execute(
-            GET_COHORTPEOPLE_BY_COHORT_ID, {"team_id": self.team.pk, "cohort_id": cohort.pk, "version": cohort.version}
-        )
-        self.assertEqual(cohort.count, 1)
-        self.assertEqual(members, [(original.uuid,)])
-
-    @parameterized.expand([("native", False), ("http", True)])
-    def test_publishes_the_retry_snapshot_size(self, _name: str, use_http: bool) -> None:
-        sibling = Team.objects.create(organization=self.organization, project=self.team.project)
-        cohort = Cohort.objects.create(
-            team=self.team,
-            pending_version=1,
-            is_calculating=True,
-            groups=[
-                {"properties": [{"key": "plan", "value": "paid", "type": "person"}]},
-                {
-                    "properties": [
-                        {"key": "region", "value": "west", "type": "person"},
-                        {"key": "status", "value": "active", "type": "person"},
-                    ]
-                },
-            ],
-        )
-        member = create_person(
-            team=self.team,
-            distinct_ids=["first", "second"],
-            properties={"plan": "paid", "region": "west", "status": "active"},
-        )
-        other_member = create_person(team=self.team, properties={"region": "west", "status": "active"})
-        failed_attempt_member = create_person(team=self.team)
-        interrupted = cohort.claim_calculation_attempt(1, retries=1)
-        assert interrupted is not None
-        duplicate = cohort.claim_calculation_attempt(1, retries=1)
-        self.assertIsNone(duplicate)
-        sync_execute(
-            "INSERT INTO cohortpeople (person_id, cohort_id, team_id, sign, version) VALUES",
-            [(failed_attempt_member.uuid, cohort.pk, self.team.pk, 1, 2)],
-            settings={"distributed_foreground_insert": 1},
-        )
-
-        def execute_with_lagging_replica(query, *args, **kwargs):
-            if query.lstrip().startswith("SELECT") and "FROM cohortpeople" in query:
-                return [(0,)]
-            return sync_execute(query, *args, **kwargs)
-
-        with (
-            override_settings(CLICKHOUSE_USE_HTTP=use_http),
-            patch("products.cohorts.backend.models.util.sync_execute", side_effect=execute_with_lagging_replica),
-        ):
-            result = calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=2, throw=True)
-
-        self.assertTrue(result.successful())
-
-        cohort.refresh_from_db()
-        self.assertEqual((cohort.pending_version, cohort.version, cohort.count), (3, 3, 2))
-        interrupted.refresh_from_db()
-        self.assertEqual(interrupted.error_code, CohortErrorCode.INTERRUPTED)
-        history = CohortCalculationHistory.objects.filter(cohort=cohort, error_code__isnull=True).values_list(
-            "team_id", "count"
-        )
-        self.assertCountEqual(history, [(self.team.pk, 2), (sibling.pk, 0)])
-        members = sync_execute(
-            GET_COHORTPEOPLE_BY_COHORT_ID, {"team_id": self.team.pk, "cohort_id": cohort.pk, "version": cohort.version}
-        )
-        self.assertCountEqual(members, [(member.uuid,), (other_member.uuid,)])
-
-        calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=2, throw=True)
-        cohort.refresh_from_db()
-        self.assertEqual((cohort.pending_version, cohort.version, cohort.count), (3, 3, 2))
-
-        Cohort.objects.filter(pk=cohort.pk).update(pending_version=4)
-        calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=3, throw=True)
-        cohort.refresh_from_db()
-        self.assertEqual((cohort.pending_version, cohort.version), (4, 3))
 
 
 class TestRecalculationErrorRecovery(BaseTest):

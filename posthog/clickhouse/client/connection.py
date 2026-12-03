@@ -3,14 +3,14 @@ import json
 import time
 import base64
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import field
 from datetime import date, timedelta
 from enum import StrEnum
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn, cast
+from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
 
@@ -19,13 +19,12 @@ from clickhouse_driver.columns.datecolumn import DateColumn
 from clickhouse_driver.columns.tuplecolumn import TupleColumn
 from clickhouse_pool import ChPool
 from prometheus_client import Counter, Gauge
-from urllib3.util import Retry
 
 from posthog.dataclasses import frozen
 
 if TYPE_CHECKING:
+    from clickhouse_connect.driver import Client as HttpClient
     from clickhouse_connect.driver.external import ExternalData
-    from clickhouse_connect.driver.httpclient import HttpClient
 
 from posthog.clickhouse.client.deferred_setup import clickhouse_test_setup
 from posthog.clickhouse.workload import Workload
@@ -420,16 +419,6 @@ def _to_http_external_data(external_tables: list[Mapping[str, Any]] | None) -> "
     return external_data
 
 
-class ClickHouseInsertReceiptError(ConnectionError):
-    pass
-
-
-class _NoInsertReplay(Retry):
-    def increment(self, *args: object, error: BaseException | None = None, **kwargs: object) -> NoReturn:
-        # A lost response can follow a committed write, even on a connection reset.
-        raise ClickHouseInsertReceiptError("ClickHouse insert did not return a response") from error
-
-
 class ProxyClient:
     def __init__(self, client: "HttpClient"):
         self._client = client
@@ -446,15 +435,12 @@ class ProxyClient:
         settings=None,
         types_check=False,
         columnar=False,
-        return_insert_count: bool = False,
     ):
         self.last_query_summary = None
         if query_id:
             if settings is None:
                 settings = {}
             settings["query_id"] = query_id
-        if return_insert_count:
-            return self._execute_counted_insert(query, params, settings, external_tables)
         result = self._client.query(
             query=query,
             parameters=params,
@@ -475,43 +461,6 @@ class ProxyClient:
             column_types_driver_format = [(a, b.name) for (a, b) in zip(result.column_names, result.column_types)]
             return result.result_set, column_types_driver_format
         return result.result_set
-
-    def _execute_counted_insert(
-        self,
-        query: str,
-        params: dict[str, object] | Sequence[object] | None,
-        settings: Mapping[str, object] | None,
-        external_tables: list[Mapping[str, Any]] | None,
-    ) -> int:
-        from clickhouse_connect.driver.exceptions import OperationalError as HttpOperationalError  # noqa: PLC0415
-        from clickhouse_connect.driver.summary import QuerySummary as HttpQuerySummary  # noqa: PLC0415
-
-        from posthog.errors import wrap_clickhouse_query_error  # noqa: PLC0415
-
-        retries = self._client.http_retries
-        # The HTTP client passes this to urllib3, which accepts either an integer or a Retry policy.
-        self._client.http_retries = cast(int, _NoInsertReplay(total=0))
-        try:
-            result = self._client.command(
-                query,
-                parameters=params,
-                settings={**(settings or {}), "wait_end_of_query": 1},
-                external_data=_to_http_external_data(external_tables),
-            )
-        except HttpOperationalError as error:
-            server_error = wrap_clickhouse_query_error(error)
-            if server_error is not error:
-                raise
-            raise ClickHouseInsertReceiptError("ClickHouse insert did not return a response") from error
-        finally:
-            self._client.http_retries = retries
-        if not isinstance(result, HttpQuerySummary) or "written_rows" not in result.summary:
-            raise ClickHouseInsertReceiptError("ClickHouse did not report the number of rows written")
-        self.last_query_summary = QuerySummary(
-            rows=int(result.summary.get("read_rows", 0)),
-            elapsed_ns=int(result.summary.get("elapsed_ns", 0)),
-        )
-        return result.written_rows
 
     # Implement methods for session managment: https://peps.python.org/pep-0343/ so ProxyClient can be used in all places a clickhouse_driver.Client is.
     def __enter__(self):
@@ -556,7 +505,7 @@ def get_http_client(**overrides):
         "pool_mgr": _clickhouse_http_pool_mgr(),
         **overrides,
     }
-    yield ProxyClient(cast("HttpClient", get_client(**kwargs)))
+    yield ProxyClient(get_client(**kwargs))
 
 
 # Named users that exist on the logs cluster. Every other named user exists on the main cluster

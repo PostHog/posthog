@@ -3,7 +3,7 @@ import traceback
 
 from django.core.management.base import BaseCommand
 
-from posthog.tasks.calculate_cohort import increment_version_and_enqueue_calculate_cohort
+from posthog.tasks.calculate_cohort import calculate_cohort_ch, increment_version_and_enqueue_calculate_cohort
 
 from products.cohorts.backend.models.cohort import Cohort
 
@@ -31,7 +31,8 @@ class Command(BaseCommand):
         """
         try:
             c = Cohort.objects.get(pk=cohort_id)
-            increment_version_and_enqueue_calculate_cohort(c, initiating_user=None, run_inline=True)
+            increment_version_and_enqueue_calculate_cohort(c, initiating_user=None)
+            calculate_cohort_ch(c.id, c.pending_version, None)
             self.stdout.write(self.style.SUCCESS(f"Successfully calculated cohort {cohort_id}"))
         except Exception as e:
             error_msg = f"Error calculating cohort: {e}\n\nFull traceback:\n{traceback.format_exc()}"
