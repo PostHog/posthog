@@ -5,6 +5,7 @@ from parameterized import parameterized
 
 from products.replay_vision.backend.models.replay_scanner import ScannerDisabledReason, SweepPauseReason
 from products.replay_vision.backend.scanner_status import (
+    ObservationPresence,
     ScannerStatus,
     ScannerStatusInputs,
     ScannerStatusReason,
@@ -30,9 +31,9 @@ HEALTHY = ScannerStatusInputs(
     replay_off=False,
     has_recent_recordings=True,
     quota_exhausted=False,
-    observed_current_version=True,
-    ever_observed=True,
+    observation_presence=ObservationPresence(since_current_version=True, ever=True),
 )
+UNMATCHED_SINCE_CHANGE = ObservationPresence(since_current_version=False, ever=True)
 
 
 def _created_minutes_ago(minutes: int) -> dict:
@@ -69,7 +70,7 @@ class TestScannerStatus:
             ),
             (
                 "no recordings instead of blaming the filters",
-                {"has_recent_recordings": False, "observed_current_version": False},
+                {"has_recent_recordings": False, "observation_presence": UNMATCHED_SINCE_CHANGE},
                 ScannerStatus.NO_RECORDINGS,
                 None,
             ),
@@ -125,25 +126,35 @@ class TestScannerStatus:
             ),
             (
                 "never matched",
-                {"observed_current_version": False, "ever_observed": False},
+                {"observation_presence": ObservationPresence(since_current_version=False, ever=False)},
                 ScannerStatus.NO_MATCHES,
                 ScannerStatusReason.NEVER_MATCHED,
             ),
             (
                 "no matches since the last change, ahead of throttled",
-                {"observed_current_version": False, "throttle_factor": 3, "sweep_interval": dt.timedelta(minutes=15)},
+                {
+                    "observation_presence": UNMATCHED_SINCE_CHANGE,
+                    "throttle_factor": 3,
+                    "sweep_interval": dt.timedelta(minutes=15),
+                },
                 ScannerStatus.NO_MATCHES,
                 ScannerStatusReason.NO_MATCHES_SINCE_CHANGE,
             ),
             (
+                "no presence answer never reads as no matches",
+                {"observation_presence": None},
+                ScannerStatus.RUNNING,
+                None,
+            ),
+            (
                 "no matches waits a day after an edit",
-                {"observed_current_version": False, "updated_at": NOW - dt.timedelta(hours=2)},
+                {"observation_presence": UNMATCHED_SINCE_CHANGE, "updated_at": NOW - dt.timedelta(hours=2)},
                 ScannerStatus.RUNNING,
                 None,
             ),
             (
                 "delayed ahead of no matches, since no sweep ran to match anything",
-                {"observed_current_version": False, "last_swept_at": NOW - dt.timedelta(hours=3)},
+                {"observation_presence": UNMATCHED_SINCE_CHANGE, "last_swept_at": NOW - dt.timedelta(hours=3)},
                 ScannerStatus.DELAYED,
                 None,
             ),

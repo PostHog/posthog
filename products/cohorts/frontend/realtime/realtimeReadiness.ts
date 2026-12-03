@@ -41,6 +41,8 @@ export function unpreparableReasonSentence(realtime: CohortRealtimeReadinessApi)
     switch (realtime.reason) {
         case 'unsupported_time_range':
             return "One of its event criteria uses a time range realtime cohorts don't support. Use a range of whole days back from today, such as the last 7 days, then save the cohort."
+        case 'negated_criteria':
+            return 'Some people match it only through negated criteria, such as "Did not complete event". Put each negated criterion in a group that matches all criteria and includes one that isn\'t negated, then save the cohort.'
         case 'history_over_limit':
             return realtime.history_limit_days === null
                 ? null

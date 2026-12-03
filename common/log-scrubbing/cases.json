@@ -1,0 +1,515 @@
+{
+    "text": [
+        ["https://user:hunter2@example.com/a?b=1", "https://example.com/a?b=1"],
+        ["https://user@example.com/a", "https://example.com/a"],
+        [" \nhttps://user:pw@example.com/x", " \nhttps://example.com/x"],
+        ["http://user:p@ss@[::1/path", "http://[::1/path"],
+        ["https://example.com/users/@me", "https://example.com/users/@me"],
+        ["https://example.com:bad?contact@host&token=fake", "https://example.com:bad?contact@host&token=[REDACTED]"],
+        ["file:///build@cache/report.log", "file:///build@cache/report.log"],
+        ["mailto:someone@example.com", "mailto:someone@example.com"],
+        ["https://example.com/?Token=abc", "https://example.com/?Token=[REDACTED]"],
+        ["https://example.com/?API_KEY=abc", "https://example.com/?API_KEY=[REDACTED]"],
+        [
+            "https://example.com/cb?next=https://example.org/x?token=abc&page=2",
+            "https://example.com/cb?next=https://example.org/x?token=[REDACTED]&page=2"
+        ],
+        ["https://example.com/a?b?token=abc", "https://example.com/a?b?token=[REDACTED]"],
+        ["https://example.com/?personal_api_key=abc", "https://example.com/?personal_api_key=[REDACTED]"],
+        [
+            "https://example.com/cb?Access_Token=a&refresh_token=b&ID_TOKEN=c",
+            "https://example.com/cb?Access_Token=[REDACTED]&refresh_token=[REDACTED]&ID_TOKEN=[REDACTED]"
+        ],
+        [
+            "https://example.com/?client_secret=a&Secret=b&password=c&PASSWD=d",
+            "https://example.com/?client_secret=[REDACTED]&Secret=[REDACTED]&password=[REDACTED]&PASSWD=[REDACTED]"
+        ],
+        [
+            "https://example.com/cb?Code=a&state=s&signature=b",
+            "https://example.com/cb?Code=[REDACTED]&state=s&signature=[REDACTED]"
+        ],
+        [
+            "https://bucket.example.com/k?X-Amz-Credential=a%2Fb&X-Amz-Expires=60&X-Amz-Security-Token=t&X-Amz-Signature=s",
+            "https://bucket.example.com/k?X-Amz-Credential=[REDACTED]&X-Amz-Expires=60&X-Amz-Security-Token=[REDACTED]&X-Amz-Signature=[REDACTED]"
+        ],
+        ["https://example.com/?api%5Fkey=abc", "https://example.com/?api%5Fkey=[REDACTED]"],
+        [
+            "https://example.com/?payment_intent_client_secret=a&csrf-token=b&x_api_key=c&x-api-key=d&event=$feature_flag_called",
+            "https://example.com/?payment_intent_client_secret=[REDACTED]&csrf-token=[REDACTED]&x_api_key=[REDACTED]&x-api-key=[REDACTED]&event=$feature_flag_called"
+        ],
+        [
+            "https://example.com/p?z=1&utm_source=x&a=%20b&flag&tokenize=y",
+            "https://example.com/p?z=1&utm_source=x&a=%20b&flag&tokenize=y"
+        ],
+        ["https://example.com/?project=phc_fakePublicKey123", "https://example.com/?project=phc_fakePublicKey123"],
+        [
+            "https://example.com/?Key=a&apikey=b&API-KEY=c&appid=d&auth=e&auth_token=f",
+            "https://example.com/?Key=[REDACTED]&apikey=[REDACTED]&API-KEY=[REDACTED]&appid=[REDACTED]&auth=[REDACTED]&auth_token=[REDACTED]"
+        ],
+        [
+            "https://example.com/t?code_verifier=a&client_assertion=b&subject_token=c&actor_token=d&id_token_hint=e",
+            "https://example.com/t?code_verifier=[REDACTED]&client_assertion=[REDACTED]&subject_token=[REDACTED]&actor_token=[REDACTED]&id_token_hint=[REDACTED]"
+        ],
+        [
+            "https://store.example.com/b?sv=1&sig=a&X-Goog-Credential=b&X-Goog-Signature=c",
+            "https://store.example.com/b?sv=1&sig=[REDACTED]&X-Goog-Credential=[REDACTED]&X-Goog-Signature=[REDACTED]"
+        ],
+        ["https://example.com/keys/phx_fakeSecret123/x", "https://example.com/keys/[REDACTED]/x"],
+        [
+            "https://example.com/?a=phs_fake1&b=pha_fake2&c=phr_fake3&d=phh_fake4&e=phe_fake5",
+            "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]"
+        ],
+        ["https://example.com/?next=%2Fkeys%2Fphx_fakeSecret123", "https://example.com/?next=%2Fkeys%2F[REDACTED]"],
+        [
+            "https://example.com/?a=sk-ant-fake_key-1&b=sk-fakeFakeFakeFake1234",
+            "https://example.com/?a=[REDACTED]&b=[REDACTED]"
+        ],
+        ["https://example.com/?a=sk-short", "https://example.com/?a=sk-short"],
+        [
+            "https://example.com/?a=ghp_fake1&b=gho_fake2&c=ghu_fake3&d=ghs_fake4&e=ghr_fake5&f=github_pat_fake_6",
+            "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]&d=[REDACTED]&e=[REDACTED]&f=[REDACTED]"
+        ],
+        [
+            "https://example.com/?a=xoxb-fake-1&b=xoxp-fake-2&c=xoxa-fake-3",
+            "https://example.com/?a=[REDACTED]&b=[REDACTED]&c=[REDACTED]"
+        ],
+        [
+            "https://example.com/graphs_total/task-0123456789abcdef0123",
+            "https://example.com/graphs_total/task-0123456789abcdef0123"
+        ],
+        [
+            "https://example.com/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/?q=caf%C3%A9&lang=日本",
+            "https://example.com/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/日本語-ünïcödé/?q=caf%C3%A9&lang=日本"
+        ],
+        [
+            "https://example.com/cb?next=https://u:pw@example.org/x&page=2",
+            "https://example.com/cb?next=https://example.org/x&page=2"
+        ],
+        ["plain text", "plain text"],
+        [
+            "Fetching 'https://user:pw@example.com/a?api_key=abc&page=2#x' failed",
+            "Fetching 'https://example.com/a?api_key=[REDACTED]&page=2#x' failed"
+        ],
+        [
+            "from http://example.com/?token=a to wss://u:p@example.com/s",
+            "from http://example.com/?token=[REDACTED] to wss://example.com/s"
+        ],
+        ["key phx_fakeSecret123 rejected", "key [REDACTED] rejected"],
+        [
+            "redirect to https://example.com/cb#access_token=fake&state=s&next=https://u:pw@example.com/x done",
+            "redirect to https://example.com/cb#access_token=[REDACTED]&state=s&next=https://example.com/x done"
+        ],
+        ["GET https://user:pa'ss@example.com/a failed", "GET https://example.com/a failed"],
+        [
+            "open https://example.com/cb#access_token=fa?ke&state=s now",
+            "open https://example.com/cb#access_token=[REDACTED]&state=s now"
+        ],
+        [
+            "open https://example.com/#/reset?token=fake&step=2 now",
+            "open https://example.com/#/reset?token=[REDACTED]&step=2 now"
+        ],
+        ["GET https://example.com/search?q=bearer+bond done", "GET https://example.com/search?q=bearer+bond done"],
+        [
+            "GET https://example.com/search?q=bearer%20bond%20prices done",
+            "GET https://example.com/search?q=bearer%20bond%20prices done"
+        ],
+        [
+            "GET https://example.com/search?q=bearer+bond+market+prices done",
+            "GET https://example.com/search?q=bearer+bond+market+prices done"
+        ],
+        [
+            "GET https://example.com/?token=fixture,status=503,attempt=2",
+            "GET https://example.com/?token=[REDACTED],status=503,attempt=2"
+        ],
+        [
+            "GET https://example.com:bad/docs/@alice/profile failed",
+            "GET https://example.com:bad/docs/@alice/profile failed"
+        ],
+        ["GET https://example.com:bad/report@v2 failed", "GET https://example.com:bad/report@v2 failed"],
+        [
+            "GET https://example.com/?token=fake,api_key=fake done",
+            "GET https://example.com/?token=[REDACTED],api_key=[REDACTED] done"
+        ],
+        [
+            "GET https://example.com/search?q=bearer+bond+2026 done",
+            "GET https://example.com/search?q=bearer+bond+2026 done"
+        ],
+        [
+            "GET https://example.com/keys/phx_fake%2Fdetails done",
+            "GET https://example.com/keys/[REDACTED]%2Fdetails done"
+        ],
+        ["GET 'https://example.com/?token=fake':status=500", "GET 'https://example.com/?token=[REDACTED]':status=500"],
+        ["GET https://example.com/?q=phx_example%20public done", "GET https://example.com/?q=[REDACTED]%20public done"],
+        [
+            "GET https://example.com/?authorization=Bearer%20fixture.A+BcDe0123&x=1 done",
+            "GET https://example.com/?authorization=[REDACTED]&x=1 done"
+        ],
+        ["GET https://example.com/?page+code=500&x=1 done", "GET https://example.com/?page+code=500&x=1 done"],
+        ["GET https://example.com/?filter:code=200&x=1 done", "GET https://example.com/?filter:code=200&x=1 done"],
+        ["GET https://example.com/search?q=bearer+2026 done", "GET https://example.com/search?q=bearer+2026 done"],
+        [
+            "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done",
+            "GET https://example.com/search?q=bearer+corporate-bond+fixed_rate done"
+        ],
+        [
+            "GET https://example.com/reports?エラーcode=404&x=1 done",
+            "GET https://example.com/reports?エラーcode=404&x=1 done"
+        ],
+        ["{\"url\":\"https://user:pa\\\"ss@example.com/a\"}", "{\"url\":\"https://example.com/a\"}"],
+        [
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}",
+            "{\"url\":\"https://example.com\",\"email\":\"person@example.org\"}"
+        ],
+        ["{\"u\":\"https:\\/\\/user:pw@example.com\\/a\"}", "{\"u\":\"https:\\/\\/example.com\\/a\"}"],
+        [
+            "GET https://example.com/?authorization=Bearer%20OnlyLetters&page=2 failed",
+            "GET https://example.com/?authorization=[REDACTED]&page=2 failed"
+        ],
+        ["GET https://example.com/?password=!hunter2 done", "GET https://example.com/?password=[REDACTED] done"],
+        ["GET https://o'brien:fixture@example.com/x done", "GET https://example.com/x done"],
+        ["GET ht\ttps://user:pw@example.com/a failed", "GET ht\ttps://example.com/a failed"],
+        [
+            "hosts https://a.example.com/x,https://u:pw@b.example.com/y",
+            "hosts https://a.example.com/x,https://b.example.com/y"
+        ],
+        [
+            "GET https://example.com/cb?next=https://u:pw@example.org/x&page=2 failed",
+            "GET https://example.com/cb?next=https://example.org/x&page=2 failed"
+        ],
+        [
+            "hosts https://a.example.com/?page=1,https://b.example.com/?token=fake done",
+            "hosts https://a.example.com/?page=1,https://b.example.com/?token=[REDACTED] done"
+        ],
+        [
+            "hosts https://a.example.com/?token=fake,https://u:pw@b.example.com/?event=signup done",
+            "hosts https://a.example.com/?token=[REDACTED],https://b.example.com/?event=signup done"
+        ],
+        [
+            "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done",
+            "hosts https://cdn.example.com:8443,https://assets.example.com/notice/@me done"
+        ],
+        [
+            "GET https://example.com:bad/manual#contact=alice@example.com failed",
+            "GET https://example.com:bad/manual#contact=alice@example.com failed"
+        ],
+        [
+            "{\"log\":\"{\\\"url\\\":\\\"https://example.com/?token=fake\\\",\\\"status\\\":500}\"}",
+            "{\"log\":\"{\\\"url\\\":\\\"https://example.com/?token=[REDACTED]\\\",\\\"status\\\":500}\"}"
+        ],
+        [
+            "{\"url\":\"https://example.com/?token=ab\\\\\",\"status\":500}",
+            "{\"url\":\"https://example.com/?token=[REDACTED]\\\\\",\"status\":500}"
+        ],
+        [
+            "GET https://example.com:bad?token=prefix@secretSuffix failed",
+            "GET https://example.com:bad?token=[REDACTED] failed"
+        ],
+        [
+            "GET https://example.com/cb?next=https://example.org/x?token=fake&page=2 failed",
+            "GET https://example.com/cb?next=https://example.org/x?token=[REDACTED]&page=2 failed"
+        ],
+        [
+            "GET https://example.com/O'Brien?token=fake&page=2 failed",
+            "GET https://example.com/O'Brien?token=[REDACTED]&page=2 failed"
+        ],
+        [
+            "{\"url\":\"https://example.com/O'Brien?token=fake\",\"status\":500}",
+            "{\"url\":\"https://example.com/O'Brien?token=[REDACTED]\",\"status\":500}"
+        ],
+        [
+            "Event: 'https://example.com/p?event=signup',status=500 done",
+            "Event: 'https://example.com/p?event=signup',status=500 done"
+        ],
+        [
+            "GET https://example.com/cb?next=https://user:first@second@example.org/a&page=2 failed",
+            "GET https://example.com/cb?next=https://example.org/a&page=2 failed"
+        ],
+        [
+            "url='https://example.com/?token=fake',status=failed",
+            "url='https://example.com/?token=[REDACTED]',status=failed"
+        ],
+        [
+            "'https://a.example.com/?token=fake','https://b.example.com/?password=fake' failed",
+            "'https://a.example.com/?token=[REDACTED]','https://b.example.com/?password=[REDACTED]' failed"
+        ],
+        ["GET https://example.com/a',b?token=fake failed", "GET https://example.com/a',b?token=[REDACTED] failed"],
+        [
+            "Event: 'https://example.com/p?token=fake&event=signup' done",
+            "Event: 'https://example.com/p?token=[REDACTED]&event=signup' done"
+        ],
+        [
+            "Function completed in 12ms. Sync: 0ms. Mem: 0.17kb. Ops: 28. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'",
+            "Function completed in 12ms. Sync: 0ms. Mem: 0.17kb. Ops: 28. Event: 'https://us.posthog.com/project/1/events/0190a1b2-c3d4/2026-12-01T12:00:00.000Z'"
+        ],
+        [
+            "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'",
+            "Event: 'https://us.posthog.com/project/1/events/0190a1b2/2026-12-01T12:00:00Z?event=%24feature_flag_called'"
+        ],
+        [
+            "Fetch response:, {\"status\":200,\"body\":{\"next\":\"https://api.example.com/v1/items?page=2&limit=50\"}}",
+            "Fetch response:, {\"status\":200,\"body\":{\"next\":\"https://api.example.com/v1/items?page=2&limit=50\"}}"
+        ],
+        [
+            "TypeError: Cannot read properties of undefined (reading 'url')\n    at fn (/app/nodejs/src/cdp/utils.ts:12:5)",
+            "TypeError: Cannot read properties of undefined (reading 'url')\n    at fn (/app/nodejs/src/cdp/utils.ts:12:5)"
+        ],
+        [
+            "Sending to someone@example.com with project token phc_fakePublicKey123",
+            "Sending to someone@example.com with project token phc_fakePublicKey123"
+        ],
+        [
+            "Missing token, key or secret. Check the password and the Bearer header.",
+            "Missing token, key or secret. Check the password and the Bearer header."
+        ],
+        [
+            "Expected Bearer authentication-required, got Bearer <token>",
+            "Expected Bearer authentication-required, got Bearer <token>"
+        ],
+        [
+            "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo",
+            "task-0123456789abcdef0123 risk-assessment-weekly ghost_user phase_2 xoxo"
+        ],
+        [
+            "postgres://localhost:5432/posthog and rediss://example.com:6379/0 and http://[::1]:8000/x",
+            "postgres://localhost:5432/posthog and rediss://example.com:6379/0 and http://[::1]:8000/x"
+        ],
+        ["Read the docs (see https://posthog.com/docs/cdp).", "Read the docs (see https://posthog.com/docs/cdp)."],
+        ["Read (https://example.com/help#setup),status=failed", "Read (https://example.com/help#setup),status=failed"],
+        [
+            "See https://example.com/ci#file:///build@cache/report.log for details",
+            "See https://example.com/ci#file:///build@cache/report.log for details"
+        ],
+        [
+            "mailto:someone@example.com and file:///build@cache/report.log",
+            "mailto:someone@example.com and file:///build@cache/report.log"
+        ],
+        ["🦔 café 日本語 https://example.com/日本?q=café", "🦔 café 日本語 https://example.com/日本?q=café"],
+        ["", ""],
+        ["GET https://u:pa'ss@example.com/a failed", "GET https://example.com/a failed"],
+        ["GET https://u:pa,ss@example.com/a failed", "GET https://example.com/a failed"],
+        ["GET https://u:pa\\\"ss@example.com/a failed", "GET https://example.com/a failed"],
+        ["GET https://u:fake@part@example.com/a failed", "GET https://example.com/a failed"],
+        ["connect redis://:pa,ss@cache.example.com:6379/0 failed", "connect redis://cache.example.com:6379/0 failed"],
+        ["Authorization: Bearer fake0token0value0x1", "Authorization: Bearer [REDACTED]"],
+        ["Authorization: Basic ZmFrZTpmYWtlLXB3", "Authorization: Basic [REDACTED]"],
+        ["Authorization: Api-Key fake0token0value0x1", "Authorization: [REDACTED]"],
+        [
+            "Rejected: Authorization: Api-Key password=\"fake-pw\"",
+            "Rejected: Authorization: [REDACTED] password=\"[REDACTED]\""
+        ],
+        ["Authorization: Api-Key password = fake-pw", "Authorization: [REDACTED] password = [REDACTED]"],
+        [
+            "upstream authorization=retry Bearer fake0token0value0x1 failed",
+            "upstream authorization=[REDACTED] Bearer [REDACTED] failed"
+        ],
+        ["Authorization: Api-Key a%3Db_token:fake-value1", "Authorization: [REDACTED]"],
+        [
+            "Authorization: Api-Key aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa_token=fake-value1",
+            "Authorization: [REDACTED]"
+        ],
+        [
+            "headers {\"authorization\": \"Api-Key fake0token0value0x1\"} sent",
+            "headers {\"authorization\": \"[REDACTED]\"} sent"
+        ],
+        ["https://example.com/a?password=basic failed", "https://example.com/a?password=[REDACTED]"],
+        ["token: Bearer fake0token0value0x1", "token: [REDACTED]"],
+        ["authorization=Basic ZmFrZTpmYWtlLXB3 sent", "authorization=Basic [REDACTED] sent"],
+        [
+            "headers {\"Authorization\": \"Basic ZmFrZTpmYWtlLXB3\"} sent",
+            "headers {\"Authorization\": \"Basic [REDACTED]\"} sent"
+        ],
+        [
+            "{\\\"authorization\\\":\\\"Bearer fake0token0value0x1\\\"}",
+            "{\\\"authorization\\\":\\\"Bearer [REDACTED]\\\"}"
+        ],
+        [
+            "GET https://example.com/?password=fake%26tail&page=2 done",
+            "GET https://example.com/?password=[REDACTED]&page=2 done"
+        ],
+        ["login password=fake%pass done", "login password=[REDACTED] done"],
+        [
+            "GET https://example.com/?api%5Fkey=fake&page=2 done",
+            "GET https://example.com/?api%5Fkey=[REDACTED]&page=2 done"
+        ],
+        [
+            "GET https://example.com/cb?next=https%3A%2F%2Fexample.com%2F%3Ftoken%3Dfake done",
+            "GET https://example.com/cb?next=https%3A%2F%2Fexample.com%2F%3Ftoken%3D[REDACTED] done"
+        ],
+        [
+            "GET https://example.com/cb?next=https%3A%2F%2Fexample.com%2F%3Ftoken%3Dfake%26page%3D2&lang=en done",
+            "GET https://example.com/cb?next=https%3A%2F%2Fexample.com%2F%3Ftoken%3D[REDACTED]&lang=en done"
+        ],
+        [
+            "redirect https://example.com/cb#code=fake&state=s done",
+            "redirect https://example.com/cb#code=[REDACTED]&state=s done"
+        ],
+        ["cache miss key=cache:team:2 code=503", "cache miss key=cache:team:2 code=503"],
+        ["{'password': 'fake-pw', 'user': 'someone'}", "{'password': '[REDACTED]', 'user': 'someone'}"],
+        ["token = fake-value next", "token = [REDACTED] next"],
+        ["ValueError: token = fake-value next", "ValueError: token = [REDACTED] next"],
+        ["sent Bearer fake0token0value0x1 ok", "sent Bearer [REDACTED] ok"],
+        [
+            "GET https://example.com/?h=Bearer%20fake0token0value0x1 done",
+            "GET https://example.com/?h=Bearer%20[REDACTED] done"
+        ],
+        [
+            "GET https://example.com/?access_token=fake&x-amz-signature=fake&event=signup done",
+            "GET https://example.com/?access_token=[REDACTED]&x-amz-signature=[REDACTED]&event=signup done"
+        ],
+        ["db_password: fake-pw retries=3", "db_password: [REDACTED] retries=3"],
+        ["aws.secret=fake-secret region=us-east-1", "aws.secret=[REDACTED] region=us-east-1"],
+        [
+            "GET https://example.com/?Code=fake&sig=fake&auth=fake&appid=fake&key=fake&keys=2 done",
+            "GET https://example.com/?Code=[REDACTED]&sig=[REDACTED]&auth=[REDACTED]&appid=[REDACTED]&key=[REDACTED]&keys=2 done"
+        ],
+        [
+            "GET https://example.com/?next=%2Fa%3Fcode%3Dfake done",
+            "GET https://example.com/?next=%2Fa%3Fcode%3D[REDACTED] done"
+        ]
+    ],
+    "fields": [
+        [
+            {
+                "url": "https://u:fake-pw@example.com/a?token=fake&page=2",
+                "status": 503,
+                "ok": false,
+                "none": null
+            },
+            {
+                "url": "https://example.com/a?token=[REDACTED]&page=2",
+                "status": 503,
+                "ok": false,
+                "none": null
+            }
+        ],
+        [
+            {
+                "password": {
+                    "nested": "fake"
+                },
+                "api_key": 12345,
+                "headers": {
+                    "Authorization": "Bearer fake0token0value0x1",
+                    "X-Api-Key": "fake",
+                    "accept": "text/html"
+                }
+            },
+            {
+                "password": "[REDACTED]",
+                "api_key": "[REDACTED]",
+                "headers": {
+                    "Authorization": "[REDACTED]",
+                    "X-Api-Key": "[REDACTED]",
+                    "accept": "text/html"
+                }
+            }
+        ],
+        [
+            {
+                "key": "cache:team:2",
+                "code": 503,
+                "sig": "fake-sig-kept-as-field",
+                "auth": true
+            },
+            {
+                "key": "cache:team:2",
+                "code": 503,
+                "sig": "fake-sig-kept-as-field",
+                "auth": true
+            }
+        ],
+        [
+            {
+                "requests": [
+                    {
+                        "access_token": "fake"
+                    },
+                    "https://example.com/?token=fake",
+                    7,
+                    null,
+                    [true]
+                ]
+            },
+            {
+                "requests": [
+                    {
+                        "access_token": "[REDACTED]"
+                    },
+                    "https://example.com/?token=[REDACTED]",
+                    7,
+                    null,
+                    [true]
+                ]
+            }
+        ],
+        [
+            {
+                "https://u:fake-pw@example.com/a?token=fake": 1,
+                "https://example.com/b": "https://example.com/b?code=fake"
+            },
+            {
+                "https://example.com/a?token=[REDACTED]": 1,
+                "https://example.com/b": "https://example.com/b?code=[REDACTED]"
+            }
+        ],
+        [
+            {
+                "https://example.com/?token=one": 1,
+                "https://example.com/?token=two": 2
+            },
+            {
+                "https://example.com/?token=[REDACTED]": 2
+            }
+        ],
+        [
+            {
+                "message": "retry Bearer fake0token0value0x1 for phx_fakeSecret123"
+            },
+            {
+                "message": "retry Bearer [REDACTED] for [REDACTED]"
+            }
+        ],
+        [
+            {
+                "a": {
+                    "b": {
+                        "c": {
+                            "d": {
+                                "e": {
+                                    "six": "https://example.com/?token=fake",
+                                    "f": {
+                                        "seven": "past-the-cap"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            {
+                "a": {
+                    "b": {
+                        "c": {
+                            "d": {
+                                "e": {
+                                    "six": "https://example.com/?token=[REDACTED]",
+                                    "f": {
+                                        "seven": "[REDACTED]"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        ],
+        [
+            {
+                "list": [[[[["six", ["seven"]]]]]]
+            },
+            {
+                "list": [[[[["six", ["[REDACTED]"]]]]]]
+            }
+        ]
+    ]
+}

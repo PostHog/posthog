@@ -24,6 +24,7 @@ from products.workflows.backend.facade.enums import (
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
     SetupStepKey,
+    TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
     WorkflowProposalStatus,
 )
@@ -1572,3 +1573,32 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
+
+
+@frozen
+class TeamMemberSlackDm:
+    recipient: str
+    text: str
+
+
+@frozen
+class TeamMemberSlackDmResult:
+    outcome: TeamMemberSlackDmOutcome
+    detail: str
+    slack_user_id: str | None = None
+
+
+class TeamMemberSlackDmIntegrationNotFound(Exception):
+    """The Slack integration is not one of this project's."""
+
+
+class TeamMemberSlackDmUndeliverable(Exception):
+    """The message cannot reach the recipient. The text goes verbatim to the workflow logs."""
+
+
+class TeamMemberSlackDmInFlight(Exception):
+    """Another attempt of the same workflow step is still sending this message."""
+
+
+class TeamMemberSlackDmLookupUnavailable(Exception):
+    """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""

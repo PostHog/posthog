@@ -37,6 +37,7 @@ import {
     engineeringAnalyticsLogic,
     filterPullRequests,
     filterWorkflowHealth,
+    formatBuckets,
     workflowFailureSeries,
 } from './engineeringAnalyticsLogic'
 import { engineeringAnalyticsSceneLogic } from './engineeringAnalyticsSceneLogic'
@@ -704,8 +705,21 @@ describe('engineeringAnalyticsLogic', () => {
             'Jun 5 · no completed runs',
         ],
     ])('workflowFailureSeries: %s', (_label, counts, completed, failures, label) => {
-        const series = workflowFailureSeries([{ bucketStart: '2026-06-05', runCount: 30, ...counts }], 'day')
+        const series = workflowFailureSeries(
+            [{ bucketStart: '2026-06-04T22:00:00Z', runCount: 30, ...counts }],
+            'day',
+            'Europe/Berlin'
+        )
         expect(series).toEqual({ completed: [completed], failures: [failures], labels: [label] })
+    })
+
+    it('formatBuckets tells the two 01:00 hours of a fall-back night apart', () => {
+        const labels = formatBuckets(
+            ['2026-11-01T07:00:00Z', '2026-11-01T08:00:00Z', '2026-11-01T09:00:00Z'],
+            'hour',
+            'America/Los_Angeles'
+        )
+        expect(labels).toEqual(['Nov 1, 00:00', 'Nov 1, 01:00 -07:00', 'Nov 1, 01:00 -08:00'])
     })
 
     it('workflowRuns pairs starts and finishes into per-workflow runs with durations', () => {
