@@ -1,23 +1,21 @@
 import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
 
 import { Meta, StoryObj } from '@storybook/react'
-import { useActions, useMountedLogic } from 'kea'
+import { fireEvent, within } from '@testing-library/dom'
+import { useActions } from 'kea'
 import { useEffect, useMemo } from 'react'
 
 import { organizationLogic } from 'scenes/organizationLogic'
 
 import { useStorybookMocks } from '~/mocks/browser'
 
-import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
-
 import type { DataSuggestionApi } from '../../generated/api.schemas'
-import { FakeDnsHost, FakeEmailDomainBackend, FakeRecord } from './__mocks__/fakeEmailDomainBackend'
+import { FakeDnsHost, FakeEmailDomainBackend, FakeRecord, fakeImportProvider } from './__mocks__/fakeEmailDomainBackend'
 import { emailDomainAgentLogic } from './emailDomainAgentLogic'
 import { emailDomainAutoConfigureLogic } from './emailDomainAutoConfigureLogic'
 import { emailDomainManualSetupLogic } from './emailDomainManualSetupLogic'
 import { EmailDomainScene } from './EmailDomainScene'
 import { emailDomainStatusLogic } from './emailDomainStatusLogic'
-import { PreviousProvider, previousProviderLogic } from './previousProviderLogic'
 
 const DOMAIN = 'mail.acme.com'
 const EMAIL = `hello@${DOMAIN}`
@@ -59,27 +57,6 @@ const SUGGESTED_WORKFLOWS: DataSuggestionApi[] = [
     },
 ]
 
-const RESEND_IMPORTER: ImportProviderOptionApi = {
-    key: 'resend',
-    label: 'Resend',
-    steps: [
-        {
-            key: 'suppressions',
-            label: 'Suppressed addresses',
-            description: 'Adds the addresses Resend bounced or got a spam report for to the suppression list.',
-            needs: [],
-            counts_as_events: false,
-        },
-    ],
-    retains_credentials: false,
-    api_key_label: 'Resend API key',
-    api_key_help: 'Create a full access API key in Resend.',
-    api_key_url: null,
-    settings: [],
-    not_imported: '',
-    next_steps: [],
-}
-
 const halfPublished = (record: FakeRecord, index: number): boolean =>
     ['verification', 'spf'].includes(record.kind) || (record.kind === 'dkim' && index < 3)
 const allButOneDkimPublished = (_: FakeRecord, index: number): boolean => index !== 2
@@ -92,7 +69,6 @@ interface DomainPageArgs {
     seed?: (backend: FakeEmailDomainBackend) => void
     stage?: Stage
     aiApproved?: boolean
-    pickedProvider?: PreviousProvider
 }
 
 const seededBackend = (
@@ -103,7 +79,7 @@ const seededBackend = (
     const backend = new FakeEmailDomainBackend()
     backend.hostDnsAt('acme.com', host)
     backend.addSender({ email })
-    backend.importProviders = [RESEND_IMPORTER]
+    backend.importProviders = [fakeImportProvider('resend', 'Resend')]
     seed?.(backend)
     return backend
 }
@@ -115,14 +91,7 @@ function Staged({ backend, id, stage }: { backend: FakeEmailDomainBackend; id: s
     return null
 }
 
-function PickedProvider({ integrationId, provider }: { integrationId: number; provider: PreviousProvider }): null {
-    const logic = useMountedLogic(previousProviderLogic({ integrationId, offersImport: true }))
-    const { pickProvider } = useActions(logic)
-    useEffect(() => pickProvider(provider), [pickProvider, provider])
-    return null
-}
-
-function DomainPage({ host, email, seed, stage, aiApproved = false, pickedProvider }: DomainPageArgs): JSX.Element {
+function DomainPage({ host, email, seed, stage, aiApproved = false }: DomainPageArgs): JSX.Element {
     const backend = useMemo(() => seededBackend(host, seed, email), [host, seed, email])
     const id = String(backend.sender(42)?.id)
     useStorybookMocks(backend.mocks())
@@ -134,7 +103,6 @@ function DomainPage({ host, email, seed, stage, aiApproved = false, pickedProvid
         <>
             <EmailDomainScene id={id} />
             <Staged backend={backend} id={id} stage={stage} />
-            {pickedProvider && <PickedProvider integrationId={Number(id)} provider={pickedProvider} />}
         </>
     )
 }
@@ -261,7 +229,12 @@ export const VerifyingFailed: Story = {
 export const Ready: Story = { args: { host: 'cloudflare', seed: (backend) => backend.verifyDomain(DOMAIN) } }
 
 export const ReadyPreviousProviderPicked: Story = {
-    args: { host: 'cloudflare', seed: (backend) => backend.verifyDomain(DOMAIN), pickedProvider: 'Resend' },
+    args: { host: 'cloudflare', seed: (backend) => backend.verifyDomain(DOMAIN) },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        fireEvent.click(await canvas.findByRole('button', { name: 'Resend' }))
+        await canvas.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+    },
 }
 
 export const ReadyLongDomain: Story = {

@@ -3,12 +3,14 @@ import { useActions, useValues } from 'kea'
 import { IconCheck, IconDownload } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
+import { providerImportLogic } from '../../../OptOuts/providerImportLogic'
 import { PREVIOUS_PROVIDERS, PreviousProviderLogicProps, previousProviderLogic } from '../previousProviderLogic'
 
 export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Element {
     const logic = previousProviderLogic(props)
     const { pickedProvider, importer } = useValues(logic)
-    const { pickProvider, openProviderImport } = useActions(logic)
+    const { pickProvider } = useActions(logic)
+    const { openImportModal } = useActions(providerImportLogic)
     return (
         <section className="rounded-lg border bg-surface-primary p-5 flex flex-col gap-4">
             <div className="flex flex-col gap-0.5">
@@ -25,6 +27,7 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
                         type="secondary"
                         size="small"
                         active={provider === pickedProvider}
+                        aria-pressed={provider === pickedProvider}
                         icon={provider === pickedProvider ? <IconCheck /> : undefined}
                         onClick={() => pickProvider(provider)}
                         data-attr="email-domain-previous-provider"
@@ -38,7 +41,7 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
                     type="secondary"
                     className="self-start"
                     icon={<IconDownload />}
-                    onClick={openProviderImport}
+                    onClick={() => openImportModal(importer.key, 'email-domain')}
                     data-attr="email-domain-previous-provider-import"
                 >
                     Bring your suppressions and contacts from {pickedProvider}

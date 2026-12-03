@@ -15,6 +15,27 @@ import type { DataSuggestionApi, DataSuggestionsResponseApi } from '../../../gen
 import { HogflowTestResult } from '../../../Workflows/hogflows/steps/types'
 import { EmailSenderConfig, EmailSetupMethod } from '../emailDomainSenderLogic'
 
+export const fakeImportProvider = (key: ImportProviderOptionApi['key'], label: string): ImportProviderOptionApi => ({
+    key,
+    label,
+    steps: [
+        {
+            key: 'suppressions',
+            label: 'Suppressed addresses',
+            description: `Adds the addresses ${label} bounced or got a spam report for to the suppression list.`,
+            needs: [],
+            counts_as_events: false,
+        },
+    ],
+    retains_credentials: false,
+    api_key_label: `${label} API key`,
+    api_key_help: `Create a full access API key in ${label}.`,
+    api_key_url: null,
+    settings: [],
+    not_imported: '',
+    next_steps: [],
+})
+
 export type FakeDnsHost = 'cloudflare' | 'route53' | 'unknown'
 
 /** What SES knows about the domain's identity. */

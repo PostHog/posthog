@@ -1,0 +1,128 @@
+import '@testing-library/jest-dom'
+
+import { useMocks } from '~/mocks/jest'
+import type { MockResolverInfo } from '~/mocks/utils'
+
+jest.unmock('posthog-js')
+
+const INGESTION_HOST = 'https://ingest.example.com'
+const DOMAIN = 'mail.acme.com'
+const EVENT = 'email previous provider selected'
+
+type SentEvent = { event: string; properties: Record<string, any> }
+
+describe('previous provider pick on the ready step', () => {
+    const sentEvents: SentEvent[] = []
+    let app: {
+        rtl: typeof import('@testing-library/react/pure')
+        Provider: typeof import('kea').Provider
+        router: typeof import('kea-router').router
+        urls: typeof import('scenes/urls').urls
+        initKeaTests: typeof import('~/test/init').initKeaTests
+        featureFlagLogic: typeof import('lib/logic/featureFlagLogic').featureFlagLogic
+        backendModule: typeof import('./__mocks__/fakeEmailDomainBackend')
+        EmailDomainScene: typeof import('./EmailDomainScene').EmailDomainScene
+    }
+
+    beforeAll(async () => {
+        jest.resetModules()
+        const posthog = (await import('posthog-js')).default
+        posthog.init('phc_example', {
+            api_host: INGESTION_HOST,
+            persistence: 'memory',
+            request_batching: false,
+            disable_compression: true,
+            advanced_disable_flags: true,
+            autocapture: false,
+            capture_pageview: false,
+        })
+        app = {
+            rtl: await import('@testing-library/react/pure'),
+            Provider: (await import('kea')).Provider,
+            router: (await import('kea-router')).router,
+            urls: (await import('scenes/urls')).urls,
+            initKeaTests: (await import('~/test/init')).initKeaTests,
+            featureFlagLogic: (await import('lib/logic/featureFlagLogic')).featureFlagLogic,
+            backendModule: await import('./__mocks__/fakeEmailDomainBackend'),
+            EmailDomainScene: (await import('./EmailDomainScene')).EmailDomainScene,
+        }
+    })
+
+    let backend: InstanceType<typeof app.backendModule.FakeEmailDomainBackend>
+    let senderId: number
+
+    beforeEach(() => {
+        sentEvents.length = 0
+        backend = new app.backendModule.FakeEmailDomainBackend()
+        senderId = backend.addSender({ email: `hello@${DOMAIN}` }).id
+        backend.verifyDomain(DOMAIN)
+        const mocks = backend.mocks()
+        useMocks({
+            ...mocks,
+            post: {
+                ...mocks.post,
+                [`${INGESTION_HOST}/e/`]: async ({ request }: MockResolverInfo) => {
+                    sentEvents.push(...((await request.json()) as { batch: SentEvent[] }).batch)
+                    return [200, { status: 1 }]
+                },
+            },
+        })
+        app.initKeaTests()
+        app.featureFlagLogic.mount()
+    })
+
+    afterEach(() => app.rtl.cleanup())
+
+    const openReadyStep = async (): Promise<void> => {
+        app.router.actions.push(app.urls.workflowsEmailDomain(senderId))
+        app.rtl.render(
+            <app.Provider>
+                <app.EmailDomainScene id={String(senderId)} />
+            </app.Provider>
+        )
+        await app.rtl.screen.findByText(/You can send from/)
+    }
+
+    const pick = async (provider: string): Promise<void> => {
+        app.rtl.fireEvent.click(await app.rtl.screen.findByRole('button', { name: provider }))
+    }
+
+    const picksSent = (): SentEvent['properties'][] =>
+        sentEvents
+            .filter((sent) => sent.event === EVENT)
+            .map(({ properties: { provider, surface, import_offered } }) => ({ provider, surface, import_offered }))
+
+    it('records each pick, and offers the import only for a provider the project can import from', async () => {
+        const { fakeImportProvider } = app.backendModule
+        backend.importProviders = [fakeImportProvider('resend', 'Resend'), fakeImportProvider('postmark', 'Postmark')]
+        await openReadyStep()
+
+        await pick('Amazon SES')
+        await pick('Mailgun')
+        await pick('Resend')
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([
+                { provider: 'Amazon SES', surface: 'email_domain_ready', import_offered: false },
+                { provider: 'Mailgun', surface: 'email_domain_ready', import_offered: false },
+                { provider: 'Resend', surface: 'email_domain_ready', import_offered: true },
+            ])
+        )
+
+        await pick('Bring your suppressions and contacts from Resend')
+        expect(await app.rtl.screen.findByText('Import from Resend')).toBeInTheDocument()
+    })
+
+    it('waits for the import list before recording a pick made while it loads', async () => {
+        const { fakeImportProvider } = app.backendModule
+        backend.importProviders = [fakeImportProvider('resend', 'Resend')]
+        const releaseProviders = backend.hold('import_providers')
+        await openReadyStep()
+
+        await pick('Resend')
+        releaseProviders()
+        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
+        )
+    })
+})
