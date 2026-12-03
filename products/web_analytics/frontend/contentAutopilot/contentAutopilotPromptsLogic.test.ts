@@ -168,6 +168,24 @@ describe('contentAutopilotPromptsLogic', () => {
         })
     })
 
+    it('drops a filter on the own brand when it is excluded while the rankings reload', async () => {
+        logic = contentAutopilotPromptsLogic()
+        logic.mount()
+        logic.actions.loadBrandRankings()
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setBrandFilter('example.com', true)
+        // A date change drops the rankings until the brand menu opens again.
+        contentAutopilotFiltersLogic.actions.setDates('-7d', null, 'prompts')
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ brandRankings: null })
+
+        logic.actions.setExcludeOwnBrand(true)
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ brandFilter: null })
+        expect(mockPromptsList).toHaveBeenLastCalledWith(
+            String(MOCK_DEFAULT_TEAM.id),
+            expect.objectContaining({ brand: undefined, exclude_own_brand: true })
+        )
+    })
+
     it('offers the ranked brands to filter on, and drops a filter on the own brand once it is excluded', async () => {
         logic = contentAutopilotPromptsLogic()
         logic.mount()

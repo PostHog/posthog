@@ -88,6 +88,7 @@ export interface contentAutopilotPromptsLogicValues {
     addPromptsOpen: boolean
     addPromptsSubmitting: boolean
     brandFilter: string | null
+    brandFilterIsOwn: boolean
     brandOptions: PromptBrandOption[]
     brandRankings: AEOPromptSetRankingsApi | null
     brandRankingsLoading: boolean
@@ -235,8 +236,12 @@ export interface contentAutopilotPromptsLogicActions {
     selectPrompts: (promptIds: string[]) => {
         promptIds: string[]
     }
-    setBrandFilter: (brandFilter: string | null) => {
+    setBrandFilter: (
+        brandFilter: string | null,
+        isOwn?: boolean
+    ) => {
         brandFilter: string | null
+        isOwn: boolean
     }
     setCoverage: (coverage: PromptCoverage | null) => {
         coverage: PromptCoverage | null
@@ -344,7 +349,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
         setShowArchived: (showArchived: boolean) => ({ showArchived }),
         setNeedsImprovement: (needsImprovement: boolean) => ({ needsImprovement }),
         setCoverage: (coverage: PromptCoverage | null) => ({ coverage }),
-        setBrandFilter: (brandFilter: string | null) => ({ brandFilter }),
+        // `isOwn` records whether the brand is the own brand, as the options said when it was picked.
+        setBrandFilter: (brandFilter: string | null, isOwn: boolean = false) => ({ brandFilter, isOwn }),
         setExcludeOwnBrand: (excludeOwnBrand: boolean) => ({ excludeOwnBrand }),
         /** Resets the list's own filters with one reload, and the shared topic filter too with `includeTopic`. */
         clearListFilters: (includeTopic: boolean) => ({ includeTopic }),
@@ -491,6 +497,15 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             {
                 setBrandFilter: (_, { brandFilter }) => brandFilter,
                 clearListFilters: () => null,
+            },
+        ],
+        // Kept beside the filter because a date or engine change drops the rankings, and with them the only
+        // other record of which brand is the own one.
+        brandFilterIsOwn: [
+            false,
+            {
+                setBrandFilter: (_, { brandFilter, isOwn }) => brandFilter !== null && isOwn,
+                clearListFilters: () => false,
             },
         ],
         excludeOwnBrand: [
@@ -718,7 +733,9 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 posthog.capture('web analytics ai visibility prompts own brand excluded', { excluded: excludeOwnBrand })
                 const ownDomain = values.brandRankings?.brands.find((brand) => brand.is_target)?.domain
                 // The own brand leaves the brand options, so a filter on it would be one the menu can't show or clear.
-                if (excludeOwnBrand && ownDomain !== undefined && values.brandFilter === ownDomain) {
+                const filtersOnOwnBrand =
+                    values.brandFilterIsOwn || (ownDomain !== undefined && values.brandFilter === ownDomain)
+                if (excludeOwnBrand && values.brandFilter !== null && filtersOnOwnBrand) {
                     actions.setBrandFilter(null)
                 } else {
                     actions.loadAeoPrompts()

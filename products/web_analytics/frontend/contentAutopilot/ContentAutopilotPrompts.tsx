@@ -258,7 +258,11 @@ const PromptsFilterMenu = (): JSX.Element => {
                     ]}
                     value={brandFilter ?? ALL}
                     defaultValue={ALL}
-                    onChange={(next) => setBrandFilter(next === ALL ? null : next)}
+                    onChange={(next) =>
+                        next === ALL
+                            ? setBrandFilter(null)
+                            : setBrandFilter(next, brandOptions.find((option) => option.domain === next)?.isOwn)
+                    }
                     dataAttr="content-autopilot-prompts-brand"
                     optionDataAttr="content-autopilot-prompts-brand-option"
                 />
