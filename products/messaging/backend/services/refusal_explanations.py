@@ -43,21 +43,12 @@ def recipient_unreachable() -> RefusalExplanation:
     )
 
 
-def _restore_archived(team_id: int) -> str:
-    return f"If it's archived, restore it first from {absolute_uri(f'/project/{team_id}/workflows?status=archived')}."
-
-
-CODE_SEND_NEW_KEY = (
-    "For an email sent without a saved template, send it under a new `template_key` instead, which gets a new workflow."
-)
-
-
 def workflow_off(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
     return RefusalExplanation(
         why="PostHog sends a transactional email only while its workflow is enabled, and this email's workflow is "
         "turned off or archived.",
         fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')} and enable "
-        f"it. {_restore_archived(team_id)} {CODE_SEND_NEW_KEY} Then send the email again.",
+        "it, restoring it first if it's archived. Then send the email again.",
         docs_url=ERRORS_DOCS,
     )
 
@@ -66,12 +57,10 @@ def workflow_refused(team_id: int, hog_flow_id: UUID) -> RefusalExplanation:
     return RefusalExplanation(
         why="PostHog sends a transactional email only through an enabled workflow that starts from an API trigger. "
         "This email's workflow is turned off, archived or deleted, or its trigger changed.",
-        fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')}. If its "
-        "trigger changed, fix that before you enable it: copy any unpublished edits, because a restore replaces "
-        "the current draft, then restore the last version with the API trigger from the workflow's History tab, "
-        "redo the changes made since that version, and publish it. If it's turned off, enable it. "
-        f"{_restore_archived(team_id)} If it was deleted, make the email's template transactional again. "
-        f"{CODE_SEND_NEW_KEY} Then send the email again.",
+        fix=f"Open the workflow at {absolute_uri(f'/project/{team_id}/workflows/{hog_flow_id}/workflow')} and check "
+        "that it's enabled, not archived, and starts from the API trigger. If the workflow was deleted, make the "
+        "email's template transactional again, or send an email without a saved template again to get a new "
+        "workflow. Then send the email again.",
         docs_url=ERRORS_DOCS,
     )
 
