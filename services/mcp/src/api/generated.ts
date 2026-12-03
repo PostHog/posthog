@@ -73616,9 +73616,9 @@ export namespace Schemas {
     } as const;
 
     export interface LatestClusterRun {
-      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
       status: LatestClusterRunStatus;
-      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
       run: ClusterRunSummary | null;
     }
 
