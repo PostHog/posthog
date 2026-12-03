@@ -16,6 +16,14 @@ async function s256(verifier: string): Promise<string> {
     return Buffer.from(digest).toString('base64url')
 }
 
+function basicAuthClientId(authorization: string | null): string | null {
+    if (!authorization?.startsWith('Basic ')) {
+        return null
+    }
+    const [clientId] = atob(authorization.slice('Basic '.length)).split(':')
+    return clientId ? decodeURIComponent(clientId) : null
+}
+
 interface IssuedCode {
     clientId: string | null
     redirectUri: string | null
@@ -55,9 +63,11 @@ class RegionalServers {
         const region: Region = url.hostname === 'eu.posthog.com' ? 'eu' : 'us'
         expect(url.pathname).toBe('/oauth/token/')
         const text = input instanceof Request ? await input.text() : await new Response(init?.body).text()
-        const contentType = new Headers(input instanceof Request ? input.headers : init?.headers).get('content-type')
+        const headers = new Headers(input instanceof Request ? input.headers : init?.headers)
         const body = new URLSearchParams(
-            contentType?.includes('application/json') ? (JSON.parse(text) as Record<string, string>) : text
+            headers.get('content-type')?.includes('application/json')
+                ? (JSON.parse(text) as Record<string, string>)
+                : text
         )
         const grantType = body.get('grant_type')
         const credential = body.get(grantType === 'refresh_token' ? 'refresh_token' : 'code')
@@ -66,9 +76,10 @@ class RegionalServers {
             throw new TypeError('fetch failed')
         }
 
+        const clientId = body.get('client_id') ?? basicAuthClientId(headers.get('authorization'))
         const accepted =
             grantType === 'refresh_token'
-                ? body.get('client_id') === CLIENT_ID && this.refreshTokens[region].has(credential ?? '')
+                ? clientId === CLIENT_ID && this.refreshTokens[region].has(credential ?? '')
                 : await this.redeemCode(region, body)
         if (!accepted) {
             return Response.json({ error: 'invalid_grant' }, { status: 400 })
@@ -287,5 +298,24 @@ describe('a CIMD client shared by users in both regions', () => {
         await refreshTokenIssuedBy(await refresh(refreshToken, 'json'), 'eu')
 
         expect(regions.tokenCalls.map((call) => call.region)).toEqual(['eu', 'eu'])
+    })
+
+    it('refreshes a token sent with HTTP Basic client authentication only in the region that issued it', async () => {
+        const refreshToken = await refreshTokenIssuedBy(await exchange(await startConnect('eu')), 'eu')
+
+        const response = await worker.fetch(
+            new Request('https://oauth.posthog.com/oauth/token/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    Authorization: `Basic ${btoa(`${encodeURIComponent(CLIENT_ID)}:`)}`,
+                },
+                body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken }).toString(),
+            }),
+            env
+        )
+
+        await refreshTokenIssuedBy(response, 'eu')
+        expect(regions.regionsThatSaw(refreshToken)).toEqual(['eu'])
     })
 })
