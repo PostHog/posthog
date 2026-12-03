@@ -1,3 +1,4 @@
+import os
 import re
 import json
 import time
@@ -2499,6 +2500,26 @@ class TestUserAPI(APIBaseTest):
             unquote(response.json()["toolbarParams"])
             == '{"action": "ph_authorize", "token": "token123", "actionId": null, "experimentId": null, "productTourId": null, "userIntent": "add-action", "toolbarVersion": "toolbar", "apiURL": "http://testserver", "dataAttributes": ["data-attr"]}'
         )
+
+    @parameterized.expand([("not_opted_out", False, True), ("opted_out", True, False)])
+    def test_toolbar_instrumentation_follows_parsed_opt_out_setting(
+        self, _name: str, opt_out: bool, expect_instrument: bool
+    ) -> None:
+        self.team.app_urls = ["http://127.0.0.1:8010"]
+        self.team.save()
+
+        # Hobby passes the literal string "false" by default, which is truthy as a raw env value.
+        with (
+            patch.dict(os.environ, {"OPT_OUT_CAPTURE": "false"}),
+            override_settings(TEST=False, OPT_OUT_CAPTURE=opt_out),
+        ):
+            response = self.client.get(
+                "/api/user/redirect_to_site/?userIntent=add-action&appUrl=http%3A%2F%2F127.0.0.1%3A8010&generateOnly=1"
+            )
+        assert response.status_code == status.HTTP_200_OK
+        params = json.loads(unquote(response.json()["toolbarParams"]))
+        assert params.get("instrument", False) is expect_instrument
+        assert ("userEmail" in params) is expect_instrument
 
     def test_generate_only_param_can_be_falsy(self):
         self.team.app_urls = ["http://127.0.0.1:8010"]

@@ -169,6 +169,17 @@ class TestPreflight(APIBaseTest, QueryMatchingTest):
                 assert response == self.preflight_authenticated_dict()
                 assert {"Europe/Moscow": 3, "UTC": 0}.items() <= available_timezones.items()
 
+    @parameterized.expand([("not_opted_out", False), ("opted_out", True)])
+    def test_preflight_opt_out_capture_is_the_parsed_setting(self, _name: str, opt_out: bool) -> None:
+        # The raw env value is a string, so hobby's default "false" used to reach the frontend as truthy.
+        with (
+            patch.dict(os.environ, {"OPT_OUT_CAPTURE": "false"}),
+            override_settings(OPT_OUT_CAPTURE=opt_out),
+        ):
+            response = self.client.get("/_preflight/")
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["opt_out_capture"] is opt_out
+
     @patch("posthog.storage.object_storage._client")
     def test_preflight_request_with_object_storage_available(self, patched_s3_client):
         patched_s3_client.head_bucket.return_value = True
