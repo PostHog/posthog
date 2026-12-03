@@ -438,11 +438,11 @@ class SignupSerializer(serializers.Serializer):
             # 1. A user with this email was created between validation and creation (race condition)
             # 2. For passkey signup, a user was created after passkey registration but before signup completion
             # 3. A user is created with uuid that another user has
+            # The database error repeats the conflicting key's value, so name the constraint instead.
             logger.warning(
                 "signup_integrity_error",
-                email=validated_data.get("email"),
                 is_passkey_signup=bool(passkey_credential),
-                error=str(e),
+                constraint=getattr(getattr(e.__cause__, "diag", None), "constraint_name", None),
             )
             raise exceptions.ValidationError(
                 {"email": "There is already an account with this email address."},
