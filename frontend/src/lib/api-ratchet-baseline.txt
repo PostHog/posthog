@@ -157,7 +157,6 @@ integrationClickUpWorkspaces projects/{}/integrations/{}/clickup_workspaces
 integrationEmail projects/{}/integrations/{}/email
 integrationEmailVerify projects/{}/integrations/{}/email/verify
 integrationGitHubBranches projects/{}/integrations/{}/github_branches
-integrationGitHubRepositories projects/{}/integrations/{}/github_repos
 integrationGoogleAdsAccounts projects/{}/integrations/{}/google_accessible_accounts
 integrationGoogleAdsConversionActions projects/{}/integrations/{}/google_conversion_actions
 integrationJiraProjects projects/{}/integrations/{}/jira_projects
