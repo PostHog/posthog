@@ -4150,6 +4150,60 @@ describe('PersonhogPersonsStore', () => {
                 jest.useRealTimers()
             }
         })
+
+        it('keeps waiting out a fenced lane past the transient budget once the transport recovers', async () => {
+            personhogStoreFlushCounter.reset()
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 3_000 })
+                const fencedRounds = 5
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                for (let round = 0; round < fencedRounds; round++) {
+                    repository.updatePersonProperties.mockRejectedValueOnce(
+                        new PersonhogFencedError('held by a lifecycle op', '7', 'op-1')
+                    )
+                }
+                const bound = budgetStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const flushing = bound.flush()
+                await jest.advanceTimersByTimeAsync((fencedRounds + 2) * FLUSH_ROUND_MS)
+                await expect(flushing).resolves.toEqual([])
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(fencedRounds + 2)
+                expect((budgetStore as any).entries.get('1:7').segments).toHaveLength(0)
+                expect(await flushOutcome('transient_exhausted')).toBe(0)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
+
+        it('fails the flush on a transport failure after a recovery once the transient budget has run out', async () => {
+            personhogStoreFlushCounter.reset()
+            jest.useFakeTimers()
+            try {
+                const budgetStore = new PersonhogPersonsStore(repository, { flushTransientRetryBudgetMs: 3_000 })
+                const fencedRounds = 4
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                for (let round = 0; round < fencedRounds; round++) {
+                    repository.updatePersonProperties.mockRejectedValueOnce(
+                        new PersonhogFencedError('held by a lifecycle op', '7', 'op-1')
+                    )
+                }
+                repository.updatePersonProperties.mockRejectedValueOnce(transportFailure(Code.Unavailable))
+                const bound = budgetStore.forBatch(0)
+                await bound.applyEventOps(person, ops({ $set: { a: '1' } }), 'd1')
+                const settled = bound.flush().then(
+                    () => 'acked' as const,
+                    (error: unknown) => error
+                )
+                await jest.advanceTimersByTimeAsync((fencedRounds + 3) * FLUSH_ROUND_MS)
+                expect(await settled).toBeInstanceOf(ConnectError)
+                expect(repository.updatePersonProperties).toHaveBeenCalledTimes(fencedRounds + 2)
+                expect((budgetStore as any).entries.get('1:7').segments).toHaveLength(1)
+                expect(await flushOutcome('transient_exhausted')).toBe(1)
+            } finally {
+                jest.useRealTimers()
+            }
+        })
     })
 
     describe('concurrent batches share one flush', () => {
