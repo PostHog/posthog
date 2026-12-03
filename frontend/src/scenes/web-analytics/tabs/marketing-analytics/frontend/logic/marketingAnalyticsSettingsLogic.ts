@@ -151,29 +151,14 @@ export interface marketingAnalyticsSettingsLogicActions {
         errorObject?: any
     }
     loadBrandNameSuggestionsSuccess: (
-        brandNameSuggestions: BrandNameSuggestionApi[] | null,
+        brandNameSuggestions: BrandNameSuggestionApi[],
         payload?: any
     ) => {
-        brandNameSuggestions: BrandNameSuggestionApi[] | null
+        brandNameSuggestions: BrandNameSuggestionApi[]
         payload?: any
     }
     loadIntegrationCampaigns: (integration: string) => {
         integration: string
-    }
-    loadTargetCpaAccounts: () => any
-    loadTargetCpaAccountsFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
-    }
-    loadTargetCpaAccountsSuccess: (
-        targetCpaAccounts: TargetCpaAccountApi[] | null,
-        payload?: any
-    ) => {
-        targetCpaAccounts: TargetCpaAccountApi[] | null
-        payload?: any
     }
     loadMarketingAnalyticsConfig: () => any
     loadMarketingAnalyticsConfigFailure: (
@@ -188,6 +173,21 @@ export interface marketingAnalyticsSettingsLogicActions {
         payload?: any
     ) => {
         marketingAnalyticsConfig: MarketingAnalyticsConfig | null
+        payload?: any
+    }
+    loadTargetCpaAccounts: () => any
+    loadTargetCpaAccountsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadTargetCpaAccountsSuccess: (
+        targetCpaAccounts: TargetCpaAccountApi[],
+        payload?: any
+    ) => {
+        targetCpaAccounts: TargetCpaAccountApi[]
         payload?: any
     }
     openIntegrationSettingsModal: (
@@ -271,9 +271,6 @@ export interface marketingAnalyticsSettingsLogicActions {
     updateFilterTestAccounts: (filterTestAccounts: boolean) => {
         filterTestAccounts: boolean
     }
-    updateTargetCpaByAccount: (targetCpaByAccount: Record<string, MarketingAnalyticsTargetCpa> | null) => {
-        targetCpaByAccount: Record<string, MarketingAnalyticsTargetCpa> | null
-    }
     updateSourceMapping: (
         tableId: string,
         fieldName: MarketingAnalyticsColumnsSchemaNames,
@@ -282,6 +279,9 @@ export interface marketingAnalyticsSettingsLogicActions {
         columnName: string | null
         fieldName: MarketingAnalyticsColumnsSchemaNames
         tableId: string
+    }
+    updateTargetCpaByAccount: (targetCpaByAccount: Record<string, MarketingAnalyticsTargetCpa> | null) => {
+        targetCpaByAccount: Record<string, MarketingAnalyticsTargetCpa> | null
     }
 }
 
