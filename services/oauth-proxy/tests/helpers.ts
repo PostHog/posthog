@@ -1,5 +1,11 @@
 import { vi } from 'vitest'
 
+const BASE57 = '23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ'
+
+export function base57(length: number): string {
+    return Array.from(crypto.getRandomValues(new Uint8Array(length)), (byte) => BASE57[byte % BASE57.length]).join('')
+}
+
 export function createMockKV(): KVNamespace {
     return {
         get: vi.fn(),

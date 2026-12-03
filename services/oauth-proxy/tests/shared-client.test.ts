@@ -5,7 +5,7 @@ import { handleCallback } from '@/handlers/callback'
 import { handleToken } from '@/handlers/token'
 import { hashKey, putPendingCallback } from '@/lib/kv'
 
-import { createInMemoryKV } from './helpers'
+import { base57, createInMemoryKV } from './helpers'
 
 // One registration used by many users, as an integration that runs DCR once per connector
 // (or ships a fixed client) does. Users from both regions share this client_id, so the
@@ -145,7 +145,7 @@ describe('a client shared by users in both regions', () => {
     })
 
     it("refreshes a tagged token only in its region, with that region's client_id", async () => {
-        const refreshToken = `phr_eu${'k'.repeat(44)}`
+        const refreshToken = `phr_eu${base57(44)}`
         const fetchMock = stubRegions({ [refreshToken]: 'eu' })
         await kv.put(`region:${await hashKey(PROXY_CLIENT_ID)}`, 'us')
 
@@ -248,7 +248,7 @@ describe('a client shared by users in both regions', () => {
     })
 
     it('routes a refresh through the client mapping even when the token has a recorded route', async () => {
-        stubRegions({ rt_eu: 'eu' })
+        const fetchMock = stubRegions({ rt_eu: 'eu' })
         const viaRegionalClientId = await token(kv, {
             client_id: MAPPING.eu_client_id,
             client_secret: MAPPING.eu_client_secret,
@@ -256,10 +256,51 @@ describe('a client shared by users in both regions', () => {
             refresh_token: 'rt_eu',
         })
         expect(viaRegionalClientId.status).toBe(200)
+        fetchMock.mockClear()
 
         const response = await token(kv, { grant_type: 'refresh_token', refresh_token: 'rt_eu' })
 
         expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+    })
+
+    it("ignores a code route whose region disagrees with the code's tag", async () => {
+        const code = `eu${base57(44)}`
+        const fetchMock = stubRegions({ [code]: 'eu' })
+        const victimFlow = await authorize(kv, 'eu', 'victim_state')
+        const attackerFlow = await authorize(kv, 'us', 'attacker_state')
+        await callback(kv, victimFlow, `code=${code}`)
+        await callback(kv, attackerFlow, `code=${code}`)
+
+        const response = await token(kv, { grant_type: 'authorization_code', code, redirect_uri: CLIENT_REDIRECT_URI })
+
+        expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+    })
+
+    it('sends a tagged code with no code route only to its region, with the proxy callback as redirect_uri', async () => {
+        const code = `eu${base57(44)}`
+        const fetchMock = stubRegions({ [code]: 'eu' })
+        await authorize(kv, 'eu', 'eu_state')
+        await authorize(kv, 'us', 'us_state')
+
+        const response = await token(kv, { grant_type: 'authorization_code', code, redirect_uri: CLIENT_REDIRECT_URI })
+
+        expect(response.status).toBe(200)
+        expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).hostname)).toEqual(['eu.posthog.com'])
+        expect(new URLSearchParams(String(fetchMock.mock.calls[0]![1]!.body)).get('redirect_uri')).toBe(
+            'https://oauth.posthog.com/oauth/callback/shared_eu_client/'
+        )
+    })
+
+    it('refuses a tagged refresh token from a region the client has no registration in', async () => {
+        await kv.put(`client:${PROXY_CLIENT_ID}`, JSON.stringify({ ...MAPPING, eu_client_id: '' }))
+        const fetchMock = stubRegions({})
+
+        const response = await token(kv, { grant_type: 'refresh_token', refresh_token: `phr_eu${base57(44)}` })
+
+        expect(response.status).toBe(400)
+        expect(fetchMock).not.toHaveBeenCalled()
     })
 
     it('records nothing for a callback that carries an error instead of a code', async () => {

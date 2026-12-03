@@ -19,8 +19,12 @@ export function isRegion(value: unknown): value is Region {
     return value === 'us' || value === 'eu'
 }
 
-// A regional server starts each code and refresh token it issues with its region, followed by 44 base57
-// characters. An untagged code or refresh token never has that length, so it never reads as tagged.
+// Matches OAUTH_REFRESH_TOKEN_PREFIX in posthog/models/utils.py.
+export const OAUTH_REFRESH_TOKEN_PREFIX = 'phr_'
+
+// A regional server starts each code and refresh token it issues with its region, then the 44 base57
+// characters of generate_random_token() (posthog/models/utils.py). An untagged code or refresh token
+// never has that length, so it never reads as tagged.
 const REGION_TAGGED_BODY = /^(us|eu)[2-9a-km-zA-HJ-NP-Z]{44}$/
 
 export function regionTag(credential: string | null, prefix: string = ''): Region | null {

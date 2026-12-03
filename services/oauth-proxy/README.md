@@ -70,7 +70,7 @@ Clients registered directly against a region keep their own `redirect_uri` and f
   shares the `client_id` across its users would have a later user's authorize overwrite an
   earlier user's region before their code is exchanged.
 - Each region starts the codes and refresh tokens it issues with its region: a code is `eu` or `us` and 44 base57 characters, and a refresh token is `phr_eu` or `phr_us` and 44.
-  A tagged code or refresh token goes only to that region, even when that region rejects it. For a client with a mapping, the proxy swaps in that region's `client_id` and secret.
+  A tagged code or refresh token goes only to that region, even when that region rejects it. For a client with a mapping that sends its credentials in the body, the proxy swaps in that region's `client_id` and secret.
   An untagged code or refresh token never has that length, so it never reads as tagged.
 - Refresh tokens issued before the tags carry none, and CIMD and DCR refresh tokens do not rotate.
   So each token response to a client without a mapping records the region that issued an untagged `refresh_token`, read from `posthog_region`, and a refresh with a record goes only to that region.

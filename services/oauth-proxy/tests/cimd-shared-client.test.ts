@@ -3,19 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import worker, { type Env } from '@/index'
 import type { Region } from '@/lib/constants'
 
-import { createInMemoryKV } from './helpers'
+import { base57, createInMemoryKV } from './helpers'
 
 // claude.ai's client metadata document names one client_id for all of its users.
 const CLIENT_ID = 'https://claude.ai/oauth/mcp-oauth-client-metadata'
 const REDIRECT_URI = 'https://claude.ai/api/mcp/auth_callback'
 
 type BodyFormat = 'form' | 'json'
-
-const BASE57 = '23456789abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ'
-
-function base57(length: number): string {
-    return Array.from(crypto.getRandomValues(new Uint8Array(length)), (byte) => BASE57[byte % BASE57.length]).join('')
-}
 
 async function s256(verifier: string): Promise<string> {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))
@@ -254,7 +248,7 @@ describe('a CIMD client shared by users in both regions', () => {
         expect(regions.regionsThatSaw(unrecorded)).toEqual(['us', 'eu', 'eu'])
     })
 
-    it('sends a tagged code to its region after another browser authorized its challenge first', async () => {
+    it('sends a tagged code to its region when an earlier authorize with its challenge picked the other one', async () => {
         const verifier = newVerifier()
         const challenge = await s256(verifier)
         await authorize('us', challenge)
