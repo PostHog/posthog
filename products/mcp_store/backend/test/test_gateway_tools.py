@@ -7,7 +7,7 @@ from rest_framework import status
 
 from posthog.models import User
 
-from products.mcp_store.backend.facade.api import resolve_member_tool_states
+from products.mcp_store.backend.facade.api import resolve_member_tool_states, resolve_member_unlisted_tool_state
 from products.mcp_store.backend.models import (
     MCPGatewayServer,
     MCPServerInstallation,
@@ -157,17 +157,37 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            (f"{entry_point}_{caller}_{legacy_state}", entry_point, caller == "owner", legacy_state, expected)
-            for entry_point in ("policy_context", "facade", "facade_unlinked")
-            for caller, legacy_state, expected in (
-                ("owner", "approved", "approved"),
-                ("teammate", "approved", "needs_approval"),
-                ("teammate", "do_not_use", "do_not_use"),
+            (
+                f"{entry_point}_{caller}_{legacy_state}_{own_row or 'no_own_row'}_{owner_row or 'no_owner_row'}",
+                entry_point,
+                caller == "owner",
+                legacy_state,
+                own_row,
+                owner_row,
+                expected,
             )
+            for entry_point in ("policy_context", "facade", "facade_unlinked", "policies_view")
+            for caller, legacy_state, own_row, owner_row, expected in (
+                ("owner", "approved", None, None, "approved"),
+                ("teammate", "approved", None, None, "needs_approval"),
+                ("teammate", "do_not_use", None, None, "do_not_use"),
+                ("teammate", "do_not_use", "approved", None, "do_not_use"),
+                ("teammate", "do_not_use", None, "approved", "do_not_use"),
+                ("teammate", "approved", None, "do_not_use", "do_not_use"),
+            )
+            # Unlinked installations never read scope rows.
+            if not (entry_point == "facade_unlinked" and (own_row or owner_row))
         ]
     )
     def test_shared_installation_teammates_keep_owner_restrictions_but_not_approvals(
-        self, _name: str, entry_point: str, caller_is_owner: bool, legacy_state: str, expected: str
+        self,
+        _name: str,
+        entry_point: str,
+        caller_is_owner: bool,
+        legacy_state: str,
+        own_row: str | None,
+        owner_row: str | None,
+        expected: str,
     ) -> None:
         server, installation = self._server_with_tool("shared", legacy_state=legacy_state)
         installation.scope = "shared"
@@ -175,6 +195,16 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
         caller = (
             self.user if caller_is_owner else User.objects.create_and_join(self.organization, "mate@example.com", None)
         )
+        for scope_user, state in ((caller, own_row), (self.user, owner_row)):
+            if state is not None:
+                MCPToolPolicy.objects.for_team(self.team.id).create(
+                    team=self.team,
+                    gateway_server=server,
+                    tool_name="search_items",
+                    scope_type="member",
+                    scope_user=scope_user,
+                    state=state,
+                )
 
         if entry_point == "policy_context":
             state = (
@@ -187,6 +217,14 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
                 .resolve("search_items")
                 .state
             )
+        elif entry_point == "policies_view":
+            self.client.force_login(caller)
+            response = self.client.get(
+                f"/api/projects/{self.team.id}/mcp_gateway/servers/{server.id}/tools/",
+                {"scope_type": "member", "scope_user_id": str(caller.id)},
+            )
+            assert response.status_code == status.HTTP_200_OK, response.content
+            state = response.json()["results"][0]["policy_state"]
         else:
             gateway_server_id = server.id if entry_point == "facade" else None
             state = resolve_member_tool_states(str(installation.id), self.team.id, gateway_server_id, caller.id)[
@@ -194,3 +232,48 @@ class TestMCPGatewayToolPoliciesAPI(APIBaseTest):
             ]
 
         assert state == expected
+
+    def test_shared_installation_teammates_keep_owner_restrictions_without_live_tool_rows(self) -> None:
+        server, installation = self._server_with_tool("unsynced", legacy_state="approved")
+        installation.scope = "shared"
+        installation.save(update_fields=["scope"])
+        installation.tools.update(removed_at=timezone.now())
+        teammate = User.objects.create_and_join(self.organization, "mate@example.com", None)
+        for scope_user, state in ((teammate, "approved"), (self.user, "do_not_use")):
+            MCPToolPolicy.objects.for_team(self.team.id).create(
+                team=self.team,
+                gateway_server=server,
+                tool_name="search_items",
+                scope_type="member",
+                scope_user=scope_user,
+                state=state,
+            )
+
+        context = PolicyContext(
+            team_id=self.team.id,
+            caller=GatewayCaller(kind="member", user_id=teammate.id),
+            gateway_server=server,
+            installation=installation,
+        )
+
+        assert context.resolve("search_items").state == "do_not_use"
+
+    def test_teammate_unlisted_tool_keeps_the_owners_do_not_use(self) -> None:
+        server, installation = self._server_with_tool("unlisted", legacy_state=SYNC_DEFAULT_APPROVAL_STATE)
+        installation.scope = "shared"
+        installation.save(update_fields=["scope"])
+        teammate = User.objects.create_and_join(self.organization, "mate@example.com", None)
+        MCPToolPolicy.objects.for_team(self.team.id).create(
+            team=self.team,
+            gateway_server=server,
+            tool_name="search_items",
+            scope_type="member",
+            scope_user=self.user,
+            state="do_not_use",
+        )
+
+        state = resolve_member_unlisted_tool_state(
+            str(installation.id), self.team.id, server.id, teammate.id, "search_items"
+        )
+
+        assert state == "do_not_use"

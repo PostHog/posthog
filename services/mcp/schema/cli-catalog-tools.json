@@ -26890,6 +26890,10 @@
                 {
                     "param": "new_path",
                     "key": "new_path"
+                },
+                {
+                    "param": "reject_merge",
+                    "key": "reject_merge"
                 }
             ],
             "injectBody": {},
