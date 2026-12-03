@@ -264,24 +264,11 @@ def published_ab_test_configs(actions: list) -> dict[str, dict]:
     }
 
 
-def refuse_rewiring_launched_ab_tests(
-    stored_actions: list, stored_edges: list, actions: list, edges: list, trigger: dict[str, Any]
-) -> None:
-    """A launched test's arms are locked, since its experiment compares the people each arm sent on."""
+def validate_launched_ab_tests(stored_actions: list, actions: list, edges: list, trigger: dict[str, Any]) -> None:
+    """A launched test that a save keeps must still split people, whatever else the save changes."""
     launched = set(published_ab_test_configs(stored_actions))
-    if not launched:
-        return
-
-    def arm_edges(edge_list: list) -> Counter:
-        return Counter(
-            (edge.get("from"), edge.get("index"), edge.get("to"))
-            for edge in edge_list
-            if edge.get("type") == "branch" and edge.get("from") in launched
-        )
-
-    if arm_edges(edges) != arm_edges(stored_edges):
-        raise serializers.ValidationError({"edges": "The arms of a running A/B test can't be rewired."})
-    validate_ab_test_flow(actions, edges, trigger, only=launched)
+    if launched:
+        validate_ab_test_flow(actions, edges, trigger, only=launched)
 
 
 def launch_ab_tests(

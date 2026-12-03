@@ -170,8 +170,8 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
     refuse_empty_conversion_goal,
-    refuse_rewiring_launched_ab_tests,
     validate_ab_test_step,
+    validate_launched_ab_tests,
 )
 from products.workflows.backend.facade.activity import (
     bulk_delete_archived_workflows,
@@ -4841,9 +4841,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         stored_flow = instance or self.context.get("instance")
         if stored_flow is not None:
-            refuse_rewiring_launched_ab_tests(
+            validate_launched_ab_tests(
                 cast(list, stored_flow.actions),
-                cast(list, stored_flow.edges),
                 actions,
                 data.get("edges", stored_flow.edges),
                 data["trigger"],

@@ -469,20 +469,24 @@ class TestABTestSteps(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("resending_the_same_edges", lambda edges: edges, 200),
-            ("unwiring_the_challenger", lambda edges: edges[:2], 400),
-            ("moving_the_challenger", lambda edges: [*edges[:2], {**edges[2], "to": "exit_a"}], 400),
+            ("resending_the_same_edges", None, lambda edges: edges, 200),
+            ("unwiring_the_challenger", None, lambda edges: edges[:2], 400),
+            (
+                "deleting_the_step",
+                lambda actions: [action for action in actions if action["id"] != STEP_ID],
+                lambda edges: [{"from": "trigger_node", "to": "exit_a", "type": "continue"}],
+                200,
+            ),
         ]
     )
-    def test_a_running_test_keeps_its_arm_edges(self, _name: str, change, expected: int):
+    def test_a_running_test_keeps_its_arm_edges(self, _name: str, change_actions, change_edges, expected: int):
         flow_id, _ = self._publish(_graph())
+        body: dict[str, Any] = {"edges": change_edges(_graph()["edges"])}
+        if change_actions is not None:
+            body["actions"] = change_actions(HogFlow.objects.get(id=flow_id).actions)
 
         with _flag(True):
-            response = self.client.patch(
-                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
-                {"edges": change(_graph()["edges"])},
-                format="json",
-            )
+            response = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", body, format="json")
 
         assert response.status_code == expected, response.json()
 
