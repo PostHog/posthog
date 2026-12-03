@@ -2,7 +2,7 @@
 // job condition in a workflow file changed what runs; the planner itself is covered by plan.test.ts.
 import { load } from 'js-yaml'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -100,6 +100,9 @@ const frontend = suite('ci-frontend.yml', frontendSelectors)
 const deltalite = suite('build-deltalite.yml')
 const agentEgress = suite('ci-agent-egress.yml')
 const llmAnalyticsImage = suite('cd-llm-analytics-image.yml')
+const aeoImage = suite('cd-aeo-image.yml')
+const mcpImage = suite('cd-mcp-image.yml')
+const agentProxyImage = suite('cd-agent-proxy-image.yml')
 const storybook = suite('ci-storybook.yml')
 const PINNED_WORKFLOWS = [DEPOT_BACKEND, 'ci-frontend.yml']
 
@@ -315,6 +318,30 @@ const EXPECTATIONS: Expectation[] = [
     depotBackend(
         { name: 'fork PR', github: pullRequest({ fork: true }) },
         { runs: ['django_tests'], skipped: allJobsExcept(DEPOT_BACKEND, ['django_tests']) }
+    ),
+    // A reuse clears every filter it scopes, so only posthog_cli, which it leaves alone, starts the freeze check.
+    depotBackend(
+        {
+            name: 'CLI-only PR reusing an earlier result',
+            steps: {
+                changes: {
+                    filter: pathsFilter({
+                        backend: false,
+                        migrations: false,
+                        migrations_any: false,
+                        migration_replay: false,
+                        tasks_temporal: false,
+                        openapi_types: false,
+                        product_yamls: false,
+                        repo_invariants: false,
+                        hoglint: false,
+                        sdk_manifests: false,
+                        posthog_cli: true,
+                    }),
+                },
+            },
+        },
+        { runs: ['changes', 'repo-checks', 'django_tests'] }
     ),
     depotBackend(
         { name: 'frontend-only PR', steps: frontendOnlyFilters },
@@ -599,6 +626,219 @@ const EXPECTATIONS: Expectation[] = [
             },
         }
     ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        mcpImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    mcpImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-mcp-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    mcpImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    mcpImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        agentProxyImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['build', 'deploy', 'ordered_image_alias'] }
+        )
+    ),
+    agentProxyImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['build', 'deploy'], skipped: ['ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['build'], skipped: ['deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['build', 'deploy', 'ordered_image_alias'] }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { build: { push: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'failure',
+                deploy: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    agentProxyImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                build: 'success',
+                deploy: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
+    ...[push(), workflowDispatch()].map((github, index) =>
+        aeoImage(
+            { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
+            { runs: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        )
+    ),
+    aeoImage(
+        {
+            name: 'publication paused',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
+        },
+        { runs: ['posthog_aeo_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'labeled PR',
+            github: pullRequest({ labels: ['build-aeo-image'] }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    // A fork's labeled PR never reaches the AWS steps, which would fail without the repository's secrets.
+    aeoImage(
+        {
+            name: 'labeled fork PR',
+            github: pullRequest({ labels: ['build-aeo-image'], fork: true }),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
+        { runs: ['posthog_aeo_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'foreign repository',
+            github: { ...push(), repository_owner: 'octocat' },
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+        },
+        { skipped: ['posthog_aeo_build', 'deploy_dispatch', 'ordered_image_alias'] }
+    ),
+    aeoImage(
+        {
+            name: 'failed build',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { posthog_aeo_build: { build: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'failure',
+                deploy_dispatch: 'skipped',
+                ordered_image_alias: 'skipped',
+            },
+        }
+    ),
+    aeoImage(
+        {
+            name: 'failed dispatch',
+            github: push(),
+            vars: { CD_DEPLOY_ENABLED: 'true' },
+            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
+        },
+        {
+            results: {
+                posthog_aeo_build: 'success',
+                deploy_dispatch: 'failure',
+                ordered_image_alias: 'success',
+            },
+        }
+    ),
     deltalite({ name: 'ready PR' }, { runs: ['check-version', 'build-wheels'], skipped: ['publish'] }),
     deltalite(
         { name: 'fork PR', github: pullRequest({ fork: true }) },
@@ -741,6 +981,27 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         file: DEPOT_BACKEND,
         job: 'repo-checks',
         step: 'hoglint-facts',
+        scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
+        runs,
+    })),
+    ...[
+        { name: 'ready PR', github: pullRequest(), runs: true },
+        {
+            name: 'PR with the maintenance label',
+            github: pullRequest({ labels: ['posthog-cli-maintenance'] }),
+            runs: false,
+        },
+        { name: 'merge queue', github: mergeQueue(), runs: false },
+        // Anyone can name a branch trunk-merge/, so only the Trunk app's pull request skips the check.
+        {
+            name: 'PR from a person on a trunk-merge/ branch',
+            github: pullRequest({ headRef: 'trunk-merge/x' }),
+            runs: true,
+        },
+    ].map(({ name, github, runs }) => ({
+        file: DEPOT_BACKEND,
+        job: 'repo-checks',
+        step: 'posthog-cli-frozen',
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
     })),
@@ -916,6 +1177,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: false,
             },
@@ -925,6 +1187,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: false,
             },
@@ -934,6 +1197,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'true',
                 rerun: 'failure',
+                nonTestFailure: 'false',
                 reruns: true,
                 verdictFails: true,
             },
@@ -943,6 +1207,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'failure',
                 quarantine: 'true',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
@@ -952,11 +1217,23 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                 gate: 'success',
                 quarantine: 'false',
                 rerun: 'success',
+                nonTestFailure: 'false',
                 reruns: false,
                 verdictFails: true,
             },
+            // The other leg collected nothing or crashed, so neither the gate nor the rerun sees a failed test there.
+            {
+                name: 'masked failure the rerun clears beside a non-test failure',
+                tests: 'failure',
+                gate: 'success',
+                quarantine: 'true',
+                rerun: 'success',
+                nonTestFailure: 'true',
+                reruns: true,
+                verdictFails: true,
+            },
         ] as const
-    ).flatMap(({ name, tests, gate, quarantine, rerun, reruns, verdictFails }) =>
+    ).flatMap(({ name, tests, gate, quarantine, rerun, nonTestFailure, reruns, verdictFails }) =>
         [
             { step: 'quarantine_rerun', runs: reruns },
             { step: 'test_verdict', runs: verdictFails },
@@ -972,7 +1249,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
                     ...allFiltersChanged(workflow(DEPOT_BACKEND)),
                     ...backendSelectors,
                     'turbo-tests': {
-                        'run-product-tests': { outcome: tests },
+                        'run-product-tests': { outcome: tests, outputs: { non_test_failure: nonTestFailure } },
                         quarantine_gate: { outcome: gate },
                         quarantine_rerun: { outcome: rerun },
                     },
@@ -1513,7 +1790,7 @@ describe('CI workflow run plans', () => {
             plan.jobs['calculate-running-time']?.steps.find((step) => step.id === 'coverage-cleanup')?.runs ?? false
         ).toBe(runs)
         const cleanup = plan.jobs['calculate-running-time']?.steps.find(
-            (step) => step.name === 'Clear stale backend coverage warning'
+            (step) => step.name === 'Clear stale backend coverage and test time warnings'
         )
         expect(cleanup?.runs ?? false).toBe(runs)
     })
@@ -1723,6 +2000,140 @@ describe('CI workflow run plans', () => {
         expect(evaluateValue(step?.env?.RUN_LEGACY_MODE_LEG, { github }, functions)).toBe(runs)
     })
 
+    function runProductTestStep(
+        matrix: JsonValue,
+        stubs: Record<string, string>
+    ): { status: number | null; log: string; outputs: string; turboArgv: string[] } {
+        const depot = workflow(DEPOT_BACKEND)
+        const runTests = depot.jobs['turbo-tests']!.steps!.find((step) => step.id === 'run-product-tests')!
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const context = {
+            github: mergeQueue(),
+            matrix,
+            env: { IS_MASTER: 'false' },
+            needs: {
+                changes: { outputs: { tasks_temporal: 'false' } },
+                'detect-snapshot-mode': { outputs: { mode: 'normal' } },
+            },
+            secrets: {},
+        }
+        const env = Object.fromEntries(
+            Object.entries(runTests.env ?? {}).map(([name, value]) => [
+                name,
+                evaluateTemplate(value, context, functions),
+            ])
+        )
+        const dir = mkdtempSync(path.join(tmpdir(), 'product-legs-'))
+        try {
+            const bin = path.join(dir, 'bin')
+            mkdirSync(bin)
+            // Drops the options and the duration of coreutils timeout, so that the step runs on a host without it.
+            const scripts = { timeout: 'while [ "${1#-}" != "$1" ]; do shift; done\nshift\nexec "$@"', ...stubs }
+            for (const [name, script] of Object.entries(scripts)) {
+                writeFileSync(path.join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
+            }
+            const output = path.join(dir, 'output')
+            const turboArgv = path.join(dir, 'turbo-argv')
+            const result = spawnSync('bash', ['--noprofile', '--norc', '-c', String(runTests.run)], {
+                cwd: dir,
+                env: {
+                    PATH: `${bin}:${process.env.PATH}`,
+                    ...env,
+                    TEST_RUN_TIMEOUT: String(depot.env?.TEST_RUN_TIMEOUT),
+                    GITHUB_OUTPUT: output,
+                    TURBO_ARGV: turboArgv,
+                },
+                encoding: 'utf8',
+            })
+            const read = (file: string): string => (existsSync(file) ? readFileSync(file, 'utf8') : '')
+            return {
+                status: result.status,
+                log: result.stderr || result.stdout,
+                outputs: read(output),
+                turboArgv: read(turboArgv).trim().split('\n').filter(Boolean),
+            }
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    }
+
+    // A branch that has not merged master checks out a turbo-discover.js older than the pytest legs.
+    it.each<[string, JsonValue]>([
+        [
+            'flat matrix entry',
+            { group: 'a', filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' },
+        ],
+        [
+            'legs without argv',
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '-- --splits 2 --group 1' }] },
+        ],
+    ])('product tests run a %s through turbo', (_name, matrix) => {
+        const installTurbo = workflow(DEPOT_BACKEND).jobs['turbo-tests']!.steps!.find(
+            (step) => step.name === 'Install turbo'
+        )
+        const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        const run = runProductTestStep(matrix, {
+            turbo: 'printf "%s\\n" "$@" > "$TURBO_ARGV"',
+            pytest: 'exit 99',
+        })
+        expect(run.status, run.log).toBe(0)
+        expect({
+            installsTurbo: evaluateCondition(installTurbo?.if, { matrix }, functions),
+            turboArgv: run.turboArgv,
+        }).toEqual({
+            installsTurbo: true,
+            turboArgv: [
+                'run',
+                'backend:test',
+                '--filter=@posthog/products-a',
+                '--concurrency=1',
+                '--output-logs=full',
+                '--force',
+                '--log-order=stream',
+                '--',
+                '--splits',
+                '2',
+                '--group',
+                '1',
+            ],
+        })
+    })
+
+    // turbo stops at the first failed package, so a failed turbo leg can hide packages that never ran.
+    it.each([
+        ['tests failed', 1, 1, true],
+        ['interrupted', 2, 2, true],
+        ['collected nothing', 5, 0, false],
+    ] as const)('a product leg run through turbo that exits %s', (_name, exitCode, status, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ filters: '--filter=@posthog/products-a', pytest_args: '' }] },
+            { turbo: `exit ${exitCode}` }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status,
+            nonTestFailure: nonTest,
+        })
+    })
+
+    // The quarantine rerun clears the failed tests a report lists, so only a run that pytest finished may reach it.
+    it.each([
+        ['tests failed', 1, false],
+        ['interrupted', 2, true],
+    ] as const)('a product leg whose pytest exits with a failed test in its report, %s', (_name, exitCode, nonTest) => {
+        const run = runProductTestStep(
+            { group: 'a', legs: [{ label: 'a', cwd: '.', argv: ['backend/'] }] },
+            {
+                pytest: `echo '<testsuites/>' > junit-product.xml\nexit ${exitCode}`,
+                // Stands in for .github/scripts/junit_node_ids.py reading one failed test from the report.
+                python: "echo 'backend/test_a.py::test_a'",
+            }
+        )
+        expect({ status: run.status, nonTestFailure: run.outputs.includes('non_test_failure=true') }).toEqual({
+            status: exitCode,
+            nonTestFailure: nonTest,
+        })
+    })
+
     it.each([
         ['unrelated PR', pullRequest(), 'false', false],
         ['schema PR', pullRequest(), 'true', true],
@@ -1914,22 +2325,66 @@ describe('CI workflow run plans', () => {
     })
 
     it.each([
-        ['draft PR', pullRequest({ draft: true }), true],
-        ['ready PR', pullRequest(), true],
-        ['fork PR', pullRequest({ fork: true }), true],
-        ['merge queue', mergeQueue(), true],
-        ['master push', push(), false],
-        ['hourly schedule', schedule(), false],
-    ] as const)('Node quality checks on %s', (name, github, runs) => {
+        ['draft PR', pullRequest({ draft: true }), true, true],
+        ['ready PR', pullRequest(), true, true],
+        ['fork PR', pullRequest({ fork: true }), true, true],
+        ['merge queue', mergeQueue(), true, true],
+        ['master push', push(), false, true],
+        ['hourly schedule', schedule(), false, true],
+        ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false, false],
+        ['no-ci PR marked ready', pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }), true, true],
+        ['merge queue labeled no-ci', mergeQueue({ labels: ['no-ci'] }), true, true],
+    ] as const)('Node quality checks on %s', (name, github, runs, detects) => {
         const wf = workflow('ci-nodejs.yml')
+        expect((wf.on as { pull_request?: { types?: string[] } }).pull_request?.types).toContain('ready_for_review')
         const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
         expect(plan.errors).toEqual([])
         expect(plan.jobs.lint?.result).toBe(runs ? 'success' : 'skipped')
-        if (github.event_name === 'schedule') {
-            expect(plan.jobs.build?.result).toBe('success')
-            expect(plan.jobs.tests?.result).toBe('success')
+        expect(plan.jobs.changes?.result).toBe(detects ? 'success' : 'skipped')
+        for (const job of ['build', 'tests', 'rust_ingestion_e2e']) {
+            expect(plan.jobs[job]?.result, job).toBe(detects && github.event_name !== 'push' ? 'success' : 'skipped')
         }
+        if (!detects) {
+            expect(plan.jobs['dynamic-ci-filter']?.result).toBe('skipped')
+        }
+        expect(plan.jobs.node_tests?.result).toBe('success')
+        expect(plan.jobs.node_tests?.steps.find((step) => step.name === 'Check outcomes')?.runs).toBe(true)
+        const needs = Object.fromEntries(
+            ['changes', 'tests', 'rust_ingestion_e2e', 'build', 'lint'].map((job) => [
+                job,
+                { result: plan.jobs[job]?.result },
+            ])
+        )
+        const script = evaluateValue(
+            wf.jobs.node_tests?.steps?.find((step) => step.name === 'Check outcomes')?.run,
+            { needs },
+            planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
+        )
+        const gate = spawnSync('bash', ['-eu', '-c', String(script)], { encoding: 'utf8' })
+        expect(gate.status, gate.stdout).toBe(0)
     })
+
+    it.each(['ci-nodejs-container.yml', 'ci-recording-rasterizer-container.yml'])(
+        '%s builds a PR image once the PR is ready, never for a draft',
+        (file) => {
+            const wf = workflow(file)
+            const trigger = (wf.on as { pull_request?: { types?: string[] } }).pull_request
+            expect(trigger?.types).toContain('ready_for_review')
+            const vars = { CD_DEPLOY_ENABLED: 'true' }
+            for (const [name, github, builds] of [
+                ['draft PR', pullRequest({ draft: true }), false],
+                ['draft PR labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), false],
+                ['PR marked ready', pullRequest({ action: 'ready_for_review' }), true],
+                ['ready PR push', pullRequest(), true],
+                ['merge queue', mergeQueue(), false],
+                ['master push', push(), true],
+            ] as const) {
+                const plan = planWorkflow(wf, { name, github, vars, steps: allFiltersChanged(wf) })
+                expect(plan.errors).toEqual([])
+                expect(plan.jobs.build?.result, name).toBe(builds ? 'success' : 'skipped')
+            }
+        }
+    )
 
     it.each([
         ['Rust-only PR', pullRequest(), 'true', 'false', true, true],

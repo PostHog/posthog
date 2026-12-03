@@ -3,8 +3,7 @@ import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 import { mockFetch, mockInternalFetch } from '~/tests/helpers/mocks/request.mock'
 
-import { Server, createServer } from 'http'
-import { AddressInfo } from 'net'
+import { Server } from 'http'
 import { Message } from 'node-rdkafka'
 import { register } from 'prom-client'
 import supertest from 'supertest'
@@ -37,10 +36,10 @@ import { createRedisV2PoolFromConfig } from '~/common/redis/redis-v2'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
 import * as envUtils from '~/common/utils/env-utils'
-import { parseJSON } from '~/common/utils/json-parse'
 import { UUIDT } from '~/common/utils/utils'
 import { createCdpConsumerDeps } from '~/tests/helpers/cdp'
 import { waitForExpect } from '~/tests/helpers/expectations'
+import { sentInternalEvent } from '~/tests/helpers/internal-capture'
 import { pinDate } from '~/tests/helpers/pin-date'
 import { createTestTeamFixture } from '~/tests/helpers/sql'
 
@@ -994,50 +993,30 @@ describe('EmailTrackingService', () => {
                     const pathOf = (url: string): string => `${new URL(url).pathname}${new URL(url).search}`
                     const pixel = delivered.match(/<img src="([^"]+)"/)![1]
                     const link = delivered.match(/<a href="([^"]+)"/)![1].replace(/&amp;/g, '&')
-                    const received: { api_key: string; distinct_id: string; event: string }[] = []
-                    const capture = createServer((req, res) => {
-                        let body = ''
-                        req.on('data', (chunk) => (body += chunk))
-                        req.on('end', () => {
-                            received.push(parseJSON(body))
-                            res.writeHead(200, { 'Content-Type': 'application/json' })
-                            res.end('{}')
-                        })
-                    })
-                    await new Promise<void>((resolve) => capture.listen(0, '127.0.0.1', resolve))
-                    const captureUrl = hub.CAPTURE_INTERNAL_URL
-                    const stubbedFetch = mockInternalFetch.getMockImplementation()
-                    hub.CAPTURE_INTERNAL_URL = `http://127.0.0.1:${(capture.address() as AddressInfo).port}/capture`
-                    mockInternalFetch.mockImplementation(jest.requireActual('~/common/utils/request').internalFetch)
                     const directEventsTracked = async (): Promise<number> =>
                         ((await register.getSingleMetric('email_tracking_events_total')?.get())?.values ?? [])
                             .filter(({ labels }) => labels.source === 'direct')
                             .reduce((total, { value }) => total + value, 0)
                     const trackedBefore = await directEventsTracked()
-                    try {
-                        expect((await supertest(app).get(pathOf(pixel))).status).toBe(200)
-                        const clicked = await supertest(app).get(pathOf(link))
+                    expect((await supertest(app).get(pathOf(pixel))).status).toBe(200)
+                    const clicked = await supertest(app).get(pathOf(link))
 
-                        expect(clicked.status).toBe(302)
-                        expect(clicked.headers.location).toBe('https://example.com/docs')
-                        await waitForExpect(async () => expect(await directEventsTracked()).toBe(trackedBefore + 2))
-                        expect(
-                            mockProducerObserver
-                                .getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
-                                .filter(({ value }) => value.instance_id === sendId)
-                                .map(({ value }) => value.metric_name)
-                        ).toEqual(expect.arrayContaining(['email_opened', 'email_link_clicked']))
-                        expect(
-                            received
-                                .filter((event) => event.api_key === team.api_token && event.distinct_id === 'user-1')
-                                .map((event) => event.event)
-                                .sort()
-                        ).toEqual(captured)
-                    } finally {
-                        mockInternalFetch.mockImplementation(stubbedFetch)
-                        hub.CAPTURE_INTERNAL_URL = captureUrl
-                        capture.close()
-                    }
+                    expect(clicked.status).toBe(302)
+                    expect(clicked.headers.location).toBe('https://example.com/docs')
+                    await waitForExpect(async () => expect(await directEventsTracked()).toBe(trackedBefore + 2))
+                    expect(
+                        mockProducerObserver
+                            .getProducedKafkaMessagesForTopic(KAFKA_APP_METRICS_2)
+                            .filter(({ value }) => value.instance_id === sendId)
+                            .map(({ value }) => value.metric_name)
+                    ).toEqual(expect.arrayContaining(['email_opened', 'email_link_clicked']))
+                    expect(
+                        mockInternalFetch.mock.calls
+                            .map(([, options]) => sentInternalEvent(options))
+                            .filter((event) => event.token === team.api_token && event.distinct_id === 'user-1')
+                            .map((event) => event.event)
+                            .sort()
+                    ).toEqual(captured)
                 }
             )
 
@@ -1789,11 +1768,11 @@ describe('EmailTrackingService', () => {
                     })
 
                     const bounced = mockInternalFetch.mock.calls
-                        .map(([, options]) => parseJSON(String(options?.body)))
+                        .map(([, options]) => sentInternalEvent(options))
                         .find(({ event }) => event === '$workflows_email_bounced')
                     expect(
                         Object.fromEntries(
-                            Object.entries(bounced.properties as Record<string, unknown>).filter(
+                            Object.entries(bounced?.properties as Record<string, unknown>).filter(
                                 ([key]) => key.startsWith('$email_template_') || key === '$email_tags'
                             )
                         )
@@ -2402,7 +2381,7 @@ describe('EmailTrackingService', () => {
                     await recordBounce({ functionId: hogFlowId, headerCode })
 
                     const capturedEvents = mockInternalFetch.mock.calls.map(
-                        ([, options]) => parseJSON(String(options?.body)).event
+                        ([, options]) => sentInternalEvent(options).event
                     )
                     expect(capturedEvents.filter((event) => event === '$workflows_email_bounced')).toHaveLength(
                         captured
@@ -2438,7 +2417,7 @@ describe('EmailTrackingService', () => {
                     expect(res.status).toBe(200)
                     await consumer.processBatch(queuedSesNotifications())
 
-                    const captured = mockInternalFetch.mock.calls.map(([, options]) => parseJSON(String(options?.body)))
+                    const captured = mockInternalFetch.mock.calls.map(([, options]) => sentInternalEvent(options))
                     expect(captured.map((event) => [event.event, event.timestamp])).toEqual([
                         ['$workflows_email_delivered', '2024-01-01T00:05:00.000Z'],
                     ])
@@ -2456,7 +2435,7 @@ describe('EmailTrackingService', () => {
                 await recordBounce({ functionId: hogFlow.id, workflowVersion: 2, distinctId: 'user-1' })
 
                 await waitForExpect(() => {
-                    const captured = mockInternalFetch.mock.calls.map(([, options]) => parseJSON(options.body))
+                    const captured = mockInternalFetch.mock.calls.map(([, options]) => sentInternalEvent(options))
                     expect(captured).toHaveLength(1)
                     expect(captured[0]).toMatchObject({
                         event: '$workflows_email_bounced',

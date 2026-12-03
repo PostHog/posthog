@@ -14,8 +14,9 @@ from posthog.temporal.ai_observability.evaluation_clustering.labeling_agent.stat
     EvalContent,
     EvalMetadata,
 )
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.models import ClusterItem, ClusterLabel, TraceLabelingMetadata
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID
 
 
 def generate_evaluation_cluster_labels(

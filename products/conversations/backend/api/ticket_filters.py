@@ -27,6 +27,7 @@ from rest_framework import serializers
 from posthog.models.comment import Comment
 from posthog.utils import relative_date_parse
 
+from products.conversations.backend.ai.handoff import AiHandoffReason, filter_ai_handoffs
 from products.conversations.backend.models.constants import Channel, Priority, Status
 
 if TYPE_CHECKING:
@@ -59,6 +60,7 @@ ALLOWED_ORDER_COLUMNS = ("updated_at", "sla_due_at", "snoozed_until", "created_a
 VALID_STATUS_VALUES = frozenset(s.value for s in Status)
 VALID_PRIORITY_VALUES = frozenset(p.value for p in Priority)
 VALID_CHANNEL_VALUES = frozenset(c.value for c in Channel)
+VALID_AI_HANDOFF_REASONS = frozenset(AiHandoffReason.values)
 
 # Named choice sets for ChoiceFields below, registered in ENUM_NAME_OVERRIDES
 # (posthog/settings/web.py) so drf-spectacular doesn't mint generic globals like
@@ -343,6 +345,14 @@ def query_params_to_view_filters(params: Mapping[str, str]) -> dict[str, Any]:
         if results:
             filters["aiTriageResult"] = results
 
+    ai_handoff_param = params.get("ai_handoff")
+    if ai_handoff_param:
+        reasons = [r.strip() for r in ai_handoff_param.split(",") if r.strip() in VALID_AI_HANDOFF_REASONS]
+        if reasons:
+            # Not part of the saved-view serializer contract: the AI handoffs tab owns this
+            # filter, and the saved views UI cannot render it.
+            filters["aiHandoff"] = reasons
+
     assignee_param = params.get("assignee")
     if assignee_param:
         assignees = _decode_assignee_param(assignee_param)
@@ -519,6 +529,10 @@ def apply_ticket_filters(queryset: QuerySet, filters: Mapping[str, Any], *, team
         if "in_progress" in triage_results:
             triage_q |= Q(ai_triage__status="in_progress")
         queryset = queryset.filter(triage_q)
+
+    ai_handoff_reasons = filters.get("aiHandoff") or []
+    if ai_handoff_reasons:
+        queryset = filter_ai_handoffs(queryset, ai_handoff_reasons)
 
     assignee_entries = normalize_assignee_filter(filters.get("assignee"))
     if assignee_entries:

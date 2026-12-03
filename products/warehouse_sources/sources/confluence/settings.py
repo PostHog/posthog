@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField
 
@@ -7,7 +7,7 @@ from products.warehouse_sources.sources.sdk import DependentEndpointConfig, Incr
 @dataclass(frozen=True)
 class ConfluenceEndpointConfig:
     name: str
-    path: str  # Path relative to the v2 API base, e.g. "/pages"
+    path: str  # Path relative to the API base of `api`, e.g. "/pages"
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
     # Stable, immutable datetime field used for partitioning. Confluence's v2
     # objects expose `createdAt` at the top level (never use a mutable field
@@ -17,6 +17,10 @@ class ConfluenceEndpointConfig:
     limit: int = 250  # v2 list endpoints accept up to 250 results per page
     # Set for child resources listed per parent content item (e.g. permissions per page).
     fanout: Optional[DependentEndpointConfig] = None
+    # "v2" is /wiki/api/v2. "v1" is /wiki/rest/api, for groups and analytics, which v2 does not have.
+    api: Literal["v1", "v2"] = "v2"
+    # "cursor": v2 `_links.next`. "offset": v1 `start`/`limit`. "none": one object per request.
+    pagination: Literal["cursor", "offset", "none"] = "cursor"
 
     @property
     def page_size(self) -> int:
@@ -31,20 +35,24 @@ class ConfluenceEndpointConfig:
         return None
 
 
-def _permissions_fanout(parent_name: str, parent_id_column: str) -> DependentEndpointConfig:
+def _fanout(
+    parent_name: str, parent_id_column: str, parent_params: Optional[dict[str, int]] = None
+) -> DependentEndpointConfig:
     return DependentEndpointConfig(
         parent_name=parent_name,
         resolve_param="id",
         resolve_field="id",
         include_from_parent=["id"],
         parent_field_renames={"id": parent_id_column},
-        # A page or blog post deleted between the parent listing and its permissions fetch 404s.
+        parent_params=parent_params or {},
+        # A parent deleted between the parent listing and the child fetch 404s.
         child_response_actions=[{"status_code": 404, "action": "ignore"}],
     )
 
 
-# Confluence Cloud REST API v2 list endpoints. All use cursor-based pagination
-# (`_links.next`). Endpoints with a `fanout` are listed once per parent content item.
+# Confluence Cloud REST API list endpoints. v2 endpoints use cursor-based pagination
+# (`_links.next`), v1 endpoints use `start`/`limit` offsets. Endpoints with a `fanout`
+# are listed once per parent item.
 #
 # We intentionally ship every endpoint as full-refresh: the v2 list endpoints
 # expose a `sort` parameter but NO server-side timestamp filter (there is no
@@ -99,18 +107,69 @@ CONFLUENCE_ENDPOINTS: dict[str, ConfluenceEndpointConfig] = {
         name="page_permissions",
         path="/pages/{id}/permissions",
         primary_keys=["pageId", "operation", "principalType", "principalId"],
-        fanout=_permissions_fanout("pages", "pageId"),
+        fanout=_fanout("pages", "pageId"),
     ),
     "blogpost_permissions": ConfluenceEndpointConfig(
         name="blogpost_permissions",
         path="/blogposts/{id}/permissions",
         primary_keys=["blogPostId", "operation", "principalType", "principalId"],
-        fanout=_permissions_fanout("blogposts", "blogPostId"),
+        fanout=_fanout("blogposts", "blogPostId"),
+    ),
+    # Edit history. A version has no id of its own, so the key is the content item plus the version number.
+    "page_versions": ConfluenceEndpointConfig(
+        name="page_versions",
+        path="/pages/{id}/versions",
+        primary_keys=["pageId", "number"],
+        partition_key="createdAt",
+        fanout=_fanout("pages", "pageId"),
+    ),
+    "blogpost_versions": ConfluenceEndpointConfig(
+        name="blogpost_versions",
+        path="/blogposts/{id}/versions",
+        primary_keys=["blogPostId", "number"],
+        partition_key="createdAt",
+        fanout=_fanout("blogposts", "blogPostId"),
+    ),
+    "groups": ConfluenceEndpointConfig(
+        name="groups",
+        path="/group",
+        api="v1",
+        pagination="offset",
+        limit=200,
+    ),
+    "group_members": ConfluenceEndpointConfig(
+        name="group_members",
+        path="/group/{id}/membersByGroupId",
+        primary_keys=["groupId", "accountId"],
+        api="v1",
+        pagination="offset",
+        limit=200,
+        fanout=_fanout("groups", "groupId"),
+    ),
+    # All-time view and distinct-viewer counts per page. The analytics endpoints take no page
+    # size, so the parent page size goes in the parent params.
+    "page_views": ConfluenceEndpointConfig(
+        name="page_views",
+        path="/analytics/content/{id}/views",
+        primary_keys=["pageId"],
+        api="v1",
+        pagination="none",
+        fanout=_fanout("pages", "pageId", parent_params={"limit": 250}),
+    ),
+    "page_viewers": ConfluenceEndpointConfig(
+        name="page_viewers",
+        path="/analytics/content/{id}/viewers",
+        primary_keys=["pageId"],
+        api="v1",
+        pagination="none",
+        fanout=_fanout("pages", "pageId", parent_params={"limit": 250}),
     ),
 }
 
-# Permission tables make one request per page or blog post, so they are opt-in.
-SHOULD_SYNC_DEFAULT: dict[str, bool] = {"page_permissions": False, "blogpost_permissions": False}
+# Fan-out tables make one request per parent item, so they are opt-in.
+SHOULD_SYNC_DEFAULT: dict[str, bool] = {
+    name: False for name, config in CONFLUENCE_ENDPOINTS.items() if config.fanout is not None
+}
 
 ENDPOINTS = tuple(CONFLUENCE_ENDPOINTS.keys())
 

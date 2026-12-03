@@ -524,11 +524,11 @@ class TestPostmarkImport(BaseTest):
         real_save = runs._save_page
         saves = {"count": 0}
 
-        def fail_on_second_page(*args: Any, **kwargs: Any) -> None:
+        def fail_on_second_page(*args: Any, **kwargs: Any) -> Any:
             saves["count"] += 1
             if saves["count"] == 2:
                 raise ImportProviderUnavailable("Worker lost its connection.")
-            real_save(*args, **kwargs)
+            return real_save(*args, **kwargs)
 
         with patch.object(runs, "_save_page", fail_on_second_page):
             first = self._run(["suppressions"], token=PRODUCTION_TOKEN)

@@ -437,8 +437,8 @@ class SlackChannel(UUIDModel):
 
 
 class SlackChannelSettings(UUIDModel):
-    """Settings that one PostHog organization sets for one Slack channel: the default project, repository and
-    untagged question mode.
+    """Settings that one PostHog organization sets for one Slack channel: the default project, repository,
+    untagged question mode and task instructions.
 
     A Slack workspace can connect to projects in several organizations, so each organization keeps its own row
     and reads and writes only that row. Routing uses a row only for a project the author can open, and the
@@ -474,6 +474,11 @@ class SlackChannelSettings(UUIDModel):
         choices=UntaggedFollowupMode.choices,
         help_text="What PostHog does with top-level questions in this channel that do not tag the app.",
     )
+    task_instructions = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Instructions that the agent gets with every task started in this channel.",
+    )
     # db_constraint=False: a foreign key constraint to posthog_user locks that hot table when the table is created.
     updated_by = models.ForeignKey(
         "posthog.User",
@@ -486,6 +491,9 @@ class SlackChannelSettings(UUIDModel):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # Add every new setting here, or a row that holds only that setting is deleted as empty.
+    SETTING_FIELDS = ("default_integration_id", "default_repository", "untagged_question_mode", "task_instructions")
 
     class Meta:
         constraints = [

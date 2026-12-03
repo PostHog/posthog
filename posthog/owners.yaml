@@ -1,6 +1,8 @@
 version: 1
 owners: []
 rules:
+    - match: '/storage/customer_s3.py'
+      owners: batch-exports
     - match:
           - '/tag_management.py'
           - '/tag_management_access.py'
@@ -71,6 +73,8 @@ rules:
           - '/management/commands/backfill_code_review_scopes.py'
           - '/management/commands/test/test_backfill_code_review_scopes.py'
       owners: team-devex
+    - match: '/organization_admission/'
+      owners: team-platform-features
     - match: '/queries/'
       owners: team-analytics-platform
     - match: '/rbac/'
