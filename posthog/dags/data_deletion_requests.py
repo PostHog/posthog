@@ -1,5 +1,6 @@
 import json
 import time
+import uuid
 import logging
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from typing import TypeVar
 from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q, QuerySet
 from django.utils import timezone
 
 import dagster
@@ -899,6 +900,14 @@ def _claim_deferred_event_removal(
 RequestT = TypeVar("RequestT", DeletionRequestContext, HogQLEventRemovalContext)
 
 
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return True
+
+
 def _queue_batch(
     context: dagster.OpExecutionContext,
     request_ids: list[str],
@@ -915,24 +924,28 @@ def _queue_batch(
     skipped: list[str] = []
     failed: list[str] = []
     for request_id in request_ids:
+        if not _is_uuid(request_id):
+            context.log.warning(f"{request_id!r} is not a deletion request id. Skipped.")
+            skipped.append(request_id)
+            continue
+        claimed_by_this_run = DataDeletionRequest.objects.filter(
+            pk=request_id, status=RequestStatus.IN_PROGRESS, last_dagster_run_id=context.run_id
+        )
         try:
             deletion_request = claim(request_id, context.run_id, context.run.parent_run_id)
             if deletion_request is None:
                 context.log.info(f"Request {request_id} is not a claimable request for this job. Skipped.")
                 skipped.append(request_id)
                 continue
+            context.log.info(f"Claimed deletion request {request_id} of team {deletion_request.team_id}.")
             queued_rows = queue(deletion_request)
         except Exception:
             context.log.exception(f"Could not queue deletion request {request_id}. Marked as failed.")
-            DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
-                status=RequestStatus.FAILED, updated_at=timezone.now()
-            )
+            claimed_by_this_run.update(status=RequestStatus.FAILED, updated_at=timezone.now())
             failed.append(request_id)
             continue
 
-        DataDeletionRequest.objects.filter(pk=request_id, status=RequestStatus.IN_PROGRESS).update(
-            status=RequestStatus.QUEUED, updated_at=timezone.now()
-        )
+        claimed_by_this_run.update(status=RequestStatus.QUEUED, updated_at=timezone.now())
         context.log.info(f"Deletion request {request_id} queued ~{queued_rows} rows and is marked as queued.")
         queued.append(request_id)
 
@@ -965,12 +978,16 @@ def queue_deferred_event_removals(
 @dagster.op(tags=OWNER_TAG)
 def queue_hogql_event_removals(context: dagster.OpExecutionContext, config: QueueingBatchConfig) -> None:
     """Queue the event UUIDs that each HogQL event removal in the batch selects."""
-    _queue_batch(
-        context,
-        config.request_ids,
-        _claim_hogql_event_removal,
-        lambda request: HogQLEventDeletionExecutor(request).execute(),
-    )
+
+    def queue(request: HogQLEventRemovalContext) -> int:
+        # The request row loses its creator when the user is deleted, so the run log keeps who the query ran as.
+        context.log.info(
+            f"Running the query of deletion request {request.request_id} as user {request.created_by_id} "
+            f"in team {request.team_id}."
+        )
+        return HogQLEventDeletionExecutor(request).execute()
+
+    _queue_batch(context, config.request_ids, _claim_hogql_event_removal, queue)
 
 
 # ---------------------------------------------------------------------------
@@ -2457,7 +2474,9 @@ def mark_deletion_failed(context: dagster.HookContext) -> None:
     if batch_request_ids:
         # The op resolves each request it reaches, so only a crash mid-request leaves one IN_PROGRESS.
         DataDeletionRequest.objects.filter(
-            pk__in=batch_request_ids, status=RequestStatus.IN_PROGRESS, last_dagster_run_id=context.run_id
+            pk__in=[request_id for request_id in batch_request_ids if _is_uuid(request_id)],
+            status=RequestStatus.IN_PROGRESS,
+            last_dagster_run_id=context.run_id,
         ).update(status=RequestStatus.FAILED, updated_at=timezone.now())
         context.log.error(f"Deletion request batch {context.run_id} failed.")
         return
@@ -2591,7 +2610,6 @@ _PICKUP_ORDER = (F("created_by_staff").desc(nulls_last=True), "approved_at")
 class _QueueingBatch:
     job: dagster.JobDefinition
     op_name: str
-    same_kind: Q
 
 
 def _queueing_batch_for(head: DataDeletionRequest) -> _QueueingBatch | None:
@@ -2600,29 +2618,28 @@ def _queueing_batch_for(head: DataDeletionRequest) -> _QueueingBatch | None:
         return _QueueingBatch(
             job=data_deletion_request_deferred_event_removal,
             op_name="queue_deferred_event_removals",
-            same_kind=Q(request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED),
         )
     if head.request_type == RequestType.HOGQL_EVENT_REMOVAL:
         return _QueueingBatch(
             job=data_deletion_request_hogql_event_removal,
             op_name="queue_hogql_event_removals",
-            same_kind=Q(request_type=RequestType.HOGQL_EVENT_REMOVAL),
         )
     return None
 
 
 def _queueing_batch_run_request(
-    context: dagster.SensorEvaluationContext, head: DataDeletionRequest, batch: _QueueingBatch
+    context: dagster.SensorEvaluationContext,
+    head: DataDeletionRequest,
+    batch: _QueueingBatch,
+    queue: QuerySet[DataDeletionRequest],
 ) -> dagster.RunRequest:
-    # The batch takes requests of the same kind from further back in the queue. A request of another
-    # kind between them waits for this one run.
-    others = (
-        DataDeletionRequest.objects.filter(batch.same_kind, status=RequestStatus.APPROVED)
-        .exclude(pk=head.pk)
-        .order_by(*_PICKUP_ORDER)
-        .values_list("pk", flat=True)[: QUEUEING_BATCH_SIZE - 1]
-    )
-    request_ids = [str(head.pk), *(str(pk) for pk in others)]
+    # The batch ends at the first request of another kind, so no request runs ahead of one with a higher priority.
+    request_ids = [str(head.pk)]
+    for request in queue.exclude(pk=head.pk).only("pk", "request_type", "execution_mode")[: QUEUEING_BATCH_SIZE - 1]:
+        kind = _queueing_batch_for(request)
+        if kind is None or kind.job is not batch.job:
+            break
+        request_ids.append(str(request.pk))
     context.log.info(f"Launching {batch.job.name} for {len(request_ids)} requests")
 
     prior_runs = context.instance.get_runs_count(dagster.RunsFilter(tags={"deletion_request_id": str(head.pk)}))
@@ -2677,18 +2694,18 @@ def data_deletion_request_pickup_sensor(context: dagster.SensorEvaluationContext
     # A property removal waits while another one on its team is unfinished. Its load would refuse it. A
     # refused run consumes the run key, so the sensor leaves it for a later tick.
     waiting = Exists(unfinished_property_removals().filter(team_id=OuterRef("team_id")).exclude(pk=OuterRef("pk")))
-    next_request = (
+    queue = (
         DataDeletionRequest.objects.filter(status=RequestStatus.APPROVED)
         .exclude(Q(request_type=RequestType.PROPERTY_REMOVAL) & waiting)
         .order_by(*_PICKUP_ORDER)
-        .first()
     )
+    next_request = queue.first()
     if next_request is None:
         return dagster.SkipReason("No approved deletion requests to process.")
 
     batch = _queueing_batch_for(next_request)
     if batch is not None:
-        return _queueing_batch_run_request(context, next_request, batch)
+        return _queueing_batch_run_request(context, next_request, batch, queue)
 
     if next_request.request_type == RequestType.EVENT_REMOVAL:
         job, load_op = data_deletion_request_event_removal, "load_deletion_request"

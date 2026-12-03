@@ -356,7 +356,9 @@ def test_hogql_batch_fails_a_creatorless_request_and_queues_the_rest(user):
         result = data_deletion_request_hogql_event_removal.execute_in_process(
             run_config={
                 "ops": {
-                    "queue_hogql_event_removals": {"config": {"request_ids": [str(creatorless.pk), str(queued.pk)]}}
+                    "queue_hogql_event_removals": {
+                        "config": {"request_ids": ["not-a-request-id", str(creatorless.pk), str(queued.pk)]}
+                    }
                 }
             },
             raise_on_error=False,
@@ -461,7 +463,8 @@ def test_hogql_event_deletion_executor_rejects_invalid_output_before_insert(team
 
 
 @pytest.mark.django_db
-def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user):
+@pytest.mark.parametrize("other_kind_between", [False, True])
+def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user, other_kind_between):
     now = timezone.now()
 
     def approved_request(request_type: RequestType, approved_days_ago: int) -> DataDeletionRequest:
@@ -480,7 +483,7 @@ def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user):
         )
 
     first = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=3)
-    approved_request(RequestType.EVENT_REMOVAL, approved_days_ago=2)
+    approved_request(RequestType.EVENT_REMOVAL, approved_days_ago=2 if other_kind_between else 0)
     second = approved_request(RequestType.HOGQL_EVENT_REMOVAL, approved_days_ago=1)
 
     result = data_deletion_request_pickup_sensor(
@@ -489,10 +492,9 @@ def test_pickup_sensor_launches_hogql_event_removals_as_one_batch(user):
 
     assert isinstance(result, dagster.RunRequest)
     assert result.job_name == data_deletion_request_hogql_event_removal.name
-    assert result.run_config["ops"]["queue_hogql_event_removals"]["config"]["request_ids"] == [
-        str(first.pk),
-        str(second.pk),
-    ]
+    assert result.run_config["ops"]["queue_hogql_event_removals"]["config"]["request_ids"] == (
+        [str(first.pk)] if other_kind_between else [str(first.pk), str(second.pk)]
+    )
     assert result.run_key == f"{first.pk}:{first.attempt_count}:0"
 
 
@@ -4030,8 +4032,8 @@ def test_pickup_sensor_launches_deferred_event_removals_as_one_batch():
         )
 
     first = approved_request(ExecutionMode.DEFERRED, approved_days_ago=3)
-    approved_request(ExecutionMode.IMMEDIATE, approved_days_ago=2)
-    second = approved_request(ExecutionMode.DEFERRED, approved_days_ago=1)
+    second = approved_request(ExecutionMode.DEFERRED, approved_days_ago=2)
+    approved_request(ExecutionMode.IMMEDIATE, approved_days_ago=1)
 
     result = data_deletion_request_pickup_sensor(
         dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())

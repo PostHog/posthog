@@ -1344,18 +1344,23 @@ AUTO_APPROVE_INTERVAL_MINUTES = 30
 
 @frozen
 class PendingUuidDeletions:
-    """Event uuids that the scheduled deletes_job has yet to remove, in total and per team."""
+    """Event uuids that the scheduled deletes_job has yet to remove, per team."""
 
-    total: int
     by_team: dict[int, int]
 
     def for_team(self, team_id: int) -> int:
         return self.by_team.get(team_id, 0)
 
     def add(self, team_id: int, uuids: int) -> "PendingUuidDeletions":
-        return PendingUuidDeletions(
-            total=self.total + uuids, by_team={**self.by_team, team_id: self.for_team(team_id) + uuids}
-        )
+        return PendingUuidDeletions(by_team={**self.by_team, team_id: self.for_team(team_id) + uuids})
+
+    def total_with(self, team_id: int, uuids: int) -> int:
+        """The total once ``team_id`` adds ``uuids``, with each other team counted up to the limit per team.
+
+        The cap keeps one team's backlog, or one large approved request, from using up every other team's room.
+        """
+        others = sum(min(n, AUTO_APPROVE_MAX_TEAM_UUIDS) for team, n in self.by_team.items() if team != team_id)
+        return others + self.for_team(team_id) + uuids
 
 
 def _queued_uuids_by_team() -> dict[int, int]:
@@ -1398,7 +1403,7 @@ def pending_uuid_deletions() -> PendingUuidDeletions:
         .annotate(uuids=Sum(Coalesce("count", Value(AUTO_APPROVE_MAX_TEAM_UUIDS))))
     )
     by_team = _queued_uuids_by_team()
-    pending = PendingUuidDeletions(total=sum(by_team.values()), by_team=by_team)
+    pending = PendingUuidDeletions(by_team=by_team)
     for row in will_queue:
         pending = pending.add(row["team_id"], row["uuids"])
     return pending
@@ -1432,7 +1437,7 @@ def auto_approve_blocker(request: "DataDeletionRequest", pending: PendingUuidDel
             f"the team would have {team_uuids:,} event uuids waiting for deletion, "
             f"at or above the {AUTO_APPROVE_MAX_TEAM_UUIDS:,} limit per team"
         )
-    total_uuids = pending.total + request.count
+    total_uuids = pending.total_with(request.team_id, request.count)
     if total_uuids >= AUTO_APPROVE_MAX_TOTAL_UUIDS:
         return (
             f"{total_uuids:,} event uuids would be waiting for deletion across all teams, "
