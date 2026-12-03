@@ -509,17 +509,15 @@ describe('a transactional email sent from code on the sandbox sender', () => {
                 },
             ])
             expect(intakeJobIds()).toEqual([res.body.results[1].body.invocation_id])
-            await waitForExpect(() => {
-                const rows = recordsAtKafka<{ message_id: string; recipient: string; status: string; reason: string }>(
-                    KAFKA_EMAIL_STATUS
-                ).filter((row) => row.recipient === outsider)
-                expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
-                    { status: 'failed', reason: 'sandbox_recipient_not_member' },
-                    { status: 'queued', reason: '' },
-                ])
-                expect(rows.map(({ message_id }) => message_id)).not.toContain(res.body.results[0].body.invocation_id)
-                expect(new Set(rows.map(({ message_id }) => message_id)).size).toEqual(1)
-            })
+            const rows = recordsAtKafka<{ message_id: string; recipient: string; status: string; reason: string }>(
+                KAFKA_EMAIL_STATUS
+            ).filter((row) => row.recipient === outsider)
+            expect(rows.map(({ status, reason }) => ({ status, reason }))).toEqual([
+                { status: 'failed', reason: 'sandbox_recipient_not_member' },
+                { status: 'queued', reason: '' },
+            ])
+            expect(rows.map(({ message_id }) => message_id)).not.toContain(res.body.results[0].body.invocation_id)
+            expect(new Set(rows.map(({ message_id }) => message_id)).size).toEqual(1)
         })
 
         it('refuses the whole batch when the sandbox sender is paused', async () => {
@@ -823,16 +821,14 @@ describe('a transactional email sent from code on the sandbox sender', () => {
         expect(res.status).toEqual(422)
         expect(res.body).toEqual({ error: 'sandbox_recipient_not_member' })
         expect(queued).toEqual([])
-        await waitForExpect(() =>
-            expect(
-                recordsAtKafka<{ recipient: string; status: string; reason: string }>(KAFKA_EMAIL_STATUS)
-                    .filter((row) => row.recipient === recipient)
-                    .map(({ status, reason }) => ({ status, reason }))
-            ).toEqual([
-                { status: 'failed', reason: 'sandbox_recipient_not_member' },
-                { status: 'queued', reason: '' },
-            ])
-        )
+        expect(
+            recordsAtKafka<{ recipient: string; status: string; reason: string }>(KAFKA_EMAIL_STATUS)
+                .filter((row) => row.recipient === recipient)
+                .map(({ status, reason }) => ({ status, reason }))
+        ).toEqual([
+            { status: 'failed', reason: 'sandbox_recipient_not_member' },
+            { status: 'queued', reason: '' },
+        ])
     })
 
     it.each<[string, (senderId: number) => Record<string, unknown>]>([

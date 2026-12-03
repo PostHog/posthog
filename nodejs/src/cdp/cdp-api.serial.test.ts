@@ -5845,19 +5845,17 @@ describe('CDP API', () => {
                             rows: rows.map(({ status, reason }) => ({ status, reason })),
                         }
                     }
-                    await waitForExpect(() =>
-                        expect([attemptsOf(accepted.to), attemptsOf(refused.to)]).toEqual(
-                            [accepted, refused].map(() =>
-                                loggedReason
-                                    ? {
-                                          messages: 1,
-                                          rows: [
-                                              { status: 'failed', reason: loggedReason },
-                                              { status: 'queued', reason: '' },
-                                          ],
-                                      }
-                                    : { messages: 0, rows: [] }
-                            )
+                    expect([attemptsOf(accepted.to), attemptsOf(refused.to)]).toEqual(
+                        [accepted, refused].map(() =>
+                            loggedReason
+                                ? {
+                                      messages: 1,
+                                      rows: [
+                                          { status: 'failed', reason: loggedReason },
+                                          { status: 'queued', reason: '' },
+                                      ],
+                                  }
+                                : { messages: 0, rows: [] }
                         )
                     )
                     const refusedIds = emailStatusRows()
