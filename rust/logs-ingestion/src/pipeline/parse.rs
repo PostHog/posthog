@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use ingestion_framework::{drop, ok, KafkaMessage, Outcome, PipelineResult, ProcessingStep};
+use ingestion_framework_node_port::{
+    drop, ok, KafkaMessage, Outcome, PipelineResult, ProcessingStep,
+};
 use metrics::counter;
 
 use crate::internal_logs::INTERNAL_LOGS_HEADER;

@@ -15,12 +15,10 @@ from temporalio.workflow import ParentClosePolicy
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.errors import MAX_ERROR_MESSAGE_CHARS, truncate_for_temporal_payload, unwrap_temporal_cause
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    BumpStuckCounterInput,
-    bump_stuck_counter_activity,
-)
-from posthog.temporal.session_replay.rasterize_recording.types import (
+
+from products.session_replay.backend.facade.contracts import (
     RASTERIZE_WORKFLOW_SINGLE_ATTEMPT_TIMEOUT,
+    BumpStuckCounterInput,
     RasterizeRecordingInputs,
 )
 
@@ -30,6 +28,7 @@ with wf.unsafe.imports_passed_through():
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
 from products.replay_vision.backend.error_kinds import encode_error_reason
 from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -428,8 +427,11 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # quarantine threshold. Bump from here instead; the child's own bump covers every
                 # failure that surfaces as an exception.
                 try:
+                    # Histories from before the move scheduled session_replay's activity under its own name.
                     await wf.execute_activity(
-                        bump_stuck_counter_activity,
+                        bump_stuck_counter_activity
+                        if wf.patched("replay-vision-own-stuck-counter-activity-2026-12")
+                        else "bump_stuck_counter_activity",
                         BumpStuckCounterInput(team_id=inputs.team_id, session_id=inputs.session_id),
                         start_to_close_timeout=dt.timedelta(seconds=10),
                         retry_policy=common.RetryPolicy(maximum_attempts=2),

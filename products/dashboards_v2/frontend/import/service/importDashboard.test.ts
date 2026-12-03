@@ -1,4 +1,7 @@
+import { exportDocument, tileDocument } from '../../dashboard/actions/dashboardJson'
+import { MAX_TILE_ROWS } from '../../dashboard/document/dashboardSchema'
 import type { Tile } from '../../dashboard/document/dashboardTypes'
+import { allTiles } from '../../dashboard/document/tileTree'
 import { validateDashboard } from '../../dashboard/document/validateDashboard'
 import { TIME_FILTER_SPEC, timeFilter } from '../../filters/time/timeFilterSpec'
 import { variableFilterSpec } from '../../filters/variable/variableFilterSpec'
@@ -42,6 +45,91 @@ describe('importDashboard', () => {
         )
     })
 
+    it('opens a dashboards v2 export of a board or of one tile as the board it came from', () => {
+        const { dashboard } = imported(grafanaClassic)
+        expect(imported(exportDocument(dashboard))).toEqual({
+            dashboard,
+            report: expect.objectContaining({ source: 'dashboards-v2' }),
+        })
+        const tile = allTiles(dashboard).find((t) => t.panel.type !== 'section')!
+        const single = imported(tileDocument(dashboard, tile.id)).dashboard
+        expect(allTiles(single)).toEqual([{ ...tile, place: { ...tile.place, x: 0, y: 0 } }])
+    })
+
+    it('opens an export whose tiles show a shared panel, or sit under a tab id they also use', () => {
+        const tile = (id: string, x: number): any => ({ id, place: { x, y: 0, w: 6, h: 6 }, panel: { ref: 'note' } })
+        const { dashboard } = imported({
+            version: 2,
+            title: 'Shared',
+            panels: { note: { type: 'markdown', title: 'Note', config: { text: 'hi' } } },
+            tabs: [{ id: 'tab', title: 'Tab', tiles: [tile('main', 0), tile('other', 6)] }],
+        })
+        expect(imported(exportDocument(dashboard)).dashboard).toEqual(dashboard)
+        expect(allTiles(imported(tileDocument(dashboard, 'main')).dashboard).map((each) => each.id)).toEqual(['main'])
+    })
+
+    it("opens a board that uses the host's own panel type", () => {
+        const custom = { ...DEFAULT_PANELS[1], type: 'custom' }
+        const document = {
+            version: 2,
+            title: 'Custom',
+            tabs: [
+                {
+                    id: 'tab',
+                    title: 'Tab',
+                    tiles: [
+                        {
+                            id: 'a',
+                            place: { x: 0, y: 0, w: 6, h: 6 },
+                            panel: { type: 'custom', config: { text: 'hi' } },
+                        },
+                    ],
+                },
+            ],
+        }
+        expect(importDashboard(JSON.stringify(document))).toEqual({ error: expect.stringContaining('custom') })
+        expect(importDashboard(JSON.stringify(document), undefined, [...DEFAULT_PANELS, custom])).toHaveProperty(
+            'dashboard'
+        )
+    })
+
+    it('skips text copied around the JSON', () => {
+        const text = '```json\n' + JSON.stringify(grafanaClassic) + '\n```\nThanks'
+        expect(importDashboard(text)).toHaveProperty('report.source', 'grafana')
+    })
+
+    it('shortens a tile taller than a board allows, so a tall widget does not fail the whole import', () => {
+        const [page] = newRelic.pages
+        const tall = { ...page.widgets[0], layout: { column: 1, row: 1, width: 3, height: 40 } }
+        const { dashboard } = imported({ ...newRelic, pages: [{ ...page, widgets: [tall] }] })
+        expect(allTiles(dashboard).map((tile) => tile.place.h)).toEqual([MAX_TILE_ROWS])
+    })
+
+    it('drops what an export file should not carry: the viewer access level and unknown keys', () => {
+        const document = {
+            ...exportDocument(imported(grafanaClassic).dashboard),
+            user_access_level: 'manager',
+            extra: 1,
+        }
+        expect(imported(document).dashboard).not.toHaveProperty('user_access_level')
+        expect(imported(document).dashboard).not.toHaveProperty('extra')
+    })
+
+    test.each([
+        ['from another version', (doc: any) => ({ ...doc, version: 1 }), 'version'],
+        [
+            'with a tile whose shared panel is missing',
+            (doc: any) => ({
+                ...doc,
+                tabs: [{ ...doc.tabs[0], tiles: [{ ...doc.tabs[0].tiles[0], panel: { ref: 'gone' } }] }],
+            }),
+            'gone',
+        ],
+    ])('names the problem with a dashboards v2 export %s', (_name, change, expected) => {
+        const result = importDashboard(JSON.stringify(change(exportDocument(imported(grafanaClassic).dashboard))))
+        expect(result).toEqual({ error: expect.stringContaining(expected) })
+    })
+
     test.each([
         ['not JSON', 'dashboard', "This isn't JSON"],
         ['JSON of another tool', '{"widgets": []}', "doesn't look like"],
@@ -59,6 +147,11 @@ describe('importDashboard', () => {
             'an unpaired surrogate',
             JSON.stringify({ panels: [{ type: 'text', title: 'Notes', options: { content: 'a\ud800b' } }] }),
             "can't be saved",
+        ],
+        [
+            'values nested too deeply to check',
+            `{"version":2,"title":"T","junk":${'['.repeat(5000)}${']'.repeat(5000)},"tabs":[{"id":"tab","title":"Tab","tiles":[{"id":"a","place":{"x":0,"y":0,"w":6,"h":6},"panel":{"type":"markdown","config":{"text":"hi"},"deep":${'['.repeat(5000)}${']'.repeat(5000)}}}]}]}`,
+            'nested too deeply',
         ],
         ['a malformed export', JSON.stringify({ templating: { list: {} }, panels: [] }), "isn't in the shape"],
     ])('explains input it can not read: %s', (_name, text, error) => {
