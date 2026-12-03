@@ -49,15 +49,16 @@ const HOG_FLOW_FIELDS = [
 
 const counterHogFlowRefreshes = new Counter({
     name: 'cdp_hogflow_manager_refreshes',
-    help: 'Hog flow rows the cache loaded, by whether the cached flow was kept, its changed row was read, or it was not cached',
+    help: 'Hog flow rows the cache loaded, by whether the cached flow was kept or the full row was read',
     labelNames: ['outcome'],
 })
 
 export type HogFlowTeamInfo = Pick<HogFlow, 'id' | 'team_id' | 'version'>
 
-// Postgres gives a row a new `xmin` on every update, also on writes that skip `version` and
-// `updated_at`, and a streaming replica keeps the primary's `xmin`.
-const ROW_UNCHANGED = 'cached.row_version = f.xmin::text'
+// An update writes the new row with a new `xmin` at a new `ctid`, also when it skips `version` and
+// `updated_at`, and a streaming replica keeps both. The `ctid` tells rows apart after `xmin` wraps.
+const ROW_VERSION = "f.xmin::text || '/' || f.ctid::text"
+const ROW_UNCHANGED = `cached.row_version = ${ROW_VERSION}`
 
 const HOG_FLOW_COLUMNS = HOG_FLOW_FIELDS.map((field) =>
     field === 'id' ? 'f.id' : `CASE WHEN ${ROW_UNCHANGED} THEN NULL ELSE f.${field} END AS ${field}`
@@ -295,7 +296,7 @@ export class HogFlowManagerService {
 
         const response = await this.postgres.query<HogFlowRow>(
             use,
-            `SELECT ${HOG_FLOW_COLUMNS.join(', ')}, f.xmin::text AS row_version, (${ROW_UNCHANGED}) IS TRUE AS unchanged
+            `SELECT ${HOG_FLOW_COLUMNS.join(', ')}, ${ROW_VERSION} AS row_version, (${ROW_UNCHANGED}) IS TRUE AS unchanged
              FROM posthog_hogflow f
              LEFT JOIN unnest($2::uuid[], $3::text[]) AS cached(id, row_version) ON cached.id = f.id
              WHERE f.id = ANY($1)`,
@@ -312,7 +313,7 @@ export class HogFlowManagerService {
                 }
                 return acc
             }
-            counterHogFlowRefreshes.labels({ outcome: cachedFlow ? 'changed' : 'not_cached' }).inc()
+            counterHogFlowRefreshes.labels({ outcome: 'read_in_full' }).inc()
             const { row_version: rowVersion, unchanged: _unchanged, ...item } = row
             this.rowVersions.set(item, rowVersion)
             // Ensure billable_action_types is properly parsed as an array
