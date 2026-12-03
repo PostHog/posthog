@@ -416,19 +416,31 @@ def test_interrupted_forward_startup_stops_the_forward(
     [
         {("/login", False): 502, ("/api/users/@me/", True): 401},
         {("/login", False): 200, ("/api/users/@me/", True): 200},
-        {},
         {("/api/users/@me/", True): 401, ("/mcp", False): 401},
     ],
 )
-def test_up_publishes_nothing_until_both_gates_answer(system: System, responses: dict[tuple[str, bool], int]) -> None:
+def test_up_publishes_nothing_while_the_ports_do_not_filter(
+    system: System, responses: dict[tuple[str, bool], int]
+) -> None:
     (system.root / ".env").write_text(_LAPTOP_ENV)
     system.responses = responses
 
     result = system.run("up")
 
-    assert result.exit_code == 1
-    assert funnel.GATE_STEP in " ".join(result.stdout.split())
-    assert system.serve == {}
+    assert (result.exit_code, funnel.UNSAFE_STEP in " ".join(result.stdout.split()), system.serve) == (1, True, {})
+
+
+@pytest.mark.parametrize("proxy_closed,responses", [(True, {}), (False, {("/api/users/@me/", True): 502})])
+def test_up_publishes_while_the_stack_is_down(
+    system: System, proxy_closed: bool, responses: dict[tuple[str, bool], int]
+) -> None:
+    (system.root / ".env").write_text(_LAPTOP_ENV)
+    system.proxy_closed = proxy_closed
+    system.responses = responses
+
+    result = system.run("up")
+
+    assert (funnel.STACK_STEP in " ".join(result.stdout.split()), system.serve == _SERVED) == (True, True)
 
 
 @pytest.mark.parametrize("content", ["{not json", '{"funnels": {"80": "http://127.0.0.1:1"}}', "[]"])
@@ -495,8 +507,8 @@ def test_status_checks_the_gate_locally_and_through_the_public_url(
 @pytest.mark.parametrize(
     "proxy_closed,serve,rows",
     [
-        (False, _SERVED, ["✓ proxy 5 checks pass", "✓ funnel :443 -> 8011, :10000 -> 8012", "✓ public 5 checks pass"]),
-        (True, _SERVED, ["✗ proxy no answer on 127.0.0.1:8011, 127.0.0.1:8012", funnel.GATE_STEP]),
+        (False, _SERVED, ["✓ stack 5 checks pass", "✓ funnel :443 -> 8011, :10000 -> 8012", "✓ public 5 checks pass"]),
+        (True, _SERVED, ["✗ stack not running", funnel.STACK_STEP]),
         (False, {}, ["✗ funnel off", "- public skipped, funnel off", "Funnel off: hogli tasks:funnel up"]),
     ],
 )

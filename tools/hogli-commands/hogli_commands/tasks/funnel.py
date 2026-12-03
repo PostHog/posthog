@@ -37,7 +37,8 @@ PUBLIC_PROBE_INTERVAL_SECONDS = 2
 PUBLIC_PROBE_TIMEOUT_SECONDS = 5
 
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
-GATE_STEP = "Proxy not serving 8011: restart hogli start (devbox: on the box)"
+STACK_STEP = "Stack not running: hogli start (devbox: on the box)"
+UNSAFE_STEP = "8011/8012 not filtering: restart hogli start"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
 LEND_HOURS = 12
 LOCAL_PROBE_PREFIX = "http://127.0.0.1:"
@@ -116,8 +117,9 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     if devbox is not None and forward_pid is None:
         forward_pid = _start_forward(devbox)
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=state.funnels))
-    if not all(probe.ok for probe in _run(_local_checks(targets))):
-        _exit_with_steps({"gate": GATE_STEP})
+    local = _run(_local_checks(targets))
+    if _unsafe(local):
+        _exit_with_steps({"gate": UNSAFE_STEP})
     owned = dict(state.funnels)
     added = [funnel for funnel in funnels if funnel.ownership in ("free", "stale")]
     for funnel in added:
@@ -129,6 +131,8 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     _shared.print_done(f"Funnel up: {urls['SANDBOX_API_URL']}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
+    if not all(probe.ok for probe in local):
+        remaining["stack"] = STACK_STEP
     if not public:
         remaining["public"] = PUBLIC_STEP
     if remaining:
@@ -520,26 +524,31 @@ def _status_rows(
         forward_fix = None if forward_alive else "Port forward down: hogli tasks:funnel up"
         rows.append(Row(name="forward", ok=forward_alive, summary=state.devbox, fix=forward_fix))
     local = [probe for probe in probes if probe.check.url.startswith(LOCAL_PROBE_PREFIX)]
-    rows.append(_probe_row("proxy", local, GATE_STEP))
+    rows.append(_probe_row("stack", local))
     funnel = _funnel_row(funnels, funnels_error)
     rows.append(funnel)
     if funnel.ok:
         public = [probe for probe in probes if not probe.check.url.startswith(LOCAL_PROBE_PREFIX)]
-        rows.append(_probe_row("public", public, PUBLIC_STEP))
+        rows.append(_probe_row("public", public))
     else:
         rows.append(Row(name="public", ok=None, summary="skipped, funnel off"))
     return rows
 
 
-def _probe_row(name: str, probes: list[_shared.Probe], closed_fix: str) -> Row:
+def _probe_row(name: str, probes: list[_shared.Probe]) -> Row:
     if all(probe.status is None for probe in probes):
-        hosts = sorted({probe.check.url.split("/")[2] for probe in probes})
-        return Row(name=name, ok=False, summary=f"no answer on {', '.join(hosts)}", fix=closed_fix)
+        fix = STACK_STEP if name == "stack" else PUBLIC_STEP
+        return Row(name=name, ok=False, summary="not running" if name == "stack" else "no answer", fix=fix)
     failed = [probe for probe in probes if not probe.ok]
     if not failed:
         return Row(name=name, ok=True, summary=f"{len(probes)} checks pass")
     summary = "; ".join(f"{probe.check.name}: got {probe.status or 'no answer'}" for probe in failed)
-    return Row(name=name, ok=False, summary=summary, fix=f"{name.capitalize()} misroutes: check the Caddy gate config")
+    return Row(name=name, ok=False, summary=summary, fix=UNSAFE_STEP if _unsafe(failed) else STACK_STEP)
+
+
+def _unsafe(probes: list[_shared.Probe]) -> bool:
+    blocking = [probe for probe in probes if probe.check.expected is not None and probe.status is not None]
+    return any(probe.status != probe.check.expected for probe in blocking)
 
 
 def _funnel_row(funnels: list[Funnel], funnels_error: str | None) -> Row:
