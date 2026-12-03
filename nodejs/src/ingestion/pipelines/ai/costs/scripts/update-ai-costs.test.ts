@@ -6,7 +6,13 @@ import { PROVIDER_ALIASES, resolveModelCostForProvider } from '~/ingestion/pipel
 import type { ModelCostByProvider } from '~/ingestion/pipelines/ai/costs/providers/types'
 
 import exportFixture from './fixtures/catalog-costs-export.json'
-import { COST_EXPORT_BASE_URL_ENV, COVERAGE_HEADING, type ExportFetcher, parseCostExport } from './gateway-cost-export'
+import {
+    COST_EXPORT_BASE_URL_ENV,
+    COVERAGE_HEADING,
+    type ExportFetcher,
+    type ExportedModelRow,
+    parseCostExport,
+} from './gateway-cost-export'
 import {
     ALLOW_ROW_DROP_ENV,
     CANONICAL_PROVIDERS_MARKER,
@@ -409,7 +415,7 @@ describe('merge precondition', () => {
     })
 
     it('names each file that is not from the export', () => {
-        const rows = [
+        const rows: ExportedModelRow[] = [
             { model: 'c/d', cost: { default: fixtureRows[0].cost.default } },
             {
                 model: 'a/b',
