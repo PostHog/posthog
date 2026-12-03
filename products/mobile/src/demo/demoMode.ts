@@ -18,7 +18,7 @@ import { DEMO_PEOPLE } from './fixtures'
 const REFRESH_MS = 450
 const DEMO_FROM_ENV = __DEV__ && process.env.EXPO_PUBLIC_DEMO_MODE === '1'
 
-export type DemoLogTag = 'handoff' | 'decision' | 'snooze' | 'reviewers' | 'priority' | 'verdict'
+export type DemoLogTag = 'handoff' | 'decision' | 'snooze' | 'reviewers' | 'priority' | 'verdict' | 'ai_action'
 
 export interface DemoLogEntry extends ActivityEvent {
     tag: DemoLogTag
@@ -59,6 +59,7 @@ export interface DemoModeState extends DemoMutableState {
     dismiss: (reportId: string, reason: DismissReason) => void
     setReviewers: (reportId: string, uuids: string[]) => void
     setPriority: (reportId: string, priority: ReportPriority) => void
+    startAiAction: (reportId: string, label: string) => void
     markRead: (reportId: string) => void
     markUnread: (reportId: string) => void
     archiveChat: (taskId: string) => void
@@ -185,6 +186,14 @@ export const useDemoMode = create<DemoModeState>()(
                         state.log,
                         reportId,
                         entry('priority', `${DEMO_USER_NAME} changed priority to **${priority}**`)
+                    ),
+                })),
+            startAiAction: (reportId, label) =>
+                set((state) => ({
+                    log: appendLog(
+                        state.log,
+                        reportId,
+                        entry('ai_action', `${DEMO_USER_NAME} asked ${DEMO_AGENT.name} to **${label}**`)
                     ),
                 })),
             markRead: (reportId) =>

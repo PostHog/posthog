@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react-n
 import type { ComponentProps } from 'react'
 
 import { buildDemoFixtures } from '@/demo/fixtures'
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ActionBarState, PullRequestView, ReportActions } from '@/model/types'
 import { OverlayHost } from '@/ui/OverlayPortal'
 
@@ -226,4 +227,33 @@ test.each([false, true])('a task without a run can retry with local kickoff stat
     )
     await act(async () => fireEvent.press(screen.getByTestId('handoff-button')))
     expect(viewProps.actions.handOff).toHaveBeenCalledTimes(1)
+})
+
+test('shows the agent actions row and hides it while a question waits for an answer', () => {
+    const merge: ReportAiAction = { key: 'get_it_merged', kind: 'get_it_merged', label: 'Get it merged', text: 'Merge' }
+    const prompt: ReportAiAction = {
+        key: 'suggested_prompt:0',
+        kind: 'suggested_prompt',
+        label: 'Who is affected?',
+        text: 'Who is affected?',
+        suggestedPromptIndex: 0,
+    }
+    const onAiAction = jest.fn()
+    const viewProps = {
+        ...props({ pullRequests: [DRAFT_PR], showHandoff: false }),
+        aiActions: [merge, prompt],
+        onAiAction,
+    }
+    const { rerender } = render(<ActionBar {...viewProps} />, { wrapper: OverlayHost })
+    fireEvent.press(screen.getByTestId('ai-action-suggested_prompt:0'))
+    expect(onAiAction).toHaveBeenCalledWith(prompt)
+    expect(screen.getByText('Get it merged')).toBeTruthy()
+
+    rerender(
+        <ActionBar
+            {...viewProps}
+            state={{ ...viewProps.state, request: { id: 'question-1', question: 'Ship it?', options: [] } }}
+        />
+    )
+    expect(screen.queryByTestId('ai-actions-row')).toBeNull()
 })

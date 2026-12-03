@@ -274,6 +274,25 @@ keeps its known PR available, alongside its run outcome and task-chat entry poin
 turn with no outstanding request is idle; continuation happens in task chat. A connection failure
 shows reconnecting or unavailable, rather than claiming work is running or stopped.
 
+## Agent actions
+
+The report footer shows a scrolling row of agent actions above the hand-off button: **Get it merged**,
+**Make it green** and **Resolve conflicts** for the report's pull request, then up to three of the report's
+suggested prompts. The list comes from `GET signals/reports/{id}/actions/` (`inbox:read`), the same rules the
+web inbox uses, so the app copies no gates. The row leaves out an unavailable action, `implement` (the hand-off
+button) and `ask` (the Chat button). It hides while a decision card waits for an answer.
+Code: `src/features/aiActions/`.
+
+A tap opens a sheet with the request the agent gets. Confirming asks for AI approval, then calls
+`POST signals/reports/{id}/actions/run/` (`inbox:write`, `task:write`) and opens the new task's chat.
+The run works in the background: when it needs a decision, it stops and writes a note to the report.
+A failed start or a run that did not start keeps the sheet open with the server's reason.
+Demo mode reads `src/demo/reportActions.ts` and adds a line to the report's activity instead of starting a run.
+
+Tracking: `mobile_report_action_pressed` with `action: ai_action` and `kind`, then
+`mobile_report_ai_action_started` (`kind`, `task_id`, `run_id`) or `mobile_report_ai_action_failed`
+(`kind`, `reason`: the server's error code or the request failure kind). Never the request text.
+
 ## What is not possible
 
 - **Undo after delivery.** The agent acts on an answer at once; there is no command to take it back.

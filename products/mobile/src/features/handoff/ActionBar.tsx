@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react'
 import { Text, View } from 'react-native'
 
+import { AiActionsRow } from '@/features/aiActions/AiActionsRow'
+import type { ReportAiAction } from '@/features/aiActions/model'
 import type { ActionBarState, ReportActions, ReportView } from '@/model/types'
 import { ComposeIcon } from '@/ui/icons/ComposeIcon'
 import { Pressable44 } from '@/ui/Pressable44'
@@ -31,6 +33,8 @@ interface ActionBarProps {
     onDismiss: () => void
     onChat: () => void
     onTaskChat?: (entry: TaskChatEntry) => void
+    aiActions?: readonly ReportAiAction[]
+    onAiAction?: (action: ReportAiAction) => void
 }
 
 export function ActionBar({
@@ -45,6 +49,8 @@ export function ActionBar({
     onDismiss,
     onChat,
     onTaskChat,
+    aiActions,
+    onAiAction,
 }: ActionBarProps): ReactElement {
     const { colors, shadows } = useTheme()
     const styles = useStyles()
@@ -131,6 +137,10 @@ export function ActionBar({
                 </PullRequestCard>
             ) : activity || state.request || state.answer ? (
                 <View style={styles.panel}>{activityContent}</View>
+            ) : null}
+            {/* A pending question needs an answer first, so the row waits until the decision card is gone. */}
+            {aiActions && aiActions.length > 0 && onAiAction && !state.request ? (
+                <AiActionsRow actions={aiActions} onPress={onAiAction} />
             ) : null}
             {showHandoff ? (
                 <HandoffSplitButton

@@ -65,6 +65,8 @@ export type AnalyticsEvent =
     | 'mobile_report_sheet_opened'
     | 'mobile_report_sheet_dismissed'
     | 'mobile_report_action_pressed'
+    | 'mobile_report_ai_action_started'
+    | 'mobile_report_ai_action_failed'
     | 'mobile_report_replay_opened'
     | 'mobile_report_read'
     | 'mobile_report_details_opened'
