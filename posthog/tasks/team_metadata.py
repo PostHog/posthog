@@ -57,14 +57,16 @@ def update_team_metadata_cache_task(team_id: int) -> None:
     ).inc()
 
 
-# The task retries because a fan-out lost to a dropped Postgres connection leaves the
-# renamed organization or project stale in every team's cache until the entry expires.
+# The task retries because a fan-out lost to a dropped Postgres connection leaves the old organization
+# or project name in every team's cache until the hourly refresh rewrites the entry.
+# The backoff spans several minutes so that the retries outlast a pgbouncer restart.
 @shared_task(
     ignore_result=True,
     queue=CeleryQueue.DEFAULT.value,
     autoretry_for=(OperationalError, InterfaceError),
-    retry_backoff=5,
-    max_retries=5,
+    retry_backoff=True,
+    retry_backoff_max=900,
+    max_retries=10,
 )
 @skip_team_scope_audit
 def update_related_teams_metadata_cache_task(organization_id: int | None = None, project_id: int | None = None) -> None:
