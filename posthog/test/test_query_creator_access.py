@@ -4,7 +4,7 @@ from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership, Team
-from posthog.query_creator_access import assert_creator_can_run, creator_access_revoked, object_ids_creator_cannot_view
+from posthog.query_creator_access import assert_creator_can_run, creator_access_revoked, insight_ids_creator_cannot_view
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.access_control.backend.models.access_control import AccessControl
@@ -90,4 +90,4 @@ class TestCreatorAccessRevoked(BaseTest):
         )
         insight = Insight.objects.create(team=environment, name="Tile")
 
-        assert object_ids_creator_cannot_view(self.user, environment, [insight]) == ({insight.pk} if hidden else set())
+        assert insight_ids_creator_cannot_view(self.user, environment, [insight]) == ({insight.pk} if hidden else set())
