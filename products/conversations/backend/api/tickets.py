@@ -1813,7 +1813,9 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
 
-        visible = self._filter_queryset_by_access_level(Ticket.objects.filter(team_id=self.team_id))
+        # `_filter_queryset_by_access_level` only filters the list action, so this aggregate asks
+        # the access control directly. Without it the counts include tickets the caller is denied.
+        visible = self.user_access_control.filter_queryset_by_access_level(Ticket.objects.filter(team_id=self.team_id))
         counts = filter_ai_handoffs(visible).aggregate(
             total=Count("id"),
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},

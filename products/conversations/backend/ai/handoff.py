@@ -99,11 +99,15 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
 
 def latest_ai_note_previews(*, team_id: int, ticket_ids: Iterable[str]) -> dict[str, str]:
     """The text a teammate would send or read first from each ticket's latest AI note, keyed by ticket id."""
-    notes = ai_drafts(
-        Comment.objects.filter(team_id=team_id, scope="conversations_ticket", item_id__in=list(ticket_ids))
-    ).order_by("created_at", "id")
+    # DISTINCT ON keeps one row per ticket in SQL, so a ticket with many AI runs costs the same as one.
+    latest_notes = (
+        ai_drafts(Comment.objects.filter(team_id=team_id, scope="conversations_ticket", item_id__in=list(ticket_ids)))
+        .order_by("item_id", "-created_at", "-id")
+        .distinct("item_id")
+        .only("item_id", "content", "item_context")
+    )
     previews: dict[str, str] = {}
-    for note in notes:
+    for note in latest_notes:
         text = (inserted_draft_text(note) or note.content or "").strip()
         if text:
             previews[str(note.item_id)] = text[:NOTE_PREVIEW_MAX_CHARS]

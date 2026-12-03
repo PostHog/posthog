@@ -12,6 +12,7 @@ import { urls } from 'scenes/urls'
 import type { Breadcrumb } from '~/types'
 
 import { aiHandoffCountsLogic } from '../../aiHandoffCountsLogic'
+import { assigneeSelectLogic } from '../../components/Assignee'
 import { conversationsTicketsList } from '../../generated/api'
 import { AiHandoffReasonEnumApi } from '../../generated/api.schemas'
 import type {
@@ -73,6 +74,7 @@ export interface aiHandoffsSceneLogicValues {
     filters: AiHandoffsFilters
     hasActiveFilters: boolean
     page: AiHandoffsPage | null
+    pageLoadFailed: boolean
     pageLoading: boolean
     priorityFilter: TicketPriority[]
     reasonFilter: AiHandoffReasonFilter
@@ -89,6 +91,9 @@ export interface aiHandoffsSceneLogicActions {
         counts: TicketAiHandoffCountsResponseApi | null
         payload?: any
     } // aiHandoffCountsLogic
+    ensureAssigneeTypesLoaded: () => {
+        value: true
+    } // assigneeSelectLogic
     loadPage: (debounce?: boolean) => {
         debounce: boolean
     }
@@ -167,7 +172,12 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
     path(['products', 'conversations', 'frontend', 'scenes', 'aiHandoffs', 'aiHandoffsSceneLogic']),
     connect(() => ({
         values: [aiHandoffCountsLogic, ['available', 'counts']],
-        actions: [aiHandoffCountsLogic, ['loadCounts', 'loadCountsSuccess']],
+        actions: [
+            aiHandoffCountsLogic,
+            ['loadCounts', 'loadCountsSuccess'],
+            assigneeSelectLogic,
+            ['ensureAssigneeTypesLoaded'],
+        ],
     })),
     actions({
         setReasonFilter: (reason: AiHandoffReasonFilter) => ({ reason }),
@@ -203,6 +213,8 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
         ],
     })),
     reducers({
+        // Set only by a failed request, so the table can tell "failed" from "still loading".
+        pageLoadFailed: [false, { loadPage: () => false, loadPageSuccess: () => false, loadPageFailure: () => true }],
         reasonFilter: [
             'all' as AiHandoffReasonFilter,
             { setReasonFilter: (_, { reason }) => reason, resetFilters: () => 'all' },
@@ -257,7 +269,7 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
         ],
         breadcrumbs: [() => [], (): Breadcrumb[] => [{ key: Scene.SupportAiHandoffs, name: 'AI handoffs' }]],
     }),
-    listeners(({ actions, cache }) => ({
+    listeners(({ actions, values, cache }) => ({
         setReasonFilter: () => actions.loadPage(),
         setAssigneeFilter: () => actions.loadPage(),
         setChannelFilter: () => actions.loadPage(),
@@ -266,7 +278,10 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
         setCurrentPage: () => actions.loadPage(),
         resetFilters: () => actions.loadPage(),
         loadPageFailure: () => {
-            lemonToast.error('Could not load AI handoffs. Refresh to try again.')
+            // With no page on screen the table shows the error and a retry, so a toast would repeat it.
+            if (values.page !== null) {
+                lemonToast.error('Could not refresh AI handoffs.')
+            }
         },
         loadCountsSuccess: ({ counts }) => {
             if (!counts) {
@@ -276,11 +291,12 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
                 cache.viewReported = true
                 posthog.capture(AI_HANDOFFS_VIEWED_EVENT, { ...counts })
             }
-            // The counts poll is the signal that the queue changed while this list was open.
-            if (cache.lastTotal !== undefined && cache.lastTotal !== counts.total) {
+            // Each counts poll also reloads the list. The total alone misses a queue that changed
+            // while its size stayed the same, such as one handoff answered and another arriving.
+            if (cache.countsLoadedOnce) {
                 actions.loadPage()
             }
-            cache.lastTotal = counts.total
+            cache.countsLoadedOnce = true
         },
         reportHandoffOpened: ({ ticket }) => {
             posthog.capture(AI_HANDOFF_OPENED_EVENT, {
@@ -296,6 +312,8 @@ export const aiHandoffsSceneLogic = kea<aiHandoffsSceneLogicType>([
             router.actions.replace(urls.supportTickets())
             return
         }
+        // The assignee column turns a user id into a name with the organization member list.
+        actions.ensureAssigneeTypesLoaded()
         actions.loadPage()
         actions.loadCounts()
     }),

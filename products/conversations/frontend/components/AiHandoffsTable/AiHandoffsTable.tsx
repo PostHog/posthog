@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { LemonTable, LemonTableColumns, LemonTag, Tooltip } from '@posthog/lemon-ui'
+import { LemonBanner, LemonTable, LemonTableColumns, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { stripMarkdown } from 'lib/utils/markdown'
@@ -110,11 +110,22 @@ const COLUMNS: LemonTableColumns<AiHandoffTicket> = [
 ]
 
 export function AiHandoffsTable(): JSX.Element {
-    const { page, pageLoading, currentPage, counts, hasActiveFilters } = useValues(aiHandoffsSceneLogic)
-    const { setCurrentPage, resetFilters, reportHandoffOpened } = useActions(aiHandoffsSceneLogic)
+    const { page, pageLoading, pageLoadFailed, currentPage, counts, hasActiveFilters } = useValues(aiHandoffsSceneLogic)
+    const { setCurrentPage, resetFilters, reportHandoffOpened, loadPage } = useActions(aiHandoffsSceneLogic)
     const { push } = useActions(router)
 
     const totalCount = page?.count ?? 0
+
+    if (pageLoadFailed && page === null) {
+        return (
+            <LemonBanner
+                type="error"
+                action={{ children: 'Try again', onClick: () => loadPage(), 'data-attr': 'ai-handoffs-retry' }}
+            >
+                Could not load AI handoffs.
+            </LemonBanner>
+        )
+    }
 
     return (
         <LemonTable<AiHandoffTicket>
