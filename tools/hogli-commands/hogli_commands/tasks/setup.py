@@ -17,7 +17,6 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder
-from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
@@ -382,8 +381,6 @@ def _origin(value: str) -> str:
 def _modal_desired(current: Mapping[str, str | None], remaining: dict[str, str], op_ready: bool) -> dict[str, Desired]:
     if all(current[key] for key in MODAL_KEYS):
         return {key: Desired(current[key], MODAL_REASON) for key in MODAL_KEYS}
-    if not any(current[key] for key in MODAL_KEYS) and _shared.modal_toml_token(_shared.MODAL_TOML_PATH):
-        return {}
     if not any(current[key] for key in MODAL_KEYS) and op_ready:
         return {key: Desired(f"{MODAL_OP_ITEM}/{key}", "1Password ref", file=ENV_LOCAL) for key in MODAL_KEYS}
     remaining["modal"] = MODAL_STEP
@@ -561,10 +558,7 @@ def _edits(changes: tuple[Row, ...]) -> tuple[dict[str, dict[str, str]], dict[st
 def _checks(
     final: Mapping[str, Mapping[str, list[str]]], funnel_dns: str | None, verified_token: str | None
 ) -> tuple[Check, ...]:
-    modal_ok = all(effective(final, key) for key in MODAL_KEYS) or (
-        not any(effective(final, key) for key in MODAL_KEYS)
-        and _shared.modal_toml_token(_shared.MODAL_TOML_PATH) is not None
-    )
+    modal_ok = all(effective(final, key) for key in MODAL_KEYS)
     token = effective(final, TOKEN_KEY)
     token_problem = None if token is not None and token == verified_token else token_refresh_reason(token, False)
     token_label = "Dev token live" if not token_problem else f"Dev token: {token_problem}"
