@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsFocused } from 'expo-router'
 import { useMemo } from 'react'
 
 import { ApiError } from '@/api/client'
@@ -7,6 +8,8 @@ import { useProjectScope } from '@/auth/useProjectScope'
 import { useDataMode, useDemoMode } from '@/demo/demoMode'
 import { demoReportTaskActions } from '@/demo/reportActions'
 import { useAiApproval } from '@/features/ai/aiApproval'
+import { useAppActive } from '@/features/handoff/useTaskRun'
+import { REPORT_POLL_INTERVAL_MS } from '@/features/report/hooks'
 import { apiErrorKind } from '@/features/report/reportAnalytics'
 import { track } from '@/lib/analytics'
 import { actionErrorMessage } from '@/lib/errors'
@@ -18,16 +21,19 @@ export interface StartedAiAction {
     runId?: string
 }
 
-/** The agent actions the report offers now. Empty while they load, after a failure, and when `enabled` is false. */
+/** The agent actions the report offers now. Poll while the report is visible and refresh on return. */
 export function useReportAiActions(reportId: string, enabled: boolean): ReportAiAction[] {
     const scope = useProjectScope()
     const mode = useDataMode()
+    const focused = useIsFocused()
+    const appActive = useAppActive()
     const query = useQuery({
         queryKey: reportKeys.taskActions(scope, reportId),
         queryFn: ({ signal }) => fetchReportTaskActions(scope, reportId, signal),
-        enabled: enabled && mode === 'live' && !!scope,
+        enabled: enabled && focused && appActive && mode === 'live' && !!scope,
         retry: false,
-        staleTime: 30_000,
+        refetchInterval: REPORT_POLL_INTERVAL_MS,
+        staleTime: 0,
     })
     const results = mode === 'demo' ? demoReportTaskActions(reportId) : query.data?.results
     return useMemo(() => (enabled && results ? reportAiActions(results) : []), [enabled, results])
@@ -38,8 +44,8 @@ function failureReason(error: unknown): string {
 }
 
 /**
- * Starts the action's background run. Resolves to the started run, or to undefined when the person did not
- * approve AI processing. Rejects with copy for the sheet.
+ * Starts the action and returns its task, even if the first run fails. Resolves to undefined when the person
+ * did not approve AI processing. Rejects with copy for the sheet when task creation fails.
  */
 export function useStartReportAiAction(
     reportId: string
@@ -71,14 +77,14 @@ export function useStartReportAiAction(
         }
         void queryClient.invalidateQueries({ queryKey: reportKeys.report(scope, reportId) })
         void queryClient.invalidateQueries({ queryKey: reportKeys.inbox(scope) })
-        // The task exists even when its run did not start, and the server's reason is user-facing.
+        // Open the task for recovery instead of asking the user to create another one.
         if (started.run_error) {
             track('mobile_report_ai_action_failed', {
                 report_id: reportId,
                 kind: action.kind,
                 reason: 'run_not_started',
             })
-            throw new Error(started.run_error)
+            return { taskId: started.task_id }
         }
         track('mobile_report_ai_action_started', {
             report_id: reportId,

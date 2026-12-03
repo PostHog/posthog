@@ -24,7 +24,7 @@ jest.mock('expo-router', () => ({
     useFocusEffect: (callback: () => void) => require('react').useEffect(callback, [callback]),
     useIsFocused: () => mockFocused,
     useRouter: () => ({
-        push: jest.fn(),
+        push: mockPush,
         setParams: jest.fn(),
         navigate: mockNavigate,
         canGoBack: () => false,
@@ -37,7 +37,16 @@ jest.mock('@/auth/useProjectScope', () => {
 })
 jest.mock('@/lib/analytics', () => ({ track: jest.fn() }))
 
+jest.mock('@/features/ai/aiApproval', () => {
+    const signal = new AbortController().signal
+    return {
+        ...jest.requireActual('@/features/ai/aiApproval'),
+        useAiApproval: () => ({ request: async () => true, pending: false, signal }),
+    }
+})
+
 const mockNavigate = jest.fn()
+const mockPush = jest.fn()
 const REPORT = reportFixture()
 let mockFocused = true
 const EXISTING = { uuid: 'existing-user', first_name: 'Existing', last_name: 'Reviewer', email: 'existing@example.com' }
@@ -150,6 +159,123 @@ describe('ReportScreen', () => {
             useDemoMode.getState().setEnabled(false)
         }
     })
+
+    test.each(['failed-start', 'left-report'] as const)(
+        'refreshes live PR actions and handles a pending submission (%s)',
+        async (scenario) => {
+            AppState.currentState = 'active'
+            useDemoMode.getState().setEnabled(false)
+            const appListener = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: () => undefined })
+            mockPush.mockClear()
+            setAuthProvider({
+                getAuth: () => ({ host: 'https://app.example.com', accessToken: 'token', projectId: 2, session: 1 }),
+                refreshAccessToken: async () => null,
+            })
+            const report = reportFixture({
+                work_state: 'in_review',
+                pull_requests: [
+                    {
+                        url: 'https://github.com/example/project/pull/1',
+                        state: 'open',
+                        merged: false,
+                        review_decision: 'approved',
+                    },
+                ],
+            })
+            const requests: unknown[] = []
+            const json = (body: unknown): Response =>
+                new Response(JSON.stringify(body), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                })
+            let offerMerge = false
+            let finishRun: ((response: Response) => void) | undefined
+            const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+                const { pathname } = new URL(String(input))
+                if (pathname.endsWith('/actions/run/')) {
+                    requests.push(JSON.parse(String(init?.body)))
+                    return new Promise<Response>((resolve) => {
+                        finishRun = resolve
+                    })
+                }
+                if (pathname.endsWith('/actions/')) {
+                    return json({
+                        results: [
+                            {
+                                action: 'get_it_merged',
+                                text: 'Merge the approved pull request.',
+                                available: offerMerge,
+                            },
+                        ],
+                    })
+                }
+                if (pathname.endsWith('/page/')) {
+                    return json({ lead: '', impact_sentence: '', evidence: [], impact_numbers: [], last_seen: null })
+                }
+                if (pathname.endsWith('/signals/')) return json({ signals: [] })
+                if (pathname.endsWith('/artefacts/') || pathname.endsWith('/reports/')) return json({ results: [] })
+                return json(report)
+            })
+            const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } })
+            const element = (): ReactElement => (
+                <QueryClientProvider client={client}>
+                    <ReportScreen reportId={report.id} from="inbox" />
+                </QueryClientProvider>
+            )
+            const view = render(element())
+            const focus = (focused: boolean): void => {
+                mockFocused = focused
+                view.rerender(element())
+            }
+            try {
+                await screen.findByTestId('review-pr')
+                expect(screen.queryByTestId('ai-action-get_it_merged')).toBeNull()
+                focus(false)
+                offerMerge = true
+                focus(true)
+                fireEvent.press(await screen.findByTestId('ai-action-get_it_merged'))
+                const confirm = screen.getByTestId('ai-action-confirm')
+                fireEvent.press(confirm)
+                fireEvent.press(confirm)
+                await waitFor(() => expect(requests).toEqual([{ action: 'get_it_merged' }]))
+                expect(screen.getByTestId('ai-action-confirm').props.accessibilityState.busy).toBe(true)
+
+                if (scenario === 'left-report') {
+                    focus(false)
+                    focus(true)
+                    await waitFor(() => expect(screen.queryByTestId('ai-action-sheet')).toBeNull())
+                    fireEvent.press(screen.getByTestId('ai-action-get_it_merged'))
+                    expect(screen.getByTestId('ai-action-confirm').props.accessibilityState.disabled).toBe(true)
+                    fireEvent.press(screen.getByTestId('ai-action-confirm'))
+                }
+                await act(async () => {
+                    finishRun?.(
+                        json({
+                            task_id: 'existing-task',
+                            run_id: scenario === 'left-report' ? 'existing-run' : null,
+                            run_error: scenario === 'failed-start' ? 'Runner unavailable' : null,
+                        })
+                    )
+                })
+                if (scenario === 'failed-start') {
+                    expect(mockPush.mock.calls.map(([destination]) => destination)).toEqual([
+                        { pathname: '/chat', params: { taskId: 'existing-task', entry: 'report_task' } },
+                    ])
+                } else {
+                    expect(mockPush.mock.calls).toEqual([])
+                    expect(screen.getByTestId('ai-action-sheet')).toBeTruthy()
+                }
+                expect(requests).toEqual([{ action: 'get_it_merged' }])
+            } finally {
+                view.unmount()
+                client.clear()
+                fetch.mockRestore()
+                appListener.mockRestore()
+                setAuthProvider(null)
+                mockFocused = true
+            }
+        }
+    )
 
     test.each(['loaded', 'retry'] as const)(
         'keeps an existing reviewer beyond the first activity page when adding another (%s)',

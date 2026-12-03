@@ -14,6 +14,7 @@ export interface ReportAiAction {
 }
 
 export const MAX_SUGGESTED_PROMPTS = 3
+export const MAX_ACTION_MESSAGE_LENGTH = 2000
 
 const PULL_REQUEST_LABELS: Record<PullRequestActionKind, string> = {
     get_it_merged: 'Get it merged',
@@ -66,9 +67,8 @@ export function reportAiActions(results: readonly ReportTaskActionApi[]): Report
 export function reportActionRequest(action: ReportAiAction, message: string): ReportTaskActionRequest {
     const text = message.trim()
     if (action.kind === 'suggested_prompt') {
-        return text === action.text
-            ? { action: 'suggested_prompt', suggested_prompt_index: action.suggestedPromptIndex }
-            : { action: 'ask', message: text }
+        // A prompt's position can change between opening the sheet and sending it.
+        return { action: 'ask', message: text }
     }
     return text === action.text ? { action: action.kind } : { action: action.kind, message: text }
 }

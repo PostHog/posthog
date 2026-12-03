@@ -8,7 +8,7 @@ import { Pressable44 } from '@/ui/Pressable44'
 import { createStyles, useColors } from '@/ui/theme'
 import { inputReset, radii, type } from '@/ui/tokens'
 
-import type { ReportAiAction } from './model'
+import { MAX_ACTION_MESSAGE_LENGTH, type ReportAiAction } from './model'
 
 interface AiActionSheetProps {
     /** The sheet keeps the last action while it animates closed. */
@@ -33,19 +33,21 @@ export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionS
         }
     }, [visible, action])
 
+    const text = message.trim()
+    const sendsCustomText = action?.kind === 'suggested_prompt' || text !== action?.text
+    const messageTooLong = sendsCustomText && text.length > MAX_ACTION_MESSAGE_LENGTH
     const send = useAsyncAction(async () => {
-        if (!action || !message.trim()) return
+        if (!action || !text || messageTooLong) return
         Keyboard.dismiss()
         setError(undefined)
         try {
-            await onConfirm(action, message.trim())
+            await onConfirm(action, text)
         } catch (cause) {
             setError((cause as Error).message)
         }
     })
     if (!action) return null
-    const editedMessageTooLong = message.trim() !== action.text && message.trim().length > 2000
-    const disabled = send.pending || !message.trim() || editedMessageTooLong
+    const disabled = send.pending || !text || messageTooLong
     const close = (): void => {
         if (!send.pending) {
             Keyboard.dismiss()
@@ -56,6 +58,7 @@ export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionS
         <BottomSheet
             visible={visible}
             onClose={close}
+            dismissible={!send.pending}
             keyboardHeight={keyboard.height}
             scrollGesture={scrollGesture}
             paddingHorizontal={20}
@@ -75,7 +78,7 @@ export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionS
                         value={message}
                         onChangeText={setMessage}
                         editable={!send.pending}
-                        maxLength={Math.max(2000, action.text.length)}
+                        maxLength={Math.max(MAX_ACTION_MESSAGE_LENGTH, action.text.length)}
                         accessibilityLabel="Message"
                         textAlignVertical="top"
                         style={[inputReset, styles.request]}
@@ -86,7 +89,7 @@ export function AiActionSheet({ action, visible, onClose, onConfirm }: AiActionS
                             {error}
                         </Text>
                     ) : null}
-                    {editedMessageTooLong ? <Text style={styles.error}>Use 2,000 characters or fewer.</Text> : null}
+                    {messageTooLong ? <Text style={styles.error}>Use 2,000 characters or fewer.</Text> : null}
                     <Pressable44
                         onPress={() => void send.run()}
                         disabled={disabled}

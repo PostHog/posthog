@@ -58,7 +58,7 @@ describe('reportAiActions', () => {
     })
 })
 
-test('preserves the PR action gate when editing and uses ask for an edited prompt', () => {
+test('keeps PR action gates and sends the exact prompt text even if its position changes', () => {
     const [merge, prompt] = reportAiActions([
         item({ action: 'get_it_merged', text: 'Merge it' }),
         item({ suggested_prompt_index: 2, text: 'Which browsers?' }),
@@ -70,8 +70,8 @@ test('preserves the PR action gate when editing and uses ask for an edited promp
         message: 'Wait for review',
     })
     expect(reportActionRequest(prompt, 'Which browsers?')).toEqual({
-        action: 'suggested_prompt',
-        suggested_prompt_index: 2,
+        action: 'ask',
+        message: 'Which browsers?',
     })
     expect(reportActionRequest(prompt, 'Which versions?')).toEqual({ action: 'ask', message: 'Which versions?' })
 })

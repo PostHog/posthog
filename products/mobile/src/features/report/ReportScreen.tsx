@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import { type ReactElement, useEffect, useRef, useState } from 'react'
+import { type ReactElement, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { View, type ViewInstance } from 'react-native'
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
 import { ProjectScopeOverride } from '@/auth/projectScope'
@@ -239,16 +239,26 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const insets = useScreenInsets()
     const [overlay, setOverlay] = useState<Overlay>('none')
     const [aiAction, setAiAction] = useState<ReportAiAction | undefined>(undefined)
+    const aiActionEpoch = useRef(0)
     const sheets = useSheetFunnel(reportId)
     const aiActions = useReportAiActions(
         reportId,
-        query.data?.canAct !== false && query.data?.status !== 'resolved' && query.data?.work.state !== 'done'
+        access.state === 'ok' && !!query.data && query.data.status !== 'resolved' && query.data.work.state !== 'done'
     )
     const startAiAction = useStartReportAiAction(reportId)
     useMarkReadOnOpen(query.data?.id)
     const queryClient = useQueryClient()
     const scope = useProjectScope()
     const demo = useDataMode() === 'demo'
+
+    const focused = useIsFocused()
+    // biome-ignore lint/correctness/useExhaustiveDependencies: a completion belongs to its original report, project and focus lifetime.
+    useLayoutEffect(() => {
+        setOverlay((current) => (current === 'ai_action' ? 'none' : current))
+        return () => {
+            aiActionEpoch.current++
+        }
+    }, [focused, reportId, scope?.host, scope?.projectId, access.state])
 
     // Read in the effect, before this screen's own fetch lands, so `from_cache` shows whether the inbox prefetch hit.
     // biome-ignore lint/correctness/useExhaustiveDependencies: one event per opened report, not per scope or mode change.
@@ -272,10 +282,12 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const goTo = (id: string | undefined): (() => void) | undefined =>
         id ? () => router.setParams({ id, from: 'adjacent' }) : undefined
     const openSheet = (sheet: Sheet, entry: SheetEntry): void => {
+        aiActionEpoch.current++
         sheets.opened(sheet, entry)
         setOverlay(sheet)
     }
     const closeOverlay = (): void => {
+        aiActionEpoch.current++
         sheets.closed()
         setOverlay('none')
     }
@@ -392,13 +404,18 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
             from: 'action_bar',
             report_id: report.id,
         })
+        aiActionEpoch.current++
         setAiAction(action)
         sheets.opened('ai_action', 'action_bar', { kind: action.kind })
         setOverlay('ai_action')
     }
     // The run works in the background, so its task chat opens to follow it. Demo mode has no task to open.
     const confirmAiAction = async (action: ReportAiAction, message: string): Promise<void> => {
-        const started = await startAiAction(action, message)
+        const epoch = aiActionEpoch.current
+        const started = await startAiAction(action, message).catch((error: unknown) => {
+            if (epoch === aiActionEpoch.current) throw error
+        })
+        if (epoch !== aiActionEpoch.current) return
         if (!started) {
             if (demo) {
                 completeOverlay()
