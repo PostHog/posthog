@@ -22,6 +22,7 @@ from products.marketing_analytics.backend.services.attribution_health import (
     get_attribution_health,
 )
 from products.marketing_analytics.backend.services.native_integrations import (
+    NATIVE_SOURCE_FEATURE_FLAGS,
     NATIVE_TO_KEY,
     NativeIntegration,
     build_combined_alias_map,
@@ -62,6 +63,9 @@ class TestGetAttributionHealth(SimpleTestCase):
         )
         self.mock_flag = flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
+        gate_patcher = patch.dict(NATIVE_SOURCE_FEATURE_FLAGS, {"AppleSearchAds": "test-source-rollout"}, clear=True)
+        gate_patcher.start()
+        self.addCleanup(gate_patcher.stop)
         from products.marketing_analytics.backend.services.native_integrations import canonical_source_aliases
 
         fetch_patcher = patch(
@@ -446,15 +450,6 @@ class TestAttributionHealthSourceTypeFilterClickhouse(ClickhouseTestMixin, BaseT
 @time_machine.travel("2026-09-15T12:00:00Z", tick=False)
 class TestAttributionHealthPaidSignalClickhouse(ClickhouseTestMixin, BaseTest):
     CLASS_DATA_LEVEL_SETUP = False
-
-    def setUp(self) -> None:
-        super().setUp()
-        flag_patcher = patch(
-            "products.marketing_analytics.backend.services.native_integrations.get_feature_flag_or_none",
-            return_value=True,
-        )
-        flag_patcher.start()
-        self.addCleanup(flag_patcher.stop)
 
     @parameterized.expand(
         [

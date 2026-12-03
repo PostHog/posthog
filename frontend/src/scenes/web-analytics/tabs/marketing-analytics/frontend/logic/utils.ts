@@ -1,4 +1,4 @@
-import { FEATURE_FLAGS, type FeatureFlagKey } from 'lib/constants'
+import { type FeatureFlagKey } from 'lib/constants'
 import { objectClean } from 'lib/utils/objects'
 import { MathAvailability } from 'scenes/insights/filters/ActionFilter/ActionFilterRow/types'
 import { cleanSeriesNodes } from 'scenes/insights/filters/ActionFilter/cleanSeriesNodes'
@@ -72,10 +72,7 @@ export function getSourceMapId(
     return savedKey || table.schema?.id || table.source?.id || table.id
 }
 
-export const NATIVE_SOURCE_FEATURE_FLAGS: Partial<Record<NativeMarketingSource, FeatureFlagKey>> = {
-    AppleSearchAds: FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
-    OpenAIAds: FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
-}
+export const NATIVE_SOURCE_FEATURE_FLAGS: Partial<Record<NativeMarketingSource, FeatureFlagKey>> = {}
 
 /**
  * Filter native marketing sources based on feature flags

@@ -26,6 +26,7 @@ from products.marketing_analytics.backend.services.marketing_diagnostic import (
     _diagnose_one,
     get_marketing_diagnostic,
 )
+from products.marketing_analytics.backend.services.native_integrations import NATIVE_SOURCE_FEATURE_FLAGS
 
 
 def _ds_entry(**kwargs: Any) -> DataSourceHealthEntry:
@@ -159,6 +160,9 @@ class TestGetMarketingDiagnostic(SimpleTestCase):
         )
         self.mock_flag = flag_patcher.start()
         self.addCleanup(flag_patcher.stop)
+        gate_patcher = patch.dict(NATIVE_SOURCE_FEATURE_FLAGS, {"AppleSearchAds": "test-source-rollout"}, clear=True)
+        gate_patcher.start()
+        self.addCleanup(gate_patcher.stop)
         ds_patcher = patch(
             "products.marketing_analytics.backend.services.marketing_diagnostic.get_data_source_health",
             new_callable=AsyncMock,
