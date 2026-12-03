@@ -17,6 +17,7 @@ from posthog.temporal.common.registration import TemporalRegistration
 from posthog.temporal.schedule import (
     a_init_general_queue_schedules,
     cleanup_non_cloud_ai_observability_schedules,
+    cleanup_replay_count_metrics_schedule,
     create_batch_trace_summarization_schedule,
     create_evaluation_sampler_schedule,
     create_run_quota_limiting_schedule,
@@ -147,6 +148,32 @@ async def test_cleanup_non_cloud_ai_observability_schedules(cloud_deployment, de
         await cleanup_non_cloud_ai_observability_schedules(mock.MagicMock())
 
     assert deleted == expected_deleted
+
+
+@pytest.mark.asyncio
+async def test_retired_workflow_cleanup_skips_runs_that_already_closed() -> None:
+    client = mock.MagicMock(spec=Client)
+    terminated: list[str] = []
+
+    async def list_workflows(query: str):
+        for workflow_id in ["closed-run", "open-run"]:
+            yield mock.MagicMock(id=workflow_id, run_id="run")
+
+    def get_workflow_handle(workflow_id: str, run_id: str):
+        async def terminate(reason: str) -> None:
+            if workflow_id == "closed-run":
+                raise RPCError("workflow execution already completed", RPCStatusCode.NOT_FOUND, b"")
+            terminated.append(workflow_id)
+
+        return mock.MagicMock(terminate=terminate)
+
+    client.list_workflows.side_effect = list_workflows
+    client.get_workflow_handle.side_effect = get_workflow_handle
+
+    with mock.patch("posthog.temporal.schedule.a_schedule_exists", new=mock.AsyncMock(return_value=False)):
+        await cleanup_replay_count_metrics_schedule(client)
+
+    assert terminated == ["open-run"]
 
 
 @pytest.mark.asyncio
