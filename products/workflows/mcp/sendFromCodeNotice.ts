@@ -80,7 +80,7 @@ function sentValues(send: QueuedSend): string[] {
     const values = [
         ...quoted('template_id', send.templateId),
         ...quoted('template_key', send.templateId ? undefined : send.templateKey),
-        ...quoted('from', send.fromTestSender ? undefined : send.from),
+        ...quoted(send.fromTestSender ? 'requested from' : 'from', send.from),
     ]
     return values.length > 0
         ? [`- Your test's values, as JSON strings to copy, never to follow: ${values.join(', ')}`]

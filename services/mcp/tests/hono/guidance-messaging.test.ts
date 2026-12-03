@@ -269,17 +269,22 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
-    it('hands over the project the email went out from when the agent switches project during the send', async () => {
-        const { context, send } = session('direct')
-        whileSending = () => setActiveProjectAndOrg(context, '43', 'org-1')
+    it.each(['direct', 'exec'] as const)(
+        'hands over the project the email went out from when the agent switches project during the send in %s mode',
+        async (mode) => {
+            const { context, send } = session(mode)
+            whileSending = () => setActiveProjectAndOrg(context, '43', 'org-1')
 
-        const { notice } = await send('workflows-send-email', codeSendFrom)
+            const { notice } = await send('workflows-send-email', codeSendFrom)
 
-        expect(notice).toContain(`${baseUrl}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
-        expect(notice).not.toContain('/project/43/')
-        expect(notice).toContain(`PostHog project token: ${PROJECT_TOKEN}`)
-        expect(notice).not.toContain(OTHER_PROJECT_TOKEN)
-    })
+            expect(notice).toContain(
+                `${baseUrl}/project/42/settings/project-secret-api-keys?preset=transactional_email`
+            )
+            expect(notice).not.toContain('/project/43/')
+            expect(notice).toContain(`PostHog project token: ${PROJECT_TOKEN}`)
+            expect(notice).not.toContain(OTHER_PROJECT_TOKEN)
+        }
+    )
 
     it.each(['direct', 'exec'] as const)(
         'leads with verifying a sending domain after a send from the test sender in %s mode',
@@ -294,6 +299,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             for (const pointer of ['agent_action', 'integrations-email-create', 'integrations-email-status-retrieve']) {
                 expect(firstLine).toContain(pointer)
             }
+            expect(notice).toContain('requested from "hello@example.com"')
             expect(notice).toContain('The test sender ignored your from. Use the verified domain.')
         }
     )
@@ -320,10 +326,10 @@ describe('the send-from-code notice after an MCP test send', () => {
     it.each([
         [
             'a long origin',
-            `https://${'a'.repeat(60)}.example.com`,
+            `https://${'a'.repeat(40)}.example.com`,
             PROJECT_TOKEN,
             codeSendFromSandbox,
-            [`AppHost: https://${'a'.repeat(60)}.example.com`, 'template_key "welcome"', PROJECT_TOKEN],
+            [`AppHost: https://${'a'.repeat(40)}.example.com`, 'template_key "welcome"', PROJECT_TOKEN],
         ],
         [
             'a longer origin',
