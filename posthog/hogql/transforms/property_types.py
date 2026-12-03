@@ -240,7 +240,7 @@ class PropertySwapper(CloningVisitor):
         joined.table = table
         return joined
 
-    def visit_select_query(self, node: ast.SelectQuery):
+    def visit_select_query(self, node: ast.SelectQuery) -> ast.SelectQuery:
         # We need to track when we're inside WHERE/PREWHERE so that the
         # toTimeZone stripping only fires where it helps (partition/PK pruning).
         # Stripping in JOIN ON, SELECT, HAVING etc. is unnecessary.
