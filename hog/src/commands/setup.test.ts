@@ -101,7 +101,7 @@ interface World {
     intentStatus: number
     enablementStatus: number
     token: string
-    login: 'approved' | 'pending' | 'rejected'
+    login: 'approved' | 'pending' | 'slow_down' | 'rejected'
     catalog: CatalogSkill[]
 }
 
@@ -138,8 +138,12 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
                     }
                 }
                 if (url.endsWith('/oauth/token/') && state.login !== 'approved') {
-                    const error = state.login === 'pending' ? 'authorization_pending' : 'access_denied'
-                    return { status: 400, body: { error } }
+                    const errors = {
+                        pending: 'authorization_pending',
+                        slow_down: 'slow_down',
+                        rejected: 'access_denied',
+                    }
+                    return { status: 400, body: { error: errors[state.login] } }
                 }
                 if (url.endsWith('/oauth/token/')) {
                     return {
@@ -256,8 +260,13 @@ describe('hog setup', () => {
                 command: 'hog setup',
                 url: `${EU}/device?code=BCDF-GHJK`,
                 code: 'BCDF-GHJK',
+                waitSeconds: 90,
+                pollAfterSeconds: 0,
+                maxRuns: 7,
                 message: expect.stringContaining(`approve the code BCDF-GHJK:\n${EU}/device?code=BCDF-GHJK\n`),
-                instructions: expect.stringContaining('Then run `hog setup` without waiting for a reply'),
+                instructions: expect.stringContaining(
+                    'Then run `hog setup` at once, without waiting for the user to reply. Each run waits up to 90 seconds for the approval'
+                ),
             },
         })
         expect(started.stdout).not.toContain('device-secret')
@@ -279,7 +288,7 @@ describe('hog setup', () => {
                 read: [
                     'hog skills read instrument-integration',
                     'hog skills read instrument-integration --file references/COMMANDMENTS.md',
-                    'hog skills read integration-session-replay',
+                    'hog skills search session replay',
                     'hog skills read instrument-feature-flags',
                 ],
             },
@@ -391,7 +400,7 @@ describe('hog setup', () => {
         expect(polls.length).toBeGreaterThan(1)
         expect(polls.every((request) => (request.body as { refresh: string }).refresh === 'force_blocking')).toBe(true)
         expect((reviewed.json() as any).context.products.slice(0, 2)).toMatchObject([
-            { id: 'session-replay', chosen: true, command: 'hog skills read integration-session-replay' },
+            { id: 'session-replay', chosen: true, command: 'hog skills search session replay' },
             { id: 'feature-flags', chosen: true, command: 'hog skills read instrument-feature-flags' },
         ])
 
@@ -449,18 +458,42 @@ describe('hog setup', () => {
         })
     })
 
-    test('an agent waits for the approval for a while, then gets the same link back', async () => {
+    test('an agent gets the link at once, and each later run waits as long as it says before it returns the link again', async () => {
         const machine = world()
         machine.login = 'pending'
         const started = await machine.run(['setup', ...ANSWERS])
 
         const waited = await machine.run(['setup'])
 
+        const contract = { waitSeconds: 90, maxRunSeconds: 180, pollAfterSeconds: 0, maxRuns: 7 }
+        expect(started.elapsedMs).toBe(0)
+        expect(started.json()).toMatchObject({ next: contract })
         expect(waited.exitCode).toBe(EXIT_NEEDS_PERSON)
         expect(waited.json()).toMatchObject({
             step: 'login',
-            next: { kind: 'wait', code: 'BCDF-GHJK', url: (started.json() as any).next.url },
+            next: {
+                kind: 'wait',
+                code: 'BCDF-GHJK',
+                url: (started.json() as any).next.url,
+                ...contract,
+                instructions: expect.stringContaining(
+                    "give each run 180 seconds before you stop it. If a run returns this same link, the user hasn't approved yet. Run `hog setup` again right away. Don't sleep between runs. After 7 runs in a row"
+                ),
+            },
         })
+        expect(waited.elapsedMs).toBe((waited.json() as any).next.waitSeconds * 1000)
+    })
+
+    test('a run that PostHog asks to poll more slowly still returns within waitSeconds', async () => {
+        const machine = world()
+        machine.login = 'pending'
+        await machine.run(['setup', ...ANSWERS])
+        machine.login = 'slow_down'
+
+        const waited = await machine.run(['setup'])
+
+        expect(waited.json()).toMatchObject({ code: 'setup_login_pending' })
+        expect(waited.elapsedMs).toBeLessThanOrEqual((waited.json() as any).next.waitSeconds * 1000)
     })
 
     test('a person sees how to answer at the terminal, not the instructions for an agent', async () => {
