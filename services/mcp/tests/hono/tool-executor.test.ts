@@ -18,6 +18,7 @@ import {
     MCP_SERVED_SKILLS_LIST_FLAG,
     MCP_TIME_SERIES_CHARTS_FLAG,
 } from '@/hono/constants'
+import type { GetStartedVariant } from '@/hono/get-started'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog, toMcpInputSchema } from '@/hono/tool-catalog'
@@ -1086,6 +1087,60 @@ describe('ToolExecutor', () => {
         const githubConnectUrl = 'https://us.posthog.com/integrations/connect/github/?project_id=7&connect_from=mcp'
         const hogSteps = 'Run `hog setup` in the folder'
 
+        function getStartedState(options: {
+            vendorClient: string
+            variant: GetStartedVariant
+            sessionVendorClient?: string
+            tools?: { name: string }[]
+            apiHost?: string
+            projectName?: string
+            ingestedEvent?: boolean
+            orgFreshness?: { team_id: number; freshness: string }[] | null
+            liveReadFails?: boolean
+            rendersApps?: boolean
+        }): ResolvedState {
+            const base = makeToolExecutorState([])
+            const project = {
+                id: 7,
+                name: options.projectName ?? 'Example',
+                api_token: 'phc_example',
+                api_host: options.apiHost ?? 'https://us.i.posthog.com',
+                ingested_event: options.ingestedEvent ?? false,
+            }
+            const state = makeToolExecutorState(options.tools ?? [{ name: 'wizard-install-start' }], {
+                useSingleExec: true,
+                getStarted: { variant: options.variant, awaitingFirstEvent: !options.ingestedEvent },
+                requestContext: { ...base.requestContext, mcpVendorClient: options.vendorClient },
+                sessionContext: options.sessionVendorClient ? { mcpVendorClient: options.sessionVendorClient } : null,
+                context: {
+                    ...base.context,
+                    api: mockApi({
+                        publicBaseUrl: 'https://us.posthog.com',
+                        getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
+                    }),
+                    stateManager: {
+                        getCachedOrFetchProject: async () => project,
+                        fetchProject: async () => {
+                            if (options.liveReadFails) {
+                                throw new Error('Synthetic permission denied')
+                            }
+                            return project
+                        },
+                        getOrFetchOrgDataFreshness: async () =>
+                            options.orgFreshness === null
+                                ? undefined
+                                : (options.orgFreshness ?? [{ team_id: 7, freshness: 'never' }]),
+                        getOrFetchIntegrationKinds: async () => [],
+                    },
+                } as any,
+            })
+            if (options.rendersApps) {
+                state.renderUiEnabled = true
+                vi.mocked(state.clientProfile.prefersFormattedText).mockReturnValue(true)
+            }
+            return state
+        }
+
         it.each([
             {
                 caller: 'Claude Code',
@@ -1176,6 +1231,14 @@ describe('ToolExecutor', () => {
                 excludes: ['phc_example', 'hog setup'],
             },
             {
+                caller: 'the card arm for a member who lost access to the project',
+                vendorClient: 'ClaudeAI',
+                variant: 'card' as const,
+                liveReadFails: true,
+                includes: ['Synthetic permission denied'],
+                excludes: ['phc_example'],
+            },
+            {
                 caller: 'the control arm',
                 vendorClient: 'ClaudeAI',
                 variant: 'control' as const,
@@ -1197,40 +1260,16 @@ describe('ToolExecutor', () => {
                 includes,
                 excludes,
             }) => {
-                const base = makeToolExecutorState([])
-                const project = {
-                    id: 7,
-                    name: projectName ?? 'Example',
-                    api_token: 'phc_example',
-                    api_host: apiHost ?? 'https://us.i.posthog.com',
-                    ingested_event: ingestedEvent ?? false,
-                }
-                const state = makeToolExecutorState(tools ?? [{ name: 'wizard-install-start' }], {
-                    useSingleExec: true,
-                    getStarted: { variant: variant ?? 'text', awaitingFirstEvent: !ingestedEvent },
-                    requestContext: { ...base.requestContext, mcpVendorClient: vendorClient },
-                    sessionContext: sessionVendorClient ? { mcpVendorClient: sessionVendorClient } : null,
-                    context: {
-                        ...base.context,
-                        api: mockApi({
-                            publicBaseUrl: 'https://us.posthog.com',
-                            getProjectBaseUrl: (projectId: string) => `https://us.posthog.com/project/${projectId}`,
-                        }),
-                        stateManager: {
-                            getCachedOrFetchProject: async () => project,
-                            fetchProject: async () => {
-                                if (liveReadFails) {
-                                    throw new Error('Synthetic permission denied')
-                                }
-                                return project
-                            },
-                            getOrFetchOrgDataFreshness: async () =>
-                                orgFreshness === null
-                                    ? undefined
-                                    : (orgFreshness ?? [{ team_id: 7, freshness: 'never' }]),
-                            getOrFetchIntegrationKinds: async () => [],
-                        },
-                    } as any,
+                const state = getStartedState({
+                    vendorClient,
+                    sessionVendorClient,
+                    tools,
+                    apiHost,
+                    projectName,
+                    ingestedEvent,
+                    orgFreshness,
+                    liveReadFails,
+                    variant: variant ?? 'text',
                 })
 
                 const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, state)) as any
@@ -1239,7 +1278,68 @@ describe('ToolExecutor', () => {
                 expect({
                     includes: includes.filter((fact) => !text.includes(fact)),
                     excludes: excludes.filter((fact) => text.includes(fact)),
-                }).toEqual({ includes: [], excludes: [] })
+                    appData: result.structuredContent ?? result._meta?.[APP_DATA_META_KEY],
+                }).toEqual({ includes: [], excludes: [], appData: undefined })
+            }
+        )
+
+        it.each([
+            { project: 'a project with no events', ingestedEvent: false, hasEvents: false },
+            { project: 'a project that received its first event', ingestedEvent: true, hasEvents: true },
+            {
+                project: 'a project that only has LLM analytics or error tracking data',
+                orgFreshness: [{ team_id: 7, freshness: 'live' }],
+                hasEvents: true,
+            },
+            { project: 'a project whose data check fails', orgFreshness: null, hasEvents: false },
+        ])(
+            'answers the card arm on $project with the text arm steps and the card data in app-only metadata',
+            async ({ ingestedEvent, orgFreshness, hasEvents }) => {
+                const cardArm = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    variant: 'card',
+                    ingestedEvent,
+                    orgFreshness,
+                    rendersApps: true,
+                })
+                const textArm = getStartedState({
+                    vendorClient: 'ClaudeAI',
+                    variant: 'text',
+                    ingestedEvent,
+                    orgFreshness,
+                    rendersApps: true,
+                })
+
+                const result = (await executor.handleToolCall({ name: 'get-started', arguments: {} }, cardArm)) as any
+                const textArmResult = (await executor.handleToolCall(
+                    { name: 'get-started', arguments: {} },
+                    textArm
+                )) as any
+                const card = result._meta?.[APP_DATA_META_KEY]
+
+                expect({
+                    text: result.content[0].text,
+                    structuredContent: result.structuredContent,
+                    hasEvents: card?.has_events,
+                    issuedAtIsDate: !Number.isNaN(Date.parse(card?.issued_at)),
+                    shellAccess: card?.shell_access,
+                    githubConnectUrl: card?.github_connect_url,
+                    hogPromptHasSteps: card?.hog_prompt.includes(hogSteps),
+                    hogPromptHasFallback: card?.hog_prompt.includes('If hog cannot be installed'),
+                    snippetHasToken: card?.snippet.includes("posthog.init('phc_example', {"),
+                    snippetHasHost: card?.snippet.includes("api_host: 'https://us.i.posthog.com'"),
+                }).toEqual({
+                    text: textArmResult.content[0].text,
+                    structuredContent: undefined,
+                    hasEvents,
+                    issuedAtIsDate: true,
+                    shellAccess: 'no',
+                    githubConnectUrl,
+                    hogPromptHasSteps: true,
+                    hogPromptHasFallback: true,
+                    snippetHasToken: true,
+                    snippetHasHost: true,
+                })
             }
         )
     })

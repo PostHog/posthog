@@ -416,6 +416,13 @@ describe('RequestStateResolver MCP client contexts', () => {
 
     it.each([
         { caller: 'a Claude connector in the text arm', variant: 'text', listed: true, exposures: ['text'] },
+        {
+            caller: 'a Claude connector in the card arm',
+            variant: 'card',
+            listed: true,
+            card: true,
+            exposures: ['card'],
+        },
         { caller: 'a Claude connector in the control arm', variant: 'control', listed: false, exposures: ['control'] },
         {
             caller: 'a Claude connector whose project has events',
@@ -478,7 +485,7 @@ describe('RequestStateResolver MCP client contexts', () => {
         },
     ])(
         'lists get-started and reports exposure only to the experiment audience: $caller',
-        async ({ caller, variant, ingestedEvent, orgDataFreshness, impersonated, props, listed, exposures }) => {
+        async ({ caller, variant, ingestedEvent, orgDataFreshness, impersonated, props, listed, card, exposures }) => {
             mockDistinctId.current = `distinct-id for ${caller}`
             mockApiKey.is_impersonated = impersonated
             mockProject.current = { ingested_event: ingestedEvent ?? false }
@@ -505,12 +512,14 @@ describe('RequestStateResolver MCP client contexts', () => {
             const { tools } = await executor.handleToolsList(state)
             await getPostHogClient().flush()
 
+            const getStarted = tools.find(({ name }) => name === 'get-started')
             expect({
-                listed: tools.some(({ name }) => name === 'get-started'),
+                listed: getStarted !== undefined,
+                card: getStarted?._meta?.ui !== undefined,
                 exposures: flagsBoundary.events
                     .filter((event) => event.event === '$feature_flag_called')
                     .map((event) => event.properties.$feature_flag_response),
-            }).toEqual({ listed, exposures })
+            }).toEqual({ listed, card: card ?? false, exposures })
         }
     )
 

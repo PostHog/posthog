@@ -71,6 +71,7 @@ import { skillAnalyticsProperties, skillLookupMissProperties } from '@/tools/ski
 import { type BuiltInSkillHint, formatSkillLookupMiss, type SkillLookupMissKind } from '@/tools/skills/notFound'
 import { getToolDefinitions } from '@/tools/toolDefinitions'
 import type { Context, Tool, ZodObjectAny } from '@/tools/types'
+import { GET_STARTED_TOOL_NAME } from '@/ui-apps/apps/get-started-card'
 import { readRenderUiData, renderUiDataRequest } from '@/ui-apps/apps/render-ui-data'
 
 import {
@@ -86,7 +87,6 @@ import {
     buildGetStartedToolEntry,
     createGetStartedTool,
     GET_STARTED_TOOL_DESCRIPTION,
-    GET_STARTED_TOOL_NAME,
     listsGetStarted,
     MCP_GET_STARTED_FLAG,
     servesGetStarted,
@@ -147,12 +147,12 @@ interface ExecMetricState {
  * Clients that prefer formatted text read `content[].text`, so for them the structured
  * copy only adds tokens. A render-ui host in single-exec mode is the exception, because there
  * `buildAdvertisedTools` offers `exec`, `render-ui` and `get-started` only. `handleToolCall`
- * routes `exec` and `render-ui` before this path, and `get-started` returns plain text, which
- * has no structured copy. Any other tool name that reaches here is therefore the
- * render-ui app calling `callServerTool` to load its own data. That app reads
- * `structuredContent` and ignores the text channel, so dropping the structured payload
- * leaves it with nothing to draw, and it shows its error state instead of the chart. The
- * `handleToolsList` tests pin the roster this reasoning depends on.
+ * routes `exec` and `render-ui` before this path. The model calls `get-started` itself, so it
+ * keeps the suppression, and its card reads the app-only `_meta` copy instead. Any other tool
+ * name that reaches here is therefore the render-ui app calling `callServerTool` to load its
+ * own data. That app reads `structuredContent` and ignores the text channel, so dropping the
+ * structured payload leaves it with nothing to draw, and it shows its error state instead of
+ * the chart. The `handleToolsList` tests pin the roster this reasoning depends on.
  *
  * MCP gives the executor no way to prove that a call came from the app, so this reads
  * connection state instead of call provenance. In tools mode the model calls tools
@@ -162,12 +162,13 @@ interface ExecMetricState {
  * tool that has a UI resource, without widening what the model reads.
  */
 function shouldSuppressStructuredContent(args: {
+    toolName: string
     prefersFormattedText: boolean
     useSingleExec: boolean
     renderUiEnabled: boolean
 }): boolean {
-    const isRenderUiHostInSingleExec = args.useSingleExec && args.renderUiEnabled
-    return args.prefersFormattedText && !isRenderUiHostInSingleExec
+    const isRenderUiAppFetch = args.useSingleExec && args.renderUiEnabled && args.toolName !== GET_STARTED_TOOL_NAME
+    return args.prefersFormattedText && !isRenderUiAppFetch
 }
 
 // A private response must not suppress another call sharing this JSON-RPC batch or token.
@@ -245,7 +246,7 @@ export class ToolExecutor {
     }
 
     private buildAdvertisedTools(state: ResolvedState): ListToolsResult['tools'] {
-        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry()] : []
+        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry(state)] : []
         if (state.useSingleExec) {
             const renderUiEntry = state.renderUiEnabled
                 ? this.instructionsBuilder.buildRenderUiToolEntry(this.catalog.getPreBuiltEntries())
@@ -279,7 +280,7 @@ export class ToolExecutor {
 
     private findOriginalTool(toolName: string, state: ResolvedState): ListToolsResult['tools'][number] | undefined {
         if (toolName === GET_STARTED_TOOL_NAME) {
-            return servesGetStarted(state) ? buildGetStartedToolEntry() : undefined
+            return servesGetStarted(state) ? buildGetStartedToolEntry(state) : undefined
         }
         if (state.useSingleExec) {
             if (toolName === EXEC_TOOL_NAME) {
@@ -693,6 +694,7 @@ export class ToolExecutor {
                     params: validation.data,
                     includeAppData: state.clientProfile.consumer === 'posthog_ai',
                     suppressStructuredContentForFormattedResults: shouldSuppressStructuredContent({
+                        toolName: tool.name,
                         prefersFormattedText: state.clientProfile.prefersFormattedText(),
                         useSingleExec: state.useSingleExec,
                         renderUiEnabled: state.renderUiEnabled,

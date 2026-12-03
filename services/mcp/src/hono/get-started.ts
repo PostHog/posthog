@@ -1,24 +1,35 @@
+import { RESOURCE_URI_META_KEY } from '@modelcontextprotocol/ext-apps/server'
 import type { Tool as McpTool } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 
 import { vendorShellAccess } from '@/lib/client-detection'
 import { isCustomerAgentCaller } from '@/lib/event-source'
+import { buildJsSnippet } from '@/lib/js-snippet'
+import { buildMCPAnalyticsGroups } from '@/lib/posthog/analytics'
 import type { FlagValue } from '@/lib/posthog/flags'
 import { MCP_SCOPE_PRESET, resolveScopePreset } from '@/lib/scope-preset'
 import { formatPrompt } from '@/lib/utils'
+import { withUiApp } from '@/resources/ui-apps'
+import { GET_STARTED_RESOURCE_URI } from '@/resources/ui-apps.generated'
 import BY_HAND from '@/templates/get-started/by-hand.md'
 import CHAT_STEPS from '@/templates/get-started/chat.md'
 import CODING_AGENT_STEPS from '@/templates/get-started/coding-agent.md'
 import EITHER_STEPS from '@/templates/get-started/either.md'
 import TOOL_DESCRIPTION from '@/templates/get-started/tool-description.md'
 import { EXEC_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
-import type { CachedProject, Context, OrgDataFreshness, ZodObjectAny } from '@/tools/types'
+import {
+    type CachedProject,
+    type Context,
+    type OrgDataFreshness,
+    POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY,
+    type ZodObjectAny,
+} from '@/tools/types'
+import { GET_STARTED_TOOL_NAME, type GetStartedCardData } from '@/ui-apps/apps/get-started-card'
 
 import { getEffectiveMCPClientIdentity } from './mcp-context'
 import type { ResolvedState } from './request-state-resolver'
 import { toMcpInputSchema } from './tool-catalog'
 
-export const GET_STARTED_TOOL_NAME = 'get-started'
 export const MCP_GET_STARTED_FLAG = 'mcp-get-started-tool'
 export const GET_STARTED_TOOL_DESCRIPTION = TOOL_DESCRIPTION.trim()
 
@@ -52,9 +63,15 @@ const GITHUB_CONNECTED = 'This project is connected to GitHub, so {start_call} s
 const GITHUB_NOT_CONNECTED =
     'The user connects GitHub to this project at {github_connect_url}. After that, {start_call} starts the setup agent on a repository.'
 
+export type GetStartedVariant = 'control' | 'text' | 'card'
+
 export interface GetStartedExperiment {
-    variant: 'control' | 'text'
+    variant: GetStartedVariant
     awaitingFirstEvent: boolean
+}
+
+function isGetStartedVariant(flag: FlagValue): flag is GetStartedVariant {
+    return flag === 'control' || flag === 'text' || flag === 'card'
 }
 
 type GetStartedCaller = Pick<
@@ -98,7 +115,7 @@ export async function resolveGetStartedExperiment(
     flag: FlagValue,
     caller: GetStartedCaller
 ): Promise<GetStartedExperiment | undefined> {
-    if ((flag !== 'control' && flag !== 'text') || !isExperimentCaller(caller)) {
+    if (!isGetStartedVariant(flag) || !isExperimentCaller(caller)) {
         return undefined
     }
     return { variant: flag, awaitingFirstEvent: !(await organizationHasData(context)) }
@@ -130,41 +147,109 @@ function hasData({ freshness }: OrgDataFreshness[number]): boolean {
 }
 
 export function listsGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
-    return state.getStarted?.variant === 'text' && state.getStarted.awaitingFirstEvent
+    return servesGetStarted(state) && state.getStarted?.awaitingFirstEvent === true
 }
 
-// A client can keep a tool list from before the first event, so the text arm answers the call after the list drops the tool.
+// A client can keep a tool list from before the first event, so the treatment arms answer the call after the list drops the tool.
 export function servesGetStarted(state: Pick<ResolvedState, 'getStarted'>): boolean {
-    return state.getStarted?.variant === 'text'
+    return state.getStarted?.variant === 'text' || state.getStarted?.variant === 'card'
 }
 
-export function buildGetStartedToolEntry(): McpTool {
+function showsCard(state: Pick<ResolvedState, 'getStarted'>): boolean {
+    return state.getStarted?.variant === 'card'
+}
+
+export function buildGetStartedToolEntry(state: Pick<ResolvedState, 'getStarted'>): McpTool {
     return {
         name: GET_STARTED_TOOL_NAME,
         title: GET_STARTED_TOOL_TITLE,
         description: GET_STARTED_TOOL_DESCRIPTION,
         inputSchema: toMcpInputSchema(GET_STARTED_SCHEMA),
         annotations: { ...GET_STARTED_TOOL_ANNOTATIONS },
+        ...(showsCard(state)
+            ? {
+                  _meta: {
+                      ui: { resourceUri: GET_STARTED_RESOURCE_URI },
+                      [RESOURCE_URI_META_KEY]: GET_STARTED_RESOURCE_URI,
+                  },
+              }
+            : {}),
     }
 }
 
-export function createGetStartedTool(state: ResolvedState): {
+type GetStartedCardResult = GetStartedCardData & { [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: string }
+
+interface GetStartedToolDefinition {
     name: string
     schema: ZodObjectAny
-    handler: (context: Context) => Promise<string>
-} {
-    return {
-        name: GET_STARTED_TOOL_NAME,
-        schema: GET_STARTED_SCHEMA,
-        handler: (context) => getStartedText(context, state),
-    }
+    handler: (context: Context) => Promise<string | GetStartedCardResult>
+    _meta?: { ui: { resourceUri: string } }
 }
 
-async function getStartedText(context: Context, state: ResolvedState): Promise<string> {
-    // The steps carry the project token, so the read goes to the API, which checks that the user still has access.
+export function createGetStartedTool(state: ResolvedState): GetStartedToolDefinition {
+    if (!showsCard(state)) {
+        return {
+            name: GET_STARTED_TOOL_NAME,
+            schema: GET_STARTED_SCHEMA,
+            handler: async (context) => getStartedText(context, state, await readProject(context)),
+        }
+    }
+    return withUiApp<GetStartedToolDefinition>('get-started', {
+        name: GET_STARTED_TOOL_NAME,
+        schema: GET_STARTED_SCHEMA,
+        handler: (context) => getStartedCard(context, state),
+    })
+}
+
+interface ProjectRead {
+    project: CachedProject
+    receivedData: boolean | undefined
+}
+
+// The steps carry the project token, so the read goes to the API, which checks that the user still has access.
+async function readProject(context: Context): Promise<ProjectRead> {
     const project = await context.stateManager.fetchProject()
+    return { project, receivedData: await projectHasData(context, project) }
+}
+
+// The text goes to the model, and to the user on a client that cannot show the card.
+async function getStartedCard(context: Context, state: ResolvedState): Promise<GetStartedCardResult> {
+    const read = await readProject(context)
+    const { project } = read
     const projectId = String(project.id)
-    const receivedData = await projectHasData(context, project)
+    const { mcpVendorClient } = getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext)
+    const card: GetStartedCardData = {
+        project_id: project.id,
+        project_name: project.name ?? '',
+        has_events: read.receivedData === true,
+        issued_at: new Date().toISOString(),
+        shell_access: vendorShellAccess(mcpVendorClient),
+        hog_prompt: `Set up PostHog in this app.\n\n${codingAgentSteps(context, project)}`,
+        github_connect_url: await cardGitHubConnectUrl(context, state, projectId),
+        snippet: buildJsSnippet({ projectToken: project.api_token, apiHost: project.api_host }),
+        conversation_id: cardConversationId(state.requestContext),
+        _posthogUrl: settingsUrl(context, projectId),
+        analytics_groups: state.analyticsContext ? buildMCPAnalyticsGroups(state.analyticsContext) : {},
+    }
+    return { ...card, [POSTHOG_FORMATTED_RESULTS_OVERRIDE_KEY]: await getStartedText(context, state, read) }
+}
+
+// The card sends this back as `conversation_id` on each check. That argument selects the project only when the call
+// carries no MCP session and no client conversation id.
+function cardConversationId({
+    mcpSessionId,
+    clientConversation,
+    mcpConversationId,
+}: ResolvedState['requestContext']): string | null {
+    return mcpSessionId || clientConversation ? null : (mcpConversationId ?? null)
+}
+
+async function getStartedText(
+    context: Context,
+    state: ResolvedState,
+    { project, receivedData }: ProjectRead
+): Promise<string> {
+    const projectId = String(project.id)
     if (receivedData === undefined) {
         return formatPrompt(DATA_CHECK_UNAVAILABLE, { project_id: projectId })
     }
@@ -201,7 +286,7 @@ function byHand(context: Context, project: CachedProject): string {
     return formatPrompt(BY_HAND, {
         api_token: project.api_token,
         api_host: project.api_host,
-        settings_url: `${context.api.getProjectBaseUrl(String(project.id))}/settings/environment-details#snippet`,
+        settings_url: settingsUrl(context, String(project.id)),
     })
 }
 
@@ -212,21 +297,43 @@ async function chatSteps(context: Context, state: ResolvedState, project: Cached
     }).replace(/\n{3,}/g, '\n\n')
 }
 
+// The card shows a GitHub button only while the setup agent can run and GitHub still needs connecting.
+async function cardGitHubConnectUrl(context: Context, state: ResolvedState, projectId: string): Promise<string | null> {
+    const github = await setupAgentGitHub(context, state, projectId)
+    return typeof github === 'object' ? github.connectUrl : null
+}
+
+function settingsUrl(context: Context, projectId: string): string {
+    return `${context.api.getProjectBaseUrl(projectId)}/settings/environment-details#snippet`
+}
+
 async function setupAgentStep(context: Context, state: ResolvedState, projectId: string): Promise<string> {
-    if (!state.allTools.some(({ name }) => name === WIZARD_INSTALL_START_TOOL)) {
+    const github = await setupAgentGitHub(context, state, projectId)
+    if (github === 'unavailable') {
         return ''
     }
     const startCall = state.useSingleExec
         ? `\`call ${WIZARD_INSTALL_START_TOOL} <json_input>\` in \`${state.splitWrites ? EXEC_WRITE_TOOL_NAME : EXEC_TOOL_NAME}\``
         : `the \`${WIZARD_INSTALL_START_TOOL}\` tool`
-    const integrationKinds = await context.stateManager.getOrFetchIntegrationKinds(projectId).catch(() => undefined)
-    const githubStep = integrationKinds?.includes('github')
-        ? formatPrompt(GITHUB_CONNECTED, { start_call: startCall })
-        : formatPrompt(GITHUB_NOT_CONNECTED, {
-              github_connect_url: githubConnectUrl(context.api.publicBaseUrl, projectId),
-              start_call: startCall,
-          })
+    const githubStep =
+        github === 'connected'
+            ? formatPrompt(GITHUB_CONNECTED, { start_call: startCall })
+            : formatPrompt(GITHUB_NOT_CONNECTED, { github_connect_url: github.connectUrl, start_call: startCall })
     return formatPrompt(SETUP_AGENT, { github_step: githubStep })
+}
+
+async function setupAgentGitHub(
+    context: Context,
+    state: ResolvedState,
+    projectId: string
+): Promise<'unavailable' | 'connected' | { connectUrl: string }> {
+    if (!state.allTools.some(({ name }) => name === WIZARD_INSTALL_START_TOOL)) {
+        return 'unavailable'
+    }
+    const integrationKinds = await context.stateManager.getOrFetchIntegrationKinds(projectId).catch(() => undefined)
+    return integrationKinds?.includes('github')
+        ? 'connected'
+        : { connectUrl: githubConnectUrl(context.api.publicBaseUrl, projectId) }
 }
 
 function githubConnectUrl(publicBaseUrl: string, projectId: string): string {
