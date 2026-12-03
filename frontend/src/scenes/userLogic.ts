@@ -312,20 +312,6 @@ export interface userLogicActions {
         productKey: string
         value: boolean
     }
-    updateMessagingFailuresForAllTeams: (
-        teamIds: number[],
-        enabled: boolean
-    ) => {
-        enabled: boolean
-        teamIds: number[]
-    }
-    updateMessagingFailuresForTeam: (
-        teamId: number,
-        enabled: boolean
-    ) => {
-        enabled: boolean
-        teamId: number
-    }
     updateMemberJoinEmailForAllOrganizations: (
         organizationIds: string[],
         enabled: boolean
@@ -339,6 +325,20 @@ export interface userLogicActions {
     ) => {
         enabled: boolean
         organizationId: string
+    }
+    updateMessagingFailuresForAllTeams: (
+        teamIds: number[],
+        enabled: boolean
+    ) => {
+        enabled: boolean
+        teamIds: number[]
+    }
+    updateMessagingFailuresForTeam: (
+        teamId: number,
+        enabled: boolean
+    ) => {
+        enabled: boolean
+        teamId: number
     }
     updatePipelineNotification: (
         pipelineId: string,
