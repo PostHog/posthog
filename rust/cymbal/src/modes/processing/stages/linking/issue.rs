@@ -309,6 +309,8 @@ async fn write_release(
     // A reopen changes the issue's status, so it takes a team slot like the other status writes.
     // Recording a release leaves the status alone. A refused slot would return the event and mark
     // the team hot, so that write takes its connection outside the cap and keeps only the deadline.
+    // A resolve that lands after the batch loaded the issue can turn that write into a reopen,
+    // which then runs without a slot.
     let slots = match check {
         ReleaseCheck::Reopen => context.team_db_slots.as_deref(),
         _ => None,
