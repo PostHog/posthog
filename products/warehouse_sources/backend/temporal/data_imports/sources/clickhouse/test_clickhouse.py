@@ -954,9 +954,9 @@ class TestHasDuplicatePrimaryKeys:
     @parameterized.expand(
         [
             (
-                "remote_disconnected",
-                "Caused by ProxyError('Unable to connect to proxy', "
-                "RemoteDisconnected('Remote end closed connection without response'))",
+                "proxy_dropped_connect",
+                "Caused by ProxyError('Unable to connect to proxy', EgressProxyTunnelDropped(\"Proxy dropped the "
+                "CONNECT: RemoteDisconnected('Remote end closed connection without response')\"))",
             ),
             (
                 "timeout",
@@ -967,9 +967,9 @@ class TestHasDuplicatePrimaryKeys:
                 "Caused by ProxyError('Unable to connect to proxy', NewConnectionError('could not connect'))",
             ),
             (
-                "read_timeout",
-                "Caused by ProxyError('Unable to connect to proxy', ReadTimeoutError(\"HTTPSConnectionPool("
-                "host='h', port=8443): Read timed out. (read timeout=10)\"))",
+                "proxy_unresolvable",
+                "Caused by ProxyError('Unable to connect to proxy', NameResolutionError(\"<HTTPConnection("
+                "host='proxy.example.com', port=4750)>: Failed to resolve 'proxy.example.com'\"))",
             ),
         ]
     )
