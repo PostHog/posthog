@@ -477,6 +477,9 @@ const featureFlagActionsMapping: Record<
     evaluation_contexts: (change) => describeListChanges(change, 'evaluation context', 'evaluation contexts'),
     // fields that are excluded on the backend
     id: excludedFieldHandler,
+    condition_ids: excludedFieldHandler,
+    replication: excludedFieldHandler,
+    replica_of: excludedFieldHandler,
     created_at: excludedFieldHandler,
     created_by: excludedFieldHandler,
     updated_at: excludedFieldHandler,
@@ -505,6 +508,26 @@ const EXCLUDED_FLAG_FIELDS = new Set(
 )
 
 const getActorName = (logItem: ActivityLogItem): JSX.Element => {
+    // job_type must stay in sync with REPLICATED_JOB_TYPE in products/feature_flags/backend/replication/sync.py.
+    if (logItem.detail.trigger?.job_type === 'feature_flag_replicated') {
+        const { source_flag_id, source_flag_key, source_project_id } = logItem.detail.trigger.payload ?? {}
+        return (
+            <>
+                <ActivityLogUserName logItem={logItem} />{' '}
+                <span className="text-muted">
+                    (replicated from{' '}
+                    {source_flag_id && source_project_id ? (
+                        <Link to={urls.project(source_project_id, urls.featureFlag(source_flag_id))}>
+                            {source_flag_key || `#${source_flag_id}`}
+                        </Link>
+                    ) : (
+                        source_flag_key || 'another project'
+                    )}
+                    )
+                </span>
+            </>
+        )
+    }
     if (logItem.detail.trigger?.job_type === 'scheduled_change') {
         return (
             <>
