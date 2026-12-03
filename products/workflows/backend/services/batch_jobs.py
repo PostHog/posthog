@@ -14,7 +14,11 @@ from posthog.exceptions_capture import capture_exception
 from posthog.plugins.plugin_server_api import get_hog_flow_in_flight_count, resume_hog_flow_batch_job
 
 from products.cohorts.backend.models.cohort import Cohort
-from products.workflows.backend.facade.contracts import WorkflowBatchJob, WorkflowBatchJobNotFound
+from products.workflows.backend.facade.contracts import (
+    WorkflowBatchJob,
+    WorkflowBatchJobNotFound,
+    WorkflowNotActiveForBatchRun,
+)
 from products.workflows.backend.facade.enums import HogFlowBatchJobState, HogFlowScheduleStatus
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
@@ -53,15 +57,31 @@ def create_batch_job(
     status: HogFlowBatchJobState | None = None,
 ) -> WorkflowBatchJob:
     """Save the job row. Its post_save receiver dispatches the run to the plugin server."""
-    job = HogFlowBatchJob.objects.create(
-        id=batch_job_id,
-        team_id=team_id,
-        hog_flow_id=hog_flow_id,
-        created_by_id=created_by_id,
-        variables=variables,
-        filters=filters,
-        **({} if status is None else {"status": status}),
-    )
+    dispatch_error: Exception | None = None
+    with transaction.atomic():
+        # Under the workflow's lock, so a stop or the archive of a finished broadcast either commits first
+        # and is seen here, or waits and sees this job.
+        if (
+            not HogFlow.objects.select_for_update()
+            .filter(team_id=team_id, pk=hog_flow_id, status=HogFlow.State.ACTIVE)
+            .exists()
+        ):
+            raise WorkflowNotActiveForBatchRun()
+        try:
+            job = HogFlowBatchJob.objects.create(
+                id=batch_job_id,
+                team_id=team_id,
+                hog_flow_id=hog_flow_id,
+                created_by_id=created_by_id,
+                variables=variables,
+                filters=filters,
+                **({} if status is None else {"status": status}),
+            )
+        except Exception as error:
+            # Keep the saved job when only the dispatch failed: it may still have queued the resolver.
+            dispatch_error = error
+    if dispatch_error is not None:
+        raise dispatch_error
     return to_batch_job(job)
 
 

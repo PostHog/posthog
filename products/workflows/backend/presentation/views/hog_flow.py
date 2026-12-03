@@ -225,6 +225,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowHasNoDraft,
     WorkflowListFiltersInvalid,
     WorkflowListQuery,
+    WorkflowNotActiveForBatchRun,
     WorkflowNotFound,
     WorkflowProposalConflicts,
     WorkflowProposalNotFound,
@@ -5173,7 +5174,7 @@ class HogFlowTestConfigurationSerializer(HogFlowSerializer):
         fields = [
             name
             for name in HogFlowSerializer.Meta.fields
-            if name not in ("warnings", "entry_attempt_id", "kind", "channels")
+            if name not in ("warnings", "entry_attempt_id", "kind", "channels", "archived_as_sent")
         ]
 
 
@@ -8761,6 +8762,8 @@ class HogFlowViewSet(
                     # caller-supplied filters are never what actually runs.
                     filters=hog_flow.trigger_filters,
                 )
+            except WorkflowNotActiveForBatchRun:
+                raise exceptions.ValidationError("Workflow must be active to run a batch. Enable it first.")
             except Exception as error:
                 # Saving dispatches the run, and a dispatch that times out after the plugin server queued it
                 # raises here while the run still sends.

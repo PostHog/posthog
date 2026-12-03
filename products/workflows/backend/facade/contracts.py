@@ -161,6 +161,10 @@ class WorkflowBatchJobNotFound(Exception):
     pass
 
 
+class WorkflowNotActiveForBatchRun(Exception):
+    pass
+
+
 @frozen
 class WorkflowSchedule:
     """One recurring schedule of a workflow."""

@@ -150,28 +150,29 @@ def _queue_check(team_id: int, hog_flow_id: UUID) -> BroadcastCheck | None:
     except Exception:
         logger.warning("finished_broadcast_in_flight_count_failed", team_id=team_id, hog_flow_id=str(hog_flow_id))
         return BroadcastCheck.COUNT_UNAVAILABLE
-    if not isinstance(count, int):
+    # bool is an int in Python, and a malformed `false` must not read as an empty queue.
+    if type(count) is not int or count < 0:
         return BroadcastCheck.COUNT_UNAVAILABLE
     return None if count == 0 else BroadcastCheck.STILL_SENDING
 
 
 def _archive(team: Team, hog_flow_id: UUID, batch_job_id: UUID | None) -> BroadcastCheck:
     result = BroadcastCheck.ARCHIVED
+    before: dict[str, object] = {}
 
     def archive_under_lock(locked: WorkflowEditState) -> dict[str, Any] | None:
-        nonlocal result
+        nonlocal result, before
         # The queue count ran outside the lock. A run that started since then needs a new batch run or an
         # edit, which this re-check sees.
         recheck = _database_check(team.id, locked.id, timezone.now(), batch_job_id)
         if recheck is not None:
             result = recheck
             return None
+        before = field_values(HogFlow.objects.get(team_id=team.id, pk=locked.id))
         return {"status": HogFlow.State.ARCHIVED, "archived_as_sent": True}
 
-    before = field_values(HogFlow.objects.get(team_id=team.id, pk=hog_flow_id))
-    save_validated_workflow(team_id=team.id, hog_flow_id=hog_flow_id, validate=archive_under_lock)
-    if result == BroadcastCheck.ARCHIVED:
-        after = HogFlow.objects.get(team_id=team.id, pk=hog_flow_id)
+    after = save_validated_workflow(team_id=team.id, hog_flow_id=hog_flow_id, validate=archive_under_lock)
+    if after is not None:
         log_workflow_activity(
             actor=WorkflowActor(
                 organization_id=team.organization_id, team_id=team.id, user=None, was_impersonated=False

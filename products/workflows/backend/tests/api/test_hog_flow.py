@@ -7451,6 +7451,26 @@ class TestHogFlowAPI(APIBaseTest):
         assert response.status_code == 400, response.json()
         assert "active" in response.json()["detail"].lower()
 
+    @patch(
+        "products.workflows.backend.models.hog_flow_batch_job.hog_flow_batch_job.create_batch_hog_flow_job_invocation"
+    )
+    def test_post_hog_flow_batch_jobs_rejects_workflow_archived_after_status_read(self, mock_create_invocation):
+        flow_id = self._create_active_hog_flow()
+
+        def archive_mid_request(*args: Any, **kwargs: Any) -> None:
+            HogFlow.objects.filter(team_id=self.team.id, pk=flow_id).update(status="archived", archived_as_sent=True)
+
+        with patch(
+            "products.workflows.backend.presentation.views.hog_flow.reject_launch_reading_restricted_properties",
+            side_effect=archive_mid_request,
+        ):
+            response = self.client.post(f"/api/projects/{self.team.id}/hog_flows/{flow_id}/batch_jobs", {})
+
+        assert response.status_code == 400, response.json()
+        assert "active" in response.json()["detail"].lower()
+        assert not HogFlowBatchJob.objects.filter(team_id=self.team.id, hog_flow_id=flow_id).exists()
+        mock_create_invocation.assert_not_called()
+
     def test_post_hog_flow_batch_jobs_endpoint_nonexistent_flow(self):
         batch_job_data = {"variables": [{"key": "first_name", "value": "Test"}]}
 

@@ -1526,8 +1526,6 @@ export interface HogFlowTestConfigurationApi {
      * * `active` - Active
      * * `archived` - Archived */
     status?: HogFlowStateEnumApi
-    /** True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false. */
-    readonly archived_as_sent: boolean
     /** Product surface that owns this workflow (e.g. `loops` for Desktop loops). Set only when creating a workflow, and never to `transactional_email_keys`: the email send API sets that one. Filter the list with `?origin_product=`.
      *
      * * `loops` - Loops

@@ -124,6 +124,7 @@ class TestArchiveFinishedBroadcast(APIBaseTest):
             ("runs still in the job queue", {"in_flight": in_flight(3)}, BroadcastCheck.STILL_SENDING),
             ("job queue count unavailable", {"in_flight": ConnectionError()}, BroadcastCheck.COUNT_UNAVAILABLE),
             ("job queue count malformed", {"in_flight": in_flight(None)}, BroadcastCheck.COUNT_UNAVAILABLE),
+            ("job queue count is a boolean", {"in_flight": in_flight(False)}, BroadcastCheck.COUNT_UNAVAILABLE),
             ("batch run waiting", {"job": "waiting"}, BroadcastCheck.MORE_TO_SEND),
             ("batch run queued", {"job": "queued"}, BroadcastCheck.MORE_TO_SEND),
             ("batch run sending", {"job": "active"}, BroadcastCheck.MORE_TO_SEND),
