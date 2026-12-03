@@ -3,16 +3,13 @@
 // table — which no unit test can: a topic-key typo, a row column ClickHouse can't
 // parse (silently eaten by kafka_skip_broken_messages), or a broken MV projection
 // all produce "row queued but never lands".
-import { KafkaProducerObserver } from '~/tests/helpers/mocks/producer.spy'
-
-import { createHogTransformerService } from '~/cdp/hog-transformations/hog-transformer.service'
+import { defaultConfig } from '~/common/config/config'
 import { KAFKA_CLICKHOUSE_FLAG_EVALUATIONS, KAFKA_REALTIME_ONLY_EVENTS_JSON } from '~/common/config/kafka-topics'
-import { ClickhouseGroupRepository } from '~/common/groups/repositories/clickhouse-group-repository'
 import { parseRawClickHouseEvent } from '~/common/utils/event'
 import { parseJSON } from '~/common/utils/json-parse'
 import { createFlagEvaluationsService } from '~/ingestion/common/flag-evaluations/flag-evaluations-service'
 import { getDefaultIngestionConsumerConfig, getDefaultIngestionOutputsConfig } from '~/ingestion/config'
-import { IngestionConsumer } from '~/ingestion/ingestion-consumer'
+import { AnalyticsTestIngester } from '~/tests/helpers/analytics-test-ingester'
 import { Clickhouse } from '~/tests/helpers/clickhouse'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import {
@@ -24,35 +21,44 @@ import {
     fetchFlagEvaluations,
     waitForKafkaMessages,
 } from '~/tests/helpers/ingestion-e2e'
-import { createTestIngestionOutputs, createTestMonitoringOutputs } from '~/tests/helpers/ingestion-outputs'
+import { KafkaTopicTail, tailKafkaTopic } from '~/tests/helpers/kafka'
+import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
 import { fetchPostgresPersons } from '~/tests/helpers/sql'
 import { FlagEvaluationsMode } from '~/types'
 
 jest.mock('~/common/utils/logger')
 
+jest.setTimeout(300_000)
+
 describe('Flag evaluations shadow-routing E2E', () => {
-    const testWithTeamIngester = createTestWithTeamIngester({}, (infra, kafkaProducer) => {
-        const outputs = createTestIngestionOutputs(kafkaProducer)
-        return new IngestionConsumer(infra.config, {
-            ...infra,
-            hogTransformer: createHogTransformerService(infra.config, {
-                ...infra,
-                monitoringOutputs: createTestMonitoringOutputs(kafkaProducer),
-            }),
-            outputs,
-            clickhouseGroupRepository: new ClickhouseGroupRepository(outputs),
-        })
+    // One stack for the file: jest-circus starts every `test.concurrent` body before any hook finishes.
+    let startedStack: Promise<PersonhogTestStack> | undefined
+    const personhogStack = (): Promise<PersonhogTestStack> =>
+        (startedStack ??= startPersonhogTestStack({
+            personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
+            kafkaHosts: defaultConfig.KAFKA_HOSTS,
+        }))
+    const testWithTeamIngester = createTestWithTeamIngester({}, async (infra) => {
+        const stack = await personhogStack()
+        stack.assertRunning()
+        return new AnalyticsTestIngester({ ...infra.config, ...stack.config })
     })
 
     let clickhouse: Clickhouse
+    const tails: KafkaTopicTail[] = []
 
     beforeAll(async () => {
         clickhouse = Clickhouse.create()
         await ensureIngestionE2EInfraReady()
     })
 
-    afterAll(() => {
-        clickhouse.close()
+    afterAll(async () => {
+        try {
+            await Promise.allSettled(tails.map((tail) => tail.close()))
+            clickhouse.close()
+        } finally {
+            await (await startedStack)?.stop()
+        }
     })
 
     testWithTeamIngester(
@@ -127,7 +133,8 @@ describe('Flag evaluations shadow-routing E2E', () => {
             },
         },
         async ({ infra, ingester, team, kafkaProducer, token }) => {
-            const producerObserver = new KafkaProducerObserver(kafkaProducer)
+            const realtimeTopic = await tailKafkaTopic(KAFKA_REALTIME_ONLY_EVENTS_JSON)
+            tails.push(realtimeTopic)
             // A variant response makes create-event append the $experiment_exposure copy.
             const event = new EventBuilder(team)
                 .withEvent('$feature_flag_called')
@@ -141,8 +148,13 @@ describe('Flag evaluations shadow-routing E2E', () => {
             await ingester.handleKafkaBatch(createKafkaMessages([event], token))
             await waitForKafkaMessages(kafkaProducer)
 
-            const persons = await fetchPostgresPersons(infra.postgres, team.id)
-            expect(persons).toEqual([expect.objectContaining({ properties: expect.objectContaining({ plan: 'pro' }) })])
+            const persons = await waitForExpect(async () => {
+                const rows = await fetchPostgresPersons(infra.postgres, team.id)
+                expect(rows).toEqual([
+                    expect.objectContaining({ properties: expect.objectContaining({ plan: 'pro' }) }),
+                ])
+                return rows
+            })
 
             await waitForExpect(async () => {
                 expect(await fetchFlagEvaluations(clickhouse, team.id)).toHaveLength(1)
@@ -157,16 +169,20 @@ describe('Flag evaluations shadow-routing E2E', () => {
             expect(events.map((row) => row.event)).toEqual(['$experiment_exposure'])
             expect(events[0].person_id).toBe(persons[0].uuid)
 
-            const realtimeEvents = producerObserver
-                .getProducedKafkaMessagesForTopic(KAFKA_REALTIME_ONLY_EVENTS_JSON)
-                .map((message) => message.value)
-            expect(realtimeEvents).toEqual([
-                expect.objectContaining({
-                    uuid: event.uuid,
-                    event: '$feature_flag_called',
-                    person_id: persons[0].uuid,
-                }),
-            ])
+            // The topic is shared with the other tests in this file, so this team's rows are picked out.
+            const realtimeEvents = await waitForExpect(async () => {
+                const rows = (await realtimeTopic.read())
+                    .map((message) => parseJSON(message.value!.toString()))
+                    .filter((row) => row.team_id === team.id)
+                expect(rows).toEqual([
+                    expect.objectContaining({
+                        uuid: event.uuid,
+                        event: '$feature_flag_called',
+                        person_id: persons[0].uuid,
+                    }),
+                ])
+                return rows
+            })
             expect(parseJSON(realtimeEvents[0].person_properties as string)).toMatchObject({ plan: 'pro' })
         }
     )
