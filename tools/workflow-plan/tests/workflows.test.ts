@@ -508,6 +508,43 @@ const EXPECTATIONS: Expectation[] = [
         },
         { runs: ['select-stories'], skipped: ['vr-skip'] }
     ),
+    ...[
+        { file: 'ci-rust.yml', gates: ['rust_tests'], ready: ['changes', 'dynamic-ci-filter'], queued: ['changes'] },
+        {
+            file: 'ci-python.yml',
+            gates: ['python_tests'],
+            ready: ['changes', 'dynamic-ci-filter'],
+            queued: ['changes'],
+        },
+        { file: 'ci-duplication.yml', gates: [], ready: ['duplication'], queued: undefined },
+    ].flatMap(({ file, gates, ready, queued }) => {
+        const gated = suite(file)
+        return [
+            gated(
+                { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
+                { runs: gates, skipped: allJobsExcept(file, gates) }
+            ),
+            gated(
+                { name: 'ready PR labeled no-ci', github: pullRequest({ labels: ['no-ci'] }) },
+                { runs: [...ready, ...gates] }
+            ),
+            gated(
+                {
+                    name: 'PR labeled no-ci marked ready',
+                    github: pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }),
+                },
+                { runs: [...ready, ...gates] }
+            ),
+            ...(queued
+                ? [
+                      gated(
+                          { name: 'merge queue labeled no-ci', github: mergeQueue({ labels: ['no-ci'] }) },
+                          { runs: [...queued, ...gates] }
+                      ),
+                  ]
+                : []),
+        ]
+    }),
     ...RELEASE_WORKFLOWS.flatMap(releaseExpectations),
     ...[pullRequest(), pullRequest({ fork: true })].map((github, index) =>
         agentEgress(
@@ -2250,6 +2287,8 @@ describe('CI workflow run plans', () => {
         ['merge queue', mergeQueue(), 'success'],
         ['master push', push(), 'skipped'],
         ['hourly schedule', schedule(), 'success'],
+        ['draft labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), 'skipped'],
+        ['PR labeled no-ci marked ready', pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }), 'success'],
     ] as const)('Rust suite on %s', (name, github, result) => {
         const wf = workflow('ci-rust.yml')
         const plan = planWorkflow(wf, {
@@ -2267,12 +2306,34 @@ describe('CI workflow run plans', () => {
         expect(plan.jobs.rust_tests?.result).toBe('success')
     })
 
+    it.each([
+        ['PR', pullRequest(), 'success'],
+        ['draft labeled no-ci', pullRequest({ draft: true, labels: ['no-ci'] }), 'skipped'],
+        ['PR labeled no-ci marked ready', pullRequest({ labels: ['no-ci'], action: 'ready_for_review' }), 'success'],
+    ] as const)('Python checks on %s', (name, github, result) => {
+        const wf = workflow('ci-python.yml')
+        const plan = planWorkflow(wf, { name, github, steps: allFiltersChanged(wf) })
+        expect(plan.errors).toEqual([])
+        for (const job of ['code-quality', 'mypy']) {
+            expect(plan.jobs[job]?.result).toBe(result)
+        }
+        expect(plan.jobs.python_tests?.result).toBe('success')
+    })
+
     it('a PR branch named scheduled does not share the hourly Rust concurrency group', () => {
         const group = workflow('ci-rust.yml').concurrency?.group
         const functions = planFunctions({ dependenciesSucceeded: true, dependenciesFailed: false, cancelled: false })
         const groupFor = (github: Scenario['github']): unknown => evaluateValue(group, { github }, functions)
         expect(groupFor(pullRequest({ headRef: 'scheduled' }))).not.toBe(groupFor(schedule()))
     })
+
+    it.each(['ci-rust.yml', 'ci-python.yml', 'ci-duplication.yml'])(
+        '%s runs when a draft is marked ready, without a push',
+        (file) => {
+            const trigger = (workflow(file).on as { pull_request?: { types?: string[] } }).pull_request
+            expect(trigger?.types).toContain('ready_for_review')
+        }
+    )
 
     it('agent egress serializes publication by commit and cancels only superseded PR runs', () => {
         const concurrency = workflow('ci-agent-egress.yml').concurrency
