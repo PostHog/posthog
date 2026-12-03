@@ -58,9 +58,14 @@ function text(value: unknown): string | undefined {
     return typeof value === 'string' && value !== '' ? value : undefined
 }
 
-// The send endpoint takes any UUID spelling, but posthog-go refuses one without hyphens.
+// The send endpoint parses the ID as Python's uuid.UUID does, but the SDKs only take the hyphenated form.
 function canonicalUuid(value: string | undefined): string | undefined {
-    const hex = value?.match(/^[0-9a-f]{32}$/i)?.[0].toLowerCase()
+    const stripped = value
+        ?.replaceAll('urn:', '')
+        .replaceAll('uuid:', '')
+        .replace(/^[{}]+|[{}]+$/g, '')
+        .replaceAll('-', '')
+    const hex = stripped?.match(/^[0-9a-f]{32}$/i)?.[0].toLowerCase()
     return hex
         ? [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-')
         : value
