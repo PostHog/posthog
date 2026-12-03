@@ -240,6 +240,9 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
             for run in payload.adjusted_runs
             if run.metric_id in reader.visible_metric_ids and not stored_sql_hidden(run.sql, reader.denied_tables)
         ],
+        # No filter here checks the SQL of these sections, so no caller may get them from this function.
+        uncovered=None,
+        proposed_metrics=None,
     )
 
 

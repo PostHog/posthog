@@ -174,6 +174,16 @@ class TestVisiblePayload(SimpleTestCase):
 
         assert [source.name for source in visible.table_sources or []] == ["revenue_daily"]
 
+    def test_drops_the_sections_whose_sql_it_does_not_check(self) -> None:
+        sql = "select sum(amount) from billing"
+        payload = UsageSnapshotPayload(uncovered=[_group(sql)], proposed_metrics=[_proposal(sql, [], digests=[sql])])
+
+        visible = visible_payload(
+            payload, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset({"billing"}))
+        )
+
+        assert (visible.uncovered, visible.proposed_metrics) == (None, None)
+
     @parameterized.expand(
         [
             ("open_reader", frozenset(), ["Payroll", "Signups", "Untraced", OTHER_TOPIC]),
