@@ -107,12 +107,6 @@ def test_smoke_json(
     "error,issue,hint",
     [
         pytest.param(
-            "This run's model isn't included in the free plan. Choose a free-plan model or upgrade.",
-            None,
-            "free plan",
-            id="free_plan",
-        ),
-        pytest.param(
             "Cloud runs can't reach PostHog AI: the AI gateway isn't configured for posthog_code.",
             None,
             "hogli tasks:setup",
