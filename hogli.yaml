@@ -78,7 +78,7 @@ metadata:
         - key: devbox
           title: Remote development environment (devbox)
         - key: tasks
-          title: Local Tasks runs on Modal (tasks)
+          title: Tasks
         - key: environment
           title: Environment and shell
     services:
