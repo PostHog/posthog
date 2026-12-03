@@ -7,6 +7,10 @@ export function CodeEmailApiExample({ templateKey }: { templateKey: string }): J
                 Every send with the key <code className="break-all">{templateKey}</code> lands on this email. Your code
                 sends the subject and the content each time.
             </p>
+            <p className="m-0">
+                A send with the same idempotency key within 7 days returns the first send's message ID instead of
+                sending the email again.
+            </p>
             <SendFromCodeSnippet from={null} templateKey={templateKey} surface="code_email" />
         </div>
     )
