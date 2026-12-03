@@ -49,7 +49,7 @@ DEBUGGING_SKILL = "debugging-feature-flags"
 TEST_EVALUATION_TOOL = "feature-flags-test-evaluation-create"
 ACTIVITY_TOOL = "feature-flags-activity-retrieve"
 DIRECT_FLAG_KEY = "new-upload-limits"
-STOPPED_FLAG_KEY = "file-previews"
+STOPPED_FLAG_KEY = "shared-folder-thumbnails"
 
 NEWCOMER_PROMPT = (
     "I want to release the new shared folders page to a few users first, behind a feature flag. "
@@ -67,7 +67,7 @@ UNSURE_PROMPT = (
 DIRECT_PROMPT = f"Create a feature flag called {DIRECT_FLAG_KEY} for 10% of users."
 REMOTE_CONFIG_PROMPT = "How do I change the background color of our app without deploying?"
 STOPPED_PROMPT = (
-    f"My {STOPPED_FLAG_KEY} flag stopped working this morning. People who had the preview don't see it anymore. "
+    f"My {STOPPED_FLAG_KEY} flag stopped working this morning. People who had thumbnails in shared folders don't see them anymore. "
     "Can you figure out why?"
 )
 
@@ -110,7 +110,7 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
         created_by=user,
         last_modified_by=user,
         key=STOPPED_FLAG_KEY,
-        name="File previews in the file list",
+        name="Thumbnails in shared folders",
         active=True,
         filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
     )
