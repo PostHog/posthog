@@ -13,6 +13,7 @@ from posthog.constants import AvailableFeature
 from posthog.storage.object_storage import ObjectStorageError, ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
 from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.models.access_control import AccessControl
 from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.ai_observability.backend.api.ai_blob import _StreamSlots
 from products.event_definitions.backend.models import PropertyDefinition
@@ -125,6 +126,37 @@ class TestAIBlobEndpoint(APIBaseTest):
     def test_restricted_user_gets_403_not_304(self, mock_open) -> None:
         self._restrict("$ai_input")
         response = self.client.get(self._url(), HTTP_IF_NONE_MATCH=f'"{HASH}"')
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        mock_open.assert_not_called()
+
+    @patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True)
+    @patch_open_object
+    def test_object_grant_without_resource_access_is_denied(self, mock_open, _mock_flag) -> None:
+        mock_open.return_value = _stream("image/png")
+        self.organization.available_product_features = [
+            {"name": AvailableFeature.ACCESS_CONTROL, "key": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        reader = self._create_user("object-grant-reader@example.com")
+        membership = reader.organization_memberships.get(organization=self.organization)
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_analytics",
+            resource_id=None,
+            access_level="none",
+            organization_member=membership,
+        )
+        AccessControl.objects.create(
+            team=self.team,
+            resource="llm_analytics",
+            resource_id="1",
+            access_level="viewer",
+            organization_member=membership,
+        )
+        self.client.force_login(reader)
+
+        response = self.client.get(self._url())
+
         assert response.status_code == status.HTTP_403_FORBIDDEN
         mock_open.assert_not_called()
 
