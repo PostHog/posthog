@@ -188,7 +188,7 @@ _SPECIAL_CALLS = frozenset(
     }
 )
 _SEMANTIC_CALLS = frozenset({"cohort", "matchesaction", "savedquery"})
-_SUPPORTED_CALLS = frozenset(
+TRINO_SUPPORTED_CALLS = frozenset(
     {
         *TRINO_FUNCTION_HANDLERS_LOWER,
         *TRINO_FUNCTION_RENAMES_LOWER,
@@ -311,7 +311,7 @@ class TrinoReadyValidator(TraversingVisitor):
             self._fail("TRINO_SEMANTIC_CALL_NOT_RESOLVED", node.name, node)
         if name == "arrayjoin":
             self._fail("TRINO_ARRAY_JOIN_FUNCTION_NOT_LOWERED", node.name, node)
-        if name not in _SUPPORTED_CALLS:
+        if name not in TRINO_SUPPORTED_CALLS:
             self._fail("TRINO_FUNCTION_UNSUPPORTED", node.name, node)
         super().visit_call(node)
 

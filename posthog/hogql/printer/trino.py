@@ -52,6 +52,7 @@ from posthog.hogql.printer.types import JoinExprResponse
 from posthog.hogql.transforms.trino.errors import TrinoLoweringError
 from posthog.hogql.transforms.trino.expressions import constant_integer, expression_key
 from posthog.hogql.transforms.trino.limits import MAX_TRINO_SQL_LENGTH
+from posthog.hogql.transforms.trino.validate import TRINO_SUPPORTED_CALLS
 from posthog.hogql.type_system import infer_cast_constant_type
 from posthog.hogql.visitor import TraversingVisitor, clone_expr
 
@@ -955,7 +956,19 @@ class TrinoPrinter(PostgresPrinter):
             ]
             return f"CASE {' '.join(cases)} ELSE {self.visit(node.args[-1])} END"
         if (
-            name in {"countif", "countdistinctif", "uniqif", "uniqexactif", "sumif", "avgif", "minif", "maxif", "anyif"}
+            name
+            in {
+                "countif",
+                "countdistinctif",
+                "uniqif",
+                "uniqexactif",
+                "sumif",
+                "avgif",
+                "minif",
+                "maxif",
+                "anyif",
+                "anylastif",
+            }
             and node.args
         ):
             if self._is_numeric(node.args[-1]) or self._is_dynamic_property(node.args[-1]):
@@ -3794,13 +3807,13 @@ class TrinoPrinter(PostgresPrinter):
         return f"element_at(transform(ARRAY[{rows}], __hogql_arg_rows -> {result}), 1)"
 
     def _visit_filtered_aggregate(self, node: ast.Call, name: str) -> str | None:
-        if node.filter_expr is None or find_hogql_aggregation(node.name) is None:
+        if node.filter_expr is None:
             return None
         if name in _TRINO_NATIVE_FILTER_AGGREGATES:
             unfiltered = clone_expr(node, clear_types=False)
             unfiltered.filter_expr = None
             return f"{self.visit_call(unfiltered)} FILTER (WHERE {self._visit_predicate(node.filter_expr)})"
-        if name in _TRINO_FILTER_AWARE_AGGREGATES:
+        if name in _TRINO_FILTER_AWARE_AGGREGATES or find_hogql_aggregation(node.name) is None:
             return None
         return self.visit_call(self._filter_as_if_combinator(node, node.filter_expr))
 
@@ -3813,6 +3826,7 @@ class TrinoPrinter(PostgresPrinter):
             or node.order_by
             or node.within_group is not None
             or find_hogql_aggregation(if_name) is None
+            or if_name.lower() not in TRINO_SUPPORTED_CALLS
         ):
             self._unsupported(
                 "TRINO_AGGREGATE_FILTER_UNSUPPORTED",

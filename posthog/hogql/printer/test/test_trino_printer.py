@@ -720,6 +720,8 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
         ),
         ("groupBitOr(id) FILTER (WHERE id > 2)", 'bitwise_or_agg("users"."id") FILTER (WHERE ((("users"."id" > 2))))'),
         ("groupArray(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        ("COUNTDISTINCT(id) FILTER (WHERE id > 2)", 'count(DISTINCT "users"."id") FILTER (WHERE ("users"."id" > 2))'),
+        ("anyLastIf(user_id, id)", 'arbitrary("users"."user_id") FILTER (WHERE CAST("users"."id" AS BOOLEAN))'),
         ("array_agg(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
         (
             "median(id) FILTER (WHERE id > 2)",
@@ -1069,6 +1071,7 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("string_agg(user_id, ',') FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("array_agg(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("countIf() FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("topK(1)(user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("to_timestamp(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("lagInFrame(id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
