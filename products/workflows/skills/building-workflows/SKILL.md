@@ -33,6 +33,8 @@ Skip this for automations that only post to Slack or call webhooks: they need no
 
 ## The lifecycle
 
+When authoring from a Hogs topic, a request for a button, repeatable action or scheduled delivery can imply a routine. Check the topic for an existing binding, then bind the saved workflow with `hogs-routine-bind` and verify it appears in the topic. For a single operation on a connected service, use the [direct MCP tool step](references/graph-schema.md#direct-mcp-tool-step). Look up the tool and its workflow access before saving.
+
 Work the workflow through these stages. Don't jump straight to enabling it.
 
 1. **Compose the graph.** Build `actions` + `edges` per [references/graph-schema.md](references/graph-schema.md). For any `function` node, don't guess the template: list the live catalog with `cdp-function-templates-list` and read its required inputs with `cdp-function-templates-retrieve`.

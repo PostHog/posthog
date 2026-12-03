@@ -1,0 +1,101 @@
+.HogsKnowledge[data-section='mission'],
+.HogsKnowledge[data-section='facts'],
+.HogsKnowledge[data-section='rules'] {
+    .HogsCard + header,
+    .HogsCard + .HogsSection__title {
+        margin-top: 24px;
+    }
+
+    header > p {
+        margin: 3px 0 0;
+        font-size: 12px;
+        color: var(--color-text-secondary);
+    }
+}
+
+.HogsKnowledge .HogsGoalRow {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.HogsGoalStatus {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    white-space: nowrap;
+
+    &::before {
+        width: 6px;
+        height: 6px;
+        content: '';
+        background: var(--color-text-tertiary);
+        border-radius: 50%;
+    }
+
+    &[data-status='on']::before {
+        background: var(--color-text-success);
+    }
+
+    &[data-status='off']::before {
+        background: var(--color-text-warning);
+    }
+}
+
+.HogsKnowledge .HogsCard p.HogsMission {
+    color: var(--foreground);
+}
+
+.HogsFactDetail {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.HogsFactDetail h2 {
+    font-size: 17px;
+    line-height: 1.45;
+}
+
+.HogsFactDetail__credit {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsFactDetail .HogsActions {
+    justify-content: flex-start;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) {
+    padding: 4px;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord,
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow {
+    padding-inline: 12px;
+    border-radius: 9px;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow {
+    padding-left: 56px;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow .HogsRowGlyph {
+    left: 12px;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord:hover,
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsDetailRow:hover {
+    background: var(--fill-hover);
+}
+
+.HogsKnowledge .HogsCard > .HogsRecord .HogsDetailRow:hover {
+    background: transparent;
+}
+
+.HogsKnowledge .HogsCard:has(.HogsRowGlyph) > .HogsRecord + .HogsRecord {
+    border-top: 0;
+}

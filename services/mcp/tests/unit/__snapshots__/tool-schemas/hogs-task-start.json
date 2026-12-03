@@ -1,0 +1,34 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "brief": {
+            "description": "The independent work and expected result.",
+            "maxLength": 16000,
+            "type": "string"
+        },
+        "clone": {
+            "description": "Linked GitHub repositories, as owner/name, to clone before the task starts. Name only the ones the task needs. The task can still clone any other linked repository itself.",
+            "items": {
+                "maxLength": 200,
+                "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9_.-]+$",
+                "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+        },
+        "id": {
+            "type": "string"
+        },
+        "request_id": {
+            "description": "A stable ID for this request, reused when retrying.",
+            "type": "string"
+        },
+        "title": {
+            "description": "A short title for the task.",
+            "maxLength": 255,
+            "type": "string"
+        }
+    },
+    "required": ["id", "request_id", "title", "brief"],
+    "type": "object"
+}

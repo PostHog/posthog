@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from decimal import Decimal
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
 from posthog.dataclasses import frozen
 
@@ -375,15 +376,40 @@ def register_task_profiles(profiles: Iterable[TaskProfile]) -> None:
         register_task_profile(profile)
 
 
+ProfileRepositories = Callable[[UUID], list[str]]
+
+_profile_repositories: dict[str, ProfileRepositories] = {}
+
+
+def register_profile_repositories(profile_key: str, resolver: ProfileRepositories) -> None:
+    """Limit a profile's GitHub token to the repositories the resolver returns for a task. The product that owns the
+    profile registers it, because the tasks product cannot import that product."""
+    _profile_repositories[profile_key] = resolver
+
+
+def profile_repositories(profile_key: str | None, task_id: UUID) -> list[str] | None:
+    """The repositories a task's GitHub token may cover, or None when its profile does not limit them."""
+    resolver = _profile_repositories.get(canonical_profile_key(profile_key) or "")
+    return None if resolver is None else resolver(task_id)
+
+
+# Earlier sandbox runs and Temporal histories can retain these stored profile keys.
+_RENAMED_PROFILES = {"meep": "hogs", "meep_repository": "hogs_repository"}
+
+
+def canonical_profile_key(key: str | None) -> str | None:
+    return _RENAMED_PROFILES.get(key, key) if key else key
+
+
 def get_task_profile(key: str) -> TaskProfile:
     try:
-        return _profiles[key]
+        return _profiles[_RENAMED_PROFILES.get(key, key)]
     except KeyError:
         raise TaskProfileError(f"Unknown task profile {key!r}") from None
 
 
 def find_task_profile(key: str | None) -> TaskProfile | None:
-    return _profiles.get(key) if key else None
+    return _profiles.get(_RENAMED_PROFILES.get(key, key)) if key else None
 
 
 def public_profile_for_origin(origin_product: str) -> TaskProfile | None:

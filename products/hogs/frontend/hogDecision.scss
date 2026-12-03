@@ -1,0 +1,112 @@
+.HogsDecision {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
+}
+
+.HogsDecision__eyebrow {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsDecision__question {
+    margin: -6px 0 0;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.HogsDecision__quote {
+    padding: 10px 12px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.HogsDecision__options {
+    display: grid;
+    gap: 6px;
+}
+
+.HogsDecision__option {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    width: 100%;
+    padding: 9px 12px;
+    color: var(--foreground);
+    text-align: left;
+    cursor: pointer;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    transition:
+        border-color 120ms ease,
+        background-color 120ms ease;
+
+    > span {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        gap: 1px;
+        min-width: 0;
+    }
+
+    strong {
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    small {
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--muted-foreground);
+    }
+
+    > svg {
+        flex: none;
+        width: 14px;
+        height: 14px;
+        color: var(--muted-foreground);
+        transition: transform 120ms ease;
+    }
+
+    &:hover:not(:disabled) {
+        background: var(--fill-hover);
+        border-color: var(--muted-foreground);
+
+        > svg {
+            color: var(--foreground);
+            transform: translateX(2px);
+        }
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: 1px;
+    }
+
+    &:disabled {
+        cursor: default;
+        opacity: 0.6;
+    }
+}
+
+.HogsDecision__always {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}

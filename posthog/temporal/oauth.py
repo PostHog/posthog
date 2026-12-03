@@ -11,7 +11,12 @@ from posthog.llm.wizard_blocklist import WIZARD_BLOCKED_DETAIL
 from posthog.models import OAuthApplication
 from posthog.models.oauth import mint_oauth_access_token
 from posthog.models.team.team import Team
-from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE, SCOUT_MONITORING_RESULT_SCOPE, SLACK_RUN_SCOPE
+from posthog.scopes.catalog import (
+    MCP_BUILT_IN_AGENT_SCOPE,
+    SCOUT_MONITORING_RESULT_SCOPE,
+    SLACK_RUN_SCOPE,
+    translate_renamed_scopes,
+)
 from posthog.scopes.ceilings import resolve_ceiling
 from posthog.scopes.exposure import GRANTABLE_API_SCOPE_OBJECTS, OAUTH_SCOPES_HIDDEN
 from posthog.utils import get_instance_region
@@ -509,7 +514,7 @@ def resolve_scopes(
             # "read_only": reads + shared internal scopes only — no scout write scope.
             resolved = [*MCP_READ_SCOPES, *internal]
     else:
-        resolved = [*scopes, *internal]
+        resolved = [*translate_renamed_scopes(scopes), *internal]
     if include_internal_scopes and "organization:write" in resolved:
         resolved.append(CONTEXT_LAYER_INTERNAL_SCOPE)
     return list(dict.fromkeys(resolved))
@@ -539,7 +544,12 @@ def has_write_scopes(scopes: PosthogMcpScopes) -> bool:
             "signals_research",
             "signals_implementation",
         )
-    return any(s in MCP_WRITE_SCOPES for s in scopes)
+    # Hogs registers a writable tool under an internal scope. Its presence disables the MCP
+    # annotation filter for this run without granting that scope to general-purpose presets.
+    return any(
+        scope in MCP_WRITE_SCOPES or scope in {"hogs_scout:write", "hogs_task:write"}
+        for scope in translate_renamed_scopes(scopes)
+    )
 
 
 def grants_scratchpad_write(scopes: PosthogMcpScopes) -> bool:

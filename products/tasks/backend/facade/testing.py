@@ -18,6 +18,7 @@ if TYPE_CHECKING:
     from posthog.temporal.oauth import PosthogMcpScopes
 
 __all__ = [
+    "complete_task_run",
     "create_completed_task_sandbox_session",
     "create_task_artifact",
     "create_task_presence",
@@ -31,6 +32,11 @@ __all__ = [
     "tasks_cache",
     "run_task_tool",
 ]
+
+
+def complete_task_run(*, team_id: int, run_id: UUID | str, output: dict) -> None:
+    updated = TaskRun.objects.filter(team_id=team_id, pk=run_id).update(status=TaskRun.Status.COMPLETED, output=output)
+    assert updated == 1
 
 
 def create_completed_task_sandbox_session(*, team_id: int, task_run_id: UUID, duration: timedelta) -> UUID:

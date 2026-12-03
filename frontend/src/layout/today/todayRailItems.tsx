@@ -6,6 +6,7 @@ import { IconTodayAnalytics } from './rail-icons/IconTodayAnalytics'
 import { IconTodayAutomate } from './rail-icons/IconTodayAutomate'
 import { IconTodayChats } from './rail-icons/IconTodayChats'
 import { IconTodayData } from './rail-icons/IconTodayData'
+import { IconTodayHogs } from './rail-icons/IconTodayHogs'
 import { IconTodayHome } from './rail-icons/IconTodayHome'
 import { IconTodayMonitor } from './rail-icons/IconTodayMonitor'
 import { IconTodayPeople } from './rail-icons/IconTodayPeople'
@@ -22,10 +23,17 @@ export interface TodayPane {
     title: string
     icon: JSX.Element
     action?: () => JSX.Element
+    /** False when the pane's own header controls replace the info popover. */
+    intro?: boolean
+}
+
+function HogsPaneActions(): JSX.Element {
+    return <span id="hogs-pane-actions" className="flex items-center gap-0.5" />
 }
 
 export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
     home: { label: 'Home', title: 'Home', icon: <IconTodayHome /> },
+    hogs: { label: 'Hogs', title: 'Hogs', icon: <IconTodayHogs />, action: HogsPaneActions, intro: false },
     spaces: {
         label: 'Chats',
         title: 'Chats',

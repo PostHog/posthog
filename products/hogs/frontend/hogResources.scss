@@ -1,0 +1,513 @@
+.HogsSources h3 {
+    margin: 0 0 7px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.HogsSourceGroup {
+    overflow: hidden;
+    background: color-mix(in sRGB, currentColor 3%, transparent);
+    border-radius: 12px;
+}
+
+.HogsSourceGroup + h3 {
+    margin-top: 18px;
+}
+
+.HogsSourceRow {
+    position: relative;
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    width: 100%;
+    min-height: 60px;
+    padding: 10px 16px;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+}
+
+.HogsSourceRow + .HogsSourceRow::before {
+    position: absolute;
+    inset: 0 16px auto;
+    height: 1px;
+    content: '';
+    background: color-mix(in sRGB, currentColor 7%, transparent);
+}
+
+.HogsSourceRow:hover {
+    background: color-mix(in sRGB, currentColor 3%, transparent);
+}
+
+.HogsSourceRow > span:last-child,
+.HogsSourceRow > svg:last-child {
+    margin-left: auto;
+    color: var(--muted-foreground);
+}
+
+.HogsSourceRow strong {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+}
+
+.HogsSourceRow small {
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 17px;
+}
+
+.HogsSourceIcon {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    background: var(--hogs-paper);
+    border-radius: 8px;
+}
+
+.HogsSourceIcon svg,
+.HogsSourceIcon img {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+}
+
+.HogsSources__heading {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-start;
+    margin: 0 0 36px;
+}
+
+.HogsSources__heading h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 24px;
+}
+
+.HogsSources__heading p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsDesk__page:has(> .HogsFiles .HogsFiles__preview) {
+    padding: 0;
+    overflow: hidden;
+}
+
+.HogsFiles {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+    container: hogs-files / inline-size;
+}
+
+.HogsFiles__layout {
+    display: grid;
+    flex: 1;
+    grid-template-columns: 260px minmax(0, 1fr);
+    min-height: 0;
+}
+
+.HogsFiles__layout:not(:has(.HogsFiles__preview)),
+.HogsFiles__layout:not(:has(.HogsFiles__tree)) {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.HogsFiles__tree {
+    min-width: 0;
+    padding: 12px 8px;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
+}
+
+.HogsFiles__tree:only-child {
+    width: 100%;
+    padding: 0;
+    border-right: 0;
+}
+
+.HogsFiles__tree summary,
+.HogsFiles__tree button {
+    min-height: 30px;
+    font-size: 13px;
+}
+
+.HogsFiles__tree summary {
+    padding-inline: 8px;
+}
+
+.HogsFiles__tree small {
+    padding: 1px 5px;
+    font-size: 11px;
+    background: var(--fill-hover);
+    border-radius: 8px;
+}
+
+.HogsFiles__preview {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.HogsFiles__previewHead {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    min-height: 52px;
+    padding: 8px 12px 8px 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.HogsFiles__previewName {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+}
+
+.HogsFiles__previewName strong,
+.HogsFiles__previewName small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsFiles__previewName strong {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.HogsFiles__previewName small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsFiles__previewBody {
+    flex: 1;
+    min-height: 0;
+    padding: 16px 20px 24px;
+    overflow: auto;
+}
+
+.HogsFiles__tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+    align-items: center;
+}
+
+.HogsFiles__tools strong {
+    flex: 1;
+    min-width: 80px;
+    font-size: 14px;
+}
+
+.HogsFiles__previewHead .HogsFiles__tools {
+    flex: none;
+    flex-wrap: nowrap;
+}
+
+.HogsFiles__label {
+    display: contents;
+}
+
+.HogsFiles__compact {
+    display: none;
+}
+
+.HogsFiles__tools button {
+    height: 28px;
+}
+
+.HogsFileTable {
+    width: 100%;
+    font-size: 13px;
+    text-align: left;
+}
+
+.HogsFileTable th,
+.HogsFileTable td {
+    min-width: 64px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+.HogsFileTable td {
+    white-space: nowrap;
+}
+
+.HogsFileTable [data-numeric] {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
+.HogsFileTable th {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-foreground);
+    background: var(--fill-hover);
+}
+
+@container hogs-files (max-width: 760px) {
+    .HogsFiles__layout:has(.HogsFiles__preview) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .HogsFiles__layout:has(.HogsFiles__preview) .HogsFiles__tree {
+        display: none;
+    }
+
+    .HogsFiles__previewHead .HogsFiles__toggle {
+        display: none;
+    }
+}
+
+.HogsFiles__branch {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.HogsFiles__branch .HogsFiles__branch {
+    padding-left: 16px;
+}
+
+.HogsFiles__branch summary,
+.HogsFiles__leaf,
+.HogsFiles__select {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+    height: 30px;
+    border-radius: 6px;
+}
+
+.HogsFiles__branch summary {
+    padding-inline: 8px;
+    list-style: none;
+    cursor: pointer;
+}
+
+.HogsFiles__branch summary::-webkit-details-marker {
+    display: none;
+}
+
+.HogsFiles__branch details[open] > summary .HogsFiles__chevron {
+    transform: rotate(90deg);
+}
+
+.HogsFiles__branch summary:hover,
+.HogsFiles__leaf:hover,
+.HogsFiles__leaf[data-selected='true'] {
+    background: color-mix(in sRGB, currentColor 5%, transparent);
+}
+
+.HogsFiles__branch svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: var(--hogs-muted);
+}
+
+.HogsFiles__branch .HogsFiles__chevron {
+    width: 12px;
+    height: 12px;
+}
+
+.HogsFiles__branch small {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+
+.HogsFiles__select {
+    flex: 1;
+    padding-left: 26px;
+    text-align: left;
+}
+
+.HogsFiles__select span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsFiles__branch .HogsFiles__copy {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    min-height: 24px;
+    margin-right: 4px;
+    opacity: 0;
+}
+
+.HogsFiles__leaf:hover > .HogsFiles__copy,
+.HogsFiles__branch summary:hover > .HogsFiles__copy,
+.HogsFiles__branch .HogsFiles__copy:focus-visible {
+    opacity: 1;
+}
+
+.HogsSourceRow > svg:last-child {
+    width: 14px;
+    height: 14px;
+}
+
+.HogsFiles__empty {
+    display: grid;
+    justify-items: center;
+    max-width: 420px;
+    padding-top: 48px;
+    margin: 0 auto;
+    font-size: 13px;
+    text-align: center;
+}
+
+.HogsFiles__empty > svg {
+    width: 32px;
+    height: 32px;
+    margin-bottom: 12px;
+    color: var(--hogs-muted);
+}
+
+.HogsFiles__empty strong {
+    margin-bottom: 5px;
+    font-size: 16px;
+}
+
+.HogsDesk__bar:has(+ .HogsDesk__page .HogsFiles) {
+    container: hogs-bar / inline-size;
+}
+
+@container hogs-files (max-width: 480px) {
+    .HogsFiles__previewHead .HogsFiles__label {
+        display: none;
+    }
+
+    .HogsFiles__previewHead .HogsFiles__compact {
+        display: block;
+    }
+}
+
+@container hogs-bar (max-width: 600px) {
+    .HogsDesk__bar .HogsDesk__detail {
+        min-width: 4em;
+    }
+}
+
+.HogsSourceEmpty {
+    display: grid;
+    gap: 4px;
+    justify-items: center;
+    padding: 20px 16px;
+    font-size: 13px;
+    text-align: center;
+}
+
+.HogsSourceEmpty p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--hogs-muted);
+}
+
+.HogsSources__heading a {
+    color: inherit;
+}
+
+.HogsFiles__preview .LemonMarkdown h1,
+.HogsFiles__preview .LemonMarkdown h2 {
+    padding-bottom: 0;
+    font-size: 18px;
+    border-bottom: 0;
+}
+
+.HogsFiles__preview > div:first-child {
+    margin-top: 0;
+}
+
+.HogsFiles__branch summary[aria-current='location'] {
+    background: color-mix(in sRGB, currentColor 7%, transparent);
+}
+
+.HogsFiles__branch details,
+.HogsFiles__branch summary > span,
+.HogsFiles__select span {
+    min-width: 0;
+}
+
+.HogsFiles__branch summary > span {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsFiles__branch small,
+.HogsFiles__branch .HogsFiles__copy {
+    flex: none;
+}
+
+.HogsFiles__leaf:focus-within .HogsFiles__copy,
+.HogsFiles__branch summary:focus-within .HogsFiles__copy,
+.HogsFiles__leaf:hover .HogsFiles__copy,
+.HogsFiles__branch summary:hover .HogsFiles__copy {
+    opacity: 1;
+}
+
+.HogsFiles__media video,
+.HogsFiles__media audio {
+    display: block;
+    width: 100%;
+    max-height: 65vh;
+}
+
+.HogsFiles__media video {
+    background: black;
+    border-radius: 8px;
+}
+
+.HogsFiles__empty p {
+    margin: 0 0 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsImageView {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: flex-start;
+    margin-block: 12px;
+}
+
+.HogsImageView__stage {
+    display: grid;
+    place-items: center;
+    align-self: stretch;
+    min-height: 240px;
+    padding: 16px;
+    overflow: auto;
+    background: var(--fill-hover);
+    border-radius: 10px;
+}
+
+.HogsImageView__stage:not([data-zoom='0']) {
+    place-items: start;
+}
+
+.HogsFiles__treeHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0 6px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}

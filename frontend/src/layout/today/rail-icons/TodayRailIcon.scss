@@ -105,6 +105,13 @@ $stagger: 30ms;
     }
 }
 
+@include hovered(hogs) {
+    .TodayRailIcon__hog {
+        transform-origin: 50% 100%;
+        animation: TodayRailIcon__Tilt $dur-hover $ease-out;
+    }
+}
+
 @include hovered(people) {
     .TodayRailIcon__back {
         animation: TodayRailIcon__Step $dur-hover $ease-out;

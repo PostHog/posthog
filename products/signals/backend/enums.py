@@ -121,6 +121,7 @@ class SignalSourceProduct(StrEnum):
     LOGS = "logs"
     HEALTH_CHECKS = "health_checks"
     REPLAY_VISION = "replay_vision"
+    HOGS = "hogs"
     ANALYTICS = "analytics"
     # Slack channels synced to the data warehouse. Only scouts use it so far: a Slack channel scout records the Slack
     # warehouse source it reads as its owner (`slack_channel_scouts.py`).
@@ -295,6 +296,12 @@ class SignalSourceProduct(StrEnum):
     SENTRY_FEEDBACK = "sentry_feedback"
 
 
+def stored_scout_source_products(source_product: str) -> tuple[str, ...]:
+    if source_product == SignalSourceProduct.HOGS:
+        return (source_product, "meep")
+    return (source_product,)
+
+
 class SignalSourceType(StrEnum):
     SESSION_ANALYSIS_CLUSTER = "session_analysis_cluster"
     SESSION_PROBLEM = "session_problem"
@@ -350,6 +357,7 @@ SIGNAL_SOURCE_PRODUCT_LABELS: dict[SignalSourceProduct, str] = {
     SignalSourceProduct.HEALTH_CHECKS: "Health checks",
     SignalSourceProduct.ENDPOINTS: "Endpoints",
     SignalSourceProduct.REPLAY_VISION: "Replay Vision",
+    SignalSourceProduct.HOGS: "Hogs",
     SignalSourceProduct.ANALYTICS: "Product analytics",
     SignalSourceProduct.SLACK: "Slack",
     SignalSourceProduct.FRESHDESK: "Freshdesk",

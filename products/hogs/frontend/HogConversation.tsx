@@ -1,0 +1,413 @@
+import './hogChat.scss'
+import './chatResources.scss'
+
+import { useActions, useValues } from 'kea'
+import { router } from 'kea-router'
+import { useEffect, useRef, useState } from 'react'
+
+import {
+    IconStopFilled,
+    IconMessage,
+    IconTarget,
+    IconLightBulb,
+    IconShield,
+    IconListCheck,
+    IconRewind,
+    IconDirectedGraph,
+    IconCheck,
+    IconBell,
+} from '@posthog/icons'
+import {
+    Button,
+    ChatMessageFooter,
+    ChatMessageScroller,
+    ChatMessageScrollerContent,
+    ChatMessageScrollerItem,
+    ChatMessageScrollerProvider,
+    ChatMessageScrollerViewport,
+} from '@posthog/quill'
+
+import { IconLink } from 'lib/lemon-ui/icons'
+import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { copyToClipboard } from 'lib/utils/copyToClipboard'
+
+import {
+    QuillHumanBubble,
+    QuillAssistantBubble,
+    QuillAssistantMarkdown,
+    QUILL_ASSISTANT_PROSE_CLASS,
+    QuillCopyButton,
+    QuillFooterButton,
+} from 'products/posthog_ai/frontend/api/primitives'
+
+import { ChatAttachment } from './ChatAttachment'
+import { ChatUserText, splitUserText, useChatMarkdown } from './chatMarkdown'
+import { chatReferences, type ChatReference } from './chatReferences'
+import { HogChatActivity } from './HogChatActivity'
+import { HogChatComposer } from './HogChatComposer'
+import { HogChatRun } from './HogChatRun'
+import { HogChatTasks } from './HogChatTasks'
+import { HogLoading } from './HogLoading'
+import { hogContext, hogUrl, sectionItems } from './hogSections'
+import { hogsLogic } from './hogsLogic'
+import { HogTime } from './HogTime'
+import { conversation } from './replica'
+import { useHogCommand } from './useHogCommand'
+import { useHogFiles } from './useHogFiles'
+
+function ChatResources({ hog, entries }: { hog: string; entries: ChatReference[] }): JSX.Element | null {
+    const [expanded, setExpanded] = useState(false)
+    if (!entries.length) {
+        return null
+    }
+    const icons = {
+        mission: IconTarget,
+        facts: IconLightBulb,
+        rules: IconShield,
+        tasks: IconListCheck,
+        routines: IconRewind,
+        sources: IconDirectedGraph,
+        inbox: IconMessage,
+    }
+    return (
+        <ul className="HogsChatResource" aria-label="Changes from this reply">
+            {(expanded ? entries : entries.slice(0, 4)).map((entry, index) => {
+                const Icon = (entry.section && icons[entry.section as keyof typeof icons]) || IconCheck
+                const full = [entry.label, entry.fullText || entry.text].filter(Boolean).join(' · ')
+                const content = (
+                    <>
+                        <Icon aria-hidden />
+                        {entry.label && <span className="HogsChatResource__type">{entry.label}</span>}
+                        <span className="HogsChatResource__text">{entry.text}</span>
+                    </>
+                )
+                return (
+                    <li key={index}>
+                        {entry.section ? (
+                            <LinkPrimitive to={hogUrl(hog, entry.section, entry.item)} aria-label={full} title={full}>
+                                {content}
+                            </LinkPrimitive>
+                        ) : (
+                            <span className="HogsChatResource__note" title={full}>
+                                {content}
+                            </span>
+                        )}
+                    </li>
+                )
+            })}
+            {entries.length > 4 && (
+                <li>
+                    <Button size="xs" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                        {expanded ? 'Show fewer changes' : 'Show ' + (entries.length - 4) + ' more changes'}
+                    </Button>
+                </li>
+            )}
+        </ul>
+    )
+}
+
+function copyChatLink(item: string, label: string): void {
+    const url = new URL(window.location.href)
+    url.search = new URLSearchParams({ item }).toString()
+    url.hash = ''
+    void copyToClipboard(url.href, label)
+}
+
+export function HogConversation({ project, hog }: { project: number; hog: string }): JSX.Element {
+    const { searchParams } = useValues(router)
+    const draft = typeof searchParams.draft === 'string' ? searchParams.draft : ''
+    const logic = hogsLogic({ project })
+    const { hogs, error } = useValues(logic)
+    const { refresh } = useActions(logic)
+    const command = useHogCommand(project, hog)
+    const snapshot = hogs?.[hog]
+    const messages = snapshot && conversation(snapshot)
+    const [hideBriefing, setHideBriefing] = useState(false)
+    const target = typeof searchParams.item === 'string' ? searchParams.item : undefined
+    const hasFileLink = messages?.some((message) =>
+        message.fromUser ? message.text.includes('File · ') : message.text.includes('](')
+    )
+    const files = useHogFiles(project, hog, Boolean(hasFileLink))
+    const markdown = useChatMarkdown(hog, files.value)
+    const lastId = messages?.at(-1)?.id
+    const chat = useRef<HTMLElement>(null)
+    const lastTarget = useRef<string>()
+    useEffect(() => {
+        if (target && target !== lastTarget.current) {
+            const row = document.getElementById(target)
+            if (row && chat.current?.contains(row)) {
+                lastTarget.current = target
+                row.scrollIntoView({ block: 'center' })
+                row.focus({ preventScroll: true })
+                return
+            }
+        }
+        if (!target) {
+            lastTarget.current = undefined
+        }
+    }, [hog, lastId, target])
+    if (!hogs) {
+        return error ? (
+            <div role="alert">
+                {error} <Button onClick={refresh}>Retry</Button>
+            </div>
+        ) : (
+            <HogLoading label="Loading conversation…" />
+        )
+    }
+    if (!snapshot || !messages) {
+        return <p>This Hog is unavailable in this project.</p>
+    }
+    const session = snapshot.state.tasks?.filter((task) => task.assignment === 'ChatAnswer').at(-1)
+    const references = chatReferences(snapshot, messages)
+    const userParts = new Map(
+        messages.filter((message) => message.fromUser).map((message) => [message.id, splitUserText(message.text)])
+    )
+    const needs = sectionItems(hogContext(snapshot), 'needs').filter((item) => item.id !== session?.id)
+    const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
+    const waiting = Boolean(waitingThread)
+    const activeSession = snapshot.state.tasks?.find(
+        (task) =>
+            task.assignment === 'ChatAnswer' &&
+            task.from_thread === waitingThread &&
+            ['Todo', 'InProgress'].includes(task.column)
+    )
+    return (
+        <section ref={chat} className="HogsChat" aria-label="Conversation">
+            <ChatMessageScrollerProvider autoScroll={!target} defaultScrollPosition={target ? 'start' : 'end'}>
+                <ChatMessageScroller className="HogsChat__scroller flex-1">
+                    <ChatMessageScrollerViewport tabIndex={0} className="HogsChat__transcript">
+                        <ChatMessageScrollerContent aria-label="Messages" className="HogsChat__column pt-8 pb-4">
+                            {!messages.length && (
+                                <div className="pb-2">
+                                    <strong>Work with @{snapshot.state.topic.name}</strong>
+                                    <p className="text-muted">
+                                        Ask a question or hand it something to do. It works on it and reports back here.
+                                    </p>
+                                </div>
+                            )}
+                            {messages.map((message) => (
+                                <ChatMessageScrollerItem
+                                    key={message.id}
+                                    messageId={message.id}
+                                    id={message.id}
+                                    tabIndex={-1}
+                                    data-selected={target === message.id || undefined}
+                                    aria-label={message.author}
+                                    className="group/hogs-turn focus-visible:outline"
+                                >
+                                    {message.fromUser ? (
+                                        <>
+                                            {userParts.get(message.id)!.body && (
+                                                <QuillHumanBubble>
+                                                    <ChatUserText text={message.text} />
+                                                </QuillHumanBubble>
+                                            )}
+                                            {userParts.get(message.id)!.attachments.length > 0 && (
+                                                <div className="HogsChatAttachments">
+                                                    {userParts.get(message.id)!.attachments.map((path) => (
+                                                        <ChatAttachment
+                                                            key={path}
+                                                            hog={hog}
+                                                            path={path}
+                                                            file={files.value?.find((entry) => entry.path === path)}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </>
+                                    ) : (
+                                        <QuillAssistantBubble>
+                                            {message.text.includes('](') ? (
+                                                <div className={QUILL_ASSISTANT_PROSE_CLASS}>
+                                                    <LazyLemonMarkdown
+                                                        disableImages="all"
+                                                        disableMentions
+                                                        components={markdown}
+                                                    >
+                                                        {message.text}
+                                                    </LazyLemonMarkdown>
+                                                </div>
+                                            ) : (
+                                                <QuillAssistantMarkdown content={message.text} id={message.id} />
+                                            )}
+                                        </QuillAssistantBubble>
+                                    )}
+                                    <ChatMessageFooter
+                                        className={message.fromUser ? 'HogsChatFooter justify-end' : 'HogsChatFooter'}
+                                    >
+                                        {message.fromUser ? null : message.at ? <HogTime time={message.at} /> : null}
+                                        {!message.fromUser && message.replyThread && (
+                                            <HogChatRun
+                                                project={project}
+                                                hog={hog}
+                                                thread={message.replyThread}
+                                                refresh={refresh}
+                                            />
+                                        )}
+                                        <div className="HogsChatFooter__actions">
+                                            <QuillCopyButton label="Copy message" value={message.text} />
+                                            <QuillFooterButton
+                                                label="Copy message link"
+                                                onClick={() => copyChatLink(message.id, 'message link')}
+                                            >
+                                                <IconLink />
+                                            </QuillFooterButton>
+                                            {message.replyThread && (
+                                                <QuillFooterButton
+                                                    label="Copy thread link"
+                                                    onClick={() => copyChatLink(message.replyThread!, 'thread link')}
+                                                >
+                                                    <IconMessage />
+                                                </QuillFooterButton>
+                                            )}
+                                        </div>
+                                        {message.fromUser && message.at && <HogTime time={message.at} />}
+                                        {message.fromUser && message.replyThread && (
+                                            <HogChatRun
+                                                project={project}
+                                                hog={hog}
+                                                thread={message.replyThread}
+                                                refresh={refresh}
+                                            />
+                                        )}
+                                    </ChatMessageFooter>
+                                    {references.get(message.id)?.some((ref) => ref.task) && (
+                                        <HogChatTasks
+                                            hog={hog}
+                                            tasks={references
+                                                .get(message.id)!
+                                                .flatMap((ref) => (ref.task ? [ref.task] : []))}
+                                        />
+                                    )}
+                                    <ChatResources
+                                        hog={hog}
+                                        entries={(references.get(message.id) ?? []).filter((entry) => !entry.task)}
+                                    />
+                                </ChatMessageScrollerItem>
+                            ))}
+                            {waiting && activeSession && (
+                                <p role="status" className="text-muted">
+                                    {activeSession.worker || 'Working on it…'}
+                                </p>
+                            )}
+                            {waitingThread && !activeSession && (
+                                <HogChatActivity
+                                    key={waitingThread}
+                                    project={project}
+                                    hog={hog}
+                                    thread={waitingThread}
+                                />
+                            )}
+                        </ChatMessageScrollerContent>
+                    </ChatMessageScrollerViewport>
+                </ChatMessageScroller>
+            </ChatMessageScrollerProvider>
+            <div className="HogsChat__column HogsChat__footer">
+                {needs.length > 0 && !hideBriefing && (
+                    <div className="HogsChatBriefing" role="status">
+                        <IconBell />
+                        <strong>Needs you</strong>
+                        <span>{needs.length} waiting</span>
+                        <Button
+                            size="sm"
+                            variant="outline"
+                            nativeButton={false}
+                            render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
+                        >
+                            Review
+                        </Button>
+                        <Button size="sm" onClick={() => setHideBriefing(true)}>
+                            Not now
+                        </Button>
+                    </div>
+                )}
+                {session?.column === 'NeedsYou' && session.action && (
+                    <div className="my-2 rounded border p-3">
+                        <p>The agent asks for your OK</p>
+                        <strong>{session.action.label}</strong>
+                        <div className="mt-2 flex gap-2">
+                            <Button
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({
+                                        kind: 'Approve',
+                                        task: session.id,
+                                        expected_review: session.review_version ?? 0,
+                                        edited_draft: null,
+                                        always: false,
+                                        rule_id: crypto.randomUUID(),
+                                    })
+                                }
+                            >
+                                Approve
+                            </Button>
+                            <Button
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({
+                                        kind: 'SendBack',
+                                        task: session.id,
+                                        expected_review: session.review_version ?? 0,
+                                        note: 'Declined.',
+                                    })
+                                }
+                            >
+                                Decline
+                            </Button>
+                        </div>
+                    </div>
+                )}
+                {(error || command.error) && <p role="alert">{error || command.error}</p>}
+                <HogChatComposer
+                    stop={
+                        waiting &&
+                        (activeSession ? (
+                            <Button
+                                className="HogsChatComposer__send"
+                                aria-label="Stop answering"
+                                title="Stop answering"
+                                variant="secondary"
+                                size="icon"
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })
+                                }
+                            >
+                                <IconStopFilled className="size-2.5" />
+                            </Button>
+                        ) : (
+                            <HogChatRun
+                                pending
+                                thread={waitingThread!}
+                                key={waitingThread}
+                                project={project}
+                                hog={hog}
+                                refresh={refresh}
+                            />
+                        ))
+                    }
+                    key={JSON.stringify([hog, draft])}
+                    hog={hog}
+                    project={project}
+                    waiting={waiting}
+                    refresh={refresh}
+                    draft={draft}
+                    hogNames={Object.values(hogs)
+                        .filter((other) => other.state.topic.id !== hog)
+                        .map((other) => other.state.topic.name)}
+                    starters={
+                        messages.length
+                            ? []
+                            : [
+                                  'What should I do first?',
+                                  'Plan the next steps toward the mission',
+                                  'Summarize what changed this week',
+                              ]
+                    }
+                />
+            </div>
+        </section>
+    )
+}

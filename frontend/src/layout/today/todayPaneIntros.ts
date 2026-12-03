@@ -12,6 +12,7 @@ export const TODAY_PANE_INTROS: Record<TodayIntroPane, TodayPaneIntroCopy> = {
         title: 'See what needs you today',
         description: 'What you care about, what you should care about, and what’s happening.',
     },
+    hogs: { title: 'Work with your Hogs', description: 'Give a Hog a mission and follow its progress.' },
     spaces: {
         title: 'Work with PostHog AI',
         description: 'Ask questions, run tasks and pick up past chats.',

@@ -9215,6 +9215,156 @@
             "readOnlyHint": false
         }
     },
+    "hogs-routine-bind": {
+        "description": "Link a PostHog workflow you created for this topic so it appears under the topic's Routines. Call it once, after the workflow exists. It does not enable or run the workflow.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Show a workflow as a topic routine",
+        "title": "Show a workflow as a topic routine",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/routines/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-scout-create": {
+        "description": "Create a native PostHog Scout for a requested recurring investigation. Its findings appear in the assigned Hogs topic. Repeating the same definition returns the linked scout.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Set up a Scout for this topic",
+        "title": "Set up a Scout for this topic",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/scouts/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-scout-set-enabled": {
+        "description": "Set a linked native Scout's enabled state when the user asks to pause or resume monitoring.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Pause or resume a topic Scout",
+        "title": "Pause or resume a topic Scout",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/scout_status/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-task-answer": {
+        "description": "Send the person's answer to a task asking for input. Reuse the request ID when retrying.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Answer a task",
+        "title": "Answer a task",
+        "required_scopes": ["hogs_task:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/tasks/answer/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-task-start": {
+        "description": "Start an independent task for this topic. Reuse the request ID when retrying.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Start a task",
+        "title": "Start a task",
+        "required_scopes": ["hogs_task:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/tasks/start/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-task-wait": {
+        "description": "Wait for the selected tasks. Reuse the request ID when retrying.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Wait for tasks",
+        "title": "Wait for tasks",
+        "required_scopes": ["hogs_task:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/tasks/wait/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-topic-add-context": {
+        "description": "Save something the person asked you to keep on this topic. A goal is a target to track (give current and target when it is measured). A fact is something true that you should remember. A rule says whether you may act alone, must ask first, or must never do a kind of action. Adding the same thing twice changes nothing.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Add a goal, fact or rule to this topic",
+        "title": "Add a goal, fact or rule to this topic",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/context/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-topic-add-source": {
+        "description": "Link a dashboard, insight, channel, project, page or another resource to the topic, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Link a source to this topic",
+        "title": "Link a source to this topic",
+        "required_scopes": ["hogs_scout:write"],
+        "api_operations": ["POST /api/projects/{project_id}/hogs/topics/{id}/sources/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
+    "hogs-topic-get": {
+        "description": "Read the mission and linked PostHog task for one topic.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "Read a Hogs topic",
+        "title": "Read a Hogs topic",
+        "required_scopes": ["hogs:read"],
+        "api_operations": ["GET /api/projects/{project_id}/hogs/topics/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "hogs-topic-list": {
+        "description": "List private topics for the signed-in member in this project.",
+        "category": "Hogs",
+        "feature": "hogs",
+        "summary": "List Hogs topics",
+        "title": "List Hogs topics",
+        "required_scopes": ["hogs:read"],
+        "api_operations": ["GET /api/projects/{project_id}/hogs/topics/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
     "identity-provider-configs-create-execute": {
         "description": "Step 2 of 2 for create identity provider configuration. Verifies the confirmation_hash from -prepare and the literal \"confirm\" string typed by the user, then performs the action. ONLY call this after the user has explicitly typed \"confirm\" in chat. Original action: Create an organization identity provider configuration for SAML, OIDC, SCIM, or XAA (ID-JAG). Set `config_scope` to `saml`, `oidc`, `scim`, or `xaa`. Use `domain_scope: selected` with `organization_domain_ids` to link specific organization domains, or `domain_scope: all` to cover all verified organization domains. SAML uses `saml_entity_id`, `saml_acs_url`, and `saml_x509_cert`; OIDC uses `oidc_issuer_url`, `oidc_client_id`, and `oidc_client_secret`; SCIM can be enabled with `scim_enabled`; XAA uses `id_jag_issuer_url` with optional JWKS and allowed-client settings. The create call requires explicit user confirmation before execution.",
         "category": "Core",

@@ -97,10 +97,16 @@ jobs:
                         - patches/**
                         - frontend/**
                         - products/**/frontend/**
+                        - products/hogs/assets/**
+                        - products/hogs/Cargo.toml
+                        - products/hogs/Cargo.lock
+                        - products/hogs/domain/**
+                        - products/hogs/packages/**
                         - products/**/*.ts
                         - products/**/*.tsx
                         - products/**/*.json
                         - '!products/desktop/**'
+                        - '!products/hogs/desktop/**'
                         - common/esbuilder/**
                         - common/hogvm/typescript/**
                         - common/replay-shared/**

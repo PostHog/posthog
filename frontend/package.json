@@ -130,6 +130,7 @@
         "@posthog/products-groups": "workspace:*",
         "@posthog/products-growth": "workspace:*",
         "@posthog/products-highlights": "workspace:*",
+        "@posthog/products-hogs": "workspace:*",
         "@posthog/products-legal-documents": "workspace:*",
         "@posthog/products-logs": "workspace:*",
         "@posthog/products-managed-migrations": "workspace:*",

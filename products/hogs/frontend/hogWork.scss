@@ -1,0 +1,846 @@
+.HogsWorkRow {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    width: 100%;
+    min-height: 42px;
+    padding: 6px 12px;
+    color: var(--color-text-primary);
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+
+    &:hover {
+        background: var(--color-bg-fill-button-tertiary-hover);
+    }
+
+    strong {
+        min-width: 0;
+        font-size: 13px;
+        font-weight: 500;
+        overflow-wrap: anywhere;
+    }
+
+    small {
+        font-size: 11px;
+        color: var(--color-text-tertiary);
+    }
+}
+
+.HogsTaskMark {
+    box-sizing: border-box;
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 14px;
+    height: 14px;
+    color: var(--color-text-tertiary);
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+
+    > svg {
+        flex: none;
+        width: 9px;
+        height: 9px;
+        color: white;
+    }
+
+    &[data-state='InProgress'] {
+        color: var(--color-text-warning);
+    }
+
+    &[data-state='NeedsYou'] {
+        color: var(--link);
+    }
+
+    &[data-state='InProgress']::after,
+    &[data-state='NeedsYou']::after {
+        width: 6px;
+        height: 6px;
+        content: '';
+        background: currentColor;
+        border-radius: 50%;
+    }
+
+    &[data-state='Done'] {
+        background: var(--color-text-success);
+        border-color: var(--color-text-success);
+    }
+
+    &[data-state='Failed'] {
+        background: var(--color-text-error);
+        border-color: var(--color-text-error);
+    }
+}
+
+.HogsWorkGroup {
+    min-width: 0;
+}
+
+.HogsWorkEmpty {
+    padding: 7px 20px;
+    margin: 0;
+    font-size: 12px;
+    color: var(--color-text-tertiary);
+}
+
+.HogsWorkZero {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: center;
+    padding-top: 48px;
+    text-align: center;
+
+    h3 {
+        margin: 0;
+        font-size: 15px;
+    }
+
+    p {
+        margin: 0;
+        color: var(--color-text-tertiary);
+    }
+}
+
+.HogsWorkRow__meta {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.HogsWorkBoard {
+    display: flex;
+    flex: 1;
+    gap: 10px;
+    align-items: start;
+    min-height: 0;
+    padding: 0 var(--hogs-gutter) 16px;
+    overflow-x: auto;
+    scroll-padding-inline: var(--hogs-gutter);
+
+    &::after {
+        flex: 0 0 calc(var(--hogs-gutter) - 10px);
+        content: '';
+    }
+
+    .HogsWorkGroup {
+        flex: 0 0 272px;
+        max-height: 100%;
+        padding: 6px;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        background: var(--color-bg-surface-secondary);
+        border-radius: 10px;
+    }
+
+    .HogsGroupChevron {
+        display: none;
+    }
+
+    .HogsWorkGroup__heading {
+        position: sticky;
+        top: -6px;
+        z-index: 1;
+        gap: 4px;
+        padding-inline: 3px;
+        padding-top: 6px;
+        margin-top: -6px;
+        cursor: default;
+        background: var(--color-bg-surface-secondary);
+    }
+
+    .HogsWorkGroup > .HogsWorkRow {
+        display: grid;
+        grid-template-columns: 14px minmax(0, 1fr);
+        gap: 6px 8px;
+        align-items: start;
+        padding: 12px;
+        margin-top: 6px;
+        background: var(--color-bg-surface-primary);
+        border: 1px solid var(--color-border-primary);
+        border-radius: 8px;
+
+        .HogsTaskMark {
+            margin-top: 3px;
+        }
+
+        strong {
+            line-height: 1.4;
+            overflow-wrap: break-word;
+        }
+
+        &:hover {
+            background: var(--color-bg-fill-button-tertiary-hover);
+        }
+    }
+
+    .HogsWorkRow__meta {
+        flex-wrap: wrap;
+        grid-column: 2;
+        gap: 4px 8px;
+    }
+
+    .HogsWorkGroup > .HogsWorkEmpty {
+        padding-left: 12px;
+    }
+}
+
+.HogsWorkDetail {
+    width: 100%;
+}
+
+.HogsWorkFlow {
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    list-style: none;
+
+    li {
+        position: relative;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        padding: 9px 12px;
+        border: 1px solid var(--color-border-primary);
+        border-radius: 7px;
+    }
+
+    p {
+        margin: 0;
+    }
+}
+
+.HogsWorkReview {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 0;
+}
+
+.HogsWorkReviewTitle {
+    margin: 18px 0 3px;
+    font-size: 12px;
+    color: var(--color-text-tertiary);
+}
+
+.HogsTaskDetail {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.HogsSubtaskMark {
+    font-weight: 400;
+    color: var(--color-text-tertiary);
+}
+
+.HogsRoutineCard,
+.HogsRoutineHead {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.HogsRoutineHead h3 {
+    margin: 0;
+    font-size: 17px;
+}
+
+.HogsRoutineHead small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsWorkDetail p.HogsMuted {
+    color: var(--muted-foreground);
+}
+
+.HogsRoutineCard {
+    width: 100%;
+    padding: 10px 12px;
+    color: var(--color-text-primary);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+
+    &:hover {
+        background: var(--color-bg-fill-button-tertiary-hover);
+    }
+
+    > strong {
+        flex: 1;
+        text-align: left;
+    }
+
+    > svg {
+        width: 13px;
+        height: 13px;
+        color: var(--color-text-tertiary);
+    }
+
+    strong {
+        font-size: 13px;
+        font-weight: 500;
+    }
+
+    small {
+        color: var(--color-text-tertiary);
+    }
+}
+
+.HogsRoutineTile {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    color: var(--color-text-tertiary);
+    background: var(--fill-hover);
+    border: 1px solid var(--color-border-primary);
+    border-radius: 8px;
+}
+
+.HogsRoutineTile svg {
+    width: 16px;
+    height: 16px;
+}
+
+.HogsRoutineStatus::before {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    margin-right: 5px;
+    content: '';
+    background: var(--color-text-tertiary);
+    border-radius: 50%;
+}
+
+.HogsRoutineStatus[data-on='true']::before {
+    background: var(--color-text-success);
+}
+
+.HogsWorkFlow li > div {
+    flex: 1;
+}
+
+.HogsWorkFlow li small {
+    display: block;
+    color: var(--color-text-tertiary);
+}
+
+.HogsWorkFlow li + li::after {
+    position: absolute;
+    top: -9px;
+    left: 26px;
+    width: 1px;
+    height: 8px;
+    content: '';
+    background: var(--color-border-primary);
+}
+
+.HogsModelMark {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    color: var(--color-text-tertiary);
+    border: 1px solid var(--color-border-primary);
+    border-radius: 50%;
+
+    svg {
+        width: 10px;
+        height: 10px;
+    }
+}
+
+.HogsTaskTools,
+.HogsWorkGroup__heading,
+.HogsReportRow {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.HogsTaskTools {
+    gap: 2px;
+    justify-content: flex-end;
+}
+
+.HogsTaskTools [aria-pressed='true'] {
+    color: var(--foreground);
+    background: var(--fill-selected);
+}
+
+.HogsTaskDisplay {
+    min-width: 190px;
+}
+
+.HogsTaskDisplay label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.HogsTaskDisplay select {
+    margin-left: auto;
+}
+
+.HogsWorkGroup__heading {
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    background: transparent;
+    border-bottom: 1px solid var(--color-border-primary);
+    border-radius: 0;
+
+    small {
+        font-weight: 400;
+        color: var(--color-text-tertiary);
+    }
+
+    button {
+        margin-left: auto;
+    }
+
+    &::-webkit-details-marker {
+        display: none;
+    }
+}
+
+.HogsGroupChevron {
+    width: 12px;
+    color: var(--color-text-tertiary);
+}
+
+.HogsWorkGroup[open] > summary .HogsGroupChevron {
+    transform: rotate(90deg);
+}
+
+.HogsWorkGroup > .HogsWorkRow {
+    padding-left: 28px;
+}
+
+.HogsWorkGroup > .HogsWorkEmpty {
+    padding-left: 50px;
+}
+
+.HogsReportRow {
+    width: 100%;
+    min-height: 60px;
+    padding: 8px;
+    text-align: left;
+    cursor: pointer;
+    border-radius: 8px;
+
+    &:hover {
+        background: var(--color-bg-fill-button-tertiary-hover);
+    }
+
+    small,
+    > svg {
+        font-size: 11px;
+        color: var(--color-text-tertiary);
+    }
+
+    > svg {
+        width: 14px;
+    }
+}
+
+.HogsReportIcon {
+    position: relative;
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    color: var(--color-text-tertiary);
+    background: var(--fill-hover);
+    border: 1px solid var(--color-border-primary);
+    border-radius: 8px;
+}
+
+.HogsReportIcon svg {
+    width: 16px;
+    height: 16px;
+}
+
+.HogsReportIcon[data-unseen='true']::after {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 7px;
+    height: 7px;
+    content: '';
+    background: var(--color-text-warning);
+    border-radius: 50%;
+}
+
+.HogsReportText {
+    display: grid;
+    flex: 1;
+    gap: 3px;
+    min-width: 0;
+}
+
+.HogsReportText strong {
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.HogsReportText small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsReportText strong,
+.HogsReportText small,
+.HogsWorkReview small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsDesk .HogsReportRow {
+    color: var(--color-text-primary);
+    text-decoration: none;
+}
+
+.HogsWorkReview .HogsDetailRow {
+    min-width: 0;
+}
+
+.HogsCreateForm {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(100%, 720px);
+    margin-inline: auto;
+}
+
+.HogsCreateForm header h3 {
+    margin: 0 0 2px;
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.HogsCreateForm header p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsCreateForm footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
+}
+
+.HogsCreateForm footer [role='alert'] {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--color-text-error);
+}
+
+.HogsCreateForm kbd {
+    padding: 0 4px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 16px;
+    background: color-mix(in sRGB, currentColor 6%, transparent);
+    border-radius: 3px;
+}
+
+.HogsTaskTurn {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.HogsTaskTurn__meta,
+.HogsTaskNote {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsTaskTurn__meta--end {
+    justify-content: flex-end;
+    padding-right: 10px;
+}
+
+.HogsTaskSteps [data-slot='collapsible-trigger'] {
+    padding-inline: 0;
+}
+
+.HogsTaskDetail th {
+    white-space: nowrap;
+}
+
+.HogsTaskSteps {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+}
+
+.HogsTaskSteps ol {
+    display: grid;
+    gap: 8px;
+    padding: 6px 0 4px 22px;
+    margin: 0;
+    list-style: none;
+}
+
+.HogsTaskSteps li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+    color: var(--foreground);
+}
+
+.HogsTaskStep {
+    padding-left: 22px;
+}
+
+.HogsTaskStep > summary {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 24px;
+    color: var(--foreground);
+    list-style: none;
+    cursor: pointer;
+}
+
+.HogsTaskStep > summary::-webkit-details-marker {
+    display: none;
+}
+
+.HogsTaskStep > summary svg {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--muted-foreground);
+    transition: transform 120ms ease;
+}
+
+.HogsTaskStep[open] > summary svg {
+    transform: rotate(90deg);
+}
+
+.HogsTaskStep > summary small {
+    color: var(--muted-foreground);
+}
+
+.HogsTaskStep pre {
+    max-height: 260px;
+    padding: 8px 10px;
+    margin: 4px 0 8px 18px;
+    overflow: auto;
+    font-size: 12px;
+    color: var(--foreground);
+    background: var(--fill-hover);
+    border-radius: 6px;
+}
+
+.HogsTaskDecision {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.HogsTaskDecision__label {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsTaskDecision .HogsWorkReview {
+    padding: 4px 0;
+    border: 0;
+}
+
+.HogsTaskModel {
+    padding-inline: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsTaskStep > summary svg {
+        transition: none;
+    }
+}
+
+.HogsRoutineControls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.HogsMuted {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.HogsWorkDetail [role='alert'] {
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text-error);
+}
+
+.HogsTaskHint {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 12px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    background: var(--fill-hover);
+    border-radius: 8px;
+}
+
+.HogsTaskHint > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+}
+
+.HogsDesk__page > .HogsTaskDetail {
+    box-sizing: border-box;
+    width: 100%;
+}
+
+#hogs-task-composer {
+    padding-inline: 0;
+}
+
+#hogs-task-composer > .HogsSectionComposer {
+    box-sizing: border-box;
+}
+
+.HogsScene .HogsNeedsRow.Link:not(:disabled):is(:hover, :active) {
+    color: var(--foreground);
+}
+
+.HogsNeedsRow {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+    width: calc(100% + 16px);
+    padding: 10px 8px;
+    margin-inline: -8px;
+    color: var(--foreground);
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 8px;
+    transition: background-color 120ms ease;
+
+    &:hover {
+        background: var(--fill-hover);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--primary);
+        outline-offset: -2px;
+    }
+}
+
+.HogsNeedsRow__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    color: var(--muted-foreground);
+    background: var(--fill-hover);
+    border-radius: 7px;
+
+    svg {
+        width: 15px;
+        height: 15px;
+    }
+
+    .HogsNeedsRow[data-tone='danger'] & {
+        color: var(--color-text-error);
+        background: color-mix(in oklab, var(--color-text-error) 10%, transparent);
+    }
+}
+
+.HogsNeedsRow__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+
+    strong {
+        overflow: hidden;
+        font-size: 13px;
+        font-weight: 500;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    small {
+        display: -webkit-box;
+        overflow: hidden;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        font-size: 12px;
+        line-height: 1.45;
+        color: var(--muted-foreground);
+    }
+}
+
+.HogsNeedsRow__meta {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    height: 28px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+
+    > svg {
+        width: 14px;
+        height: 14px;
+        opacity: 0;
+        transition: opacity 120ms ease;
+
+        .HogsNeedsRow:hover &,
+        .HogsNeedsRow:focus-visible & {
+            opacity: 1;
+        }
+    }
+}
+
+@media (max-width: 640px) {
+    .HogsNeedsRow__meta time {
+        display: none;
+    }
+}

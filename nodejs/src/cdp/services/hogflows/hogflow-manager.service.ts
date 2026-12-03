@@ -40,6 +40,7 @@ const HOG_FLOW_FIELDS = [
     'email_sending_paused_by',
     'edges',
     'actions',
+    'record_step_results',
     'encrypted_inputs',
     'abort_action',
     'billable_action_types',

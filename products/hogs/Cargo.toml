@@ -1,0 +1,12 @@
+[workspace]
+resolver = "2"
+members = [
+    "domain",
+    "packages/hogs-topic",
+    "packages/hogs-protocol",
+    "packages/hogs-views",
+    "packages/hogs-script",
+    "packages/hogs-script/hogs-ui",
+]
+default-members = ["domain"]
+exclude = ["desktop"]

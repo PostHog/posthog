@@ -365,6 +365,7 @@ const HogFlowTriggerMaskingSchema = z.object({
 })
 
 export const HogFlowSchema = z.object({
+    record_step_results: z.boolean().optional(),
     id: z.string(),
     team_id: z.number(),
     version: z.number(),

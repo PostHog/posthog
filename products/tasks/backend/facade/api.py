@@ -6263,7 +6263,7 @@ def _merge_by_timestamp(entries: list[dict], extra: list[dict]) -> list[dict]:
 
 
 def read_task_run_history(
-    run_id: str | UUID, task_id: str | UUID, team_id: int, *, max_bytes: int
+    run_id: str | UUID, task_id: str | UUID, team_id: int, *, max_bytes: int | None, include_ancestors: bool = True
 ) -> list[dict] | None:
     """Every frame of the conversation across the run's resume chain, oldest first.
 
@@ -6279,7 +6279,7 @@ def read_task_run_history(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return []
-    logs = [ancestor.log for ancestor in run.get_resume_chain()]
+    logs = [ancestor.log for ancestor in run.get_resume_chain()] if include_ancestors else [run.log]
     from products.tasks.backend.logic.stream.redis_stream import (  # noqa: PLC0415 — keep redis off the api import path
         TASK_RUN_STREAM_MAX_LENGTH,
     )
@@ -6291,7 +6291,7 @@ def read_task_run_history(
         and not any(entry.get("event_id") for entry in stream_entries)
         and _holds_user_prompt(stream_entries)
     )
-    if logs and get_task_run_log_size(logs) > max_bytes:
+    if max_bytes is not None and logs and get_task_run_log_size(logs) > max_bytes:
         return None
     if stream_is_whole_run:
         earlier_entries = list(parse_task_run_log_entries(read_task_run_log_content(logs[:-1]))) if logs[:-1] else []
@@ -6946,6 +6946,12 @@ def user_has_usable_personal_github(user_id: int) -> bool:
     user = User.objects.filter(id=user_id).first()
     integration = get_user_github_integration(user, allow_refresh=False)
     return user_github_integration_is_usable(integration)
+
+
+def personal_repository_available(user_id: int, repository: str) -> bool:
+    from products.tasks.backend.temporal.process_task.utils import personal_repository_installation
+
+    return personal_repository_installation(user_id, repository) is not None
 
 
 def check_personal_github_repo_access(user_id: int, repository: str) -> contracts.PersonalGitHubRepoAccess:
@@ -7707,6 +7713,19 @@ def get_pull_request_titles(team_id: int, user_id: int, task_ids: list[UUID]) ->
     )
 
     return pull_request_titles(team_id, user_id, task_ids)
+
+
+def task_has_legacy_hogs_output(team_id: int, owner_id: int, task_id: UUID) -> bool:
+    return (
+        Task.objects.filter(
+            team_id=team_id,
+            created_by_id=owner_id,
+            pk=task_id,
+            profile__in=("hogs", "hogs_repository", "meep", "meep_repository"),
+        )
+        .exclude(json_schema__properties__has_key="suggested_repository")
+        .exists()
+    )
 
 
 def get_task_repository_state(

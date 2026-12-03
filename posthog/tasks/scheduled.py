@@ -28,6 +28,7 @@ from posthog.tasks.hypercache_verification import (
 )
 from posthog.tasks.integrations import expire_unverified_email_senders, refresh_integrations
 from posthog.tasks.js_snippet_versioning import sync_js_snippet_manifest
+from posthog.tasks.periodic import register_periodic_tasks
 from posthog.tasks.proxy import reconcile_managed_proxies
 from posthog.tasks.quota_migration import schedule_quota_redis_comparison
 from posthog.tasks.remote_config import (
@@ -301,6 +302,7 @@ def add_periodic_task_with_expiry(
 
 
 def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
+    register_periodic_tasks.send(sender=sender)
     if settings.QUOTA_LIMITING_REDIS_URL:
         add_periodic_task_with_expiry(
             sender,

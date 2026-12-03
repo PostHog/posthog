@@ -12,6 +12,7 @@ from .team_workflows_config import TeamWorkflowsConfig
 from .workflow_idea import WorkflowIdea
 from .workflow_import import WorkflowImport
 from .workflow_proposal import WorkflowProposal
+from .workflow_step_result import WorkflowStepResult
 
 __all__ = [
     "HogFlow",
@@ -29,4 +30,5 @@ __all__ = [
     "WorkflowIdea",
     "WorkflowImport",
     "WorkflowProposal",
+    "WorkflowStepResult",
 ]

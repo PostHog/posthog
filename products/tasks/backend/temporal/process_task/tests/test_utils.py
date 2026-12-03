@@ -1,5 +1,6 @@
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -67,6 +68,74 @@ from products.tasks.backend.temporal.process_task.utils import (
 )
 
 BUSINESS_KNOWLEDGE = get_task_profile("business_knowledge")
+
+
+def test_personal_readonly_token_checks_the_pinned_owner_installation_and_repository():
+    from products.tasks.backend.temporal.process_task.utils import personal_readonly_token
+
+    task = MagicMock(created_by_id=42, github_user_integration_id="personal", repository="example/atlas")
+    with (
+        patch("products.tasks.backend.temporal.process_task.utils.personal_repository_installation") as resolve,
+        patch(
+            "products.tasks.backend.temporal.process_task.utils._mint_repository_scoped_token",
+            return_value="test-token",
+        ) as mint,
+    ):
+        assert personal_readonly_token(task, ["example/atlas"]) == "test-token"
+        resolve.assert_called_once_with(42, "example/atlas", "personal")
+        mint.assert_called_once_with(resolve.return_value, ["example/atlas"], READONLY_SANDBOX_GITHUB_PERMISSIONS)
+        for changed in ([], ["example/other"], ["example/atlas", "example/other"]):
+            with pytest.raises(CredentialUnavailableError):
+                personal_readonly_token(task, changed)
+        resolve.return_value = None
+        with pytest.raises(CredentialUnavailableError):
+            personal_readonly_token(task, ["example/atlas"])
+        assert mint.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "access,permissions",
+    [(None, "write"), ("read", "read")],
+)
+def test_linked_repository_token_covers_only_linked_repositories_of_one_installation(access, permissions):
+    from products.tasks.backend.facade.profiles import _profile_repositories, register_profile_repositories
+    from products.tasks.backend.temporal.process_task.utils import (
+        LINKED_REPOSITORY_WRITE_PERMISSIONS,
+        linked_repository_token,
+    )
+
+    task = MagicMock(id=uuid4(), profile="linked-test", created_by_id=42, github_access_limit=access)
+    first, second = MagicMock(), MagicMock()
+    first.integration.pk, second.integration.pk = 1, 2
+    installations = {"example/app": first, "example/api": first, "other/tool": second, "example/gone": None}
+    register_profile_repositories("linked-test", lambda task_id: ["Example/App", "other/tool", "example/gone"])
+    try:
+        with (
+            patch(
+                "products.tasks.backend.temporal.process_task.utils.personal_repository_installation",
+                side_effect=lambda user_id, repository: installations[repository],
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.utils._mint_repository_scoped_token",
+                return_value="test-token",
+            ) as mint,
+        ):
+            assert linked_repository_token(task, ["example/api"]) == "test-token"
+            mint.assert_called_once_with(
+                first,
+                ["example/app", "example/api"],
+                LINKED_REPOSITORY_WRITE_PERMISSIONS if permissions == "write" else READONLY_SANDBOX_GITHUB_PERMISSIONS,
+            )
+            task.github_access_limit = "none"
+            assert linked_repository_token(task, ["example/api"]) == ""
+            assert mint.call_count == 1
+            task.github_access_limit = access
+            register_profile_repositories("linked-test", lambda task_id: [])
+            assert linked_repository_token(task, []) == ""
+            task.profile = "unlinked-test"
+            assert linked_repository_token(task, []) is None
+    finally:
+        _profile_repositories.pop("linked-test", None)
 
 
 class TestRuntimeModelCapabilities(SimpleTestCase):
@@ -331,36 +400,26 @@ class TestGetSandboxMcpConfigs(SimpleTestCase):
                 )
             ]
 
-    def test_custom_scopes_with_write(self) -> None:
+    @parameterized.expand(
+        [
+            (["feature_flag:read", "feature_flag:write"], False),
+            (["hogs:read", "hogs_scout:read", "hogs_scout:write"], False),
+            (["hogs:read", "hogs_scout:read", "hogs_task:write"], False),
+            (["hogs:read", "hogs_scout:read"], True),
+            (["feature_flag:read", "insight:read"], True),
+        ]
+    )
+    def test_custom_scopes_read_only_header(self, scopes: list[str], read_only: bool) -> None:
         with patch("products.tasks.backend.temporal.process_task.utils.settings") as mock_settings:
             mock_settings.SANDBOX_MCP_URL = None
             mock_settings.MCP_SERVER_URL = "https://mcp.us.posthog.com/mcp"
-            configs = get_sandbox_ph_mcp_configs(
-                self.TOKEN, self.PROJECT_ID, scopes=["feature_flag:read", "feature_flag:write"]
-            )
+            configs = get_sandbox_ph_mcp_configs(self.TOKEN, self.PROJECT_ID, scopes=scopes)
             assert configs == [
                 McpServerConfig(
                     type="http",
                     name="posthog",
                     url="https://mcp.us.posthog.com/mcp",
-                    headers=self._expected_headers(read_only=False),
-                    description=POSTHOG_MCP_DESCRIPTION,
-                )
-            ]
-
-    def test_custom_scopes_read_only(self) -> None:
-        with patch("products.tasks.backend.temporal.process_task.utils.settings") as mock_settings:
-            mock_settings.SANDBOX_MCP_URL = None
-            mock_settings.MCP_SERVER_URL = "https://mcp.us.posthog.com/mcp"
-            configs = get_sandbox_ph_mcp_configs(
-                self.TOKEN, self.PROJECT_ID, scopes=["feature_flag:read", "insight:read"]
-            )
-            assert configs == [
-                McpServerConfig(
-                    type="http",
-                    name="posthog",
-                    url="https://mcp.us.posthog.com/mcp",
-                    headers=self._expected_headers(read_only=True),
+                    headers=self._expected_headers(read_only=read_only),
                     description=POSTHOG_MCP_DESCRIPTION,
                 )
             ]

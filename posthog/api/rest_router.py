@@ -19,6 +19,7 @@ from posthog.api.query_performance_proxy import QueryPerformanceProxyViewSet
 from posthog.api.routing import DefaultRouterPlusPlus, RouterRegistry
 from posthog.api.sdk_health import SdkHealthViewSet
 from posthog.api.wizard import http as wizard
+from posthog.api.workflow_mcp_calls import WorkflowMCPCallViewSet
 from posthog.products import load_product_modules
 from posthog.settings import EE_AVAILABLE
 from posthog.workload_identity.trust_policy import WorkloadTrustPolicyRequestViewSet, WorkloadTrustPolicyViewSet
@@ -107,6 +108,7 @@ routers.set_root(router)
 
 # Nested endpoints shared
 projects_router = routers.add("projects", router.register(r"projects", project.RootProjectViewSet, "projects"))
+projects_router.register(r"workflow_mcp_calls", WorkflowMCPCallViewSet, "project_workflow_mcp_calls", ["team_id"])
 projects_router.register(r"environments", viewsets.ProjectEnvironmentsViewSet, "project_environments", ["project_id"])
 
 projects_router.register(r"sdk_health", SdkHealthViewSet, "project_sdk_health", ["project_id"])

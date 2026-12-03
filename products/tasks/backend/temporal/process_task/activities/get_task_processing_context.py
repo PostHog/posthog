@@ -53,7 +53,7 @@ from products.tasks.backend.exceptions import (
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.api import ensure_task_run_session
-from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy
+from products.tasks.backend.facade.profiles import NetworkAccess, NetworkPolicy, canonical_profile_key
 from products.tasks.backend.feature_flags import own_subscription_cloud_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.agent_egress_enrollment import (
@@ -271,7 +271,10 @@ class TaskProcessingContext:
         Independent of ``repositories``: a run that pins repos still clones them, with a token
         that carries ``contents: read`` and nothing else.
         """
-        return (self.state or {}).get("github_read_access") is True
+        return (
+            canonical_profile_key(self.profile_key) == "hogs_repository"
+            or (self.state or {}).get("github_read_access") is True
+        )
 
     @property
     def github_token_scope(self) -> Literal["read", "push"] | None:
@@ -1035,6 +1038,7 @@ def _agent_egress_git_enabled(
         return False
     return bool(
         enrollment is not None
+        and canonical_profile_key(context.profile_key) != "hogs_repository"
         and enrollment.route_git_reads
         and context.github_read_access
         and {repository.lower() for repository in checkouts} <= {repository.lower() for repository in repositories}

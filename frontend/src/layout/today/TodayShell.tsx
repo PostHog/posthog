@@ -88,6 +88,7 @@ const TodaySettingsSidebar = lazyWithRetry(() =>
 )
 const PANE_SIDEBARS: Record<TodayRailPane, { Sidebar: ComponentType; previews?: boolean }> = {
     home: { Sidebar: TodayHomeSidebar, previews: true },
+    hogs: { Sidebar: lazyWithRetry(() => import('products/hogs/frontend/HogsSidebar')) },
     spaces: { Sidebar: TodaySpacesPane },
     analytics: { Sidebar: TodayAnalyticsSidebar, previews: true },
     monitor: { Sidebar: TodayMonitorSidebar, previews: true },
@@ -223,7 +224,9 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
                 actions={
                     <div className="-me-2 flex items-center gap-2">
                         {/* Keyed by pane, so one pane's open popover never carries over to the next pane. */}
-                        {!placeMode && <TodayPaneIntro key={shownPane} pane={shownPane} />}
+                        {!placeMode && TODAY_PANES[shownPane].intro !== false && (
+                            <TodayPaneIntro key={shownPane} pane={shownPane} />
+                        )}
                         {PaneAction && <PaneAction />}
                     </div>
                 }

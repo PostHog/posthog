@@ -3,6 +3,7 @@ from uuid import UUID
 
 from celery import current_app
 
+from products.cdp.backend.facade.workflow_step_results import step_succeeded
 from products.cdp.backend.workflow_step_resume import (
     RESULT_BYTE_CAP,
     WorkflowStepResumeStatus,
@@ -86,9 +87,18 @@ def _workflow_origin_key(task_run: TaskRun) -> str | None:
 
 
 def _emit(task_run: TaskRun, origin_key: str, status: WorkflowStepResumeStatus) -> None:
-    emit_workflow_step_resume(
-        team_id=task_run.task.team_id, origin_key=origin_key, status=status, result=_result_for_run(task_run)
-    )
+    result = _result_for_run(task_run)
+    emit_workflow_step_resume(team_id=task_run.task.team_id, origin_key=origin_key, status=status, result=result)
+    if status == "completed" and task_run.task.hog_flow_source_id is not None:
+        value = result["output"] or result["final_message"]
+        if value is not None:
+            step_succeeded.send_robust(
+                sender=TaskRun,
+                team_id=task_run.task.team_id,
+                workflow_id=task_run.task.hog_flow_source_id,
+                dispatch_key=origin_key,
+                value=value,
+            )
 
 
 def _final_output_pending(task_run: TaskRun) -> bool:

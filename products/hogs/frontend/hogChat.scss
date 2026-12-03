@@ -1,0 +1,506 @@
+.HogsChat {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+}
+
+.HogsChat__column {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: calc(var(--hogs-column) + 2 * var(--hogs-gutter));
+    padding-inline: var(--hogs-gutter);
+    margin-inline: auto;
+}
+
+.HogsChat__disclosure {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+
+    svg {
+        width: 13px;
+    }
+
+    &:hover,
+    &:focus-visible {
+        background: var(--fill-hover);
+    }
+}
+
+.HogsChat .quill-chat-message__footer:has(> .HogsChat__run) {
+    flex-wrap: wrap;
+}
+
+.HogsChat__run {
+    display: flex;
+    flex: 1 0 100%;
+    flex-direction: column;
+    gap: 6px;
+    align-items: flex-start;
+    order: 1;
+    min-width: 0;
+    margin-top: 6px;
+}
+
+.HogsChat__footer {
+    flex: none;
+}
+
+.HogsChatComposer {
+    flex: none;
+    width: 100%;
+    padding-block: 8px 14px;
+}
+
+.HogsSectionComposer {
+    flex: none;
+    width: 100%;
+    max-width: calc(var(--hogs-column) + 2 * var(--hogs-gutter));
+    padding-inline: var(--hogs-gutter);
+    margin-inline: auto;
+}
+
+.HogsChatComposer__subject {
+    max-width: min(100%, 360px);
+    padding: 2px 6px;
+    overflow: hidden;
+    font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    border: 1px solid var(--hogs-border);
+    border-radius: 6px;
+}
+
+.HogsChatTasks {
+    width: 100%;
+    padding: 4px;
+    margin-top: 6px;
+    font-size: 12px;
+    border: 1px solid var(--hogs-border);
+    border-radius: 8px;
+}
+
+.HogsChatTasks__summary,
+.HogsChatTasks__row {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    width: 100%;
+    min-height: 32px;
+    padding: 4px 7px;
+    color: inherit;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+
+    > svg {
+        flex: none;
+        width: 13px;
+    }
+
+    &:hover {
+        color: inherit;
+        background: var(--fill-hover);
+    }
+}
+
+.HogsChatTasks__summary span,
+.HogsChatTasks__detail,
+.HogsChatTasks small {
+    color: var(--hogs-muted);
+}
+
+.HogsChatTasks__row strong,
+.HogsChatTasks__detail {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsChatTasks__row strong {
+    max-width: 55%;
+}
+
+.HogsChatTasks__detail {
+    flex: 1;
+}
+
+.HogsChatTasks__summary span {
+    flex: 1;
+}
+
+.HogsChatTasks__row small {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.HogsChatTasks__row > svg {
+    color: var(--hogs-muted);
+}
+
+.HogsChatBriefing {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px 6px 12px;
+    margin-bottom: 4px;
+    font-size: 13px;
+    background: var(--fill-hover);
+    border-radius: 8px;
+}
+
+.HogsChatBriefing > svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.HogsChatBriefing > span {
+    flex: 1;
+    color: var(--muted-foreground);
+}
+
+.HogsHogFilePicker {
+    display: flex;
+    flex-direction: column;
+    max-height: 14rem;
+    padding: 4px;
+    margin-top: 6px;
+    overflow-y: auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.HogsHogFilePicker header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 4px 8px;
+    font-size: 12px;
+}
+
+.HogsHogFilePicker > button {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+}
+
+.HogsHogFilePicker > button:hover,
+.HogsHogFilePicker > button:focus-visible {
+    background: var(--fill-hover);
+}
+
+.HogsHogFilePicker > button > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--muted-foreground);
+}
+
+.HogsHogFilePicker > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsHogFilePicker p {
+    padding: 6px 8px;
+    margin: 0;
+    color: var(--muted-foreground);
+}
+
+.HogsChat .HogsChatFooter {
+    gap: 2px;
+    min-height: 22px;
+}
+
+.HogsChat .HogsChatFooter:not(.justify-end) {
+    padding-inline: 0;
+}
+
+.HogsTime {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.HogsChatFooter__actions {
+    display: inline-flex;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+.group\/hogs-turn:hover .HogsChatFooter__actions,
+.group\/hogs-turn:focus-within .HogsChatFooter__actions {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsChatFooter__actions {
+        transition: none;
+    }
+}
+
+.HogsChat__disclosure[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+}
+
+.HogsChat__runSummary {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsChat__runSummary [data-failed] {
+    color: var(--color-text-error);
+}
+
+.HogsChat__steps {
+    display: grid;
+    gap: 2px;
+    padding: 0 0 0 12px;
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--foreground);
+    list-style: none;
+    border-left: 1px solid var(--border);
+}
+
+.HogsChat__steps li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    min-width: 0;
+    line-height: 1.6;
+}
+
+.HogsChat__steps li > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsChat__steps small {
+    flex: none;
+    color: var(--muted-foreground);
+}
+
+.HogsChat__steps li[data-status='failed'] small {
+    color: var(--color-text-error);
+}
+
+.HogsLiveTurn {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+}
+
+.HogsSteps {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 13px;
+}
+
+.HogsSteps__summary {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    align-self: flex-start;
+    max-width: 100%;
+    min-height: 28px;
+    padding: 2px 8px 2px 4px;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+}
+
+.HogsSteps__summary:hover,
+.HogsSteps__summary:focus-visible {
+    color: var(--foreground);
+    background: var(--fill-hover);
+}
+
+.HogsSteps__summary small {
+    flex: none;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsSteps__summary small[data-failed] {
+    font-weight: 500;
+    color: var(--color-text-error);
+}
+
+.HogsSteps__title {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsSteps[data-live] .HogsSteps__title {
+    color: var(--foreground);
+}
+
+.HogsSteps__chevron {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    transition: transform 120ms ease;
+}
+
+.HogsSteps__summary[aria-expanded='true'] .HogsSteps__chevron {
+    transform: rotate(90deg);
+}
+
+.HogsSteps__list {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+    padding: 2px 0 4px 13px;
+    margin: 0 0 0 9px;
+    list-style: none;
+    border-left: 1px solid var(--border);
+}
+
+.HogsSteps__list > li {
+    min-width: 0;
+}
+
+.HogsStep > summary {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+    min-height: 26px;
+    padding: 1px 6px;
+    list-style: none;
+    cursor: pointer;
+    border-radius: 5px;
+}
+
+.HogsStep > summary::-webkit-details-marker {
+    display: none;
+}
+
+.HogsStep > summary:hover {
+    background: var(--fill-hover);
+}
+
+.HogsStep__label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsStep[open] .HogsStep__label {
+    white-space: normal;
+}
+
+.HogsStep code {
+    flex: none;
+    max-width: 40%;
+    overflow: hidden;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: none;
+}
+
+.HogsStep p {
+    margin: 6px 0 2px 28px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.HogsStep pre {
+    max-height: 220px;
+    padding: 8px 10px;
+    margin: 0 0 4px 28px;
+    overflow: auto;
+    font-size: 11.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    background: var(--fill-hover);
+    border-radius: 6px;
+}
+
+.HogsStep__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.HogsStep__icon svg {
+    width: 14px;
+    height: 14px;
+}
+
+.HogsStep__icon[data-status='done'] {
+    color: var(--color-text-success);
+}
+
+.HogsStep__icon[data-status='failed'] {
+    color: var(--color-text-error);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsSteps__chevron {
+        transition: none;
+    }
+}
+
+.HogsSteps__links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    padding-left: 28px;
+    font-size: 12.5px;
+}
+
+.HogsStep__open {
+    display: inline-flex;
+    margin: 2px 0 4px 28px;
+    font-size: 12.5px;
+}

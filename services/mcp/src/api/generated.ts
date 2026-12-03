@@ -2353,6 +2353,7 @@ export namespace Schemas {
      * * `tracing` - tracing
      * * `transactional_email` - transactional_email
      * * `field_note` - field_note
+     * * `hogs` - hogs
      * * `uploaded_media` - uploaded_media
      * * `usage_metric` - usage_metric
      * * `user` - user
@@ -2481,6 +2482,7 @@ export namespace Schemas {
       Tracing: 'tracing',
       TransactionalEmail: 'transactional_email',
       FieldNote: 'field_note',
+      Hogs: 'hogs',
       UploadedMedia: 'uploaded_media',
       UsageMetric: 'usage_metric',
       User: 'user',
@@ -2609,6 +2611,7 @@ export namespace Schemas {
        * * `tracing` - tracing
        * * `transactional_email` - transactional_email
        * * `field_note` - field_note
+       * * `hogs` - hogs
        * * `uploaded_media` - uploaded_media
        * * `usage_metric` - usage_metric
        * * `user` - user
@@ -2860,6 +2863,7 @@ export namespace Schemas {
        * * `tracing` - tracing
        * * `transactional_email` - transactional_email
        * * `field_note` - field_note
+       * * `hogs` - hogs
        * * `uploaded_media` - uploaded_media
        * * `usage_metric` - usage_metric
        * * `user` - user
@@ -3283,6 +3287,7 @@ export namespace Schemas {
        * * `tracing` - tracing
        * * `transactional_email` - transactional_email
        * * `field_note` - field_note
+       * * `hogs` - hogs
        * * `uploaded_media` - uploaded_media
        * * `usage_metric` - usage_metric
        * * `user` - user
@@ -44821,18 +44826,6 @@ export namespace Schemas {
       delete_files?: string[];
     }
 
-    /**
-     * * `needs_approval` - Require approval
-     * * `do_not_use` - Block
-     */
-    export type EffectEnum = typeof EffectEnum[keyof typeof EffectEnum];
-
-
-    export const EffectEnum = {
-      NeedsApproval: 'needs_approval',
-      DoNotUse: 'do_not_use',
-    } as const;
-
     export interface Element {
       /**
          * @maxLength 10000
@@ -68818,6 +68811,244 @@ export namespace Schemas {
       access: string;
     }
 
+    export interface HogsContext {
+      kind: string;
+      id: string;
+      text: string;
+    }
+
+    /**
+     * * `goal` - goal
+     * * `fact` - fact
+     * * `rule` - rule
+     */
+    export type HogsContextKindEnum = typeof HogsContextKindEnum[keyof typeof HogsContextKindEnum];
+
+
+    export const HogsContextKindEnum = {
+      Goal: 'goal',
+      Fact: 'fact',
+      Rule: 'rule',
+    } as const;
+
+    /**
+     * * `ask` - ask
+     * * `allow` - allow
+     * * `deny` - deny
+     */
+    export type HogsRuleEffectEnum = typeof HogsRuleEffectEnum[keyof typeof HogsRuleEffectEnum];
+
+
+    export const HogsRuleEffectEnum = {
+      Ask: 'ask',
+      Allow: 'allow',
+      Deny: 'deny',
+    } as const;
+
+    export interface HogsContextAdd {
+      /** What to add: a goal, a fact, or a rule about what you may do.
+       *
+       * * `goal` - goal
+       * * `fact` - fact
+       * * `rule` - rule */
+      kind: HogsContextKindEnum;
+      /**
+         * The goal, fact or rule, as one clear sentence.
+         * @maxLength 500
+         */
+      text: string;
+      /** Goal only: the latest measured value. */
+      current?: number;
+      /** Goal only: the value to reach or stay under. */
+      target?: number;
+      /**
+         * Goal only: the unit, such as 'per week'.
+         * @maxLength 40
+         */
+      unit?: string;
+      /** Rule only: ask first, allow, or deny.
+       *
+       * * `ask` - ask
+       * * `allow` - allow
+       * * `deny` - deny */
+      effect?: HogsRuleEffectEnum;
+      /**
+         * Rule only: the kind of action, such as 'feature-flag-change'.
+         * @maxLength 80
+         */
+      action?: string;
+    }
+
+    export interface HogsConversationBinding {
+      task_id: string;
+    }
+
+    export interface HogsRoutine {
+      /** The topic-local routine key. */
+      id: string;
+      name: string;
+      trigger: string;
+      workflow_id: string;
+    }
+
+    export interface HogsRoutineBind {
+      /** The ID of the PostHog workflow this topic should show as a routine. */
+      workflow_id: string;
+      /**
+         * A short name for the routine, shown in the topic's Routines.
+         * @maxLength 100
+         */
+      name: string;
+      /**
+         * When the routine runs, in plain words, for example 'Every day at 09:00 UTC'.
+         * @maxLength 200
+         */
+      trigger: string;
+    }
+
+    export interface HogsScout {
+      id: string;
+      name: string;
+      skill_name: string;
+      enabled: boolean;
+    }
+
+    export interface HogsScoutCreate {
+      /** @maxLength 100 */
+      name: string;
+      /** @maxLength 16000 */
+      instructions: string;
+      /**
+         * Optional five-field schedule in the project's timezone. Defaults to the native scout cadence.
+         * @maxLength 100
+         */
+      cron?: string;
+    }
+
+    export interface HogsScoutStatus {
+      scout_id: string;
+      enabled: boolean;
+    }
+
+    export interface HogsSource {
+      /** The service that holds the source. */
+      connection: string;
+      /** What the source is. */
+      kind: string;
+      /** The ID the service uses for it. */
+      key: string;
+      /** The name a person sees. */
+      label: string;
+    }
+
+    export interface HogsSourceAdd {
+      /**
+         * The service that holds the source, in lowercase: 'posthog', 'github', 'slack', 'linear', 'jira', 'gitlab', or the MCP server name, such as 'notion' or 'sentry'.
+         * @pattern ^[a-z0-9][a-z0-9_-]{0,63}$
+         */
+      connection: string;
+      /**
+         * What the source is, in lowercase: 'dashboard', 'insight', 'flag', 'channel', 'repository', 'project', 'page', 'database' or another short noun.
+         * @pattern ^[a-z0-9][a-z0-9_-]{0,39}$
+         */
+      kind: string;
+      /**
+         * The ID the service uses for it, such as a channel ID, a project key or a page ID.
+         * @maxLength 300
+         */
+      key: string;
+      /**
+         * The name a person sees, such as '#growth' or 'Pricing'.
+         * @maxLength 200
+         */
+      label: string;
+    }
+
+    export interface HogsTaskAnswer {
+      /** A stable ID for this answer, reused when retrying. */
+      request_id: string;
+      /** The board item asking for input. */
+      item_id: string;
+      /** The run ID that asked the question. */
+      question_run_id: string;
+      /**
+         * The person's answer to the child task.
+         * @maxLength 16000
+         */
+      answer: string;
+    }
+
+    export interface HogsTaskStart {
+      /** A stable ID for this request, reused when retrying. */
+      request_id: string;
+      /**
+         * A short title for the task.
+         * @maxLength 255
+         */
+      title: string;
+      /**
+         * The independent work and expected result.
+         * @maxLength 16000
+         */
+      brief: string;
+      /**
+         * Linked GitHub repositories, as owner/name, to clone before the task starts. Name only the ones the task needs. The task can still clone any other linked repository itself.
+         * @maxItems 10
+         * @items.maxLength 200
+         * @items.pattern ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$
+         */
+      clone?: string[];
+    }
+
+    export interface HogsTaskStartResult {
+      /** The created board item ID. */
+      item_id: string;
+      /** The child task ID. */
+      task_id: string;
+      /** The child run ID. */
+      run_id: string;
+    }
+
+    export interface HogsTaskWait {
+      /** A stable ID for this wait, reused when retrying. */
+      request_id: string;
+      /**
+         * Up to 20 board item IDs to wait for.
+         * @maxItems 20
+         */
+      item_ids: string[];
+    }
+
+    export interface HogsTaskWaitResult {
+      /** The wait status. */
+      status: string;
+      /** The selected board item IDs. */
+      item_ids: string[];
+    }
+
+    export interface HogsTopic {
+      readonly id: string;
+      /** @maxLength 255 */
+      title: string;
+      mission: string;
+      /** @nullable */
+      readonly conversation_id: string | null;
+      readonly created_at: string;
+    }
+
+    export type HogsTopicDetailsContext = { [key: string]: unknown };
+
+    export interface HogsTopicDetails {
+      readonly id: string;
+      /** @maxLength 255 */
+      title: string;
+      mission: string;
+      /** @nullable */
+      readonly conversation_id: string | null;
+      readonly created_at: string;
+      readonly context: HogsTopicDetailsContext;
+    }
+
     export interface HoneybadgerFaultSignalExtra {
       environment: string | null;
       component: string | null;
@@ -69400,6 +69631,7 @@ export namespace Schemas {
      * * `health_checks` - Health checks
      * * `endpoints` - Endpoints
      * * `replay_vision` - Replay Vision
+     * * `hogs` - Hogs
      * * `analytics` - Product analytics
      * * `slack` - Slack
      * * `freshdesk` - Freshdesk
@@ -69564,6 +69796,7 @@ export namespace Schemas {
       HealthChecks: 'health_checks',
       Endpoints: 'endpoints',
       ReplayVision: 'replay_vision',
+      Hogs: 'hogs',
       Analytics: 'analytics',
       Slack: 'slack',
       Freshdesk: 'freshdesk',
@@ -69778,6 +70011,7 @@ export namespace Schemas {
        * * `health_checks` - Health checks
        * * `endpoints` - Endpoints
        * * `replay_vision` - Replay Vision
+       * * `hogs` - Hogs
        * * `analytics` - Product analytics
        * * `slack` - Slack
        * * `freshdesk` - Freshdesk
@@ -77199,6 +77433,18 @@ export namespace Schemas {
       blocked?: boolean;
     }
 
+    /**
+     * * `needs_approval` - Require approval
+     * * `do_not_use` - Block
+     */
+    export type MCPOrgRuleEffectEnum = typeof MCPOrgRuleEffectEnum[keyof typeof MCPOrgRuleEffectEnum];
+
+
+    export const MCPOrgRuleEffectEnum = {
+      NeedsApproval: 'needs_approval',
+      DoNotUse: 'do_not_use',
+    } as const;
+
     export interface MCPOrgRule {
       readonly id: string;
       /**
@@ -77218,7 +77464,7 @@ export namespace Schemas {
        *
        * * `needs_approval` - Require approval
        * * `do_not_use` - Block */
-      effect?: EffectEnum;
+      effect?: MCPOrgRuleEffectEnum;
       /**
          * fnmatch pattern against tool names. Blank matches destructive tools heuristically.
          * @maxLength 400
@@ -79084,6 +79330,7 @@ export namespace Schemas {
        * * `tracing` - tracing
        * * `transactional_email` - transactional_email
        * * `field_note` - field_note
+       * * `hogs` - hogs
        * * `uploaded_media` - uploaded_media
        * * `usage_metric` - usage_metric
        * * `user` - user
@@ -86288,6 +86535,15 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: HogFunctionTemplate[];
+    }
+
+    export interface PaginatedHogsTopicList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: HogsTopic[];
     }
 
     export interface PaginatedIdentityProviderConfigList {
@@ -100091,7 +100347,7 @@ export namespace Schemas {
        *
        * * `needs_approval` - Require approval
        * * `do_not_use` - Block */
-      effect?: EffectEnum;
+      effect?: MCPOrgRuleEffectEnum;
       /**
          * fnmatch pattern against tool names. Blank matches destructive tools heuristically.
          * @maxLength 400
@@ -104966,6 +105222,7 @@ export namespace Schemas {
     /**
      * * `onboarding` - Onboarding
      * * `account_audit` - Account audit
+     * * `hogs` - Hogs
      * * `error_tracking` - Error Tracking
      * * `eval_clusters` - Eval Clusters
      * * `user_created` - User Created
@@ -105000,6 +105257,7 @@ export namespace Schemas {
     export const TaskOriginProductEnum = {
       Onboarding: 'onboarding',
       AccountAudit: 'account_audit',
+      Hogs: 'hogs',
       ErrorTracking: 'error_tracking',
       EvalClusters: 'eval_clusters',
       UserCreated: 'user_created',
@@ -105065,6 +105323,7 @@ export namespace Schemas {
        *
        * * `onboarding` - Onboarding
        * * `account_audit` - Account audit
+       * * `hogs` - Hogs
        * * `error_tracking` - Error Tracking
        * * `eval_clusters` - Eval Clusters
        * * `user_created` - User Created
@@ -117755,6 +118014,7 @@ export namespace Schemas {
      * * `logs` - logs
      * * `health_checks` - health_checks
      * * `replay_vision` - replay_vision
+     * * `hogs` - hogs
      * * `analytics` - analytics
      * * `slack` - slack
      * * `freshdesk` - freshdesk
@@ -117919,6 +118179,7 @@ export namespace Schemas {
       Logs: 'logs',
       HealthChecks: 'health_checks',
       ReplayVision: 'replay_vision',
+      Hogs: 'hogs',
       Analytics: 'analytics',
       Slack: 'slack',
       Freshdesk: 'freshdesk',
@@ -118558,6 +118819,7 @@ export namespace Schemas {
        * * `logs` - logs
        * * `health_checks` - health_checks
        * * `replay_vision` - replay_vision
+       * * `hogs` - hogs
        * * `analytics` - analytics
        * * `slack` - slack
        * * `freshdesk` - freshdesk
@@ -132111,6 +132373,7 @@ export namespace Schemas {
        *
        * * `onboarding` - Onboarding
        * * `account_audit` - Account audit
+       * * `hogs` - Hogs
        * * `error_tracking` - Error Tracking
        * * `eval_clusters` - Eval Clusters
        * * `user_created` - User Created
@@ -132439,6 +132702,7 @@ export namespace Schemas {
      * * `experiments` - experiments
      * * `feature_flags` - feature_flags
      * * `hogdesk` - hogdesk
+     * * `hogs` - hogs
      * * `image_builder` - image_builder
      * * `knowledge_writer` - knowledge_writer
      * * `loop` - loop
@@ -132472,6 +132736,7 @@ export namespace Schemas {
       Experiments: 'experiments',
       FeatureFlags: 'feature_flags',
       Hogdesk: 'hogdesk',
+      Hogs: 'hogs',
       ImageBuilder: 'image_builder',
       KnowledgeWriter: 'knowledge_writer',
       Loop: 'loop',
@@ -133941,6 +134206,7 @@ export namespace Schemas {
        *
        * * `onboarding` - Onboarding
        * * `account_audit` - Account audit
+       * * `hogs` - Hogs
        * * `error_tracking` - Error Tracking
        * * `eval_clusters` - Eval Clusters
        * * `user_created` - User Created
@@ -155473,6 +155739,32 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type HogsTopicsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type HogsTopicsRetrieveParams = {
+    /**
+     * Character offset in the requested routine result.
+     */
+    offset?: number;
+    /**
+     * Read a routine result file from this topic.
+     */
+    result_path?: string;
+    /**
+     * Include this workflow server's tools, argument schemas and workflow approval states.
+     */
+    workflow_server_id?: string;
+    };
+
     export type IdentityMatchingLinksListParams = {
     /**
      * Identity matching run to read. Defaults to the team's most recent run.
@@ -159085,6 +159377,7 @@ export namespace Schemas {
      *
      * * `onboarding` - Onboarding
      * * `account_audit` - Account audit
+     * * `hogs` - Hogs
      * * `error_tracking` - Error Tracking
      * * `eval_clusters` - Eval Clusters
      * * `user_created` - User Created
@@ -159123,6 +159416,7 @@ export namespace Schemas {
     export const SandboxCustomImagesListOriginProduct = {
       Onboarding: 'onboarding',
       AccountAudit: 'account_audit',
+      Hogs: 'hogs',
       ErrorTracking: 'error_tracking',
       EvalClusters: 'eval_clusters',
       UserCreated: 'user_created',
@@ -161188,6 +161482,7 @@ export namespace Schemas {
      *
      * * `onboarding` - Onboarding
      * * `account_audit` - Account audit
+     * * `hogs` - Hogs
      * * `error_tracking` - Error Tracking
      * * `eval_clusters` - Eval Clusters
      * * `user_created` - User Created
@@ -161354,6 +161649,7 @@ export namespace Schemas {
     export const TasksListExcludeOriginProduct = {
       Onboarding: 'onboarding',
       AccountAudit: 'account_audit',
+      Hogs: 'hogs',
       ErrorTracking: 'error_tracking',
       EvalClusters: 'eval_clusters',
       UserCreated: 'user_created',
@@ -161418,6 +161714,7 @@ export namespace Schemas {
      * * `experiments` - experiments
      * * `feature_flags` - feature_flags
      * * `hogdesk` - hogdesk
+     * * `hogs` - hogs
      * * `image_builder` - image_builder
      * * `knowledge_writer` - knowledge_writer
      * * `loop` - loop
@@ -161451,6 +161748,7 @@ export namespace Schemas {
       Experiments: 'experiments',
       FeatureFlags: 'feature_flags',
       Hogdesk: 'hogdesk',
+      Hogs: 'hogs',
       ImageBuilder: 'image_builder',
       KnowledgeWriter: 'knowledge_writer',
       Loop: 'loop',

@@ -488,6 +488,13 @@ export const SCOPE_DOCS: Readonly<Record<string, ScopeObjectDoc>> = {
         actions: ['read', 'write'],
         docsUrl: 'https://posthog.com/docs/data-pipelines',
     },
+    hogs: {
+        name: 'Hogs topic',
+        plural: 'Hogs topics',
+        description: 'Personal topics, their missions, and their linked agent conversations.',
+        group: 'AI & context management tools',
+        actions: ['read', 'write'],
+    },
     inbox: {
         name: 'Inbox',
         plural: 'inbox reports',

@@ -493,6 +493,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     class OriginProduct(models.TextChoices):
         ONBOARDING = "onboarding", "Onboarding"
         ACCOUNT_AUDIT = "account_audit", "Account audit"
+        HOGS = "hogs", "Hogs"
         ERROR_TRACKING = "error_tracking", "Error Tracking"
         EVAL_CLUSTERS = "eval_clusters", "Eval Clusters"
         USER_CREATED = "user_created", "User Created"
@@ -1674,6 +1675,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             RunSource,
             apply_runtime_adapter_run_state,
             is_user_authorable,
+            personal_repository_installation,
             resolve_user_github_integration_for_task,
             user_github_integration_is_usable,
         )
@@ -1682,7 +1684,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             origin_product, profile, has_repository=bool(repository), github_access=github_access
         )
         github_integration = None
-        if github_resolution_allowed:
+        if github_resolution_allowed and profile.key != "hogs_repository":
             github_integration = next(
                 (
                     row
@@ -1707,6 +1709,13 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         authorship_mode = PrAuthorshipMode.USER if user_authorable else PrAuthorshipMode.BOT
         if not github_resolution_allowed:
             pass
+        elif profile.key == "hogs_repository":
+            if not repository or len(resolved_repositories) != 1:
+                raise ValueError("Choose one GitHub repository for this topic.")
+            personal = personal_repository_installation(user_id, repository)
+            if personal is None:
+                raise ValueError("Reconnect GitHub to use this repository.")
+            github_user_integration = personal.integration
         elif authorship_mode == PrAuthorshipMode.USER:
             user_github_integration = resolve_user_github_integration_for_task(
                 task_stub,

@@ -1,0 +1,395 @@
+.HogsSidebar {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    min-height: 0;
+    padding: 8px 8px 0;
+    color: var(--foreground);
+}
+
+.HogsSidebar__list {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding-inline: 8px;
+    padding-bottom: 8px;
+    margin-inline: -8px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.HogsSidebar [data-sidebar-hog],
+.HogsSidebar [data-sidebar-section] {
+    touch-action: none;
+    user-select: none;
+}
+
+.HogsSidebar__row > a:focus-visible,
+.HogsSidebar summary:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+}
+
+.HogsSidebar [data-lifted='true'] {
+    opacity: 0.5;
+}
+
+.HogsSidebar__lifted {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 4;
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    padding: 5px 10px 5px 6px;
+    font-size: 13px;
+    font-weight: 550;
+    pointer-events: none;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    box-shadow: var(--shadow-md);
+    opacity: 0.96;
+
+    > span:last-child {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    > svg {
+        width: 15px;
+        height: 15px;
+    }
+}
+
+.HogsSidebar__dropLine {
+    position: absolute;
+    inset-inline: 8px;
+    z-index: 1;
+    height: 2px;
+    pointer-events: none;
+    background: var(--primary);
+    border-radius: 1px;
+    transform: translateY(-50%);
+}
+
+.HogsSidebar__head,
+.HogsSidebar summary,
+.HogsSidebar__row {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+}
+
+.HogsSidebar__head {
+    gap: 2px;
+    padding: 4px 0 6px;
+    font-size: 15px;
+}
+
+.HogsSidebar__search {
+    position: relative;
+}
+
+.HogsSidebar__search > svg {
+    position: absolute;
+    top: 50%;
+    left: 8px;
+    z-index: 1;
+    width: 14px;
+    pointer-events: none;
+    transform: translateY(-50%);
+}
+
+.HogsSidebar__search input {
+    width: 100%;
+    padding-left: 28px;
+}
+
+.HogsSidebar summary {
+    min-height: 28px;
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    list-style: none;
+    cursor: pointer;
+}
+
+.HogsSidebar summary > svg {
+    width: 15px;
+    height: 15px;
+}
+
+.HogsSidebar summary > span {
+    flex: 1;
+}
+
+.HogsSidebar summary > svg:last-child {
+    width: 11px;
+}
+
+.HogsSidebar__row {
+    position: relative;
+    gap: 2px;
+    min-width: 0;
+    border-radius: 6px;
+}
+
+.HogsSidebar__row:hover {
+    background: var(--fill-hover);
+}
+
+.HogsSidebar__row[data-active='true'] {
+    background: var(--fill-selected);
+}
+
+.HogsSidebar__row > a:hover,
+.HogsSidebar__row > a:hover strong {
+    color: var(--foreground);
+}
+
+.HogsSidebar__row > a {
+    display: flex;
+    flex: 1;
+    gap: 9px;
+    align-items: center;
+    min-width: 0;
+    padding: 6px;
+    color: inherit;
+}
+
+.HogsSidebar__row strong,
+.HogsSidebar__row small,
+.HogsSidebar__results strong,
+.HogsSidebar__results small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsSidebar__row > a > span:last-child {
+    flex: 1;
+    min-width: 0;
+}
+
+.HogsSidebar__row strong {
+    font-size: 13px;
+    font-weight: 550;
+}
+
+.HogsSidebar__row small,
+.HogsSidebar__results small {
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.HogsSidebar__row .HogsTool {
+    position: absolute;
+    right: 3px;
+    background: var(--chrome);
+    opacity: 0;
+}
+
+.HogsSidebar__row:hover .HogsTool,
+.HogsSidebar__row:focus-within .HogsTool {
+    opacity: 1;
+}
+
+.HogsSidebar__results {
+    display: grid;
+    gap: 5px;
+}
+
+.HogsSidebar__results a {
+    min-width: 0;
+    padding: 5px;
+    color: inherit;
+}
+
+.HogsSelect {
+    display: block;
+    width: 100%;
+    padding: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.HogsSidebar__head .HogsSidebar__search {
+    flex: 1;
+    min-width: 0;
+    margin-right: 4px;
+}
+
+.HogsSidebar__rowTitle {
+    display: flex;
+    gap: 6px;
+    align-items: baseline;
+    justify-content: space-between;
+}
+
+.HogsSidebar__rowTitle time {
+    flex: none;
+    font-size: 11px;
+    color: var(--muted-foreground);
+}
+
+.HogsSidebar__row:hover time,
+.HogsSidebar__row:focus-within time {
+    visibility: hidden;
+}
+
+.HogsSidebar__portrait {
+    position: relative;
+    flex: none;
+}
+
+.HogsSidebar__portrait:has(.HogsSidebar__dot) > img {
+    mask: radial-gradient(circle 6px at calc(100% - 4.5px) 5px, transparent 98%, #000 100%);
+}
+
+.HogsSidebar__dot {
+    position: absolute;
+    top: 1px;
+    right: 0.5px;
+    width: 8px;
+    height: 8px;
+    pointer-events: none;
+    background: hsl(
+        var(--color-brand-primary-hue),
+        var(--color-brand-primary-saturation),
+        var(--color-brand-primary-lightness)
+    );
+    border-radius: 50%;
+}
+
+.HogsSidebar summary .HogsTool {
+    opacity: 0;
+}
+
+.HogsSidebar summary:hover .HogsTool,
+.HogsSidebar summary:focus-within .HogsTool,
+.HogsSidebar summary .HogsTool[aria-expanded='true'],
+.HogsSidebar summary .HogsTool[data-popup-open] {
+    opacity: 1;
+}
+
+.HogsSidebar__bell {
+    position: relative;
+}
+
+.HogsSidebar__bell[aria-current='page'] {
+    color: var(--foreground);
+    background: var(--fill-selected);
+}
+
+.HogsSidebar__bell > .HogsSidebar__count {
+    top: -2px;
+    right: -3px;
+}
+
+.HogsSidebar__count {
+    position: absolute;
+    top: 1px;
+    right: 0;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 15px;
+    color: var(--primary-foreground);
+    text-align: center;
+    background: var(--primary);
+    border-radius: 8px;
+}
+
+.HogsRowsSkeleton {
+    display: grid;
+    gap: 4px;
+    padding-top: 2px;
+}
+
+.HogsRowsSkeleton__row {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    padding: 6px;
+}
+
+.HogsRowsSkeleton__row > span {
+    display: grid;
+    flex: 1;
+    gap: 6px;
+}
+
+.HogsRowsSkeleton__portrait {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+}
+
+.HogsRowsSkeleton__title {
+    width: 55%;
+    height: 12px;
+}
+
+.HogsRowsSkeleton__line {
+    width: 85%;
+    height: 10px;
+}
+
+.HogsSidebar details[open] > summary > .HogsSidebar__folderClosed,
+.HogsSidebar details:not([open]) > summary > .HogsSidebar__folderOpen {
+    display: none;
+}
+
+.HogsSidebar__working {
+    flex: none;
+    font-size: 11px;
+    font-weight: 500;
+    color: transparent;
+    background: linear-gradient(
+            90deg,
+            var(--muted-foreground) 0%,
+            var(--muted-foreground) 35%,
+            var(--foreground) 50%,
+            var(--muted-foreground) 65%,
+            var(--muted-foreground) 100%
+        )
+        0 0 / 250% 100%;
+    background-clip: text;
+    animation: HogsSidebar__Shimmer 1.6s linear infinite;
+}
+
+.HogsSidebar__row:hover .HogsSidebar__working,
+.HogsSidebar__row:focus-within .HogsSidebar__working {
+    visibility: hidden;
+}
+
+@keyframes HogsSidebar__Shimmer {
+    from {
+        background-position: 100% 0;
+    }
+
+    to {
+        background-position: -150% 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .HogsSidebar__working {
+        color: var(--muted-foreground);
+        background: none;
+        animation: none;
+    }
+}

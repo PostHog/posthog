@@ -1,0 +1,104 @@
+.HogsHogForm h1 {
+    margin: 0 0 6px;
+    font-size: 18px;
+}
+
+.HogsHogForm .HogsHogForm__intro {
+    margin: 0 0 20px;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.HogsHogForm .HogsNew__composer {
+    background: var(--hogs-paper);
+}
+
+.HogsHogForm .HogsNew__composer > div > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-left: 4px;
+    color: var(--hogs-muted);
+}
+
+.HogsHogForm__destination {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 6px;
+    font-size: 12px;
+    color: var(--hogs-muted);
+}
+
+.HogsHogForm__destination kbd {
+    padding: 0 4px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 16px;
+    background: color-mix(in sRGB, currentColor 6%, transparent);
+    border-radius: 3px;
+}
+
+.HogsHogForm .HogsNew__ideas {
+    margin-top: 22px;
+}
+
+.HogsHogForm .HogsNew__ideas small {
+    margin-bottom: 4px;
+    font-size: 12px;
+}
+
+.HogsHogForm .HogsNew__ideas button {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+    padding: 7px 10px;
+    margin-inline: -10px;
+    border-radius: 6px;
+}
+
+.HogsHogForm .HogsNew__ideas button:hover {
+    color: inherit;
+    background: color-mix(in sRGB, currentColor 4%, transparent);
+}
+
+.HogsHogForm .HogsNew__ideas button svg {
+    width: 15px;
+    height: 15px;
+    color: var(--hogs-muted);
+}
+
+.HogsHogForm--welcome {
+    max-width: 440px;
+    margin-inline: auto;
+}
+
+.HogsHogForm__brand {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 18px;
+    font-size: 24px;
+    font-weight: 600;
+}
+
+.HogsHogForm--welcome .HogsHogForm__launch {
+    justify-content: flex-start;
+    width: 100%;
+    height: 44px;
+    padding-inline: 14px;
+    border-radius: 12px;
+}
+
+.HogsHogForm--welcome .HogsHogForm__connections {
+    margin-top: 20px;
+    font-size: 12px;
+}
+
+.HogsHogForm__connections a {
+    color: inherit;
+}
+
+.HogsHogForm .HogsNew__composer :is(input, textarea) {
+    background: transparent;
+}

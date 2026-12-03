@@ -5,8 +5,8 @@ import { Button, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill-
 
 import { useComposerContext } from '../composer/Composer'
 
-export const QuillComposerSendButton = forwardRef<HTMLSpanElement, { 'data-attr'?: string }>(
-    function QuillComposerSendButton({ 'data-attr': dataAttr }, ref): JSX.Element {
+export const QuillComposerSendButton = forwardRef<HTMLSpanElement, { 'data-attr'?: string; label?: string }>(
+    function QuillComposerSendButton({ 'data-attr': dataAttr, label = 'Send message' }, ref): JSX.Element {
         const { sendDisabledReason, loading, stopLoading, showStop, onStop } = useComposerContext()
         const button = showStop ? (
             <Button
@@ -26,7 +26,7 @@ export const QuillComposerSendButton = forwardRef<HTMLSpanElement, { 'data-attr'
                 variant="primary"
                 size="icon"
                 className="rounded-xs"
-                aria-label="Send message"
+                aria-label={label}
                 loading={loading}
                 disabled={!!sendDisabledReason}
                 data-attr={dataAttr}
@@ -39,7 +39,7 @@ export const QuillComposerSendButton = forwardRef<HTMLSpanElement, { 'data-attr'
                 <Tooltip>
                     <TooltipTrigger render={button} />
                     <TooltipContent>
-                        {showStop ? (stopLoading ? 'Stopping…' : 'Stop') : (sendDisabledReason ?? 'Send message')}
+                        {showStop ? (stopLoading ? 'Stopping…' : 'Stop') : (sendDisabledReason ?? label)}
                     </TooltipContent>
                 </Tooltip>
             </span>

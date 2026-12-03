@@ -37,6 +37,7 @@ import {
 export type TodayRailPane =
     | 'home'
     | 'spaces'
+    | 'hogs'
     | 'analytics'
     | 'monitor'
     | 'people'
@@ -83,6 +84,7 @@ export function todayNewChatUrl(effectivePhaiView: PhaiViewMode): string {
 export const TODAY_RAIL_PANES: TodayRailPane[] = [
     'home',
     'spaces',
+    'hogs',
     'analytics',
     'people',
     'release',
@@ -98,6 +100,7 @@ const RAIL_PANE_HOMES: Partial<
 > = {
     home: () => urls.projectHomepage(),
     spaces: todayNewChatUrl,
+    hogs: () => urls.hogs(),
     analytics: () => urls.analyticsList(),
     monitor: () => urls.errorTracking(),
     // Not urls.customerAnalytics(): that redirect opens the Accounts page when customer-analytics-csp is on.
@@ -155,6 +158,9 @@ export function railPaneForPath(pathname: string, featureFlags: FeatureFlagsSet)
     }
     if (isUnderPath(path, '/ai') || isUnderPath(path, '/spaces')) {
         return 'spaces'
+    }
+    if (isUnderPath(path, urls.hogs())) {
+        return 'hogs'
     }
     if (isPeopleListPath(path) || isPeopleDetailPath(path)) {
         return 'people'
@@ -751,7 +757,8 @@ export const todayShellLogic = kea<todayShellLogicType>([
                 !values.sidebarPinned &&
                 !values.mobileLayout &&
                 values.sidebarOpen &&
-                !cache.pickingPane
+                !cache.pickingPane &&
+                railPaneForPath(pathname, featureFlags) !== 'hogs'
             ) {
                 actions.toggleSidebar('navigation')
             }

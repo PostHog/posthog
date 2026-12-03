@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from django.conf import settings
 from django.utils import timezone
@@ -41,6 +42,7 @@ from products.tasks.backend.exceptions import (
     TaskInvalidStateError,
     TaskNotFoundError,
 )
+from products.tasks.backend.facade.profiles import canonical_profile_key, profile_repositories
 from products.tasks.backend.logic.services.agentsh import (
     _get_debug_only_domains,
     _get_debug_only_ports,
@@ -115,8 +117,10 @@ from products.tasks.backend.temporal.process_task.utils import (
     get_sandbox_name_for_task,
     get_sandbox_otel_env_vars,
     get_task_run_credential_user,
+    linked_repository_token,
     mcp_exec_skills_env_vars,
     parse_run_state,
+    personal_readonly_token,
     resolve_installation_github_integration,
     resolve_readonly_github_integration,
     run_gateway_env_vars,
@@ -491,8 +495,16 @@ def _resolve_sandbox_github_token(
     """
     if ctx.agent_egress_git_reads or (ctx.state or {}).get("agent_egress_git_reads"):
         return ""
+    linked = linked_repository_token(task, ctx.repositories)
+    if linked is not None:
+        TaskRun.update_state_atomic(ctx.run_id, updates={"github_linked_access_available": bool(linked)})
+        return linked
     if ctx.github_read_access:
-        github_token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories) or ""
+        github_token = (
+            personal_readonly_token(task, ctx.repositories)
+            if canonical_profile_key(task.profile) == "hogs_repository"
+            else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
+        ) or ""
         TaskRun.update_state_atomic(ctx.run_id, updates={"github_read_access_available": bool(github_token)})
         if github_token:
             log_with_activity_context("Read-only GitHub token minted for evidence gathering", run_id=ctx.run_id)
@@ -1470,6 +1482,11 @@ def _reresolve_sandbox_github_token(ctx: TaskProcessingContext, repository: str)
 
 
 def _installation_behind_sandbox_token(ctx: TaskProcessingContext) -> GitHubIntegration | None:
+    if (
+        canonical_profile_key(ctx.profile_key) == "hogs_repository"
+        or profile_repositories(ctx.profile_key, UUID(ctx.task_id)) is not None
+    ):
+        return None
     if ctx.github_read_access:
         return resolve_readonly_github_integration(ctx.team_id, include_unavailable=True)
     if ctx.github_integration_id is None:
@@ -1653,11 +1670,18 @@ def inject_fresh_tokens_on_resume(input: InjectFreshTokensOnResumeInput) -> None
         actor_user = get_task_run_credential_user(task, ctx.state)
         github_token = ""
         has_repository = bool(ctx.repositories or input.repository)
-        if ctx.github_read_access:
+        linked = linked_repository_token(task, ctx.repositories)
+        if linked is not None:
+            github_token = linked
+        elif ctx.github_read_access:
             # Same priority rule as fresh provisioning (_resolve_sandbox_github_token): a
             # read-only run must never regain the write-capable token on resume, cloned repos or
             # not. Best-effort, since an empty token just leaves the sandbox without GitHub access.
-            github_token = get_readonly_github_token(ctx.team_id, repositories=ctx.repositories) or ""
+            github_token = (
+                personal_readonly_token(task, ctx.repositories)
+                if canonical_profile_key(task.profile) == "hogs_repository"
+                else get_readonly_github_token(ctx.team_id, repositories=ctx.repositories)
+            ) or ""
         elif ctx.has_github_credentials:
             try:
                 github_token = (

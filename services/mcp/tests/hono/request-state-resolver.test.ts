@@ -1391,6 +1391,36 @@ describe('RequestStateResolver MCP client contexts', () => {
         )
     })
 
+    it.each(['cli', 'tools'] as const)('resolves Hogs tools only for the bound credential in %s mode', async (mode) => {
+        const catalog = new ToolCatalog()
+        await catalog.warmup()
+        const resolver = new RequestStateResolver(catalog, {} as RedisLike, {} as Env)
+        mockGetApiKey.mockResolvedValue({
+            ...mockApiKey,
+            scopes: ['hogs:read', 'hogs_scout:read', 'hogs_scout:write'],
+            sandbox_task_id: 'bound-task',
+        })
+        const session = { mode, taskOriginProduct: 'hogs', mcpConsumer: 'posthog-code' }
+        const bound = await resolver.resolve(makeProps({ ...session, taskId: 'bound-task' }))
+        expect(
+            bound.allTools
+                .filter((tool) => tool.name.startsWith('hogs-'))
+                .map((tool) => tool.name)
+                .sort()
+        ).toEqual([
+            'hogs-routine-bind',
+            'hogs-scout-create',
+            'hogs-scout-set-enabled',
+            'hogs-topic-add-context',
+            'hogs-topic-add-source',
+            'hogs-topic-get',
+            'hogs-topic-list',
+        ])
+        const other = await resolver.resolve(makeProps({ ...session, taskId: 'another-task' }))
+        expect(other.allTools.some((tool) => tool.name.startsWith('hogs-'))).toBe(false)
+        expect(other.findScopeGatedTool('hogs-scout-create')).toBeUndefined()
+    })
+
     // A gated hint outside the held set would send the agent after a tool it can never get.
     it('limits the roster and the gated hints to the held tool set', async () => {
         mockApiKey.scopes = ['project:read']

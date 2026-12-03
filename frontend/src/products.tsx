@@ -280,6 +280,8 @@ export const productRoutes: Record<string, [string, string]> = {
     '/identity-matching': ['IdentityMatching', 'identityMatching'],
     '/ai-enrichment': ['AIEnrichment', 'aiEnrichment'],
     '/ai-enrichment/:label': ['AIEnrichment', 'aiEnrichment'],
+    '/hogs': ['Hogs', 'hogs'],
+    '/hogs/:id': ['Hogs', 'hogsHog'],
     '/legal': ['LegalDocuments', 'legalDocuments'],
     '/legal/new/:type': ['LegalDocumentNew', 'legalDocumentNew'],
     '/organization/legal': ['LegalDocuments', 'organizationLegalDocuments'],
@@ -618,6 +620,9 @@ export const productRedirects: Record<
         combineUrl(urls.featureFlags(), searchParams, hashParams).url,
     '/feature_flags/*': ({ _ }, searchParams, hashParams): string =>
         combineUrl(`/feature-flags/${_}`, searchParams, hashParams).url,
+    '/meep': (_params, searchParams, hashParams) => combineUrl(urls.hogs(), searchParams, hashParams).url,
+    '/meep/hogs/:id': (params, searchParams, hashParams) =>
+        combineUrl(urls.hogsHog(params.id), searchParams, hashParams).url,
     '/logs/sampling/new': (_params, searchParams, hashParams) =>
         combineUrl('/logs/drop-rules/new', searchParams, hashParams).url,
     '/logs/sampling/:id': (params, searchParams, hashParams) =>
@@ -1167,6 +1172,7 @@ export const productConfiguration: Record<string, any> = {
         iconType: 'persons',
     },
     AIEnrichment: { name: 'AI enrichment', instanceLevel: true },
+    Hogs: { name: 'Hogs', projectBased: true },
     LegalDocuments: {
         name: 'Legal documents',
         organizationBased: true,
@@ -1982,6 +1988,8 @@ export const productUrls = {
         `/groups/${groupTypeIndex}/${encode ? encodeURIComponent(groupKey) : groupKey}${tab ? `/${tab}` : ''}`,
     identityMatching: (): string => '/identity-matching',
     aiEnrichment: (label?: string): string => `/ai-enrichment${label ? `/${encodeURIComponent(label)}` : ''}`,
+    hogs: (): string => '/hogs',
+    hogsHog: (id: string): string => `/hogs/${encodeURIComponent(id)}`,
     legalDocuments: (): string => '/legal',
     legalDocumentNew: (type: 'BAA' | 'DPA'): string => `/legal/new/${type.toLowerCase()}`,
     organizationLegalDocuments: (): string => '/organization/legal',

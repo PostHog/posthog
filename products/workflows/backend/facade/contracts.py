@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from posthog.dataclasses import frozen
 
 from products.workflows.backend.facade.enums import (
@@ -51,6 +53,15 @@ class WorkflowSummary:
     id: str
     name: str
     status: str
+    trigger_type: str | None = None
+
+
+@frozen
+class WorkflowAction:
+    id: str
+    kind: str
+    name: str
+    description: str | None
 
 
 @frozen
@@ -1602,3 +1613,10 @@ class TeamMemberSlackDmInFlight(Exception):
 
 class TeamMemberSlackDmLookupUnavailable(Exception):
     """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""
+
+
+@frozen
+class StepCall:
+    payload: dict[str, JsonValue]
+    status: int = 200
+    receipt_id: int | None = None

@@ -155,6 +155,13 @@ RUN cd services/mcp && pnpm run build:cli:catalog && test -s dist/cli-catalog.js
 #
 # ---------------------------------------------------------
 #
+FROM rust:1.91.1-slim-bookworm AS hogs-domain
+WORKDIR /code/products/hogs
+COPY products/hogs/Cargo.toml products/hogs/Cargo.lock ./
+COPY products/hogs/domain/ domain/
+COPY products/hogs/packages/ packages/
+RUN cargo build --release --locked --manifest-path domain/Cargo.toml --target-dir domain/target
+
 FROM ghcr.io/astral-sh/uv:0.13.10 AS uv
 
 # Same as pyproject.toml so that uv can pick it up and doesn't need to download a different Python version.
@@ -400,6 +407,7 @@ COPY --chown=posthog:posthog posthog posthog/
 COPY --chown=posthog:posthog ee ee/
 COPY --chown=posthog:posthog common/hogvm common/hogvm/
 COPY --chown=posthog:posthog common/migration_utils common/migration_utils/
+COPY --from=hogs-domain /code/products/hogs/domain/target/release/hogs-domain /usr/local/bin/hogs-domain
 COPY --chown=posthog:posthog products products/
 COPY --from=posthog-build --chown=posthog:posthog /code/products/wizard/tool-catalog.json /code/products/wizard/tool-catalog.json
 # Stamphog ships the review engine + owners resolver from this checkout into its sandbox at

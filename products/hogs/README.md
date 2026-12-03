@@ -1,0 +1,19 @@
+# Hogs in PostHog
+
+Open **Hogs** in the Today navigation rail. **Needs you** gathers decisions from your Hogs. Select a Hog to chat, or use its **Overview** to open tasks, inbox reports, files, routines, mission and goals, facts, sources, or rules. Expand a section to jump to an item. On smaller screens, use **Show overview** in the Hog header.
+
+Use the **New Hog** button beside Search to give a Hog a mission. You can rename a Hog, change its appearance, or archive it in **Hog settings**. Hog and detail links reopen in the same project.
+
+Hogs starts empty for each project member. Creating a topic starts its mission in PostHog Tasks. The topic conversation can start up to three independent tasks at once per project member. Each task appears beside the message that started it and in the Tasks tab. Open a task to see its conversation, tool activity, and results, or send a follow-up. Results and questions return to the topic conversation. New topic conversations receive the delegation scope when they start.
+
+## Local development
+
+Enable the Tasks and MCP intents with `bin/hogli dev:setup`. From the repository root, build the domain helper and start PostHog.
+
+```sh
+pnpm --filter=@posthog/products-hogs domain:build
+bin/hogli start -y -d
+bin/hogli wait
+```
+
+Open Hogs in the Today navigation at `http://localhost:8010`. The Django API invokes `hogs-domain` to apply topic and view commands. To run the backend tests, build the helper first and run `pytest products/hogs/backend/tests`.

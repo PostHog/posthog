@@ -15,7 +15,7 @@ if(inputs.debug) {
   print('Incoming request:', request.body)
 }
 
-if(request.method != inputs.method) {
+if(request.method != (inputs.method ?? 'POST')) {
   return {
     'httpResponse': {
       'status': 405,

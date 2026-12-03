@@ -150,6 +150,7 @@ export const AGENT_USE_CASE_SCOPES = [
     'transactional_email:write',
     'field_note:read',
     'field_note:write',
+    'hogs:read',
     'uploaded_media:read',
     'uploaded_media:write',
     'usage_metric:read',

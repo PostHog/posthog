@@ -253,6 +253,11 @@ def create_oauth_access_token(
     if task.origin_product == Task.OriginProduct.SLACK:
         token_options["include_slack_run_scope"] = True
     withheld = set(SUBSCRIPTION_RUN_WITHHELD_SCOPES) if run_uses_own_subscription(run_state) else set()
+    # Only a server-created Hogs profile may carry the topic-scoped scout grants.
+    # A client-supplied origin or explicit scope list cannot opt another task into Hogs.
+    hogs_grants = {"hogs_scout:read", "hogs_scout:write", "hogs_task:write"}.intersection(resolve_scopes(scopes))
+    if hogs_grants and (task.stored_profile is None or task.stored_profile.key not in {"hogs", "hogs_repository"}):
+        withheld.update(hogs_grants)
     if "internal_run:write" in resolve_scopes(scopes):
         # Flat scopes regain shared internal grants when resolved again during minting.
         withheld.update(RESEARCH_WITHHELD_SCOPES)

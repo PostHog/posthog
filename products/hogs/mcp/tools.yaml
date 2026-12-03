@@ -1,0 +1,109 @@
+category: Hogs
+feature: hogs
+url_prefix: /
+ui_apps: {}
+tools:
+    hogs-task-start:
+        operation: hogs_topics_start_task
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Start a task
+        description: Start an independent task for this topic. Reuse the request ID when retrying.
+    hogs-task-wait:
+        operation: hogs_topics_wait_tasks
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Wait for tasks
+        description: Wait for the selected tasks. Reuse the request ID when retrying.
+    hogs-task-answer:
+        operation: hogs_topics_answer_task
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Answer a task
+        description: Send the person's answer to a task asking for input. Reuse the request ID when retrying.
+    hogs-topic-list:
+        operation: hogs_topics_list
+        enabled: true
+        scopes:
+            - hogs:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: List Hogs topics
+        description: List private topics for the signed-in member in this project.
+    hogs-topic-get:
+        operation: hogs_topics_retrieve
+        enabled: true
+        scopes:
+            - hogs:read
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: Read a Hogs topic
+        description: Read the mission and linked PostHog task for one topic.
+    hogs-scout-create:
+        operation: hogs_topics_create_scout
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Set up a Scout for this topic
+        description: Create a native PostHog Scout for a requested recurring investigation. Its findings appear in the assigned Hogs topic. Repeating the same definition returns the linked scout.
+    hogs-scout-set-enabled:
+        operation: hogs_topics_set_scout_enabled
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Pause or resume a topic Scout
+        description: Set a linked native Scout's enabled state when the user asks to pause or resume monitoring.
+    hogs-routine-bind:
+        operation: hogs_topics_bind_routine
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Show a workflow as a topic routine
+        description: Link a PostHog workflow you created for this topic so it appears under the topic's Routines. Call it once, after the workflow exists. It does not enable or run the workflow.
+    hogs-topic-add-context:
+        operation: hogs_topics_add_context
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Add a goal, fact or rule to this topic
+        description: Save something the person asked you to keep on this topic. A goal is a target to track (give current and target when it is measured). A fact is something true that you should remember. A rule says whether you may act alone, must ask first, or must never do a kind of action. Adding the same thing twice changes nothing.
+    hogs-topic-add-source:
+        operation: hogs_topics_add_source
+        enabled: true
+        scopes:
+            - hogs_scout:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Link a source to this topic
+        description: Link a dashboard, insight, channel, project, page or another resource to the topic, so later work can read it. Find the resource first with the tools of its service and pass the ID that service uses. Use the MCP server name as the connection for a service outside PostHog. Linking the same resource twice changes nothing.

@@ -1,0 +1,107 @@
+export interface RunStep {
+    id: string
+    title: string
+    tool: string
+    label: string
+    detail: string
+    status?: string
+    input?: unknown
+    output?: unknown
+    internal: boolean
+}
+
+const INTERNAL_TOOLS = new Set(['StructuredOutput', 'TodoWrite', 'ToolSearch', 'task_summary_update'])
+
+function sentence(text: string): string {
+    const trimmed = text.trim().replace(/\s+/g, ' ')
+    return trimmed ? trimmed[0].toUpperCase() + trimmed.slice(1) : ''
+}
+
+function toolName(title: string, meta: unknown): string {
+    const name =
+        meta && typeof meta === 'object' && 'claudeCode' in meta
+            ? (meta as { claudeCode?: { toolName?: unknown } }).claudeCode?.toolName
+            : undefined
+    const raw = typeof name === 'string' && name ? name : title
+    return raw.replace(/^mcp__[^_]+(?:-[^_]+)*__/, '')
+}
+
+export function describeStep(
+    title: string,
+    tool: string,
+    input: unknown
+): Pick<RunStep, 'label' | 'detail' | 'internal'> {
+    const args = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
+    const internal = INTERNAL_TOOLS.has(tool) || INTERNAL_TOOLS.has(title)
+    if (tool === 'exec' || title === 'exec') {
+        const command = typeof args.command === 'string' ? args.command.trim() : ''
+        const [verb, name] = command.split(/\s+/, 2)
+        const target = name || verb || 'PostHog'
+        const context = typeof args.context === 'string' ? sentence(args.context) : ''
+        const fallback =
+            verb === 'info' ? `Look up ${target}` : verb === 'search' ? `Search ${target}` : `Run ${target}`
+        return { label: context || fallback, detail: target, internal }
+    }
+    if (tool === 'Skill') {
+        const skill = typeof args.skill === 'string' ? args.skill : title.replace(/^Skill:\s*/, '')
+        return {
+            label: skill && skill !== 'Skill' ? `Use the ${skill} skill` : 'Use a skill',
+            detail: 'skill',
+            internal,
+        }
+    }
+    if (typeof args.description === 'string' && args.description.trim()) {
+        return { label: sentence(args.description), detail: tool, internal }
+    }
+    return { label: sentence(title || tool) || 'Tool call', detail: title && title !== tool ? tool : '', internal }
+}
+
+export function applyToolUpdate(steps: Map<string, RunStep>, update: Record<string, unknown>): void {
+    const id = update.toolCallId
+    if (typeof id !== 'string') {
+        return
+    }
+    const prior = steps.get(id)
+    const title = (typeof update.title === 'string' && update.title) || prior?.title || ''
+    const tool = toolName(title, update._meta) || prior?.tool || title
+    const input =
+        update.rawInput && typeof update.rawInput === 'object' && Object.keys(update.rawInput).length
+            ? update.rawInput
+            : prior?.input
+    steps.set(id, {
+        id,
+        title,
+        tool: prior?.tool && prior.tool !== prior.title ? prior.tool : tool,
+        status: typeof update.status === 'string' ? update.status : prior?.status,
+        input,
+        output: update.rawOutput ?? prior?.output,
+        ...describeStep(title, prior?.tool && prior.tool !== prior.title ? prior.tool : tool, input),
+    })
+}
+
+export function readRunLog(logs: string): { messages: string[]; steps: RunStep[] } {
+    const messages: string[] = []
+    const steps = new Map<string, RunStep>()
+    for (const line of logs.split('\n')) {
+        if (!line) {
+            continue
+        }
+        try {
+            const { notification } = JSON.parse(line)
+            const update = notification?.params?.update
+            if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') {
+                messages.push(update.content.text)
+            } else if (
+                notification?.method === '_posthog/user_message' &&
+                typeof notification.params?.content === 'string'
+            ) {
+                messages.push('\n' + notification.params.content + '\n')
+            } else if (update?.toolCallId && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
+                applyToolUpdate(steps, update)
+            }
+        } catch {
+            continue
+        }
+    }
+    return { messages, steps: [...steps.values()] }
+}

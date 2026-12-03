@@ -1,0 +1,21 @@
+{
+    "extends": ["//"],
+    "tasks": {
+        "domain:build": {
+            "inputs": ["Cargo.toml", "Cargo.lock", "domain/**", "!domain/target/**", "packages/**"],
+            "cache": false
+        },
+        "backend:test": {
+            "dependsOn": ["domain:build"],
+            "inputs": [
+                "$TURBO_EXTENDS$",
+                "Cargo.toml",
+                "Cargo.lock",
+                "domain/**",
+                "!domain/target/**",
+                "packages/**",
+                "skills/working-with-hogs/SKILL.md"
+            ]
+        }
+    }
+}

@@ -224,6 +224,8 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'transactional_email:write',
     'field_note:read',
     'field_note:write',
+    'hogs:read',
+    'hogs:write',
     'uploaded_media:read',
     'uploaded_media:write',
     'usage_metric:read',

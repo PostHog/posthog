@@ -1,0 +1,111 @@
+.HogsChatResource {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    padding: 0;
+    margin: 6px 0 0;
+    list-style: none;
+}
+
+.HogsChatResource li {
+    min-width: 0;
+}
+
+.HogsChatResource a,
+.HogsChatResource__note {
+    display: inline-flex;
+    gap: 7px;
+    align-items: center;
+    max-width: 100%;
+    min-height: 23px;
+    padding: 1px 5px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--hogs-muted);
+    text-decoration: none;
+    border-radius: 5px;
+}
+
+.HogsChatResource a:hover,
+.HogsChatResource a:focus-visible {
+    color: var(--foreground);
+    text-decoration: none;
+    background: var(--fill-hover);
+}
+
+.HogsChatResource a:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 1px;
+}
+
+.HogsChatResource svg:not(.HogsTaskMark svg) {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+
+.HogsChatResource__type {
+    flex: none;
+    font-weight: 500;
+}
+
+.HogsChatResource__text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.HogsChatAttachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: flex-start;
+    justify-content: flex-end;
+    margin-top: 6px;
+    margin-left: auto;
+}
+
+.HogsChatAttachment {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 160px;
+    padding: 4px;
+    font-size: 12px;
+    color: inherit;
+    white-space: nowrap;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.HogsChatAttachment:hover {
+    color: inherit;
+    border-color: var(--muted-foreground);
+}
+
+.HogsChatAttachment img {
+    display: block;
+    max-width: 150px;
+    max-height: 110px;
+    object-fit: cover;
+    border-radius: 4px;
+}
+
+.HogsChatAttachment > svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.HogsChatAttachment:has(> svg) {
+    flex-direction: row;
+    align-items: center;
+    padding: 6px 8px;
+}
+
+.HogsChatAttachment span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}

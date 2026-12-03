@@ -1,0 +1,129 @@
+.HogsReportDetail__head,
+.HogsReportDetail__controls,
+.HogsScoutFinding {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+}
+
+.HogsReportDetail__head {
+    justify-content: space-between;
+}
+
+.HogsReportDetail__head h2 {
+    margin: 0;
+    font-size: 19px;
+    line-height: 1.4;
+}
+
+.HogsReportDetail__controls {
+    flex-wrap: wrap;
+    margin-block: 12px 20px;
+}
+
+.HogsThreadSources {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+
+    h4 {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 500;
+        color: var(--muted-foreground);
+    }
+}
+
+.HogsThreadSource {
+    padding: 2px 0 2px 12px;
+    margin: 0;
+    border-left: 2px solid var(--border);
+
+    figcaption {
+        display: flex;
+        gap: 6px;
+        align-items: baseline;
+        margin-bottom: 2px;
+        font-size: 12px;
+        color: var(--muted-foreground);
+
+        strong {
+            font-weight: 500;
+            color: var(--foreground);
+        }
+    }
+}
+
+.HogsScoutFindings {
+    display: grid;
+    gap: 6px;
+}
+
+.HogsScoutFinding {
+    position: relative;
+    align-items: flex-start;
+    padding: 14px;
+    background: var(--fill-hover);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+}
+
+.HogsScoutFinding > div {
+    flex: 1;
+    min-width: 0;
+}
+
+.HogsScoutFinding > svg {
+    flex-shrink: 0;
+    width: 14px;
+    margin-block: auto;
+    color: var(--muted-foreground);
+}
+
+.HogsScoutFinding__title {
+    font-weight: 600;
+    color: var(--foreground);
+}
+
+.HogsScoutFinding__title::after {
+    position: absolute;
+    inset: 0;
+    content: '';
+}
+
+.HogsScoutFinding__preview {
+    display: -webkit-box;
+    margin-top: 5px;
+    overflow: hidden;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+.HogsScoutFinding__preview p {
+    margin: 0;
+}
+
+@container hogs-scene (max-width: 560px) {
+    .HogsReportDetail__head h2 {
+        font-size: 17px;
+    }
+}
+
+.HogsReportDetail__meta {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: -4px 0 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.HogsUnread {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    background: var(--color-text-warning);
+    border-radius: 50%;
+}

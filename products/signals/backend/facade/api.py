@@ -5,7 +5,7 @@ import dataclasses
 from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from django.conf import settings
 from django.db import transaction
@@ -80,7 +80,11 @@ from products.signals.backend.briefing_reports import (
     report_ids_naming_user as report_ids_naming_user,
 )
 from products.signals.backend.contracts import DIRECT_STEERABLE_SOURCES, SIGNAL_VARIANT_LOOKUP, SignalRemediation
-from products.signals.backend.enums import SIGNAL_SOURCE_PRODUCT_LABELS, SignalSourceProduct
+from products.signals.backend.enums import (
+    SIGNAL_SOURCE_PRODUCT_LABELS,
+    SignalSourceProduct,
+    stored_scout_source_products,
+)
 from products.signals.backend.facade.source_scouts import (
     SOURCE_TEMPLATE_HASH_METADATA_KEY,
     SOURCE_TEMPLATE_METADATA_KEY,
@@ -1549,7 +1553,7 @@ def scout_reports_for_source(
     """
     skill_names = list(
         SignalScoutConfig.objects.for_team(team_id)
-        .filter(source_product=source_product, source_id=source_id)
+        .filter(source_product__in=stored_scout_source_products(source_product), source_id=source_id)
         .values_list("skill_name", flat=True)
     )
     if not skill_names:
@@ -1632,7 +1636,11 @@ def update_scout_for_source(
     deliberately not updatable here — prompt edits go through the scout surface, where the
     skill-authoring bar applies.
     """
-    config = SignalScoutConfig.objects.for_team(team_id).filter(id=config_id, source_product=source_product).first()
+    config = (
+        SignalScoutConfig.objects.for_team(team_id)
+        .filter(id=config_id, source_product__in=stored_scout_source_products(source_product))
+        .first()
+    )
     if config is None:
         return False
     update_fields: list[str] = ["updated_at"]
@@ -1669,7 +1677,11 @@ def delete_scout_for_source(*, team: "Team", source_product: str, config_id: str
         archive_skill,
     )
 
-    config = SignalScoutConfig.objects.for_team(team.id).filter(id=config_id, source_product=source_product).first()
+    config = (
+        SignalScoutConfig.objects.for_team(team.id)
+        .filter(id=config_id, source_product__in=stored_scout_source_products(source_product))
+        .first()
+    )
     if config is None:
         return False
     with transaction.atomic():
@@ -1691,6 +1703,7 @@ class SourceScout:
     skill_name: str
     enabled: bool
     created_at: datetime
+    display_name: str = ""
 
 
 @frozen
@@ -1714,18 +1727,63 @@ _STRUCTURED_OUTPUT_READ_LIMIT = 500
 _RUN_START_TOLERANCE = timedelta(seconds=1)
 
 
+class ScoutLifecycleRequest(Protocol):
+    """Request context passed to the Signals lifecycle service."""
+
+
+def set_source_scout_enabled(
+    *,
+    team: Team,
+    user: User,
+    source_product: str,
+    source_id: str,
+    config_id: uuid.UUID,
+    enabled: bool,
+    request: ScoutLifecycleRequest,
+) -> SourceScout | None:
+    """Apply a person's pause/resume to their source object's scout."""
+    from products.signals.backend.source_scout_lifecycle import set_source_scout_enabled as set_enabled
+
+    config = set_enabled(
+        team=team,
+        user=user,
+        source_product=source_product,
+        source_id=source_id,
+        config_id=config_id,
+        enabled=enabled,
+        request=request,
+    )
+    if config is None:
+        return None
+    return SourceScout(
+        config_id=str(config.id),
+        skill_name=config.skill_name,
+        enabled=config.enabled,
+        created_at=config.created_at,
+        display_name=config.display_name,
+    )
+
+
 def scouts_for_source(
     team_id: int, source_product: str, source_id: str, *, tag: str | None = None
 ) -> list[SourceScout]:
     """The scouts recorded as belonging to one source object, oldest first, optionally narrowed to a tag."""
-    configs = SignalScoutConfig.objects.for_team(team_id).filter(source_product=source_product, source_id=source_id)
+    configs = SignalScoutConfig.objects.for_team(team_id).filter(
+        source_product__in=stored_scout_source_products(source_product), source_id=source_id
+    )
     if tag is not None:
         configs = configs.filter(tags__contains=[tag])
     return [
-        SourceScout(config_id=str(config_id), skill_name=skill_name, enabled=enabled, created_at=created_at)
-        for config_id, skill_name, enabled, created_at in configs.order_by("created_at").values_list(
-            "id", "skill_name", "enabled", "created_at"
+        SourceScout(
+            config_id=str(config_id),
+            skill_name=skill_name,
+            enabled=enabled,
+            created_at=created_at,
+            display_name=display_name,
         )
+        for config_id, skill_name, enabled, created_at, display_name in configs.order_by(
+            "created_at", "pk"
+        ).values_list("id", "skill_name", "enabled", "created_at", "display_name")
     ]
 
 

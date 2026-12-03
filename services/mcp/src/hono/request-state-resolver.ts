@@ -19,12 +19,14 @@ import type { RequestProperties } from '@/lib/request-properties'
 import { filterStaffOnlyTools } from '@/lib/staff-only-tools'
 import type { McpMode } from '@/lib/utils'
 import { getServedSkillFeatureFlags } from '@/skills/served-skills'
+import { GENERATED_TOOLS as hogsTools } from '@/tools/generated/hogs'
 import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import {
     type FlagGatedTool,
     getFlagGatedTools,
     getRequiredFeatureFlags,
     getScopeGatedTools,
+    getToolDefinitions,
     type ScopeGatedTool,
 } from '@/tools/toolDefinitions'
 import type {
@@ -177,6 +179,24 @@ export function resolveMode(args: {
 
 export function tasksContextToolsToExclude(clientProfile: MCPClientProfile, taskId: string | undefined): string[] {
     return clientProfile.isPostHogCodeConsumer() && taskId ? [] : [...TASKS_CONTEXT_TOOL_NAMES]
+}
+
+// Product sessions are established by Tasks. User-supplied headers alone cannot enable the tools.
+export function hogsToolsToExclude(
+    taskId: string | undefined,
+    credentialTaskId: string | undefined,
+    scopes: readonly string[]
+): string[] {
+    const names = Object.keys(hogsTools)
+    if (!taskId || taskId !== credentialTaskId || !scopes.includes('hogs_scout:read')) {
+        return names
+    }
+    const definitions = getToolDefinitions()
+    return names.filter((name) =>
+        definitions[name]?.required_scopes?.some(
+            (scope) => (scope === 'hogs_scout:write' || scope === 'hogs_task:write') && !scopes.includes(scope)
+        )
+    )
 }
 
 /**
@@ -409,6 +429,7 @@ export class RequestStateResolver {
         const excludeTools = [
             ...switchToolsToExclude({ organizationId }),
             ...tasksContextToolsToExclude(clientProfile, props.taskId),
+            ...hogsToolsToExclude(props.taskId, _apiKey?.sandbox_task_id, apiKeyScopes),
             ...(apiKeyScopes.includes('internal_run:read') ? ['tasks-run-create', 'tasks-create-and-run'] : []),
             // The API refuses to create an organization for a key scoped to specific organizations.
             ...(_apiKey?.scoped_organizations?.length ? ['organization-create'] : []),
