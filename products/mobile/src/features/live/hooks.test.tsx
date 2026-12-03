@@ -15,7 +15,7 @@ import { RECONNECT_NOTICE_DELAY_MS } from '@/lib/useDelayedReconnecting'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
 import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
 
-import { useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
+import { useLiveComparison, useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
 import { useLivePreference } from './livePreference'
 import { clearLiveWorldShare, useLiveWorldShare } from './liveWorldStore'
 
@@ -163,6 +163,30 @@ async function refocus(rerender: (props: unknown) => void): Promise<void> {
 }
 
 describe('useLiveFeed', () => {
+    test('compares only the two filtered activity series in one window and stops on close', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        const selection = renderHook(() => useLivePreference())
+        act(() =>
+            selection.result.current.setLiveFilters('all', { ...DEFAULT_LIVE_TRAFFIC_FILTERS, countryCode: 'DE' })
+        )
+        const comparison = renderHook(() => useLiveComparison(true, false))
+        await advance(0)
+        expect(comparison.result.current.data).toHaveLength(2)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+        const [web, mobile] = mockFetchQuery.mock.calls.map(([query]) => query)
+        expect(web?.query).toContain(WEB_EVENT)
+        expect(mobile?.query).toContain(MOBILE_EVENT)
+        expect(web?.values).toEqual(mobile?.values)
+        for (const query of [web, mobile]) {
+            expect(query?.filters).toMatchObject({
+                filterTestAccounts: true,
+                properties: expect.arrayContaining([expect.objectContaining({ value: 'DE' })]),
+            })
+        }
+        comparison.unmount()
+        await advance(60_000)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+    })
     test.each([
         { preference: 'all', exclude: false, expectedCount: 91 },
         { preference: 'all', exclude: true, expectedCount: 3 },

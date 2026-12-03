@@ -109,9 +109,13 @@ Many pulls to refresh in a row can still empty the minute bucket. Reads then fai
 
 ## Screen
 
+Home pairs its traffic chart and recent events with audience-specific metrics when the scene has room for two columns. Opening an event on a wide screen shows the full stream beside its details. Narrow screens stack the cards and open event details in a sheet. The session list shows matching events from the most recent 50.
+
+With All selected, choose **Compare audiences** above the chart to compare Web and Mobile active users on one scale. Scrub the chart to inspect both series in the same minute. The comparison runs two audience-filtered activity queries on the Live cadence while open. **Overview** restores the combined chart.
+
 1. Title. Home and pushed Live show the Filters button beside More. The pushed screen retains its live dot and status line. There is no Pause control.
 2. Mobile activity shows DAU, WAU, sessions and installs; information buttons explain each metric.
-3. Stats (`live-stats`): Users online, Unique visitors and Pageviews, with metric explanations in a toast when a label is tapped. All, Web and Mobile explanations fit one or two lines at the default text size. Toasts wrap without truncation, including at larger accessibility text sizes. A changed number counts to its new value in 300 ms and flashes blue.
+3. Stats (`live-stats`): Users online, Unique visitors and Pageviews, with metric explanations in a toast when a label is tapped. All, Web and Mobile explanations fit one or two lines at the default text size. Toasts wrap without truncation, including at larger accessibility text sizes. A changed number counts to its new value in 300 ms and flashes blue, except the Users online value, which keeps its green color.
 4. Where visitors are (`live-map`): "18 countries · last 30 minutes", a world map, and "🇺🇸 United States leads with 15 visitors". Land is `segmentEmpty`; a country with visitors is blue by its share of the leading country's visitors, with the web's 30% floor toward the land color. The whole card opens Visitors by country.
 5. Active users per minute (`live-activity`): 30 stacked bars, new visitors (green) under returning visitors (blue), as the web draws them. A visitor is new in the first minute of the window that shows them. The line under the chart names the scrubbed minute, or the current one: "21:14 · 18 visitors · 9 pageviews". The last bar is in progress.
 6. Top pages and Top referrers (`live-top-pages`, `live-top-referrers`): ten rows with views and their share of the window's pageviews. A row that changes rank slides to its place with a ↑ or ↓ badge that fades after 4 seconds. "Direct / None" is in italics. App only shows Top screens (`live-top-screens`, column "Screen") in place of Top pages, with shares of the listed screen views, and no Top referrers.

@@ -26,6 +26,7 @@ interface LiveStatsProps {
     onAbout: (text: string) => void
     audience?: 'web' | 'mobile' | 'mixed'
     metrics?: Stat[]
+    online?: boolean
     compact?: boolean
 }
 
@@ -37,6 +38,7 @@ export function LiveStats({
     audience = 'web',
     metrics,
     compact = false,
+    online = false,
 }: LiveStatsProps): ReactElement {
     const colors = useColors()
     const styles = useStyles()
@@ -57,7 +59,7 @@ export function LiveStats({
         { key: 'pageviews', label: 'Pageviews', about: 'Pages viewed in the last 30 minutes.', value: pageviews },
     ]
     return (
-        <View style={styles.card} testID="live-stats">
+        <View style={[styles.card, !compact && styles.summary]} testID="live-stats">
             {stats.map((stat, index) => (
                 <Fragment key={stat.key}>
                     {index > 0 ? <View style={styles.divider} /> : null}
@@ -69,6 +71,9 @@ export function LiveStats({
                         testID={`live-stat-${stat.key}-label`}
                     >
                         <View style={[styles.labelButton, compact && styles.compactLabel]}>
+                            {stat.key === 'users-online' ? (
+                                <View style={[styles.dot, online && styles.onlineDot]} />
+                            ) : null}
                             <Text style={styles.label} numberOfLines={2}>
                                 {stat.label}
                             </Text>
@@ -83,7 +88,12 @@ export function LiveStats({
                                 />
                             </View>
                         ) : (
-                            <AnimatedCount value={stat.value} label={stat.label} testID={`live-stat-${stat.key}`} />
+                            <AnimatedCount
+                                online={stat.key === 'users-online'}
+                                value={stat.value}
+                                label={stat.label}
+                                testID={`live-stat-${stat.key}`}
+                            />
                         )}
                     </Pressable44>
                 </Fragment>
@@ -95,10 +105,12 @@ export function LiveStats({
 function AnimatedCount({
     value,
     label,
+    online,
     testID,
 }: {
     value: number | null
     label: string
+    online: boolean
     testID: string
 }): ReactElement {
     const colors = useColors()
@@ -140,7 +152,7 @@ function AnimatedCount({
     }, [value, reduced])
     return (
         <Text
-            style={[styles.value, changing && { color: colors.blue }]}
+            style={[styles.value, changing && { color: colors.blue }, online && styles.onlineValue]}
             numberOfLines={1}
             adjustsFontSizeToFit
             accessibilityLabel={`${label}: ${value === null ? 'not loaded' : groupThousands(value)}`}
@@ -153,6 +165,10 @@ function AnimatedCount({
 }
 
 const useStyles = createStyles(({ colors }) => ({
+    summary: { alignItems: 'center' },
+    dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.disabled },
+    onlineDot: { backgroundColor: colors.onlineGreen },
+    onlineValue: { color: colors.onlineGreen, fontSize: 48, lineHeight: 54 },
     loading: { height: 38, alignItems: 'flex-start', justifyContent: 'center' },
     card: {
         flexDirection: 'row',

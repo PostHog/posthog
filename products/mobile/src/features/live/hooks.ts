@@ -24,11 +24,18 @@ import { LIVE_DEMO_READ_MS, liveDemo, liveDemoState } from '@/demo/live'
 import { useAppActive } from '@/features/handoff/useTaskRun'
 import { reportScopeError } from '@/features/views/useViewsAccess'
 import { useItemErrors } from '@/features/views/viewsCache'
+import { isRecord } from '@/lib/records'
 import { sleep } from '@/lib/sleep'
 import { useDelayedReconnecting } from '@/lib/useDelayedReconnecting'
-import { liveProjectState, liveUsersOnlineFromQuery, liveUsersOnlineFromStats } from '@/model/adapters/live'
+import {
+    liveActivity,
+    liveProjectState,
+    liveUsersOnlineFromQuery,
+    liveUsersOnlineFromStats,
+} from '@/model/adapters/live'
 import {
     EMPTY_LIVE_SNAPSHOT,
+    type LiveActivity,
     type LiveMobileMetrics,
     type LiveProjectState,
     type LiveSnapshot,
@@ -802,4 +809,42 @@ export function useLiveWorld(filterTestAccounts = false, filterReady = true): Li
         reading: !denied && poller.state.reading,
         retry,
     }
+}
+
+/** Mount only while the All audience comparison is open. Both series use the same minute boundaries. */
+export function useLiveComparison(filterTestAccounts: boolean, paused: boolean): LiveControllerState<LiveActivity[]> {
+    const mode = useDataMode()
+    const scope = useProjectScope()
+    const { trafficFilters } = useLivePreference()
+    const read = async (signal: AbortSignal): Promise<LiveReadResult<LiveActivity[]>> => {
+        const now = Date.now()
+        const window = liveWindow(now)
+        const data = await Promise.all(
+            (['web', 'mobile'] as const).map(async (audience) => {
+                const source = sourceFor(mode, scope, audience, filterTestAccounts, trafficFilters)
+                if (!source) throw new Error('No Live data source')
+                const query = liveQuery('usersPageviews', {
+                    window,
+                    pathCleaning: false,
+                    webOnly: audience === 'web',
+                    mobileOnly: audience === 'mobile',
+                    filterTestAccounts,
+                    trafficFilters,
+                })
+                const answer = await source.run('usersPageviews', query, signal, now)
+                if (!isRecord(answer) || !Array.isArray(answer.results))
+                    throw new Error('Audience comparison is incomplete')
+                return liveActivity(answer, now)
+            })
+        )
+        return { data, complete: true }
+    }
+    return usePoller({
+        enabled: true,
+        paused,
+        read,
+        intervalMs: READ_INTERVAL_MS,
+        slowdown: READ_SLOWDOWN,
+        readKey: JSON.stringify([mode, scope?.host, scope?.projectId, filterTestAccounts, trafficFilters]),
+    }).state
 }

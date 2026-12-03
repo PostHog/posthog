@@ -34,7 +34,7 @@ export function LiveDot({ on, animate }: { on: boolean; animate: boolean }): Rea
         opacity: 0.5 * (1 - pulse.value),
         transform: [{ scale: 1 + pulse.value * 1.4 }],
     }))
-    const color = on ? colors.diffGreen : colors.disabled
+    const color = on ? colors.onlineGreen : colors.disabled
     return (
         <View style={styles.wrap} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             {pulsing ? <Animated.View style={[styles.dot, { backgroundColor: color }, halo]} /> : null}
