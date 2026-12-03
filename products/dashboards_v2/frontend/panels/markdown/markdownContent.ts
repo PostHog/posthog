@@ -99,3 +99,11 @@ function escapeLiterals(node: JSONContent): JSONContent {
 export function serializeMarkdown(editor: Editor): string {
     return editor.markdown ? editor.markdown.serialize(escapeLiterals(editor.getJSON())) : editor.getText()
 }
+
+/**
+ * Whether a clicked link may open: a web or mail link, a path on this site, or an anchor. `//host` and `/\host` leave the
+ * site, and so does one split by a tab or newline, which the browser drops before it reads the URL.
+ */
+export function isOpenableHref(href: string): boolean {
+    return /^(https?:|mailto:|\/(?![/\\])|#)/i.test(href.replace(/[\t\n\r]/g, ''))
+}

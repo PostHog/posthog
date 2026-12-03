@@ -12,7 +12,7 @@ import SourceParameters from '../_snippets/source-parameters.mdx'
 import SourceTables from '../_snippets/source-tables.mdx'
 import TroubleshootingLink from '../_snippets/dw-troubleshooting-link.mdx'
 
-Clockodo is a cloud-based time-tracking and project-management tool for agencies, service firms, and freelancers. This connector syncs your Clockodo time entries, attendance, absences, target hours, yearly co-worker reports, customers, projects, services, users, teams, and supporting reference data into the PostHog data warehouse so you can join tracked time and billing data with your product and revenue data.
+Clockodo is a cloud-based time-tracking and project-management tool for agencies, service firms, and freelancers. This connector syncs your Clockodo time entries, attendance, absences, target hours, yearly co-worker reports, holiday quotas, holiday and overtime carry-overs, holiday calendars, customers, projects, services, users, teams, and supporting reference data into the PostHog data warehouse so you can join tracked time and billing data with your product and revenue data.
 
 ## Prerequisites
 
@@ -44,10 +44,11 @@ All Clockodo tables are **full refresh** only. The Clockodo API does not expose 
 
 <SourceTables />
 
-Two tables cover a fixed period rather than your whole account history, because the Clockodo API bounds what they can return:
+Three tables cover a fixed period rather than your whole account history, because the Clockodo API bounds what they can return:
 
 - `work_times` starts at 21 August 2023, the first day the API reports attendance for.
 - `user_reports` covers 2011 to the current year. The API needs an explicit year per request, and Clockodo launched in 2011.
+- `nonbusiness_days` covers 2011 to next year. The API gives the date of a holiday for one year per request, so the table has one row for each holiday in each year.
 
 ## Troubleshooting
 

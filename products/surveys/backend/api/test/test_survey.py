@@ -1850,15 +1850,15 @@ class TestSurvey(APIBaseTest):
             (
                 "realtime_off",
                 None,
-                "Realtime is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
-                "turn realtime on, or to see why it can't be turned on.",
+                "Real-time is off for cohort 'Weekly visitors', so surveys can't target it. Open the cohort's page to "
+                "turn real-time on, or to see why it can't be turned on.",
             ),
             (
                 "realtime_not_ready",
                 datetime(2026, 1, 1, tzinfo=UTC),
                 "Cohort 'Weekly visitors' isn't ready for surveys yet. Preparing a cohort usually takes under 30 "
                 "minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows "
-                "as realtime.",
+                "as real-time.",
             ),
         ]
     )

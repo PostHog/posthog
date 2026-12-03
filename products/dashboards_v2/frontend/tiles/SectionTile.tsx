@@ -31,15 +31,17 @@ import {
 import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
 import { ActionContextMenu, hasMenuActions } from '../menu/ActionContextMenu'
+import { AppearanceScope } from '../panels/core/appearance'
 import { ErrorBoundary } from '../panels/core/ErrorBoundary'
 import { shownDescription } from '../panels/core/panelSchema'
 import { PanelMessage } from '../panels/core/PanelView'
-import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './core/DescriptionIcon'
+import { DescriptionIcon } from './core/DescriptionIcon'
 import { TapTooltip } from './core/TapTooltip'
 import { TileActions } from './core/TileActions'
 import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
+import { DESCRIPTION_IMAGE_ONLY_CLASS } from './core/tileParts'
 import { AddTileMenu } from './menu/AddTileMenu'
-import { useSectionActions, useSectionPlacementActions } from './menu/tileMenuActions'
+import { useSectionActions, useSectionPlacementActions } from './menu/useTileMenuActions'
 
 export type SectionGridProps = {
     gridId: string
@@ -67,7 +69,7 @@ export function SectionTile({
     /** Draws the section's own grid. Passed in because that grid draws sections too. */
     renderGrid: (grid: SectionGridProps) => ReactNode
 }): JSX.Element {
-    const { onEdit, onSectionFoldedChange, can } = useDashboard()
+    const { onEdit, onSectionFoldedChange, isAbleTo } = useDashboard()
     const collapsed = !!panel.collapsed
     const { mode: descriptionMode, text: description } = shownDescription(panel)
     const [draft, setDraft] = useState<string | null>(null)
@@ -76,7 +78,7 @@ export function SectionTile({
     const placementActions = useSectionPlacementActions(id, panel, () => setConfirmingRemove(true))
     const actions = useMemo(() => [...ownActions, ...placementActions], [ownActions, placementActions])
     const hasMenu = hasMenuActions(actions)
-    const showAdd = can('addTile')
+    const showAdd = isAbleTo('addTile')
 
     const descriptionRows = sectionDescriptionRows(panel)
     const onLiveRows = useCallback(
@@ -122,10 +124,7 @@ export function SectionTile({
                         description={
                             description &&
                             descriptionMode === 'below' && (
-                                <TapTooltip
-                                    text={description}
-                                    className="SectionTile__description TileGrid__text truncate text-left text-xs text-muted-foreground"
-                                >
+                                <TapTooltip text={description} className="SectionTile__description TileGrid__text">
                                     {description}
                                 </TapTooltip>
                             )
@@ -139,7 +138,7 @@ export function SectionTile({
                         <SectionTitle
                             title={panel.title}
                             collapsed={collapsed}
-                            canEdit={can('updateSection')}
+                            canEdit={isAbleTo('updateSection')}
                             onToggle={() => onSectionFoldedChange(id, !collapsed)}
                             onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
                             draft={draft}
@@ -148,7 +147,12 @@ export function SectionTile({
                         {description && descriptionMode === 'icon' && (
                             <>
                                 <DescriptionIcon description={description} />
-                                <span className={clsx(DESCRIPTION_IMAGE_ONLY_CLASS, DESCRIPTION_TEXT)}>
+                                <span
+                                    className={clsx(
+                                        DESCRIPTION_IMAGE_ONLY_CLASS,
+                                        'SectionTile__inline-description TileGrid__text'
+                                    )}
+                                >
                                     {description}
                                 </span>
                             </>
@@ -171,14 +175,16 @@ export function SectionTile({
                             }
                         >
                             <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
-                                {renderGrid({
-                                    gridId: id,
-                                    tiles: panel.tiles,
-                                    cols: layout.columns,
-                                    width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
-                                    editable,
-                                    onLiveRows,
-                                })}
+                                <AppearanceScope themeId={panel.appearance?.colorTheme}>
+                                    {renderGrid({
+                                        gridId: id,
+                                        tiles: panel.tiles,
+                                        cols: layout.columns,
+                                        width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                        editable,
+                                        onLiveRows,
+                                    })}
+                                </AppearanceScope>
                             </SectionBody>
                         </ErrorBoundary>
                     )}
@@ -195,7 +201,7 @@ function removeWarning(panel: SectionPanel): string {
 }
 
 /** A section is a quill card, so it reads like a tile that holds tiles. */
-export function Section({
+function Section({
     border = true,
     backgroundColor,
     children,
@@ -217,14 +223,8 @@ export function Section({
     )
 }
 
-// A long title stops here, so the description and the actions keep their room in the header.
-const TITLE_MAX_WIDTH = 'max-w-96'
-
-// It starts from no width and takes what the title leaves, so a long description never cuts the title short.
-const DESCRIPTION_TEXT = 'TileGrid__text min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground'
-
 /** The section's title bar, which is also what the section is dragged by. */
-export function SectionHeader({
+function SectionHeader({
     actions,
     description,
     children,
@@ -238,14 +238,14 @@ export function SectionHeader({
         <CardHeader
             className={clsx('SectionTile__header TileGrid__handle', description && 'SectionTile__header--described')}
         >
-            <div className="flex items-center gap-1 min-w-0">{children}</div>
+            <div className="SectionTile__heading">{children}</div>
             {description}
             {actions}
         </CardHeader>
     )
 }
 
-export function SectionTitle({
+function SectionTitle({
     title,
     collapsed,
     canEdit,
@@ -275,7 +275,7 @@ export function SectionTitle({
         label = (
             <Input
                 autoFocus
-                className="quill-card__title h-6 w-56"
+                className="SectionTile__title-input quill-card__title"
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 onBlur={commit}
@@ -292,29 +292,26 @@ export function SectionTitle({
         label = (
             <Button
                 size="xs"
-                className={clsx('quill-card__title min-w-0 shrink', TITLE_MAX_WIDTH)}
+                className="SectionTile__title quill-card__title shrink"
                 // The title is cut off past its width, so the tooltip is where the whole of it shows.
                 tooltip={`Rename "${title}"`}
                 data-attr="dashboard-v2-section-rename"
                 onClick={() => setDraft(title)}
             >
-                <span className="truncate">{title}</span>
+                <span className="SectionTile__title-text">{title}</span>
             </Button>
         )
     } else {
         label = (
             // A tap opens the whole title, because a touch screen has no hover to show what the header cuts off.
-            <TapTooltip
-                text={title}
-                className={clsx('quill-card__title TileGrid__text truncate text-left', TITLE_MAX_WIDTH)}
-            >
+            <TapTooltip text={title} className="SectionTile__title quill-card__title TileGrid__text">
                 {title}
             </TapTooltip>
         )
     }
 
     return (
-        <div className="flex items-center gap-1 min-w-0">
+        <div className="SectionTile__heading">
             <Button
                 size="icon-xs"
                 className="SectionTile__toggle"
@@ -325,7 +322,7 @@ export function SectionTitle({
             >
                 {/* One icon turned, because the down chevron's glyph is drawn smaller than the right one. */}
                 <IconChevronRight
-                    className={clsx('transition-transform motion-reduce:transition-none', !collapsed && 'rotate-90')}
+                    className={clsx('SectionTile__chevron', !collapsed && 'SectionTile__chevron--open')}
                 />
             </Button>
             {label}
@@ -333,10 +330,10 @@ export function SectionTitle({
     )
 }
 
-export function SectionBody({ emptyLabel, children }: { emptyLabel: string | null; children: ReactNode }): JSX.Element {
+function SectionBody({ emptyLabel, children }: { emptyLabel: string | null; children: ReactNode }): JSX.Element {
     return (
         <CardContent className="SectionTile__body">
-            {emptyLabel && <span className="SectionTile__empty text-sm text-muted-foreground">{emptyLabel}</span>}
+            {emptyLabel && <span className="SectionTile__empty">{emptyLabel}</span>}
             {children}
         </CardContent>
     )
