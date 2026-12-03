@@ -42,11 +42,10 @@ const WizardRailButton = lazyWithRetry(() =>
 
 const BOOT_LAYOUT_WRITE_DELAY_MS = 500
 
+// One payload per pane, made once, so a payload keeps its identity across renders.
 const RAIL_PREVIEWS = Object.fromEntries(
-    Object.keys(TODAY_PANES)
-        .filter((pane) => pane !== 'home')
-        .map((pane) => [pane, { kind: 'rail', pane }])
-) as Partial<Record<TodayRailPane, TodayRailPreview>>
+    Object.keys(TODAY_PANES).map((pane) => [pane, { kind: 'rail', pane }])
+) as Record<TodayRailPane, TodayRailPreview>
 
 export function railPanesThatFit(
     panes: TodayRailPane[],
@@ -100,8 +99,12 @@ export function TodayRail(): JSX.Element {
         return () => window.clearTimeout(timer)
     }, [visiblePanes.length, footPaneShown, dockedSidebarWidth])
 
-    const renderTile = (pane: TodayRailPane): JSX.Element => {
-        const tile = (
+    const renderTile = (pane: TodayRailPane): JSX.Element => (
+        <TodayPreviewTrigger
+            payload={RAIL_PREVIEWS[pane]}
+            disabled={activePane === pane && sidebarVisible}
+            className="w-full min-w-0"
+        >
             <TodayRailTile
                 label={TODAY_PANES[pane].label}
                 icon={TODAY_PANES[pane].icon}
@@ -116,20 +119,8 @@ export function TodayRail(): JSX.Element {
                 iconOnly={railIconOnly}
                 onPointerEnter={pane === 'spaces' ? () => setChatsPreviewed(true) : undefined}
             />
-        )
-        const preview = RAIL_PREVIEWS[pane]
-        return preview ? (
-            <TodayPreviewTrigger
-                payload={preview}
-                disabled={activePane === pane && sidebarVisible}
-                className="w-full min-w-0"
-            >
-                {tile}
-            </TodayPreviewTrigger>
-        ) : (
-            tile
-        )
-    }
+        </TodayPreviewTrigger>
+    )
 
     return (
         <TodayPreviewCardProvider disabled={tourActive} onOpenChange={setCardOpen}>
