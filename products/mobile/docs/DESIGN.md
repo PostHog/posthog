@@ -298,7 +298,9 @@ In Live filters, dragging down from an editor returns to the filter list with th
   Project card (search field, projects grouped by organization, check on the current one),
   chat sheet with @-mention popover, the Model and Mode chips, and the session thread. The chat sheet shares the sheets' grabber
   and drag-down dismissal (`useSheetDrag`), on its header only, so a drag never competes with the thread's scroll.
-- **Sign-in**: the logo, form and account link are vertically centered above the legal footer. Privacy policy and Terms sit at the bottom safe area. The page scrolls when the form needs more room, including with the keyboard open.
+- **Sign-in**: the logo, form and account link are vertically centered in the safe area when there is room.
+  On shorter displays, they sit as close to the middle as the Privacy policy and Terms links allow.
+  The legal links sit at the bottom safe area, and the page scrolls when it needs more room, including with the keyboard open.
 - **Settings**: minimal, built from the same tokens. The large title scrolls with the content.
   A centered title fades into the navigation row as the large title scrolls out, using the shared page-title pattern.
   Groups run Start page, Project, Notifications, Appearance, Demo (dev builds), App, Account, Environment (internal builds), Legal, then Sign out.
