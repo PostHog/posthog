@@ -761,6 +761,10 @@ def sync_feature_flag_replicas(
         flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids, final_attempt=final_attempt
     )
     if retry_ids:
+        # Callers pass flag_id positionally, and a retry without args reuses the first call's args, so it goes in
+        # args here too.
         raise self.retry(
-            kwargs={"flag_id": flag_id, "replica_ids": retry_ids}, countdown=min(30 * 2**self.request.retries, 900)
+            args=(flag_id,),
+            kwargs={"acting_user_id": acting_user_id, "replica_ids": retry_ids},
+            countdown=min(30 * 2**self.request.retries, 900),
         )

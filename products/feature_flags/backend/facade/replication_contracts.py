@@ -54,6 +54,9 @@ class SourceSave:
     deleted: bool = False
     # The parts the replicas keep in sync, or None to leave them as they are.
     replicated_parts: list[str] | None = None
+    is_remote_configuration: bool = False
+    # The projects the request's credential may reach, or None when it may reach every project.
+    reachable_project_ids: frozenset[int] | None = None
 
 
 @frozen

@@ -123,7 +123,7 @@ export const FeatureFlagReplicationLinksCreateBody = () => zod.object({
 })
 
 /**
- * Stop sending feature flags between the two projects. Requires admin access to both projects.
+ * Stop sending feature flags between the two projects. Requires admin access to this project, so either project can stop the replication.
  * @summary Remove a replication link
  */
 export const FeatureFlagReplicationLinksDestroyParams = () => zod.object({

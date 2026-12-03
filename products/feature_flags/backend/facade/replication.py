@@ -53,9 +53,19 @@ def replication_targets(flag_id: int) -> list[ReplicationTarget]:
     return _service.replication_targets(flag_id)
 
 
+def replication_targets_by_flag(flag_ids: Iterable[int]) -> dict[int, list[ReplicationTarget]]:
+    """``replication_targets`` of several source flags, in one query. A flag with no targets has no entry."""
+    return _service.replication_targets_by_flag(flag_ids)
+
+
 def replica_source(source_flag_id: int) -> ReplicaSource | None:
     """The source flag of a replica, or None when it no longer exists."""
     return _service.replica_source(source_flag_id)
+
+
+def replica_sources_by_id(source_flag_ids: Iterable[int]) -> dict[int, ReplicaSource]:
+    """``replica_source`` of several source flags, in one query. A source that no longer exists has no entry."""
+    return _service.replica_sources_by_id(source_flag_ids)
 
 
 def plan_source_save(flag_id: int | None, save: SourceSave, *, team: Team, user: User | None) -> SourceSavePlan:
@@ -67,6 +77,12 @@ def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) 
     """Store the projects a saved flag replicates to and the parts they keep in sync, and sync the new or changed
     ones after the commit."""
     _service.apply_source_save(flag_id, plan, user=user)
+
+
+def check_can_sync(flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
+    """Raise PermissionDenied unless ``user`` can write every attached replica of the flag, and the request's
+    credential can reach its project when ``reachable_project_ids`` limits it."""
+    _service.check_can_sync(flag_id, user=user, reachable_project_ids=reachable_project_ids)
 
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:

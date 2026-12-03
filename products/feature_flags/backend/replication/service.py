@@ -72,34 +72,47 @@ def remove_replication_links_of_teams(team_ids: Iterable[int], *, user: User | N
 
 def replication_targets(flag_id: int) -> list[ReplicationTarget]:
     """The projects a source flag replicates to, with the state of each replica."""
+    return replication_targets_by_flag([flag_id]).get(flag_id, [])
+
+
+def replication_targets_by_flag(flag_ids: Iterable[int]) -> dict[int, list[ReplicationTarget]]:
+    """``replication_targets`` of several source flags, in one query. A flag with no targets has no entry."""
     rows = (
         FeatureFlagReplica.objects.unscoped()
-        .filter(source_flag_id=flag_id)
+        .filter(source_flag_id__in=list(flag_ids))
         .select_related("target_team")
         .order_by("id")
     )
-    return [
-        ReplicationTarget(
-            project_id=row.target_team_id,
-            project_name=row.target_team.name,
-            status=row.status,
-            replica_flag_id=row.replica_flag_id,
-            last_synced_at=row.last_synced_at,
-            last_error=row.last_error,
-            replicated_parts=list(row.replicated_parts),
+    targets: dict[int, list[ReplicationTarget]] = {}
+    for row in rows:
+        targets.setdefault(row.source_flag_id, []).append(
+            ReplicationTarget(
+                project_id=row.target_team_id,
+                project_name=row.target_team.name,
+                status=row.status,
+                replica_flag_id=row.replica_flag_id,
+                last_synced_at=row.last_synced_at,
+                last_error=row.last_error,
+                replicated_parts=list(row.replicated_parts),
+            )
         )
-        for row in rows
-    ]
+    return targets
 
 
 def replica_source(source_flag_id: int) -> ReplicaSource | None:
     """The source flag of a replica, or None when it no longer exists."""
-    source = FeatureFlag.objects_including_soft_deleted.filter(pk=source_flag_id).select_related("team").first()
-    if source is None:
-        return None
-    return ReplicaSource(
-        flag_id=source.pk, flag_key=source.key, project_id=source.team_id, project_name=source.team.name
-    )
+    return replica_sources_by_id([source_flag_id]).get(source_flag_id)
+
+
+def replica_sources_by_id(source_flag_ids: Iterable[int]) -> dict[int, ReplicaSource]:
+    """``replica_source`` of several source flags, in one query. A source that no longer exists has no entry."""
+    sources = FeatureFlag.objects_including_soft_deleted.filter(pk__in=list(source_flag_ids)).select_related("team")
+    return {
+        source.pk: ReplicaSource(
+            flag_id=source.pk, flag_key=source.key, project_id=source.team_id, project_name=source.team.name
+        )
+        for source in sources
+    }
 
 
 def plan_source_save(flag_id: int | None, save: SourceSave, *, team: Team, user: User | None) -> SourceSavePlan:
@@ -115,6 +128,11 @@ def apply_source_save(flag_id: int, plan: SourceSavePlan, *, user: User | None) 
     rows = _sources.apply_source_save(flag, plan, user=user)
     if rows:
         enqueue_sync(flag_id, replica_ids=rows)
+
+
+def check_can_sync(flag_id: int, *, user: User, reachable_project_ids: frozenset[int] | None) -> None:
+    """Raise PermissionDenied unless the user can write every attached replica of the flag."""
+    _sources.check_can_sync(FeatureFlag.objects.get(pk=flag_id), user=user, reachable_project_ids=reachable_project_ids)
 
 
 def enqueue_sync(flag_id: int, *, acting_user_id: int | None = None, replica_ids: list[int] | None = None) -> None:
