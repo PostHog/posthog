@@ -104,6 +104,7 @@ from products.warehouse_sources.backend.facade.source_management import (
     source_type_supports_cdc,
     sql_schema_metadata,
     supports_adding_tables,
+    uses_ssh_tunnel,
     validate_and_coerce_row_filters,
 )
 from products.warehouse_sources.backend.facade.sync_alerts import create_default_failure_alert
@@ -859,7 +860,7 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
                 if existing_group.get(key) and not incoming_group.get(key):
                     merged_group[key] = existing_group[key]
             # Drop the other spelling so parsing can't see two competing groups.
-            for key in helpers._name_variants(group_key):
+            for key in helpers.field_name_variants(group_key):
                 new_job_inputs.pop(key, None)
             new_job_inputs[incoming_key] = merged_group
 
@@ -930,6 +931,13 @@ class ExternalDataSourceSerializers(UserAccessControlSerializerMixin, serializer
         validated_data["job_inputs"] = validated_job_inputs
 
         if job_inputs_were_submitted and (connection_config_changed or instance.is_direct_query):
+            sync_config_error = source.validate_sync_config(
+                lambda: source_config,
+                lambda name: instance.schemas.filter(name=name, should_sync=True, deleted=False).exists(),
+            )
+            if sync_config_error:
+                raise ValidationError(sync_config_error)
+
             effective_api_version = source.resolve_api_version(instance.api_version)
             try:
                 if isinstance(source, (PostgresSource, MySQLSource)):
@@ -1391,6 +1399,16 @@ SETUP_400_DESCRIPTION = (
 )
 
 
+def _saved_source_uses_ssh_tunnel(source: ExternalDataSource) -> bool:
+    # Analytics only, and it runs after the update is saved, so no failure here may fail the request.
+    try:
+        config = base.SourceRegistry.get_source(source.source_type).parse_config(SourceInputsStore.load(source))
+        return uses_ssh_tunnel(config)
+    except Exception:
+        base.logger.warning("Could not read saved source inputs for analytics", source_id=str(source.pk), exc_info=True)
+        return False
+
+
 def _reserved_name_response() -> Response:
     return setup_error_response(
         SourceSetupErrorCode.RESERVED_NAME, f"{helpers.RESERVED_SOURCE_NAME_MESSAGE} Choose a different prefix."
@@ -1561,6 +1579,8 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "source_type": instance.source_type,
                 "created_via": instance.created_via,
                 "source_id": str(instance.pk),
+                "source_access_method": instance.access_method,
+                "ssh_tunnel_enabled": _saved_source_uses_ssh_tunnel(instance),
                 "used_stored_credential": "payload" in serializer.validated_data,
             },
             team=self.team,
@@ -1791,6 +1811,11 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                         )
                     },
                 )
+
+        enabled_schema_names = {schema["name"] for schema in payload_schemas if schema.get("should_sync", False)}
+        sync_config_error = source.validate_sync_config(lambda: source_config, enabled_schema_names.__contains__)
+        if sync_config_error:
+            return setup_error_response(SourceSetupErrorCode.INVALID_CONFIG, sync_config_error)
 
         new_source_model = SourceInputsStore.create(
             source_id=str(uuid.uuid4()),
@@ -2374,6 +2399,7 @@ class ExternalDataSourceSetupMixin(base.ExternalDataSourceViewSetBase):
                 "created_via": created_via,
                 "source_access_method": access_method,
                 "direct_query_enabled": direct_query_enabled,
+                "ssh_tunnel_enabled": uses_ssh_tunnel(source_config),
                 "schema_count": len(active_schemas),
                 "source_id": str(new_source_model.pk),
             },

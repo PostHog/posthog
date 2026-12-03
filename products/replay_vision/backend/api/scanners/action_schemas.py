@@ -2,8 +2,6 @@
 
 from typing import Any
 
-from django.db import models
-
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -14,6 +12,7 @@ from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltI
 from products.replay_vision.backend.impact import DEFAULT_IMPACT_WINDOW_DAYS
 from products.replay_vision.backend.models.replay_observation import ObservationVerdict
 from products.replay_vision.backend.models.replay_scanner import ScannerModel, ScannerType
+from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH, MAX_TAG_LENGTH, scanner_config_error
 from products.replay_vision.backend.scanner_query import ScannerQueryError, chosen_scope
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
@@ -60,16 +59,6 @@ class BulkObserveRequestSerializer(serializers.Serializer):
             "reported as skipped rather than failing the whole batch. Already-running sessions are a no-op."
         ),
     )
-
-
-class ScanOutcome(models.TextChoices):
-    STARTED = "started", "Started"
-    ALREADY_RUNNING = "already_running", "Already running"
-    ALREADY_SCANNED = "already_scanned", "Already scanned"
-    SKIPPED_LIMIT = "skipped_limit", "Skipped, in-flight limit reached"
-    SKIPPED_QUOTA = "skipped_quota", "Skipped, the org's credit quota for this period was reached"
-    SKIPPED_SCANNER_LIMIT = "skipped_scanner_limit", "Skipped, scanner's own credit limit reached"
-    FAILED = "failed", "Failed to start"
 
 
 class BulkObserveResultSerializer(serializers.Serializer):

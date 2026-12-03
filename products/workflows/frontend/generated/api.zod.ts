@@ -2085,6 +2085,12 @@ export const HogFlowsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                     .string()
                     .max(hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneDistinctIdMax)
                     .nullish(),
+                type: zod
+                    .enum(['human', 'service_account'])
+                    .describe('\* `human` - Human\n\* `service_account` - Service account')
+                    .describe(
+                        'Whether this user is a human or a service account.\n\n\* `human` - Human\n\* `service_account` - Service account'
+                    ),
                 first_name: zod
                     .string()
                     .max(hogFlowsInvocationsCreateBodyConfigurationOneCreatedByOneFirstNameMax)
@@ -3501,67 +3507,6 @@ export const PushTokenImportsCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * How people open the doors of the Workflows advent calendar and answer its questions.
- */
-export const WorkflowAdventCalendarAnswerBody = /* @__PURE__ */ zod.object({
-    day: zod
-        .union([zod.literal(2), zod.literal(5), zod.literal(10), zod.literal(13), zod.literal(18), zod.literal(21)])
-        .describe(
-            '\* `2` - Favorite founder\n\* `5` - Pineapple on pizza\n\* `10` - Tabs or spaces\n\* `13` - Dark or light mode\n\* `18` - Ship on a Friday\n\* `21` - Coffee or tea'
-        )
-        .describe(
-            'The calendar day of the question the person answers.\n\n\* `2` - Favorite founder\n\* `5` - Pineapple on pizza\n\* `10` - Tabs or spaces\n\* `13` - Dark or light mode\n\* `18` - Ship on a Friday\n\* `21` - Coffee or tea'
-        ),
-    option: zod
-        .enum(['james', 'tim', 'yes', 'no', 'tabs', 'spaces', 'dark', 'light', 'coffee', 'tea'])
-        .describe(
-            '\* `james` - James\n\* `tim` - Tim\n\* `yes` - Yes\n\* `no` - No\n\* `tabs` - Tabs\n\* `spaces` - Spaces\n\* `dark` - Dark mode\n\* `light` - Light mode\n\* `coffee` - Coffee\n\* `tea` - Tea'
-        )
-        .describe(
-            "The option the person picks. It must be one of the two options of that day's question.\n\n\* `james` - James\n\* `tim` - Tim\n\* `yes` - Yes\n\* `no` - No\n\* `tabs` - Tabs\n\* `spaces` - Spaces\n\* `dark` - Dark mode\n\* `light` - Light mode\n\* `coffee` - Coffee\n\* `tea` - Tea"
-        ),
-})
-
-/**
- * How people open the doors of the Workflows advent calendar and answer its questions.
- */
-export const workflowAdventCalendarOpenBodyDayMax = 24
-
-export const workflowAdventCalendarOpenBodyHoggyMax = 64
-
-export const workflowAdventCalendarOpenBodyHoggyRegExp = new RegExp('^[a-z0-9-]+$')
-export const workflowAdventCalendarOpenBodyUtcOffsetMinutesMin = -720
-export const workflowAdventCalendarOpenBodyUtcOffsetMinutesMax = 840
-
-export const WorkflowAdventCalendarOpenBody = /* @__PURE__ */ zod.object({
-    day: zod
-        .number()
-        .min(1)
-        .max(workflowAdventCalendarOpenBodyDayMax)
-        .describe('The calendar day of the door, 1 to 24.'),
-    hoggy: zod
-        .string()
-        .max(workflowAdventCalendarOpenBodyHoggyMax)
-        .regex(workflowAdventCalendarOpenBodyHoggyRegExp)
-        .describe(
-            'The slug of the hoggy the door showed: lowercase letters, digits and hyphens, at most 64 characters.'
-        ),
-    utc_offset_minutes: zod
-        .number()
-        .min(workflowAdventCalendarOpenBodyUtcOffsetMinutesMin)
-        .max(workflowAdventCalendarOpenBodyUtcOffsetMinutesMax)
-        .describe(
-            "The browser's offset from UTC in minutes, east positive, from -720 to 840. A later rule uses it to tell which local day the person opened the door on."
-        ),
-    user_uuid: zod
-        .uuid()
-        .optional()
-        .describe(
-            'The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409.'
-        ),
-})
-
-/**
  * Workflow ideas written by AI from the project's own events. Both calls are free for the customer.
  */
 export const workflowDataSuggestionsBuildBodyRetryDefault = false
@@ -3651,8 +3596,10 @@ export const WorkflowEmailDraftsCreateBody = /* @__PURE__ */ zod.object({
  * Turns Customer.io automations into draft workflows. Pass each automation as Customer.io's Journeys UI API returns it. Pass the templates its messages use, or leave them out when the project stored a Customer.io App API key, and PostHog reads them. Each result lists what the import changed or left out. Importing an automation again updates its draft, unless that workflow is no longer a draft. Set dry_run to preview without saving.
  * @summary Import Customer.io automations as draft workflows
  */
+export const workflowImportsCreateBodySenderIdentitiesItemIdOneMax = 200
+
 export const workflowImportsCreateBodySenderIdentitiesItemNameDefault = ``
-export const workflowImportsCreateBodySegmentsItemIdMax = 200
+export const workflowImportsCreateBodySegmentsItemIdOneMax = 200
 
 export const workflowImportsCreateBodyDryRunDefault = false
 
@@ -3702,7 +3649,9 @@ export const WorkflowImportsCreateBody = /* @__PURE__ */ zod.object({
     sender_identities: zod
         .array(
             zod.object({
-                id: zod.string().describe("The sender identity's id, which templates name in `from_identity_id`."),
+                id: zod
+                    .union([zod.string().max(workflowImportsCreateBodySenderIdentitiesItemIdOneMax), zod.number()])
+                    .describe("The sender identity's id, which templates name in `from_identity_id`."),
                 email: zod.email().describe('The address the sender sends from.'),
                 name: zod
                     .string()
@@ -3717,7 +3666,9 @@ export const WorkflowImportsCreateBody = /* @__PURE__ */ zod.object({
     segments: zod
         .array(
             zod.object({
-                id: zod.string().max(workflowImportsCreateBodySegmentsItemIdMax).describe("The segment's id."),
+                id: zod
+                    .union([zod.string().max(workflowImportsCreateBodySegmentsItemIdOneMax), zod.number()])
+                    .describe("The segment's id."),
                 name: zod.string().describe("The segment's name."),
                 type: zod.string().describe("The segment's type: `dynamic`, or `static` for a hand-made list."),
                 conditions: zod

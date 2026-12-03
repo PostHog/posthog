@@ -1,0 +1,10 @@
+--- .github/actions/setup-sqlx-cli/action.yml
++++ .depot/actions/setup-sqlx-cli/action.yml
+@@
++# Depot mirror of .github/actions/setup-sqlx-cli. Only the cache restore differs. It sets
++# timeout-minutes, which GitHub Actions rejects in a composite step.
+ name: Setup sqlx-cli
+@@
+           id: cache-sqlx-cli
++          timeout-minutes: 2
+           continue-on-error: true

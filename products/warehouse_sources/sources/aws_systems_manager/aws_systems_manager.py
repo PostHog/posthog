@@ -7,6 +7,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 import requests
+import structlog
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.serialize import create_serializer
@@ -29,10 +30,13 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     aws_redact_values,
     flatten_nested,
+    from_epoch,
     frozen,
     make_tracked_session,
     sign_aws_request,
 )
+
+logger = structlog.get_logger(__name__)
 
 TRANSPORT_RETRY = BoundedRetry(
     total=3,
@@ -59,6 +63,7 @@ PLACEHOLDER_PARENTS: dict[str, dict[str, Any]] = {
     "managed_instances": {"InstanceId": _PLACEHOLDER_INSTANCE_ID},
     "associations": {"AssociationId": _PLACEHOLDER_UUID},
     "association_executions": {"AssociationId": _PLACEHOLDER_UUID, "ExecutionId": _PLACEHOLDER_UUID},
+    "automation_executions": {"AutomationExecutionId": _PLACEHOLDER_UUID},
 }
 
 
@@ -150,6 +155,9 @@ def request_payload(endpoint: SystemsManagerEndpoint, *, probe: bool = False) ->
     payload: dict[str, Any] = {"MaxResults": endpoint.probe_size if probe else endpoint.page_size}
     if endpoint.operation == "GetInventory":
         payload["ResultAttributes"] = [{"TypeName": "AWS:InstanceInformation"}]
+    if endpoint.operation == "ListCommandInvocations":
+        # Plugin details carry the per-node start and end times, response code, and output.
+        payload["Details"] = True
     return payload
 
 
@@ -200,6 +208,8 @@ def child_payloads(
         return [{"InstanceIds": [parent["InstanceId"]]}]
     if endpoint.operation == "DescribeInstancePatches":
         return [{"InstanceId": parent["InstanceId"]}]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [{"AutomationExecutionId": parent["AutomationExecutionId"]}]
     raise ValueError(f"AWS Systems Manager table has no parent mapping: {endpoint.operation}")
 
 
@@ -216,13 +226,32 @@ def page_child_payloads(
     ]
 
 
+def _is_epoch(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _iso_timestamps(value: Any, names: tuple[str, ...]) -> Any:
+    # List items stay JSON, so store ISO strings rather than datetime objects.
+    if not isinstance(value, dict):
+        return value
+    converted = dict(value)
+    for name in names:
+        if _is_epoch(value.get(name)):
+            converted[name] = from_epoch(value[name]).isoformat()
+    return converted
+
+
 def normalize_row(item: dict[str, Any], endpoint: SystemsManagerEndpoint, region: str) -> dict[str, Any]:
-    row = flatten_nested({key: json.dumps(value) if key in _JSON_COLUMNS else value for key, value in item.items()})
+    json_columns = _JSON_COLUMNS.union(endpoint.json_columns)
+    for list_key, names in endpoint.list_item_timestamps:
+        values = item.get(list_key)
+        if isinstance(values, list):
+            item = {**item, list_key: [_iso_timestamps(value, names) for value in values]}
+    row = flatten_nested({key: json.dumps(value) if key in json_columns else value for key, value in item.items()})
     row["region"] = region
     for name in endpoint.timestamps:
-        value = row.get(name)
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            row[name] = dt.datetime.fromtimestamp(value, tz=dt.UTC)
+        if _is_epoch(row.get(name)):
+            row[name] = from_epoch(row[name])
     return row
 
 
@@ -233,6 +262,11 @@ def page_rows(
     if endpoint.operation == "DescribeInstancePatches":
         # Patches do not name the node they belong to.
         return [{**normalize_row(item, endpoint, region), "instance_id": payload["InstanceId"]} for item in items]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [
+            {**normalize_row(item, endpoint, region), "automation_execution_id": payload["AutomationExecutionId"]}
+            for item in items
+        ]
     if endpoint.operation != "ListInventoryEntries":
         return [normalize_row(item, endpoint, region) for item in items]
     capture_time = body.get("CaptureTime")
@@ -347,10 +381,20 @@ class SystemsManagerWalk:
         if level == len(self._chain) - 1:
             token = state.next_token if state else None
             resumed = token is not None
+            pages = 0
             while True:
                 body, token = self._fetch(endpoint, payload, token, resumed=resumed, child=level > 0)
                 resumed = False
                 next_token = _next_token(body, token)
+                pages += 1
+                if next_token is not None and endpoint.max_pages_per_parent and pages >= endpoint.max_pages_per_parent:
+                    logger.warning(
+                        "aws_systems_manager_page_cap_reached",
+                        operation=endpoint.operation,
+                        page_cap=endpoint.max_pages_per_parent,
+                        parent={name: value for name, value in payload.items() if name != "MaxResults"},
+                    )
+                    next_token = None
                 rows = page_rows(endpoint, body, payload, self._client.region)
                 yield (
                     rows,

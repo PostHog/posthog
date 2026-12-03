@@ -324,7 +324,6 @@ const TRIPWIRE_RULES = [
     ['.depot/workflows/ci-backend.yml', PYTHON],
     ['.github/workflows/ci-backend-update-test-timing.yml', PYTHON],
     ['.github/workflows/ci-backend-schema-mirror.yml', PYTHON_NO_VENDORS],
-    ['.github/workflows/ci-depot-action-mirrors.yml', PYTHON_NO_VENDORS],
     ['.github/workflows/ci-dagster.yml', PYTHON_NO_VENDORS],
     ['.github/workflows/ci-inbox-ranking.yml', PYTHON_NO_VENDORS],
     ['.github/workflows/ci-rust.yml', RUST],

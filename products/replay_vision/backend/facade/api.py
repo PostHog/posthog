@@ -419,3 +419,11 @@ def signal_emitting_scanner_ids(team_id: int, scanner_ids: list[str]) -> set[str
             team_id=team_id, id__in=scanner_ids, enabled=True, emits_signals=True
         ).values_list("id", flat=True)
     }
+
+
+def scanner_ids_created_by(*, team_id: int, user_id: int, scanner_ids: frozenset[str] | None) -> frozenset[str]:
+    """Ids of the team's scanners the user created, among `scanner_ids` (or among all when it is None)."""
+    scanners = ReplayScanner.objects.filter(team_id=team_id, created_by_id=user_id)
+    if scanner_ids is not None:
+        scanners = scanners.filter(id__in=[scanner_id for scanner_id in scanner_ids if is_uuid(scanner_id)])
+    return frozenset(str(scanner_id) for scanner_id in scanners.values_list("id", flat=True))

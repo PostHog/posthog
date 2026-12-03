@@ -1,9 +1,8 @@
+import './TodayFrame.scss'
 import './TodayShell.scss'
 
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { ComponentType, Suspense, useEffect, useRef } from 'react'
-
-import { Skeleton } from '@posthog/quill'
 
 import 'scenes/project-homepage/today/Today.scss'
 import { keyBinds } from 'lib/components/Shortcuts/shortcuts'
@@ -15,6 +14,7 @@ import { lazyWithRetry } from 'lib/utils/retryImport'
 
 import { QuillSceneHeader } from '~/layout/scenes/components/QuillSceneHeader'
 
+import { TodayPaneSkeleton } from './skeleton/TodayPaneSkeleton'
 import { TodayCustomizeRailDialog } from './TodayCustomizeRailDialog'
 import { TodayDesignChangelogCard } from './TodayDesignChangelogCard'
 import { TodayNavSwitchDialog } from './TodayNavSwitchDialog'
@@ -25,13 +25,8 @@ import { TodayRail } from './TodayRail'
 import { TodayRailCustomizeDemo } from './TodayRailCustomizeDemo'
 import { TODAY_PANES } from './todayRailItems'
 import { todayRecentsLogic } from './todayRecentsLogic'
-import {
-    TODAY_RAIL_WIDTH,
-    TODAY_SIDEBAR_CLOSE_THRESHOLD,
-    TodayRailPane,
-    clampSidebarWidth,
-    todayShellLogic,
-} from './todayShellLogic'
+import { TODAY_SIDEBAR_CLOSE_THRESHOLD, TodayRailPane, clampSidebarWidth, todayShellLogic } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { TodaySidebarCollapseButton } from './TodaySidebarCollapseButton'
 import { TodaySidebarFooter } from './TodaySidebarFooter'
 import { TodaySidebarPinButton } from './TodaySidebarPinButton'
@@ -143,7 +138,7 @@ export function TodayShell({ className }: { className?: string }): JSX.Element {
 
     const paneSidebar = paneHasSidebar ? PANE_SIDEBARS[activePane] : null
     const paneContent = (
-        <Suspense fallback={<Skeleton className="m-4 h-24" />}>
+        <Suspense fallback={<TodayPaneSkeleton />}>
             {paneSidebar &&
                 (paneSidebar.previews ? (
                     <TodayPreviewCardProvider disabled={phoneLayout}>

@@ -24,7 +24,11 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     # Pushes and PRs above GitHub's 3000-file API limit run every scan.
     changes:
-        runs-on: ubuntu-24.04
+        # Depot: every later job waits on this one, and a GitHub-hosted runner queued a
+        # median 78-104s (p90 up to 190s) for it. Forks get GitHub-hosted because this job
+        # runs the paths-filter action out of the checkout. See "Runners" in
+        # /authoring-ci-workflows.
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
         if: (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (github.repository_owner == 'PostHog')
@@ -621,26 +625,118 @@ jobs:
             # baseline file lists the allowed count per file. More findings than the baseline fails, and
             # so do fewer, so each migration lowers the baseline. See .semgrep/rules/devex/README.md.
             # Skip on unrebased branches: the rule may not exist there yet.
+            #
+            # A pull request scans only the files it changes. The rule is intrafile and its counts are
+            # per file, so a file the diff leaves alone cannot move its own count, and the scan is
+            # the whole 4-tree walk on every devex pull request otherwise. The target list is
+            # intersected with `semgrep --x-ls` to ensure changed targets are git-tracked, while
+            # the rule's own `paths:` filters are evaluated by semgrep during the scan. A pull request
+            # that edits a rule keeps the whole-tree scan, because an edited rule can match code the
+            # pull request does not touch.
             - name: Integration model ratchet (blocking)
               if: matrix.leg == 'ratchet'
+              env:
+                  # 'true' when the pull request edits a devex rule.
+                  RULE_CHANGED: ${{ needs.changes.outputs.devex-rules }}
               run: |
                   if [ ! -f .semgrep/rules/devex/integration-model-through-sdk.yaml ]; then
                       echo "integration-model-through-sdk not present on this branch yet, skipping (rebase to pick it up)"
                       exit 0
                   fi
-                  docker run --rm -v "${{ github.workspace }}:/src" -w /src \
-                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
-                    ${{ env.SEMGREP_IMAGE }} \
-                    semgrep \
-                      --config ".semgrep/rules/devex/integration-model-through-sdk.yaml" \
-                      --json \
-                      --output semgrep-integration-model.json \
-                      --metrics=off \
-                      --timeout 300 \
-                      common/ ee/ posthog/ products/
-                  python3 bin/semgrep_ratchet.py \
-                    --findings semgrep-integration-model.json \
-                    --baseline posthog/integrations/model_access_baseline.txt
+
+                  rule=.semgrep/rules/devex/integration-model-through-sdk.yaml
+                  findings=semgrep-integration-model.json
+                  scanned="$RUNNER_TEMP/ratchet-scanned"
+                  : > "$scanned"
+                  targets=()
+                  narrowed=false
+
+                  baseline=posthog/integrations/model_access_baseline.txt
+
+                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ] && [ "$RULE_CHANGED" != "true" ]; then
+                      changed="$RUNNER_TEMP/ratchet-changed"
+                      diff_all="$RUNNER_TEMP/ratchet-diff"
+
+                      # --no-renames lists a renamed file as a delete plus an add, so the old path
+                      # still reaches the ratchet and its baseline line has to go with it.
+                      if git diff --no-renames --name-only HEAD^1 HEAD -- common ee posthog products > "$diff_all"; then
+                          # A pull request that only edits a baseline line changes what every path
+                          # has to match, while changing none of the files a narrowed scan looks at.
+                          # A devex rule edit is the same problem and is already excluded above.
+                          if grep -Fxq "$baseline" "$diff_all"; then
+                              echo "$baseline changed, so this run scans the whole tree"
+                          else
+                              grep -E '\.py$' "$diff_all" > "$changed" || true
+                              ls_targets="$RUNNER_TEMP/ratchet-ls"
+                              # `--x-ls` lists git-tracked targets before rule-specific filtering.
+                              # The changed files are intersected with this list to confirm they
+                              # exist in git, while the rule's own `paths:` filters run during scan.
+                              if docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                                    -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                                    ${{ env.SEMGREP_IMAGE }} \
+                                    sh -c 'git config --global --add safe.directory /src && exec semgrep --x-ls --metrics=off --config "$1"' sh "$rule" \
+                                    > "$ls_targets"; then
+                                  narrowed=true
+                              else
+                                  echo "semgrep --x-ls failed, so this run scans the whole tree"
+                              fi
+                          fi
+                      else
+                          echo "No diff against HEAD^1, so this run scans the whole tree"
+                      fi
+
+                      if [ "$narrowed" = true ]; then
+                          while IFS= read -r path; do
+                              if grep -Fxq -- "$path" "$ls_targets"; then
+                                  targets+=("$path")
+                              elif [ ! -e "$path" ]; then
+                                  # A deleted file cannot have findings, but its baseline line has to go.
+                                  echo "$path" >> "$scanned"
+                              fi
+                          done < "$changed"
+                          for path in "${targets[@]}"; do echo "$path" >> "$scanned"; done
+                          # Keeps the command line under the kernel's argument size limit.
+                          if (( ${#targets[@]} > 3000 )); then
+                              echo "${#targets[@]} changed files reach the rule, so this run scans the whole tree"
+                              narrowed=false
+                          fi
+                      fi
+                  fi
+
+                  if [ "$narrowed" = true ]; then
+                      echo "Scanning ${#targets[@]} changed file(s) the rule can match"
+                      if (( ${#targets[@]} == 0 )); then
+                          printf '{"results": [], "errors": []}\n' > "$findings"
+                      else
+                          docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                            -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                            ${{ env.SEMGREP_IMAGE }} \
+                            sh -c 'git config --global --add safe.directory /src && exec semgrep "$@"' sh \
+                              --config "$rule" \
+                              --json \
+                              --output "$findings" \
+                              --metrics=off \
+                              --timeout 300 \
+                              -- "${targets[@]}"
+                      fi
+                  else
+                      docker run --rm -v "${{ github.workspace }}:/src" -w /src \
+                        -e SEMGREP_ENABLE_VERSION_CHECK=false \
+                        ${{ env.SEMGREP_IMAGE }} \
+                        semgrep \
+                          --config "$rule" \
+                          --json \
+                          --output "$findings" \
+                          --metrics=off \
+                          --timeout 300 \
+                          common/ ee/ posthog/ products/
+                  fi
+
+                  ratchet_args=(--findings "$findings" --baseline "$baseline")
+                  if [ "$narrowed" = true ]; then
+                      ratchet_args+=(--scanned "$scanned")
+                  fi
+                  python3 bin/semgrep_ratchet.py "${ratchet_args[@]}"
 
             # Pass 3 (PRs only): fail on newly-introduced WARNING findings.
             # --baseline-commit diffs against the PR base (first parent of the
@@ -839,7 +935,8 @@ jobs:
             - semgrep-test-rules
             - semgrep-desktop
         name: Semgrep Checks Pass
-        runs-on: ubuntu-24.04
+        # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
+        runs-on: depot-ubuntu-24.04
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

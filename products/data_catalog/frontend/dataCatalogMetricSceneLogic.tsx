@@ -22,7 +22,7 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic, FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { escapeDottedHogQLIdentifier } from 'lib/utils/hogql'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { sceneAgentPanelLogic } from 'scenes/max/sceneAgentPanelLogic'
 import { urls } from 'scenes/urls'
 
@@ -688,11 +688,8 @@ export const dataCatalogMetricSceneLogic = kea<dataCatalogMetricSceneLogicType>(
                 // Still record the run server-side so last run time and run analytics stay accurate.
                 actions.loadRunResult()
             }
-            actions.openSidePanel(
-                SidePanelTab.Max,
-                autoRunMaxPrompt(
-                    buildMetricRunPrompt(values.metric.name, { metricAttached: values.sceneIntegrationEnabled })
-                )
+            void openAiPrompt(
+                buildMetricRunPrompt(values.metric.name, { metricAttached: values.sceneIntegrationEnabled })
             )
         },
         startEditingMarkdown: () => {

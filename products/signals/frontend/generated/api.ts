@@ -2206,7 +2206,7 @@ export const getSignalsScoutChatTasksCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt. The response carries the task id to navigate to.
+ * Create and run a cloud task for one of the fixed scout chat templates (suggest a scout, fleet overview, recent signals). The prompt is server-owned; an `author_scout` chat can carry the user's request, which the server fences inside that prompt, or the Slack channels picked in the Slack channel scout form. The response carries the task id to navigate to.
  * @summary Start a scout chat task
  */
 export const signalsScoutChatTasksCreate = async (
@@ -3635,7 +3635,7 @@ export const getSignalsScoutScratchpadForgetUrl = (projectId: string) => {
 }
 
 /**
- * Delete an entry by key. Returns `deleted=false` if no row matched.
+ * Delete an entry by key. Returns `deleted=false` if no row matched. A memory upkeep scout run is refused, because it retires entries by expiry so their history stays readable.
  * @summary Forget a scratchpad entry by key
  */
 export const signalsScoutScratchpadForget = async (
@@ -3711,7 +3711,7 @@ export const getSignalsSlackChannelScoutsCreateUrl = (projectId: string) => {
 }
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about the problems and requests people raise there. A scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const signalsSlackChannelScoutsCreate = async (

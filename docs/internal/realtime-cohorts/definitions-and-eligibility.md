@@ -141,7 +141,15 @@ It judges an edit in the transaction that saves it, under the same team lock as 
 A cohort that is on keeps running when the plan changes or its start date ages past the limit, and a rename that resends the same criteria is not judged again.
 Such a save of a realtime cohort is not recompiled either, so the history limit and the size cap that the recompile applies are not checked again.
 Its stamps and its realtime type stay as they were, and the lock on cohorts that active flags use lets it through.
+A cohort whose own tree the processor excludes is the exception, because that save clears any stamps it still holds.
 The refusal is a `400` with code `realtime_limit_reached`, and it is captured as the `cohort realtime limit reached` event.
+
+Before that transaction, and after the check for active workflows, the cohort API refuses an edit that would make a cohort that is on daily, or a criteria edit that keeps it `realtime` with criteria its backfill refuses.
+It refuses only when the request's user sees realtime cohorts.
+The refusal is a `400` with code `realtime_criteria_unsupported`, and it is captured as the `cohort realtime edit blocked` event.
+A cohort that an active workflow relies on gets `cohort_used_by_workflows` instead.
+An edit of a cohort that is deleted or already daily, a delete that keeps the criteria, and a switch to static are not refused, so a restore that changes the criteria can still take a cohort out of realtime.
+A criteria edit that queues a behavioral backfill that can't read the cohort's flag calls gets the same code for every user, before the check for active workflows, and records no event.
 
 Other writers can take `realtime` away after a save.
 The batch recalculation clears it when a cohort's count grows past the size cap, and a resave management command clears it for some nested references.
@@ -171,6 +179,12 @@ Backfill runs pin a copy of the kind hashes when they are created.
 
 When a kind hash moves, the same `UPDATE` that stores the new definition also clears that kind's readiness stamp.
 A composition-only edit, which moves no kind hash, clears the stamp of each kind Django decides to re-run.
+An edit that leaves a definition whose own tree the processor excludes, such as a dropped leaf, an empty group, or a negated root, clears every readiness stamp and supersedes the cohort's in-flight runs of both kinds, because the processor no longer maintains its membership.
+A later save that resends the same criteria, such as a rename, clears the stamps of such a cohort too, if it still holds any.
+An exclusion that depends on other cohorts, such as a cohort reference with cascades off, does not clear the stamps.
+No run stamps a cohort excluded by its own tree again until an edit makes the tree composable, because the run creators refuse it.
+The finalizer also refuses to stamp it, because a run can finish after the edit commits and before the edit supersedes the run.
+An edit that makes the tree composable again rebuilds both kinds.
 While the cohort stays realtime and the maintenance succeeds, a stamp therefore never outlives the definition it was earned for.
 The maintenance is best effort: if hashing raises an error, Django logs it, saves the new definition anyway, and leaves the old stamps in place.
 An edit that takes the cohort out of realtime, a soft delete, a switch to static, or the size-cap clear skips this maintenance and leaves the stamps in place.

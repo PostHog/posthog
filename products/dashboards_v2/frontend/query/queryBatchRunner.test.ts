@@ -75,7 +75,7 @@ describe('createQueryBatchRunner', () => {
     it('sends the queries asked in one tick as one stream and settles each as its line arrives', async () => {
         const runQuery = createQueryBatchRunner(7)
         const first = runQuery(SQL)
-        const second = runQuery(TRENDS)
+        const second = runQuery({ ...TRENDS, time: undefined })
         void runQuery(LATENCY).catch(() => {})
         await flush()
 
@@ -86,7 +86,8 @@ describe('createQueryBatchRunner', () => {
             format: 'frames',
             queries: [
                 { target: { refId: '0', language: 'hogql', query: 'select 1 as total' }, time: TIME },
-                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' }, time: TIME },
+                // Without a time the query keeps its own saved range, so none is sent.
+                { target: { refId: '1', language: 'query', query: '{"kind":"TrendsQuery","series":[]}' } },
                 {
                     target: { refId: '2', language: 'promql', query: LATENCY.query.query, legend: 'p95 {{service}}' },
                     time: TIME,
@@ -153,6 +154,23 @@ describe('createQueryBatchRunner', () => {
     ])('sends nothing for a query that names a project outside the organization, with %s', async (_, allowsProject) => {
         const runQuery = createQueryBatchRunner(7, { allowsProject })
         await expect(runQuery({ ...SQL, project: 8 })).rejects.toThrow(PROJECT_NOT_ALLOWED_ERROR)
+        await flush()
+
+        expect(globalThis.fetch).not.toHaveBeenCalled()
+    })
+
+    it('fails only the query whose filter has more values than the endpoint takes', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        const values = Array.from({ length: 101 }, (_, index) => `browser-${index}`)
+        const filters = [
+            {
+                id: 'browser',
+                type: 'property',
+                config: { key: '$browser', source: 'event' },
+                value: [{ operator: 'exact', value: values }],
+            },
+        ]
+        await expect(runQuery({ ...SQL, filters })).rejects.toThrow('too many values')
         await flush()
 
         expect(globalThis.fetch).not.toHaveBeenCalled()

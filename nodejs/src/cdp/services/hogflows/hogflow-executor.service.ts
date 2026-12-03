@@ -390,11 +390,13 @@ export class HogFlowExecutorService {
 
         const runsOneActionOnly = invocation.queue === SANDBOX_QUEUE
 
+        let emailSentEarlierInDequeue = false
         while (!result || !result.finished) {
             const nextInvocation: CyclotronJobInvocationHogFlow = result?.invocation ?? invocation
 
             // Here we could be continuing the hog function side of things?
-            result = await this.executeCurrentAction(nextInvocation)
+            result = await this.executeCurrentAction(nextInvocation, { emailSentEarlierInDequeue })
+            emailSentEarlierInDequeue ||= !!result.emailSendResult && result.emailSendResult.status !== 'skipped'
 
             if (result.finished) {
                 if (result.error) {
@@ -737,6 +739,7 @@ export class HogFlowExecutorService {
         invocation: CyclotronJobInvocationHogFlow,
         options?: {
             hogExecutorOptions?: HogExecutorExecuteAsyncOptions
+            emailSentEarlierInDequeue?: boolean
         }
     ): Promise<CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>> {
         // queuePriority is carried over explicitly: createInvocationResult resets it to
@@ -801,6 +804,7 @@ export class HogFlowExecutorService {
                     action: currentAction,
                     result,
                     hogExecutorOptions: options?.hogExecutorOptions,
+                    emailSentEarlierInDequeue: options?.emailSentEarlierInDequeue,
                 })
 
                 // Stored before the error so `on_error: continue` still sees what the step returned.

@@ -89,6 +89,7 @@ from ..training.agent_model import (
     resolve_agent_run_config,
     validate_agent_settings,
 )
+from ..training.evidence import SUMMARY_KEY as RESEARCH_EVIDENCE_SUMMARY_KEY
 from ..training.explanation import (
     MAX_TOP_FEATURES as _MAX_TOP_FEATURES,
     FeatureDirection as _FeatureDirection,
@@ -129,6 +130,7 @@ from .contracts import (
     PredictionSegmentThresholds,
     ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     ResolvedTemplate,
     Run,
     StoredArtifact,
@@ -470,6 +472,7 @@ def _pipeline_to_contract(
         effective_agent_reasoning_effort=agent_config.reasoning_effort,
         training_phase=schedule.phase,
         next_research_at=schedule.next_research_at,
+        research_backoff_failed_runs=schedule.backoff_failed_runs,
         not_promoted_reason=(
             activity.not_promoted_reason
             if row.status == AutoresearchPipeline.Status.BOOTSTRAPPING and champion is None
@@ -546,6 +549,25 @@ def _iteration_trail_entry(row: AutoresearchIteration) -> IterationTrailEntry:
     )
 
 
+def _research_evidence(summary: dict[str, Any] | None) -> ResearchEvidence | None:
+    """The evidence completion stored in the run summary. None for an open run, a run completed
+    before the evidence existed, and a run whose evidence could not be computed."""
+    stored = (summary or {}).get(RESEARCH_EVIDENCE_SUMMARY_KEY)
+    if not isinstance(stored, dict):
+        return None
+    try:
+        first_outcome_due = stored.get("first_outcome_due")
+        return ResearchEvidence(
+            research_runs_since_gain=stored["research_runs_since_gain"],
+            champion_validated_dates=stored["champion_validated_dates"],
+            first_outcome_due=date.fromisoformat(first_outcome_due) if first_outcome_due else None,
+            consecutive_failed_runs=stored["consecutive_failed_runs"],
+        )
+    except (KeyError, TypeError, ValueError):
+        logger.warning("autoresearch_research_evidence_unreadable")
+        return None
+
+
 def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
     return TrainingRun(
         id=row.id,
@@ -566,6 +588,10 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         reader_summary=row.reader_summary,
         headline=row.headline,
         next_steps=row.next_steps,
+        verdict=row.verdict,
+        verdict_reason=row.verdict_reason,
+        verdict_next_run_in_days=row.verdict_next_run_in_days,
+        research_evidence=_research_evidence(row.summary),
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,
@@ -1780,6 +1806,9 @@ def complete_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> TrainingRun:
     """Finalize a run. Promotion is server-side, so an agent cannot set the champion."""
     # Promotion imports the inference sandbox, and with it pandas and pyarrow; the router imports
@@ -1803,6 +1832,9 @@ def complete_run(
             reader_summary=reader_summary or None,
             headline=headline or None,
             next_steps=next_steps or None,
+            verdict=verdict or None,
+            verdict_reason=verdict_reason or None,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
     except PromotionError as exc:
         raise AutoresearchConflict(str(exc)) from exc
@@ -1868,6 +1900,9 @@ def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 
                 iteration_count=run.iteration_count,
                 completed_at=run.completed_at,
                 summary=run.summary or None,
+                verdict=run.verdict,
+                verdict_reason=run.verdict_reason,
+                verdict_next_run_in_days=run.verdict_next_run_in_days,
                 iterations=[_iteration_trail_entry(i) for i in run.iterations.all()],
             )
             for run in runs
@@ -2293,6 +2328,7 @@ VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
+TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices

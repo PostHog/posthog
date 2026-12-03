@@ -38,7 +38,7 @@ Algolia,application_id api_key region,,,index_name,,algolia
 Alguna,api_key,,,,,alguna
 Allegro,,,,,,allegro
 AlpacaBrokerAPI,,,,,,alpaca-broker-api
-AlphaVantage,api_key,,,symbols,,alpha-vantage
+AlphaVantage,api_key,,,symbols transcript_quarter,,alpha-vantage
 AmazonAds,region client_id client_secret refresh_token,,,,,amazon-ads
 AmazonCloudWatch,aws_auth aws_region,aws_auth=role,,log_group_names metric_queries start_date,,amazon-cloud-watch
 AmazonEventBridge,,,,,,amazon-event-bridge
@@ -559,7 +559,7 @@ Gojiberry,,,,,,gojiberry
 Goldcast,access_key,,,,,goldcast
 Gong,access_key access_key_secret,,,,,gong
 GoogleAdManager,,,,,,google-ad-manager
-GoogleAdMob,,,,,,google-ad-mob
+GoogleAdMob,,google_admob_integration_id,publisher_id,start_date,,google-admob
 GoogleAdSense,,,,,,google-ad-sense
 GoogleAds,,google_ads_integration_id,customer_id is_mcc_account,start_date skip_removed_keywords,,google-ads
 GoogleAnalytics,,google_analytics_integration_id,property_id,custom_reports history_days,,google-analytics
@@ -602,6 +602,7 @@ HarnessCcm,,,,,,harness-ccm
 HarnessSei,,,,,,harness-sei
 Harvest,account_id access_token,,,,,harvest
 Harvey,api_key region,,,,,harvey
+Hasura,graphql_url admin_secret,,,,,hasura
 Hatchet,api_token host tenant_id,,,,,hatchet
 Healthchecks,api_key base_url,,,,,healthchecks
 Healthie,,,,,,healthie
@@ -951,7 +952,7 @@ Partnerize,application_key user_api_key publisher_id,,,,,partnerize
 Patreon,,,,,,patreon
 Pax8,,,,,,pax8
 PayFit,api_key,,,,,pay-fit
-PayPal,,,,,,pay-pal
+PayPal,environment client_id client_secret,,,,,pay-pal
 Paychex,,,,,,paychex
 Paylocity,,,,,,paylocity
 Paymob,,,,,,paymob
@@ -1033,6 +1034,7 @@ QualysVmdr,api_server username password gateway_server,,,,,qualys-vmdr
 Quay,,,,,,quay
 QuickBooks,,,,,,quick-books
 Quo,api_key,,,,,quo
+R2DataCatalog,account_id bucket_name api_token catalog_uri,,,,,r2-data-catalog
 RB2B,,,,,,rb2b
 RDStationMarketing,,,,,,rd-station-marketing
 RKICovid,,,,history_days,,rki-covid
@@ -1363,7 +1365,7 @@ Vultr,api_key,,,,,vultr
 WHMCS,,,,,,whmcs
 WPSOffice,,,,,,wps-office
 Waiteraid,,,,,,waiteraid
-WalmartMarketplace,,,,,,walmart-marketplace
+WalmartMarketplace,client_id client_secret,,,,,walmart-marketplace
 Wasabi,api_key,,,,,wasabi
 Watchmode,api_key,,,,,watchmode
 Waydev,api_key,,,,,waydev

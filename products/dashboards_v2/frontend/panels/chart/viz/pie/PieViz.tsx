@@ -2,11 +2,19 @@ import { useMemo } from 'react'
 
 import { PieChart } from '@posthog/quill-charts'
 
-import type { DataFrame } from '../../../../query/queryTypes'
 import { categoriesFromFrames } from '../../data/frameShapes'
-import type { NoOptions } from '../../vizTypes'
+import type { NoOptions, VizProps } from '../../vizTypes'
 
-export function PieViz({ frames }: { frames: DataFrame[]; options: NoOptions }): JSX.Element {
+export function PieViz({ frames, onItemClick }: VizProps<NoOptions>): JSX.Element {
     const series = useMemo(() => categoriesFromFrames(frames), [frames])
-    return <PieChart series={series} />
+    return (
+        <PieChart
+            series={series}
+            onSliceClick={
+                onItemClick &&
+                (({ series, value }) =>
+                    onItemClick({ label: series.label, value, labels: series.meta as Record<string, string> }))
+            }
+        />
+    )
 }

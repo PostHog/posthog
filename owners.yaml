@@ -85,6 +85,8 @@ rules:
           - '/nodejs/bin/'
           - '/rust/bin/'
       owners: team-devex
+    - match: '/frontend/plugins/'
+      owners: team-devex
     - match: '/bin/inject_mcp_intents.py'
       owners: mcp-analytics
     - match: '/.agents/skills/manage-dashboard-widgets/'
@@ -181,7 +183,6 @@ rules:
           - '/posthog/test/repo_invariants/test_startup_import_budget.py'
           - '/products/README.md'
           - '/products/architecture.md'
-          - '/products/isolation_baseline.txt'
           - '/tools/hoglint/'
           - '/tools/openapi-codegen/'
       owners: team-devex
@@ -329,3 +330,8 @@ rules:
     - match:
           - '/frontend/src/layout/navigation-3000/sidepanel/panels/max/*.test.*'
       owners: team-surfaces
+    - match:
+          - '/frontend/src/lib/utils/sensitiveUrlRedaction.*'
+          - '/posthog/invite_analytics.py'
+          - '/posthog/test/test_invite_analytics.py'
+      owners: team-security

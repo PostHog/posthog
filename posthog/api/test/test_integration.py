@@ -1376,17 +1376,18 @@ def _read_timeout() -> Exception:
 
 
 @pytest.mark.parametrize(
-    "random_probe,error",
+    "random_probe,external_id,error",
     [
-        (_access_denied(), None),
-        ("allow", "allows access without a required external id"),
-        (ORGANIZATION_SHAPED_EXTERNAL_ID, "allows access without a required external id"),
-        (_read_timeout(), "internal error"),
+        (_access_denied(), "posthog-org-1", None),
+        ("allow", "posthog-org-1", "allows access without a required external id"),
+        (ORGANIZATION_SHAPED_EXTERNAL_ID, "posthog-org-1", "allows access without a required external id"),
+        (_read_timeout(), "posthog-org-1", "internal error"),
+        (_access_denied(), "posthog-org-2", "trust policy allows 'arn:aws:iam::1:role/ours'.*'posthog-org-2'"),
     ],
-    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out"],
+    ids=["denied", "allowed", "organization_shaped_wildcard", "timed_out", "our_external_id_refused"],
 )
 def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
-    random_probe: Exception | str, error: str | None
+    random_probe: Exception | str, external_id: str, error: str | None
 ) -> None:
     from posthog.models.integration import IntegrationError
     from posthog.models.integration.aws import validate_aws_role_arn
@@ -1396,10 +1397,10 @@ def test_validate_aws_role_arn_refuses_a_role_other_organizations_could_assume(
     session.client.return_value = sts
     with patch("boto3.client", return_value=sts), patch("boto3.Session", return_value=session):
         if error is None:
-            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+            validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
         else:
             with pytest.raises(IntegrationError, match=error):
-                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", "posthog-org-1")
+                validate_aws_role_arn("arn:aws:iam::123456789012:role/r", "arn:aws:iam::1:role/ours", external_id)
 
 
 class TestAWSRoleBasedIntegration:
@@ -2051,15 +2052,12 @@ class TestIntegrationAPIKeyAccess:
         assert response.status_code == status.HTTP_200_OK
         assert response.json()["kind"] == "twilio"
 
-    @patch(
-        "posthog.credentials_service.instance_settings.get_instance_settings",
-        return_value={
-            "SLACK_APP_CLIENT_ID": "test-client-id",
-            "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-            "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-        },
+    @override_settings(
+        SLACK_APP_CLIENT_ID="test-client-id",
+        SLACK_APP_CLIENT_SECRET="test-client-secret",
+        SLACK_APP_SIGNING_SECRET="test-signing-secret",
     )
-    def test_retrieve_slack_integration_with_scope_succeeds(self, _mock_settings, client: HttpClient):
+    def test_retrieve_slack_integration_with_scope_succeeds(self, client: HttpClient):
         slack_integration = Integration.objects.create(
             team=self.team,
             kind="slack",
@@ -8631,13 +8629,10 @@ class TestIntegrationSerializerFilesWriteRequestable(APIBaseTest):
         config = {"team": {"name": "Test Workspace"}} if kind == "slack" else {"installation_id": "12345"}
         integration = Integration.objects.create(team=self.team, kind=kind, config=config)
         with (
-            patch(
-                "posthog.credentials_service.instance_settings.get_instance_settings",
-                return_value={
-                    "SLACK_APP_CLIENT_ID": "test-client-id",
-                    "SLACK_APP_CLIENT_SECRET": "test-client-secret",
-                    "SLACK_APP_SIGNING_SECRET": "test-signing-secret",
-                },
+            self.settings(
+                SLACK_APP_CLIENT_ID="test-client-id",
+                SLACK_APP_CLIENT_SECRET="test-client-secret",
+                SLACK_APP_SIGNING_SECRET="test-signing-secret",
             ),
             patch("posthog.api.integration.POSTHOG_SLACK_SCOPE", requested_scope),
         ):

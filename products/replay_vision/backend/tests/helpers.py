@@ -10,7 +10,7 @@ import numpy as np
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
-from posthog.models import Team, User
+from posthog.models import Organization, Team, User
 from posthog.models.utils import uuid7
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -25,6 +25,7 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import SWEEP_STATE_FIELDS, ReplayScannerSweepState
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.temporal.activities.create_observation import _build_scanner_snapshot
 from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, ANCHORS, WatchCategory
@@ -43,6 +44,44 @@ def unsynced_allowance(*, credit_limit: int | None = TEST_FREE_CREDITS, free_cre
 def snapshot_for(scanner: ReplayScanner) -> dict[str, Any]:
     """Build the same `scanner_snapshot` payload that `create_observation_activity` would persist."""
     return _build_scanner_snapshot(scanner)
+
+
+def make_scanner(team: Team | None = None, **overrides: Any) -> ReplayScanner:
+    """A monitor scanner. Without a team it gets a new organization and team, for tests that have no base test case."""
+    if team is None:
+        organization = Organization.objects.create(name="vision-test-org")
+        team = Team.objects.create(organization=organization, name="vision-test-team")
+    defaults: dict[str, Any] = {
+        "team": team,
+        "name": "scanner",
+        "scanner_type": ScannerType.MONITOR,
+        "scanner_config": {"prompt": "p"},
+        "model": ScannerModel.GEMINI_3_8_FLASH,
+    }
+    # The sweep writes these to the scanner's sweep-state row, which the scanner's own save creates.
+    sweep_state = {name: overrides.pop(name) for name in SWEEP_STATE_FIELDS if name in overrides}
+    scanner = ReplayScanner.objects.create(**{**defaults, **overrides})
+    if sweep_state:
+        ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(**sweep_state)
+        for name, value in sweep_state.items():
+            setattr(scanner.sweep_state, name, value)
+    return scanner
+
+
+def make_observation(scanner: ReplayScanner, **overrides: Any) -> ReplayObservation:
+    """A pending observation of `scanner`, snapshotted the way the create activity would."""
+    defaults: dict[str, Any] = {
+        "scanner": scanner,
+        "team": scanner.team,
+        "session_id": "sess-1",
+        "triggered_by": ObservationTrigger.SCHEDULE,
+        "scanner_snapshot": snapshot_for(scanner),
+    }
+    return ReplayObservation.objects.create(**{**defaults, **overrides})
+
+
+def _make_observation(scanner: ReplayScanner, **overrides) -> ReplayObservation:
+    return make_observation(scanner, **{"triggered_by": ObservationTrigger.ON_DEMAND, **overrides})
 
 
 def seed_scanner_spend(scanner: ReplayScanner, credits: int, *, observations: int = 1) -> None:
@@ -175,15 +214,8 @@ class _VisionAPITestCase(APIBaseTest):
         return f"/api/environments/{self.team.id}/vision/scanners/{scanner_id}/observations/"
 
     def _create_scanner(self, **overrides) -> ReplayScanner:
-        defaults = {
-            "team": self.team,
-            "name": "my-scanner",
-            "scanner_type": ScannerType.MONITOR,
-            "scanner_config": {"prompt": "did the user check out?"},
-            "model": ScannerModel.GEMINI_3_8_FLASH,
-        }
-        defaults.update(overrides)
-        return ReplayScanner.objects.create(**defaults)
+        defaults = {"team": self.team, "name": "my-scanner", "scanner_config": {"prompt": "did the user check out?"}}
+        return make_scanner(**{**defaults, **overrides})
 
     def _restrict_scanner(self, scanner: ReplayScanner, access_level: str) -> None:
         self.organization.available_product_features = [

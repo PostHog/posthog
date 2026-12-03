@@ -121,6 +121,7 @@ const OWNER: UserBasicApi = {
     last_name: 'Ellis',
     email: 'ada@example.com',
     is_email_verified: true,
+    type: 'human',
     hedgehog_config: null,
 }
 

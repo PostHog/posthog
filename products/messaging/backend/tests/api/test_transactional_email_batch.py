@@ -2,15 +2,13 @@ import re
 import json
 from typing import Any
 
+import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.conf import settings
-from django.core.cache import cache, caches
-from django.test import override_settings
+from django.core.cache import cache
 
 import requests
-from django_redis.cache import RedisCache
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from requests.structures import CaseInsensitiveDict
@@ -24,19 +22,12 @@ from posthog.models.integration import Integration
 from posthog.models.personal_api_key import hash_key_value
 from posthog.models.utils import generate_random_token_secret
 from posthog.plugins.plugin_server_api import WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_PURPOSE
-from posthog.test.lagging_redis_reader import lagging_reader_caches, unique_key_prefix
+from posthog.token_bucket import Budget
 
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.models.transactional_email_key import TransactionalEmailKey
-from products.messaging.backend.presentation.views.message_templates import (
-    EMAIL_BATCH_FLAG,
-    EMAIL_FROM_CODE_FLAG,
-    TRANSACTIONAL_EMAIL_API_FLAG,
-    TransactionalEmailBurstThrottle,
-    TransactionalEmailSustainedThrottle,
-    TransactionalEmailTeamBurstThrottle,
-    TransactionalEmailTeamSustainedThrottle,
-)
+from products.messaging.backend.presentation.views import message_templates
+from products.messaging.backend.presentation.views.message_templates import EMAIL_BATCH_FLAG
 from products.messaging.backend.services import transactional_email
 from products.messaging.backend.services.transactional_email import (
     BATCH_SANDBOX_SENDER_WARNING,
@@ -94,6 +85,10 @@ BATCH_WIRE = {
         {"to", "distinct_id", "idempotency_key"},
     ),
 }
+
+
+def _send_floor(sends: int) -> Any:
+    return patch.object(message_templates, "TRANSACTIONAL_EMAIL_SEND_FLOOR", Budget(burst=sends, per_hour=sends))
 
 
 def _slot_request(forwarded: dict[str, Any], recipient: dict[str, Any]) -> dict[str, Any]:
@@ -584,10 +579,27 @@ class TestTransactionalEmailBatch(APIBaseTest):
         assert "may still go out" in response.json()["detail"]
         assert [event["outcome"] for event in analytics.properties_of(SEND_EVENT)] == ["unavailable"]
 
+    def test_a_refused_batch_goes_through_when_retried_at_its_retry_after(self, mock_post, _flag, _capture):
+        one_token_a_second = Budget(burst=3, per_hour=3600)
+        with (
+            self._enforce_rate_limits(),
+            patch.object(message_templates, "TRANSACTIONAL_EMAIL_SEND_FLOOR", one_token_a_second),
+            time_machine.travel("2026-01-01T00:00:00Z", tick=False) as clock,
+        ):
+            mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "single"})
+            self._single("template")
+            mock_post.return_value = self._queued_answer(3)
+            refused = self._batch("template", self._recipients(3))
+            clock.shift(int(refused.headers["Retry-After"]))
+            retried = self._batch("template", self._recipients(3))
+
+        assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert retried.status_code == status.HTTP_200_OK, retried.json()
+
     def test_the_rate_limit_is_reserved_before_the_key_is_created(self, mock_post, _flag, _capture):
         mock_post.return_value = self._queued_answer(5)
 
-        with self._enforce_rate_limits(), patch.object(TransactionalEmailTeamBurstThrottle, "rate", "4/minute"):
+        with self._enforce_rate_limits(), _send_floor(4):
             response = self._batch("code", self._recipients(5))
 
         assert response.status_code == status.HTTP_429_TOO_MANY_REQUESTS
@@ -595,43 +607,14 @@ class TestTransactionalEmailBatch(APIBaseTest):
         assert not TransactionalEmailKey.objects.for_team(self.team.id, canonical=True).exists()
         mock_post.assert_not_called()
 
-    @parameterized.expand(
-        [
-            (f"{name}_{layout}", throttle, layout)
-            for name, throttle in [
-                ("key_burst", TransactionalEmailBurstThrottle),
-                ("key_sustained", TransactionalEmailSustainedThrottle),
-                ("team_burst", TransactionalEmailTeamBurstThrottle),
-                ("team_sustained", TransactionalEmailTeamSustainedThrottle),
-            ]
-            for layout in ("configured_caches", "own_history_prefix")
-        ]
-    )
-    def test_a_batch_spends_one_send_per_recipient_and_a_refused_one_spends_one(
-        self, mock_post, _flag, _capture, _name, throttle, layout
-    ):
-        own_history_prefix = layout == "own_history_prefix"
-        caches_under_test = (
-            lagging_reader_caches(unique_key_prefix("test-batch-throttle")) if own_history_prefix else settings.CACHES
-        )
-        with (
-            override_settings(CACHES=caches_under_test),
-            self._enforce_rate_limits(),
-            patch.object(throttle, "rate", "5/minute"),
-        ):
-            try:
-                mock_post.return_value = self._queued_answer(3)
-                spent = self._batch("template", self._recipients(3))
-                refused = self._batch("template", self._recipients(3))
-                mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "single"})
-                last_single = self._single("template")
-                over_budget = self._single("template")
-            finally:
-                if own_history_prefix:
-                    for alias in ("default", "throttle_history"):
-                        redis_cache = caches[alias]
-                        assert isinstance(redis_cache, RedisCache)
-                        redis_cache.delete_pattern("*")
+    def test_a_batch_spends_one_send_per_recipient_and_a_refused_one_spends_one(self, mock_post, _flag, _capture):
+        with self._enforce_rate_limits(), _send_floor(5):
+            mock_post.return_value = self._queued_answer(3)
+            spent = self._batch("template", self._recipients(3))
+            refused = self._batch("template", self._recipients(3))
+            mock_post.return_value = MagicMock(status_code=202, json=lambda: {"invocation_id": "single"})
+            last_single = self._single("template")
+            over_budget = self._single("template")
 
         assert spent.status_code == status.HTTP_200_OK, spent.json()
         assert refused.status_code == status.HTTP_429_TOO_MANY_REQUESTS
@@ -699,25 +682,18 @@ class TestTransactionalEmailBatch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("batch_flag_off", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("batch_flag_off_any_type", "template", {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG}, "*/*"),
-            (
-                "batch_flag_off_any_application_type",
-                "template",
-                {TRANSACTIONAL_EMAIL_API_FLAG, EMAIL_FROM_CODE_FLAG},
-                "application/*",
-            ),
-            ("template_flag_off", "template", {EMAIL_BATCH_FLAG, EMAIL_FROM_CODE_FLAG}, "application/json"),
-            ("code_flag_off", "code", {EMAIL_BATCH_FLAG, TRANSACTIONAL_EMAIL_API_FLAG}, "application/json"),
+            ("template", "application/json"),
+            ("template_any_type", "*/*"),
+            ("template_any_application_type", "application/*"),
+            ("code", "application/json"),
         ]
     )
-    def test_is_hidden_while_a_flag_it_needs_is_off(
-        self, mock_post, flag, _capture, _name, form, enabled_flags, content_type
-    ):
-        flag.side_effect = lambda key, *_args, **_kwargs: key in enabled_flags
+    def test_is_hidden_while_the_batch_flag_is_off(self, mock_post, flag, _capture, name, content_type):
+        flag.side_effect = lambda key, *_args, **_kwargs: key != EMAIL_BATCH_FLAG
+        form = "code" if name == "code" else "template"
         body = json.dumps({**self._email(form), "recipients": self._recipients(2)})
 
-        with self._enforce_rate_limits(), patch.object(TransactionalEmailTeamBurstThrottle, "rate", "1/minute"):
+        with self._enforce_rate_limits(), _send_floor(1):
             responses = [self.psak.post(BATCH_URL, body, content_type=content_type) for _ in range(2)]
 
         assert [response.status_code for response in responses] == [status.HTTP_404_NOT_FOUND] * 2

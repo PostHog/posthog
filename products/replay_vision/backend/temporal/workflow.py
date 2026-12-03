@@ -28,17 +28,20 @@ with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
+from products.replay_vision.backend.error_kinds import encode_error_reason
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.activities import (
-    call_scanner_provider_activity,
-    cleanup_gemini_file_activity,
-    create_observation_activity,
-    finalize_observation_activity,
+from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
+from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
+from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
+from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    prepare_observation_activity,
-    upload_video_to_gemini_activity,
 )
+from products.replay_vision.backend.temporal.activities.observation_steps import (
+    finalize_observation_activity,
+    prepare_observation_activity,
+)
+from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import upload_video_to_gemini_activity
 from products.replay_vision.backend.temporal.constants import (
     CREATE_OBSERVATION_TIMEOUT,
     FINALIZE_OBSERVATION_SCHEDULE_TO_CLOSE,
@@ -124,9 +127,6 @@ _PROVIDER_CALL_RETRY = common.RetryPolicy(
 # Cleanup is best-effort; the cleanup sweep handles persistent failures.
 _CLEANUP_RETRY = common.RetryPolicy(maximum_attempts=2)
 
-# Runs the steps around the model call in two activities instead of up to ten, because Temporal bills each activity.
-APPLY_FOLDED_STEPS_PATCH = "replay-vision-apply-folded-steps-2026-11"
-
 
 # Provider-facing activities whose Temporal timeout means "provider slow", not a PostHog bug.
 _PROVIDER_TIMEOUT_ACTIVITY_TYPES = frozenset(
@@ -152,15 +152,15 @@ _RASTERIZER_INFRA_TRANSIENT_TYPES = frozenset(
 )
 
 
-def _activity_timeout_kind(e: BaseException) -> str | None:
+def _activity_timeout_kind(e: BaseException) -> FailureKind | None:
     """Map an activity start-to-close/heartbeat timeout onto whichever side ran out of time."""
     if not isinstance(e, ActivityError) or not isinstance(e.cause, TemporalTimeoutError):
         return None
     if e.activity_type in _PROVIDER_TIMEOUT_ACTIVITY_TYPES:
-        return FailureKind.PROVIDER_TRANSIENT.value
+        return FailureKind.PROVIDER_TRANSIENT
     # Every other activity here talks to our own dependencies (ClickHouse, Postgres, Redis, object storage). A
     # timeout against those is capacity, so it recovers on a retry; `internal_error` would send the user to support.
-    return FailureKind.INFRA_TRANSIENT.value
+    return FailureKind.INFRA_TRANSIENT
 
 
 def _failure_type(e: BaseException) -> str | None:
@@ -199,11 +199,6 @@ def _normalized_rasterizer_infra_message(code: str) -> str:
     the message on the code collapses those variants back into a single issue.
     """
     return f"rasterizer could not reach a PostHog dependency ({code})"
-
-
-def _encode_reason(kind: str, message: str) -> str:
-    """`kind:message` — the frontend splits on the first colon to render the kind as a badge."""
-    return f"{kind}:{message}"
 
 
 def _rasterizer_workflow_id(inputs: ApplyScannerInputs) -> str:
@@ -271,7 +266,6 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             if create_result.watches_experiment is not None
             else scanner_type == ScannerType.EXPERIMENT
         )
-        wf.deprecate_patch(APPLY_FOLDED_STEPS_PATCH)
 
         uploaded: UploadedVideo | None = None
         try:
@@ -360,7 +354,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 failure_kind = (
                     _extract_kind_for_type(e, SCANNER_FAILURE_ERROR_TYPE)
                     or _activity_timeout_kind(e)
-                    or FailureKind.INTERNAL_ERROR.value
+                    or FailureKind.INTERNAL_ERROR
                 )
                 await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e))
             raise
@@ -486,7 +480,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             MarkObservationFailedInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
@@ -499,7 +493,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             MarkObservationIneligibleInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,

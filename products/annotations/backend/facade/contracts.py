@@ -11,6 +11,8 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
 from products.annotations.backend.facade.enums import AnnotationCreationType, AnnotationScope, ChangeKind
 
 
@@ -31,6 +33,7 @@ class AnnotationWriteRejectedError(ValueError):
 class AnnotationCreator:
     """The user fields an annotation response shows for its creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None

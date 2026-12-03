@@ -180,10 +180,7 @@ export function SupportTicketScene({ ticketId }: { ticketId: string }): JSX.Elem
     const ticketsTitle = useTodayPeopleTitle('support')
     const simplifiedReplies = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_SIMPLIFIED_REPLIES]
     // Widget tickets stay images only until the widget can render file links.
-    const canAttachFiles =
-        !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_REPLY_FILE_ATTACHMENTS] &&
-        !!ticket &&
-        ticket.channel_source !== 'widget'
+    const canAttachFiles = !!ticket && ticket.channel_source !== 'widget'
     const { currentTeam } = useValues(teamLogic)
     const aiSuggestionsEnabled = !!currentTeam?.conversations_settings?.ai_suggestions_enabled
 

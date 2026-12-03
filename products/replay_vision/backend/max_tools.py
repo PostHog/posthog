@@ -1,7 +1,6 @@
 from collections import Counter
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from django.db import transaction
 from django.utils import timezone
 
 import structlog
@@ -24,11 +23,11 @@ from posthog.session_recordings.queries.session_replay_events import SessionRepl
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
-from products.replay_vision.backend.api.scanners.lifecycle import scanner_lifecycle_properties
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
+from products.replay_vision.backend.error_kinds import parse_error_reason
 from products.replay_vision.backend.experiment_variants import experiment_variants_readout
 from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
 from products.replay_vision.backend.models.replay_observation import (
@@ -36,20 +35,21 @@ from products.replay_vision.backend.models.replay_observation import (
     ObservationVerdict,
     ReplayObservation,
 )
-from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_observation_request import (
     ObservationRequestSource,
     ReplayObservationRequest,
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
+from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_requests import (
-    OBSERVED_OUTCOMES,
     InlineScanSpec,
     RequestSessionState,
     create_observation_request,
     request_progress,
     start_scans,
+    stored_scans,
 )
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
@@ -59,6 +59,7 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import (
     project_monthly_observations,
 )
 from products.replay_vision.backend.quota import BillingSyncPending, compute_quota_snapshot, quota_state
+from products.replay_vision.backend.scan_outcomes import OBSERVED_OUTCOMES, ScanOutcome, SessionScan
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     can_read_targeted_experiment,
@@ -67,6 +68,7 @@ from products.replay_vision.backend.scanner_access import (
     scanner_for_reading_observations,
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
+from products.replay_vision.backend.scanner_lifecycle import SCANNER_DELETED_EVENT, delete_scanner
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN, RetryOutcome, retry_observation
 from products.replay_vision.backend.scope.load import experiment_id_of
@@ -237,9 +239,12 @@ class ReplayVisionGatesMixin:
         """
         if not is_uuid(scanner_id):
             return None
-        scanner = ReplayScanner.objects.filter(team_id=self._team.id, id=scanner_id).first()
+        scanner = (
+            ReplayScanner.objects.filter(team_id=self._team.id, id=scanner_id).select_related("sweep_state").first()
+        )
         if scanner is None or not self.user_access_control.check_access_level_for_object(scanner, level):
             return None
+        load_sweep_state_or_default(scanner)
         return scanner
 
     def _observation_for(self, observation_id: str, level: AccessControlLevel = "editor") -> "ReplayObservation | None":
@@ -354,10 +359,12 @@ class CompareReplayVisionVariantsTool(ReplayVisionGatesMixin, MaxTool):
             scanner, "viewer"
         ) or not can_read_targeted_experiment(self.user_access_control, self._team.id, scanner):
             return f"Scanner {scanner_id} not found.", {"error": "forbidden"}
-        if scanner.scanner_type != ScannerType.EXPERIMENT:
+        # The same gate as the variants endpoint: on the experiment the scanner watches, not its
+        # type, so a scanner carrying its experiment in `scope` is answered rather than refused.
+        if experiment_id_of(scanner) is None:
             return (
-                f"That scanner is a {scanner.scanner_type} scanner. Only experiment scanners have variants.",
-                {"error": "wrong_scanner_type"},
+                f"That {scanner.scanner_type} scanner does not watch an experiment, so it has no variants.",
+                {"error": "no_experiment_scope"},
             )
 
         # A tool runs outside a request, so the team scope the fail-closed observation reads need is set here.
@@ -688,18 +695,19 @@ def _missing_recordings(team: Team, session_ids: list[str]) -> frozenset[str]:
 def _unanswered_line(observation: ReplayObservation) -> str:
     """One line for an observation that settled without an answer. Fenced by the caller: the message part of
     `error_reason` can carry provider text."""
-    kind, _, message = observation.error_reason.partition(":")
+    error_reason = parse_error_reason(observation.error_reason)
+    message = error_reason.message
     detail = f": {plain_snippet(message, limit=200)}" if message.strip() else ""
     return (
-        f"- (session {observation.session_id}) {observation.status} ({kind or 'unknown'}){detail} "
+        f"- (session {observation.session_id}) {observation.status} ({error_reason.raw_kind or 'unknown'}){detail} "
         f"[observation {observation.id}]"
     )
 
 
-def _unanswered_reused(scanner: ReplayScanner, results: list[dict[str, str]]) -> list[ReplayObservation]:
+def _unanswered_reused(scanner: ReplayScanner, results: list[SessionScan]) -> list[ReplayObservation]:
     """Reused observations that settled as failed or ineligible. They count as `already_scanned`, but they
     hold no answer to reuse."""
-    reused = [result["session_id"] for result in results if result["scan_outcome"] == "already_scanned"]
+    reused = [result.session_id for result in results if result.scan_outcome is ScanOutcome.ALREADY_SCANNED]
     if not reused:
         return []
     return list(
@@ -726,14 +734,14 @@ def _no_recording_sentence(count: int) -> str:
     )
 
 
-def _scan_summary(started: int, results: list[dict[str, str]], unanswered: list[ReplayObservation]) -> str:
-    counts: dict[str, int] = {}
-    for result in results:
-        counts[result["scan_outcome"]] = counts.get(result["scan_outcome"], 0) + 1
+def _scan_summary(
+    started: int, results: list[SessionScan], missing_recordings: int, unanswered: list[ReplayObservation]
+) -> str:
+    counts = Counter(result.scan_outcome for result in results)
     parts = [f"Started {started} scan(s)."]
-    if counts.get("no_recording"):
-        parts.append(_no_recording_sentence(counts["no_recording"]))
-    answered = counts.get("already_scanned", 0) - len(unanswered)
+    if missing_recordings:
+        parts.append(_no_recording_sentence(missing_recordings))
+    answered = counts[ScanOutcome.ALREADY_SCANNED] - len(unanswered)
     if answered:
         parts.append(f"{answered} already had an answer, reused at no charge.")
     if unanswered:
@@ -741,19 +749,19 @@ def _scan_summary(started: int, results: list[dict[str, str]], unanswered: list[
             f"{len(unanswered)} were scanned before and got no answer, so they were not scanned again. "
             "Tell the user why. retry_replay_vision_observation can scan a failed or ineligible one again."
         )
-    if counts.get("already_running"):
-        parts.append(f"{counts['already_running']} were already being scanned.")
-    if counts.get("skipped_quota"):
-        parts.append(f"{counts['skipped_quota']} were skipped: the monthly credit budget is used up.")
-    if counts.get("skipped_scanner_limit"):
+    if counts[ScanOutcome.ALREADY_RUNNING]:
+        parts.append(f"{counts[ScanOutcome.ALREADY_RUNNING]} were already being scanned.")
+    if counts[ScanOutcome.SKIPPED_QUOTA]:
+        parts.append(f"{counts[ScanOutcome.SKIPPED_QUOTA]} were skipped: the monthly credit budget is used up.")
+    if counts[ScanOutcome.SKIPPED_SCANNER_LIMIT]:
         parts.append(
-            f"{counts['skipped_scanner_limit']} were skipped: this scanner reached its own credit limit. "
+            f"{counts[ScanOutcome.SKIPPED_SCANNER_LIMIT]} were skipped: this scanner reached its own credit limit. "
             "Scanning resumes when its billing period resets."
         )
-    if counts.get("skipped_limit"):
-        parts.append(f"{counts['skipped_limit']} were skipped: too many scans already running.")
-    if counts.get("failed"):
-        parts.append(f"{counts['failed']} failed to start.")
+    if counts[ScanOutcome.SKIPPED_LIMIT]:
+        parts.append(f"{counts[ScanOutcome.SKIPPED_LIMIT]} were skipped: too many scans already running.")
+    if counts[ScanOutcome.FAILED]:
+        parts.append(f"{counts[ScanOutcome.FAILED]} failed to start.")
     if started:
         parts.append(
             "Each recording takes a few minutes. Results appear on the recordings when they finish. "
@@ -923,14 +931,17 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         except BillingSyncPending:
             return _billing_sync_pending("Nothing started")
         scanner, scanned = start.scanner, start.outcomes
-        results = scanned + missing_results
+        results = [scan.as_stored() for scan in scanned] + missing_results
         if scanner is None:
             # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
-            return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
-        if any(result["scan_outcome"] == "skipped_scanner_limit" for result in scanned):
+            return _scan_summary(0, scanned, len(missing_results), []), {
+                "error": "nothing_started",
+                "results": results,
+            }
+        if any(result.scan_outcome is ScanOutcome.SKIPPED_SCANNER_LIMIT for result in scanned):
             record_scanner_limit_reached("max_tool")
-        started = sum(result["scan_outcome"] == "started" for result in scanned)
-        summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
+        started = sum(result.scan_outcome is ScanOutcome.STARTED for result in scanned)
+        summary = _scan_summary(started, scanned, len(missing_results), _unanswered_reused(scanner, scanned))
         return f"scan_id={start.scan_id}\n{summary}", {
             "scan_id": str(start.scan_id),
             "scanner_id": str(scanner.id),
@@ -956,22 +967,23 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             idempotency_key=None,
             reference="",
         )
-        if any(result["scan_outcome"] in OBSERVED_OUTCOMES for result in request.start_outcomes):
-            return _ScanStart(scanner=request.scanner, outcomes=request.start_outcomes, scan_id=str(request.id))
+        scans = stored_scans(request)
+        if any(scan.scan_outcome in OBSERVED_OUTCOMES for scan in scans):
+            return _ScanStart(scanner=request.scanner, outcomes=scans, scan_id=str(request.id))
         # A request with nothing to read back would only keep the prompt and queue sweep work.
         request.delete()
-        return _ScanStart.by_scanner(request.scanner, request.start_outcomes)
+        return _ScanStart.by_scanner(request.scanner, scans)
 
 
 @frozen
 class _ScanStart:
     scanner: ReplayScanner | None
-    outcomes: list[dict[str, str]]
+    outcomes: list[SessionScan]
     # What the results tool reads the scans back by: a request id, or a scanner id when no request is kept.
     scan_id: str | None
 
     @classmethod
-    def by_scanner(cls, scanner: ReplayScanner | None, outcomes: list[dict[str, str]]) -> "_ScanStart":
+    def by_scanner(cls, scanner: ReplayScanner | None, outcomes: list[SessionScan]) -> "_ScanStart":
         return cls(scanner=scanner, outcomes=outcomes, scan_id=str(scanner.id) if scanner is not None else None)
 
 
@@ -1378,12 +1390,13 @@ def _scanner_config_for(
 
 
 def _estimate_is_fresh(scanner: ReplayScanner) -> bool:
-    return scanner.estimated_at is not None and timezone.now() - scanner.estimated_at < ESTIMATE_STALE_AFTER
+    estimated_at = scanner.sweep_state.estimated_at
+    return estimated_at is not None and timezone.now() - estimated_at < ESTIMATE_STALE_AFTER
 
 
 def _scanner_facts(scanner: ReplayScanner) -> str:
     """The scanner fields the model needs to act on a scanner, without the user-editable name or prompt."""
-    observations = scanner.estimated_monthly_observations
+    observations = scanner.sweep_state.estimated_monthly_observations
     if observations is None:
         estimate = "unknown (not estimated yet, call estimate_replay_vision_scanner)"
     elif not _estimate_is_fresh(scanner):
@@ -1676,7 +1689,7 @@ def _monthly_spend_sentence(team: Team, scanner: ReplayScanner, sampling_rate: f
     A per-recording price understates a schedule. The estimate is the same number the UI shows before
     saving; when it hasn't been computed yet, say so rather than imply a small one-off charge.
     """
-    observations = scanner.estimated_monthly_observations
+    observations = scanner.sweep_state.estimated_monthly_observations
     if observations is None or not _estimate_is_fresh(scanner):
         return "Its monthly volume hasn't been estimated recently, so the cost isn't known up front."
     # The stored estimate is for the scanner's saved rate; rescale when the rate is changing.
@@ -1904,11 +1917,13 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
     def _list(self, enabled_only: bool) -> tuple[str, dict[str, Any]]:
         # Configured only, and RBAC-filtered like the scanner list endpoint: inline scans are throwaways
         # and a scanner the caller can't read shouldn't be nameable here.
-        queryset = ReplayScanner.objects.filter(team_id=self._team.id)
+        queryset = ReplayScanner.objects.filter(team_id=self._team.id).select_related("sweep_state")
         if enabled_only:
             queryset = queryset.filter(enabled=True)
         readable = self.user_access_control.filter_queryset_by_access_level(queryset).order_by("name", "id")
         listed = list(readable[:_MAX_LISTED])
+        for listed_scanner in listed:
+            load_sweep_state_or_default(listed_scanner)
         scanners = [
             {
                 "scanner_id": str(s.id),
@@ -1918,7 +1933,7 @@ class ListReplayVisionScannersTool(ReplayVisionGatesMixin, MaxTool):
                 "scanner_type": s.scanner_type,
                 "enabled": s.enabled,
                 "sampling_rate": s.sampling_rate,
-                "estimated_monthly_observations": s.estimated_monthly_observations,
+                "estimated_monthly_observations": s.sweep_state.estimated_monthly_observations,
             }
             for s in listed
         ]
@@ -1989,12 +2004,10 @@ class DeleteReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         if scanner is None:
             return f"Scanner {scanner_id} not found.", {"error": "not_found"}
         name, deleted_id = scanner.name, str(scanner.id)
-        properties = scanner_lifecycle_properties(scanner)
-        scanner.delete()
         report_user_action(
             self._user,
-            "replay_vision_scanner_deleted",
-            properties,
+            SCANNER_DELETED_EVENT,
+            delete_scanner(scanner),
             team=self._team,
             analytics_props={"source": EventSource.POSTHOG_AI},
         )
@@ -2052,11 +2065,12 @@ class EstimateReplayVisionScannerTool(ReplayVisionGatesMixin, MaxTool):
         means the number still matches the config. Rescaling by rate keeps a model iterating on sampling
         off ClickHouse entirely, which is the common case for this tool.
         """
-        if scanner.estimated_monthly_observations is None or not _estimate_is_fresh(scanner):
+        observations = scanner.sweep_state.estimated_monthly_observations
+        if observations is None or not _estimate_is_fresh(scanner):
             return None
         if not scanner.sampling_rate:
             return None
-        return round(scanner.estimated_monthly_observations * rate / scanner.sampling_rate)
+        return round(observations * rate / scanner.sampling_rate)
 
     @database_sync_to_async
     def _estimate(self, scanner_id: str, sampling_rate: float | None) -> tuple[str, dict[str, Any]]:
@@ -2144,43 +2158,14 @@ class LabelReplayVisionObservationTool(ReplayVisionGatesMixin, MaxTool):
         if observation is None:
             return _observation_not_found(observation_id)
         cleaned_feedback = (feedback or "").strip()[:MAX_FEEDBACK_LENGTH]
-        # One shared label per observation, like the API: a second rating replaces the first. Atomic
-        # because the one-to-one turns two concurrent labels into an IntegrityError rather than a retry.
-        with transaction.atomic():
-            # The same parent lock the API path takes. Without it the `previous` read can land before a
-            # concurrent rater commits, and this path then reports a change that never happened.
-            ReplayObservation.objects.select_for_update().only("pk").filter(
-                pk=observation.pk, team_id=observation.team_id
-            ).first()
-            previous = (
-                ReplayObservationLabel.objects.filter(observation=observation, team_id=observation.team_id)
-                .values("is_correct", "feedback")
-                .first()
-            )
-            label, is_new = ReplayObservationLabel.objects.update_or_create(
-                observation=observation,
-                team_id=observation.team_id,
-                defaults={
-                    "is_correct": is_correct,
-                    "feedback": cleaned_feedback,
-                    "created_by": self._user,
-                },
-            )
-        verdict_changed = previous is None or previous["is_correct"] != label.is_correct
-        feedback_changed = previous is None or previous["feedback"] != label.feedback
-        # Same gate as the API path, so a re-rate that changes nothing does not count a second time.
-        if verdict_changed or feedback_changed:
+        rating = rate_observation(
+            observation=observation, user=self._user, is_correct=is_correct, feedback=cleaned_feedback
+        )
+        if rating.changed:
             report_user_action(
                 self._user,
-                "replay_vision_observation_rated",
-                {
-                    "observation_id": str(observation.id),
-                    "scanner_id": str(observation.scanner_id),
-                    "is_correct": label.is_correct,
-                    "has_feedback": bool(label.feedback),
-                    "is_new": is_new,
-                    "verdict_changed": verdict_changed,
-                },
+                RATED_EVENT,
+                rating.event_properties,
                 team=self._team,
                 analytics_props={"source": EventSource.POSTHOG_AI},
             )

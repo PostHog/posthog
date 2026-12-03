@@ -28,6 +28,9 @@ class InfisicalEndpointConfig:
     fan_out_project_type: str | None = None
     # Send the parent ID as this query param rather than as a path placeholder.
     parent_id_param: str | None = None
+    # Send these parent fields as query params, as {query param: parent field}.
+    parent_params: dict[str, str] = field(default_factory=dict)
+    excluded_fields: tuple[str, ...] = ()
     # Stamp the parent ID onto child rows under this key, for children that don't carry it.
     parent_id_field: str | None = None
     # The endpoint is scoped by the access token's org rather than a path parameter, so an
@@ -159,6 +162,28 @@ INFISICAL_ENDPOINTS: dict[str, InfisicalEndpointConfig] = {
         fan_out_over="projects",
         fan_out_project_type="secret-manager",
         parent_id_param="projectId",
+    ),
+    # Infisical leaves the queried folder out of a recursive listing, so environment roots are not rows.
+    "folders": InfisicalEndpointConfig(
+        name="folders",
+        path="/api/v2/folders",
+        data_key="folders",
+        partition_key="createdAt",
+        extra_params={"path": "/", "recursive": "true"},
+        fan_out_over="environments",
+        fan_out_project_type="secret-manager",
+        parent_params={"projectId": "projectId", "environment": "slug"},
+    ),
+    "secret_rotations": InfisicalEndpointConfig(
+        name="secret_rotations",
+        path="/api/v2/secret-rotations",
+        data_key="secretRotations",
+        partition_key="createdAt",
+        fan_out_over="projects",
+        fan_out_project_type="secret-manager",
+        parent_id_param="projectId",
+        # Holds the raw provider error body of a failed rotation, which can echo a credential.
+        excluded_fields=("lastRotationMessage",),
     ),
 }
 

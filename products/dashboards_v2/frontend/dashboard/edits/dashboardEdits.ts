@@ -18,6 +18,7 @@ import {
     panelSize,
 } from '../document/dashboardTypes'
 import { allTiles, changeTileEverywhere, changeTilesWhere, findTile } from '../document/tileTree'
+import { MAX_SECTION_DEPTH } from '../document/validateDashboard'
 import { type PresentationEdit, applyPresentationEdit } from './presentationEdits'
 
 export type LayoutEdit =
@@ -39,6 +40,7 @@ export type LayoutEdit =
     /** With `href`, the new tab is a link elsewhere and holds no tiles. */
     | { edit: 'addTab'; title: string; href?: string }
     | { edit: 'renameTab'; id: string; title: string }
+    | { edit: 'setTabColor'; id: string; color: string | null }
     | { edit: 'removeTab'; id: string }
     /** `before` is the tab it lands in front of; null puts it last. */
     | { edit: 'moveTab'; id: string; before: string | null }
@@ -147,6 +149,9 @@ function moveTile(
     const y = edit.y ?? bottomOf(shown.tiles.map((other) => other.place))
     const landed = dropIntoGrid(shown.tiles, shown.cols, tile, edit.x ?? 0, y, sizeOf)
     const places = new Map(landed.map((placed) => [placed.id, placed.place]))
+    if (!places.has(tile.id)) {
+        return dashboard
+    }
     // Only where each tile sits is saved. Heights stay as saved, and settling makes room for a folded section.
     return changeGrid(without, edit.grid, (tiles) =>
         [...tiles, tile].map((placed) => {
@@ -321,6 +326,17 @@ function applyOnce(dashboard: Dashboard, edit: DashboardEdit, view: View, sizeOf
                 ...dashboard,
                 tabs: dashboard.tabs.map((tab) => (tab.id === edit.id ? { ...tab, title: edit.title } : tab)),
             }
+        case 'setTabColor':
+            return {
+                ...dashboard,
+                tabs: dashboard.tabs.map((tab) => {
+                    if (tab.id !== edit.id) {
+                        return tab
+                    }
+                    const { color: _, ...rest } = tab
+                    return edit.color ? { ...rest, color: edit.color } : rest
+                }),
+            }
         case 'removeTab':
             const rest = dashboard.tabs.filter((tab) => tab.id !== edit.id)
             // The last tab with tiles stays, so the dashboard always has a grid to show.
@@ -340,13 +356,20 @@ function applyOnce(dashboard: Dashboard, edit: DashboardEdit, view: View, sizeOf
             }
             return { ...dashboard, tabs: [...rest.slice(0, index), tab, ...rest.slice(index)] }
         }
-        case 'setAllowFilters':
+        case 'setShowFilterBar':
         case 'addFilter':
         case 'removeFilter':
+        case 'setFilterLocked':
             return applyFilterEdit(dashboard, edit)
         default:
             return applyPresentationEdit(dashboard, edit)
     }
+}
+
+function nestsTooDeep(tiles: Tile[], depth: number): boolean {
+    return tiles.some(
+        (tile) => isSection(tile) && (depth >= MAX_SECTION_DEPTH || nestsTooDeep(tile.panel.tiles, depth + 1))
+    )
 }
 
 /** How the person sees a dashboard, such as `withFolds`. An edit made on screen is placed against that view. */
@@ -358,5 +381,7 @@ export function applyEdit(
     sizeOf: SizeOf,
     view: View = (shown) => shown
 ): Dashboard {
-    return settleDashboard(applyOnce(dashboard, edit, view, sizeOf), sizeOf)
+    const next = settleDashboard(applyOnce(dashboard, edit, view, sizeOf), sizeOf)
+    // `isDashboardDocument` rejects deeper nesting, so a board saved with it could never be opened again.
+    return gridTabs(next).some((tab) => nestsTooDeep(tab.tiles, 0)) ? dashboard : next
 }

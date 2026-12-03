@@ -20,16 +20,6 @@ class FindScannerCandidatesInputs(BaseModel, frozen=True):
     candidate_limit: int | None = None
 
 
-class CountInFlightAppliesInputs(BaseModel, frozen=True):
-    scanner_id: UUID
-    team_id: int
-
-
-class InFlightApplyCounts(BaseModel, frozen=True):
-    scanner: int
-    team: int
-
-
 class CandidateSessionPayload(BaseModel, frozen=True):
     session_id: str = Field(min_length=1, max_length=MAX_SESSION_ID_LENGTH)
     session_end: dt.datetime

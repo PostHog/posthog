@@ -82,7 +82,7 @@ from products.signals.backend.scout_harness.limits import (
     STALE_RUN_CUTOFF_S,
 )
 from products.signals.backend.scout_harness.note_targets import PIPELINE_AUDIENCE_REPORT_RESEARCH as PIPELINE_AUDIENCE
-from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX
+from products.signals.backend.scout_harness.prompt import FOLLOWUP_KEY_PREFIX, MEMORY_UPKEEP_SCOUT
 from products.signals.backend.scout_harness.serializers import (
     SearchMemoryQuerySerializer,
     SignalScoutConfigUpdateSerializer,
@@ -2859,6 +2859,24 @@ class TestScoutHarnessScratchpadAPI(APIBaseTest):
         response = self.client.post(self._forget_url(), data={"key": "ghost"}, format="json")
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"deleted": False}
+
+    @parameterized.expand(
+        [
+            ("memory_upkeep_scout", MEMORY_UPKEEP_SCOUT, status.HTTP_403_FORBIDDEN),
+            ("other_scout", "signals-scout-errors", status.HTTP_200_OK),
+        ]
+    )
+    def test_forget_refuses_a_memory_upkeep_sandbox_run(self, _name: str, skill_name: str, expected: int) -> None:
+        SignalScratchpad.objects.create(team=self.team, key="k1", content="v")
+        sandbox_run = _make_run(self.team, skill_name=skill_name)
+        _authenticate_as_scout(self, sandbox_task_id=sandbox_run.task_run.task_id)
+
+        response = self.client.post(self._forget_url(), data={"key": "k1"}, format="json")
+
+        assert response.status_code == expected, response.json()
+        refused = expected == status.HTTP_403_FORBIDDEN
+        assert ("expires_at" in response.json().get("detail", "")) is refused
+        assert SignalScratchpad.objects.filter(team=self.team, key="k1").exists() is refused
 
     def test_remember_accepts_run_id_belonging_to_same_team(self) -> None:
         run = _make_run(self.team)

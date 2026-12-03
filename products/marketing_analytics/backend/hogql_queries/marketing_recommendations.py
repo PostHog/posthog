@@ -840,7 +840,7 @@ class _Recommender:
                 recommendations.append(self._brand_leak(campaign, leak, has_brand_campaign))
             elif (
                 (campaign.lost_to_rank or 0) >= MIN_SCALE_LOST_SHARE
-                and (benchmark := self._campaign_benchmark(campaign))
+                and (benchmark := self._performance_max_benchmark(campaign))
                 and (cpa := self._scalable_cpa(campaign, benchmark))
             ):
                 recommendations.append(self._performance_max_rank(campaign, cpa, benchmark))
@@ -929,7 +929,8 @@ class _Recommender:
             linkText="search terms",
         )
         detected_change: DetectedChange | None = None
-        # Performance Max takes no negative keywords; brand exclusions are its equivalent.
+        # Performance Max accepts negative keywords, but Google recommends brand exclusions for brand traffic because
+        # they also block misspellings and other scripts of the brand that a phrase-match negative misses.
         if campaign.channel_type == "PERFORMANCE_MAX":
             action = f'Add a brand exclusion for "{brand}"'
             steps = (
@@ -2155,6 +2156,18 @@ class _Recommender:
         return campaign.conversions_measured and (
             self.inputs.search_term_conversions or not self._leak_to_fix(campaign, self.brand_spend)
         )
+
+    def _performance_max_benchmark(self, campaign: CampaignStats) -> _Benchmark | None:
+        benchmark = self._campaign_benchmark(campaign)
+        if benchmark is None or benchmark.source != BenchmarkSource.ACCOUNT or self.search_campaigns:
+            return benchmark
+        # Without Search campaigns the account CPA comes from every non-brand campaign, so a campaign alone in it
+        # would be compared with itself.
+        has_peers = any(
+            other is not campaign and not self._is_brand_campaign(other, self.brand_spend) and self._sets_the_bar(other)
+            for other in self.campaigns.values()
+        )
+        return benchmark if has_peers else None
 
     def _campaign_benchmark(self, campaign: CampaignStats | None) -> _Benchmark | None:
         if campaign is not None and not campaign.conversions_measured:

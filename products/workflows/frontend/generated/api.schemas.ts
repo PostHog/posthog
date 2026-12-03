@@ -168,20 +168,20 @@ export const HogFunctionFiltersSourceEnumApi = {
     DataWarehouseView: 'data-warehouse-view',
 } as const
 
-export type HogFunctionFiltersApiActionsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiActionsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiEventsItem = { [key: string]: unknown }
+export type HogFlowFiltersApiEventsItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiDataWarehouseItem = { [key: string]: unknown }
+export type HogFlowFiltersApiDataWarehouseItem = { [key: string]: unknown }
 
-export type HogFunctionFiltersApiPropertiesItem = { [key: string]: unknown }
+export type HogFlowFiltersApiPropertiesItem = { [key: string]: unknown }
 
-export interface HogFunctionFiltersApi {
+export interface HogFlowFiltersApi {
     source?: HogFunctionFiltersSourceEnumApi
-    actions?: HogFunctionFiltersApiActionsItem[]
-    events?: HogFunctionFiltersApiEventsItem[]
-    data_warehouse?: HogFunctionFiltersApiDataWarehouseItem[]
-    properties?: HogFunctionFiltersApiPropertiesItem[]
+    actions?: HogFlowFiltersApiActionsItem[]
+    events?: HogFlowFiltersApiEventsItem[]
+    data_warehouse?: HogFlowFiltersApiDataWarehouseItem[]
+    properties?: HogFlowFiltersApiPropertiesItem[]
     bytecode?: unknown
     transpiled?: unknown
     filter_test_accounts?: boolean
@@ -236,7 +236,7 @@ export interface HogFlowTemplateActionApi {
     on_error?: OnErrorEnumApi | null
     created_at?: number
     updated_at?: number
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -431,6 +431,41 @@ export const HogFlowOriginProductEnumApi = {
     TransactionalPush: 'transactional_push',
 } as const
 
+export type WorkflowKindEnumApi = (typeof WorkflowKindEnumApi)[keyof typeof WorkflowKindEnumApi]
+
+export const WorkflowKindEnumApi = {
+    Messaging: 'messaging',
+    Automation: 'automation',
+    Loop: 'loop',
+    Broadcast: 'broadcast',
+    TransactionalEmail: 'transactional_email',
+    TransactionalPush: 'transactional_push',
+} as const
+
+/**
+ * * `email` - Email
+ * * `sms` - SMS
+ * * `push` - Push
+ */
+export type MessageChannelEnumApi = (typeof MessageChannelEnumApi)[keyof typeof MessageChannelEnumApi]
+
+export const MessageChannelEnumApi = {
+    Email: 'email',
+    Sms: 'sms',
+    Push: 'push',
+} as const
+
+/**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
 /**
  * * `engineering` - Engineering
  * * `data` - Data
@@ -475,6 +510,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -528,6 +568,10 @@ export interface HogFlowMinimalApi {
     readonly version: number
     readonly status: HogFlowStateEnumApi
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -587,7 +631,7 @@ export type HogFlowApiActionRedirects = { [key: string]: string } | null
 
 export interface HogFlowConversionEventApi {
     /** Event/action filters for this conversion event, same shape as trigger filters: {events: [{id, name, type: 'events', properties?: [<cond>]}], actions?: [...], properties?: [<cond>]}. bytecode is compiled server-side. */
-    filters: HogFunctionFiltersApi
+    filters: HogFlowFiltersApi
 }
 
 export type HogFlowConversionApiFiltersItem = { [key: string]: unknown }
@@ -668,14 +712,14 @@ export type HogFlowActionApiConfig =
           /** Property-based wait condition; continues when the person matches. A condition with no property filters is ignored — the wait then relies on 'events' and the max_wait_duration timeout. */
           condition?: {
               /** Property conditions, e.g. {properties: [{key, value, operator, type}]}. */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }
           /** Events to wait for: continues when ANY entry fires (OR'd with 'condition'). Each entry: {filters: {events: [{id, name, type: 'events'}], actions?: [...]}, name?}. */
           events?: {
               /** Event/action filters; the workflow wakes when a matching event fires. Must target at least one event or action (entries targeting neither are dropped). */
-              filters?: HogFunctionFiltersApi | null
+              filters?: HogFlowFiltersApi | null
               /** Optional display name. */
               name?: string
           }[]
@@ -706,7 +750,7 @@ export interface HogFlowActionApi {
     /** Updated at (epoch ms). Frontend-managed. */
     updated_at?: number
     /** Property filters gating this action. */
-    filters?: HogFunctionFiltersApi | null
+    filters?: HogFlowFiltersApi | null
     /** One of: trigger | function | function_email | function_sms | function_push | delay | wait_until_condition | wait_until_time_window | conditional_branch | random_cohort_branch | exit | email_sandbox.
      *
      * * `trigger` - trigger
@@ -804,6 +848,10 @@ export interface HogFlowApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     /**
      * The record another product's entry point started this workflow from, as '<kind>:<id>'. Set only when creating a workflow. Filter the list with `?source_record=`.
      * @maxLength 255
@@ -928,6 +976,10 @@ export interface HogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels: readonly MessageChannelEnumApi[]
     readonly created_at: string
     readonly created_by: UserBasicApi
     readonly updated_at: string
@@ -1040,6 +1092,10 @@ export interface PatchedHogFlowUpdateApi {
      * * `transactional_email_keys` - Transactional email keys
      * * `transactional_push` - Transactional push notifications */
     readonly origin_product?: HogFlowOriginProductEnumApi | null
+    /** What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation. */
+    readonly kind?: WorkflowKindEnumApi
+    /** Channels the live steps send on: email, sms or push. Empty when no step sends a message. */
+    readonly channels?: readonly MessageChannelEnumApi[]
     readonly created_at?: string
     readonly created_by?: UserBasicApi
     readonly updated_at?: string
@@ -2867,171 +2923,6 @@ export interface PushTokenImportLatestApi {
     latest: PushTokenImportApi | null
 }
 
-/**
- * * `2` - Favorite founder
- * * `5` - Pineapple on pizza
- * * `10` - Tabs or spaces
- * * `13` - Dark or light mode
- * * `18` - Ship on a Friday
- * * `21` - Coffee or tea
- */
-export type AdventCalendarDayEnumApi = (typeof AdventCalendarDayEnumApi)[keyof typeof AdventCalendarDayEnumApi]
-
-export const AdventCalendarDayEnumApi = {
-    Number2: 2,
-    Number5: 5,
-    Number10: 10,
-    Number13: 13,
-    Number18: 18,
-    Number21: 21,
-} as const
-
-/**
- * * `james` - James
- * * `tim` - Tim
- * * `yes` - Yes
- * * `no` - No
- * * `tabs` - Tabs
- * * `spaces` - Spaces
- * * `dark` - Dark mode
- * * `light` - Light mode
- * * `coffee` - Coffee
- * * `tea` - Tea
- */
-export type AdventCalendarOptionEnumApi = (typeof AdventCalendarOptionEnumApi)[keyof typeof AdventCalendarOptionEnumApi]
-
-export const AdventCalendarOptionEnumApi = {
-    James: 'james',
-    Tim: 'tim',
-    Yes: 'yes',
-    No: 'no',
-    Tabs: 'tabs',
-    Spaces: 'spaces',
-    Dark: 'dark',
-    Light: 'light',
-    Coffee: 'coffee',
-    Tea: 'tea',
-} as const
-
-export interface AdventCalendarAnswerApi {
-    /** The calendar day of the question the person answers.
-     *
-     * * `2` - Favorite founder
-     * * `5` - Pineapple on pizza
-     * * `10` - Tabs or spaces
-     * * `13` - Dark or light mode
-     * * `18` - Ship on a Friday
-     * * `21` - Coffee or tea */
-    day: AdventCalendarDayEnumApi
-    /** The option the person picks. It must be one of the two options of that day's question.
-     *
-     * * `james` - James
-     * * `tim` - Tim
-     * * `yes` - Yes
-     * * `no` - No
-     * * `tabs` - Tabs
-     * * `spaces` - Spaces
-     * * `dark` - Dark mode
-     * * `light` - Light mode
-     * * `coffee` - Coffee
-     * * `tea` - Tea */
-    option: AdventCalendarOptionEnumApi
-}
-
-export interface AdventCalendarShareApi {
-    /** One option of the question.
-     *
-     * * `james` - James
-     * * `tim` - Tim
-     * * `yes` - Yes
-     * * `no` - No
-     * * `tabs` - Tabs
-     * * `spaces` - Spaces
-     * * `dark` - Dark mode
-     * * `light` - Light mode
-     * * `coffee` - Coffee
-     * * `tea` - Tea */
-    option: AdventCalendarOptionEnumApi
-    /** Percent of all answers to the question that picked this option, rounded to a whole number. 0 for every option while the question has no answers. */
-    share: number
-}
-
-export interface AdventCalendarQuestionResultApi {
-    /** The calendar day of the question.
-     *
-     * * `2` - Favorite founder
-     * * `5` - Pineapple on pizza
-     * * `10` - Tabs or spaces
-     * * `13` - Dark or light mode
-     * * `18` - Ship on a Friday
-     * * `21` - Coffee or tea */
-    day: AdventCalendarDayEnumApi
-    /** The option the signed-in person picked, or null when they have not answered this question.
-     *
-     * * `james` - James
-     * * `tim` - Tim
-     * * `yes` - Yes
-     * * `no` - No
-     * * `tabs` - Tabs
-     * * `spaces` - Spaces
-     * * `dark` - Dark mode
-     * * `light` - Light mode
-     * * `coffee` - Coffee
-     * * `tea` - Tea */
-    answer: AdventCalendarOptionEnumApi | null
-    /** Each option of the question, in the calendar's order, with its share of all answers. */
-    shares: AdventCalendarShareApi[]
-}
-
-export interface AdventCalendarResultsApi {
-    /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
-    questions: AdventCalendarQuestionResultApi[]
-    /**
-     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-     * @items.minimum 1
-     * @items.maximum 24
-     */
-    ticket_days: number[]
-}
-
-export interface AdventCalendarDoorOpenRequestApi {
-    /**
-     * The calendar day of the door, 1 to 24.
-     * @minimum 1
-     * @maximum 24
-     */
-    day: number
-    /**
-     * The slug of the hoggy the door showed: lowercase letters, digits and hyphens, at most 64 characters.
-     * @maxLength 64
-     * @pattern ^[a-z0-9-]+$
-     */
-    hoggy: string
-    /**
-     * The browser's offset from UTC in minutes, east positive, from -720 to 840. A later rule uses it to tell which local day the person opened the door on.
-     * @minimum -720
-     * @maximum 840
-     */
-    utc_offset_minutes: number
-    /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
-    user_uuid?: string
-}
-
-export interface AdventCalendarDoorOpenApi {
-    /** The calendar day of the door. */
-    day: number
-    /** When the server stored the person's first open of this door. Opening it again keeps this time. */
-    opened_at: string
-    /**
-     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
-     * @items.minimum 1
-     * @items.maximum 24
-     */
-    ticket_days: number[]
-    /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
-    ticket_earned: boolean
-}
-
 export interface DataSuggestionBuildRequestApi {
     /** The id of a suggestion from the list endpoint. */
     suggestion_id: string
@@ -3355,7 +3246,7 @@ export interface CustomerioCampaignApi {
 
 export interface CustomerioSenderIdentityApi {
     /** The sender identity's id, which templates name in `from_identity_id`. */
-    id: string
+    id: string | number
     /** The address the sender sends from. */
     email: string
     /** The sender's display name. */
@@ -3363,11 +3254,8 @@ export interface CustomerioSenderIdentityApi {
 }
 
 export interface CustomerioSegmentApi {
-    /**
-     * The segment's id.
-     * @maxLength 200
-     */
-    id: string
+    /** The segment's id. */
+    id: string | number
     /** The segment's name. */
     name: string
     /** The segment's type: `dynamic`, or `static` for a hand-made list. */

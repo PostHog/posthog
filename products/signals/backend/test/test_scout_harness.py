@@ -737,16 +737,18 @@ class TestOwnScratchpadCountsQuery(BaseTest):
 class TestMemoryUpkeepGate(BaseTest):
     @parameterized.expand(
         [
-            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, True),
-            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, True),
-            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False),
-            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False),
-            ("no_config_with_entry", None, True, False),
-            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False),
+            ("enabled_with_entry", SignalScoutConfig.Status.ACTIVE, True, False, True),
+            ("warned_with_entry", SignalScoutConfig.Status.PENDING_PAUSE, True, False, True),
+            ("paused_by_user_with_entry", SignalScoutConfig.Status.PAUSED_BY_USER, True, False, False),
+            ("paused_by_system_with_entry", SignalScoutConfig.Status.PAUSED_BY_SYSTEM, True, False, False),
+            ("no_config_with_entry", None, True, False, False),
+            ("enabled_without_entry", SignalScoutConfig.Status.ACTIVE, False, False, False),
+            # Withholding a released scout stops its dispatch but leaves its config enabled.
+            ("withheld_again_with_entry", SignalScoutConfig.Status.ACTIVE, True, True, False),
         ]
     )
     def test_section_is_live_only_while_the_upkeep_scout_is_enabled_and_has_written(
-        self, _name: str, status: str | None, has_entry: bool, expected: bool
+        self, _name: str, status: str | None, has_entry: bool, withheld: bool, expected: bool
     ) -> None:
         from products.signals.backend.scout_harness.tools.scratchpad import remember
 
@@ -770,7 +772,13 @@ class TestMemoryUpkeepGate(BaseTest):
             remember(team_id=self.team.id, key="learned:area:checkout", content="pattern", run_id=str(run.id))
 
         # The runner calls the check from a Temporal activity, which sets no team scope.
-        with unscoped():
+        with (
+            unscoped(),
+            patch(
+                "products.signals.backend.scout_harness.runner.withheld_skills_for_team",
+                return_value={MEMORY_UPKEEP_SCOUT} if withheld else set(),
+            ),
+        ):
             assert _memory_upkeep_is_live(self.team) is expected
 
 
@@ -1472,6 +1480,8 @@ class TestWriteAccessPromptSection(SimpleTestCase):
         assert "notes on Customer analytics accounts" in note_granted
         assert "Account notes carry your name" in note_granted
         assert "context-core" in note_granted
+        assert "Feature requests are a shared backlog" not in granted
+        assert "Feature requests are a shared backlog" in _prompt(write_scopes=["feature_request:write"])
         assert "Ticket messages: private notes only" not in granted
         assert "Ticket messages: private notes only" in _prompt(write_scopes=["ticket:write"])
         # A scout run cannot create a canvas, so the canvas grant has to steer it at an existing one.

@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING, Optional, cast
 
 from django.db import close_old_connections, connection
@@ -87,6 +88,35 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.str
     webhook_events as stripe_webhook_events,
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
+
+STRIPE_OAUTH_RECONNECT_ERROR = (
+    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account."
+)
+
+STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
+    "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
+)
+
+# Stripe's 403 for an OAuth (Stripe App) token names this scope when the app's granted permissions
+# don't cover the endpoint. The user can't add a permission to the app, so a restricted API key is
+# the way to read the table.
+STRIPE_OAUTH_MISSING_SCOPE_PATTERN = "Having the 'read_only' scope"
+STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP = "Connect Stripe with a restricted API key that has read access instead."
+STRIPE_OAUTH_MISSING_SCOPE_ERROR = (
+    f"The PostHog Stripe app doesn't have access to this table. {STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}"
+)
+# get_non_retryable_errors has no auth method, so this copy also has to hold for an API key.
+STRIPE_READ_ONLY_SCOPE_SYNC_ERROR = (
+    "Your Stripe connection doesn't have read access to this table, so syncing for it was turned off. "
+    "Connect Stripe with a restricted API key that has read access, then turn syncing back on."
+)
+
+STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN = "Full access secret keys aren't allowed for this API"
+
+# These entries describe a sync that was turned off, so credential validation must not show them.
+STRIPE_SYNC_ONLY_ERROR_PATTERNS = frozenset(
+    {STRIPE_OAUTH_MISSING_SCOPE_PATTERN, STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN}
+)
 
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
 STRIPE_ACCOUNT_URL = f"{STRIPE_BASE_URL}/settings/account"
@@ -432,6 +462,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
             "does not allow requests from your IP address": "Your Stripe API key restricts requests by IP address and is blocking PostHog. Remove the IP restriction on your restricted key in Stripe (or allowlist PostHog's IP addresses), then try again.",
+            STRIPE_OAUTH_MISSING_SCOPE_PATTERN: STRIPE_READ_ONLY_SCOPE_SYNC_ERROR,
             # Restricted key is missing a read scope for the endpoint being synced (e.g. "Prices Read"
             # / 'plan_read'). The customer must add the scope in Stripe — retrying won't help. Surface
             # Stripe's raw message (None) since it names the exact scope to enable.
@@ -444,7 +475,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # access secret key (sk_...), while the v1 tables accept it. Every retry sends the same key,
             # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
             # activity has no class name, so the "PermissionError" catch-all below does not match it.
-            "Full access secret keys aren't allowed for this API": "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
+            STRIPE_FULL_ACCESS_KEY_REJECTED_PATTERN: "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
+            # The connected Stripe account's plan doesn't include billing credit grants in livemode.
+            # Raised from `client.billing.credit_grants.list`, the parent call for BillingCreditGrant,
+            # BillingCreditBalanceTransaction, and BillingCreditBalanceSummary, so every retry against
+            # any of the three fails the same way until the plan changes.
+            "does not include billing credit grants": "Your Stripe account's plan doesn't include billing credit grants, so syncing for this table was turned off. BillingCreditGrant, BillingCreditBalanceTransaction, and BillingCreditBalanceSummary all list through the same Stripe call, so each will fail the same way until the plan changes. Contact the Stripe sales team to upgrade your plan if you need this data, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
             # every request needs a target account via a Stripe-Context header. Only the v2 money-
             # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
@@ -469,13 +505,18 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # the account/key configuration, not any one table. Same customer misconfiguration as the
             # platform-only rejection above, just Stripe's other wording for it.
             "connected accounts of your platform's connected accounts": "Stripe rejected the request because your API key belongs to a connected account, which cannot access other connected accounts. Remove the 'Account id' in your source settings, or use a platform API key instead, then reconnect.",
+            # The connected Stripe account's plan doesn't include a feature in live mode (seen for
+            # billing credit grants). Every retry hits the same account/plan combination and fails
+            # identically, so there's nothing to do but stop. Stripe's own text already tells the
+            # customer who to contact, so surface it as-is (None).
+            "does not include billing credit grants in livemode": None,
             # Deterministic credential/config errors from _get_api_key and OAuthMixin
             "Missing Stripe API key": "Stripe API key is not configured. Please update the source configuration.",
             "Missing Stripe integration ID": "Stripe integration ID is not configured. Please reconnect your Stripe account.",
             "Missing integration ID": "Integration ID is not configured. Please reconnect your Stripe account.",
             "Integration not found": "The linked Stripe integration no longer exists. Please reconnect your Stripe account.",
             "Stripe access token not found": "Stripe OAuth access token is missing. Please reconnect your Stripe account.",
-            "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.": "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
+            STRIPE_OAUTH_RECONNECT_ERROR: STRIPE_OAUTH_RECONNECT_ERROR,
             # A table that only newer API versions serve, synced under an older pinned version.
             # The message names the versions that serve it.
             "is not available on Stripe API version": None,
@@ -511,7 +552,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         # than the full message: "notified of the problem" covers Stripe's backend-communication
         # errors, and "An unknown error occurred" covers the generic 5xx it can't attribute to a more
         # specific cause (some of which arrive without the "notified" boilerplate).
-        return {"Request rate limit exceeded", "notified of the problem", "An unknown error occurred"}
+        return {
+            "Request rate limit exceeded",
+            "notified of the problem",
+            "An unknown error occurred",
+            STRIPE_OAUTH_REFRESH_FAILED_ERROR,
+        }
 
     def _get_api_key(self, config: StripeSourceConfig, team_id: int) -> str:
         if config.auth_method.selection == "api_key":
@@ -524,9 +570,19 @@ If automatic creation failed with a permissions error, the fix depends on how yo
 
         integration = self.get_oauth_integration(config.auth_method.stripe_integration_id, team_id)
 
+        # A terminal integration has a dead refresh token. Do not refresh it.
+        if integration.config.get("refresh_terminal"):
+            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+
         oauth_integration = OauthIntegration(integration)
         if oauth_integration.access_token_expired():
             integration = oauth_integration.refresh_access_token()
+            # A failed refresh does not raise. It can make the integration terminal.
+            if integration.config.get("refresh_terminal"):
+                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+            # Stripe's 401 for a dead token is non-retryable. Raise a retryable error before it.
+            if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
+                raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
 
         if not integration.access_token:
             raise ValueError("Stripe access token not found")
@@ -607,10 +663,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 return False, "Invalid Stripe credentials"
         except StripeAuthenticationError:
             if config.auth_method.selection == "oauth":
-                return (
-                    False,
-                    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
-                )
+                return False, STRIPE_OAUTH_RECONNECT_ERROR
             # Stripe's 401 body echoes the rejected key verbatim, so interpolating `e.stripe_message`
             # leaks whatever the user pasted (often a password) into the toast and the
             # `warehouse credentials invalid` analytics event. The guidance below stands on its own.
@@ -619,13 +672,27 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "Stripe rejected the API key. Double-check that you pasted a restricted key (rk_live_...) for the same Stripe account, with no extra whitespace, and that it has not been revoked.",
             )
         except StripePermissionError as e:
+            stripe_messages = list(e.missing_permissions.values())
+            if config.auth_method.selection == "oauth" and any(
+                STRIPE_OAUTH_MISSING_SCOPE_PATTERN in msg for msg in stripe_messages
+            ):
+                return (
+                    False,
+                    f"The PostHog Stripe app doesn't have access to {', '.join(e.missing_permissions.keys())}. "
+                    f"{STRIPE_OAUTH_MISSING_SCOPE_NEXT_STEP}",
+                )
+            # Other 403s, such as revoked app access, have curated copy.
+            for msg in stripe_messages:
+                for pattern, friendly in self.get_non_retryable_errors().items():
+                    if friendly and pattern not in STRIPE_SYNC_ONLY_ERROR_PATTERNS and pattern in msg:
+                        return False, friendly
             # Stripe's verbose error (request id, status, headers) bloats the toast, so keep only the
             # resource names and the scope names Stripe says would allow the request.
             message = f"Stripe credentials lack permissions for {', '.join(e.missing_permissions.keys())}."
             scopes = sorted(
                 {
                     scope
-                    for stripe_message in e.missing_permissions.values()
+                    for stripe_message in stripe_messages
                     for scope in STRIPE_PERMISSION_NAME_PATTERN.findall(stripe_message)
                 }
             )
@@ -654,10 +721,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "your Stripe dashboard or contact Stripe support, then reconnect.",
             )
         except ValueError as e:
-            # `_get_api_key` raises ValueError for deterministic config problems (missing API key,
-            # missing integration ID, missing access token). The user-facing wording already lives
-            # in `get_non_retryable_errors`; reuse it so this path doesn't leak the internal
-            # "Missing Stripe integration ID" string. Fall back to the raw message if unmapped.
+            # `_get_api_key` raises ValueError for config problems (missing API key, missing
+            # integration ID, missing access token) and for a failed OAuth refresh. The user-facing
+            # wording for the config problems lives in `get_non_retryable_errors`; reuse it so this
+            # path doesn't leak the internal "Missing Stripe integration ID" string. The refresh
+            # message is already user-facing, so it falls through as the raw message.
             raw = str(e)
             for pattern, friendly in self.get_non_retryable_errors().items():
                 if friendly and pattern in raw:
@@ -673,7 +741,8 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         try:
             api_key = self._get_api_key(config, team_id)
         except ValueError as e:
-            # Known credential-config issues from _get_api_key — message is curated and safe to surface.
+            # Credential-config issues and a failed OAuth refresh from _get_api_key. Each message is
+            # curated and safe to surface.
             return dict.fromkeys(endpoints, str(e))
         except Exception as e:
             # Unknown failure (OAuth refresh, integration lookup, etc.). Capture for triage but
@@ -682,7 +751,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             return dict.fromkeys(endpoints, "Stripe credentials are not available")
 
         try:
-            return check_stripe_endpoint_permissions(
+            permissions = check_stripe_endpoint_permissions(
                 api_key,
                 endpoints,
                 auth_method=config.auth_method.selection,
@@ -690,6 +759,15 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             )
         except StripeAuthenticationError as e:
             return dict.fromkeys(endpoints, e.stripe_message)
+
+        if config.auth_method.selection != "oauth":
+            return permissions
+        return {
+            endpoint: STRIPE_OAUTH_MISSING_SCOPE_ERROR
+            if reason and STRIPE_OAUTH_MISSING_SCOPE_PATTERN in reason
+            else reason
+            for endpoint, reason in permissions.items()
+        }
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[StripeResumeConfig]:
         return ResumableSourceManager[StripeResumeConfig](inputs, StripeResumeConfig)
@@ -739,7 +817,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
     ) -> WebhookDeletionResult:
         try:
             api_key = self._get_api_key(config, team_id)
-        except ValueError:
+        except ValueError as e:
+            if str(e) == STRIPE_OAUTH_REFRESH_FAILED_ERROR:
+                return WebhookDeletionResult(
+                    success=False,
+                    error="Couldn't remove the Stripe webhook because the Stripe connection couldn't be refreshed. Remove the webhook endpoint in your Stripe dashboard.",
+                )
             # Removing the endpoint is best-effort cleanup when a source is deleted, by which point
             # its OAuth integration may already be gone, leaving no key to reach Stripe. Report the
             # skip instead of raising: raising aborts the caller before it disables the hog function,
@@ -777,10 +860,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         inputs: SourceInputs,
     ) -> SourceResponse:
         webhook_source_manager = self.get_webhook_source_manager(inputs)
-        api_key = self._get_api_key(config, inputs.team_id)
 
         return stripe_source(
-            api_key=api_key,
+            api_key=lambda: self._get_api_key(config, inputs.team_id),
             account_id=config.stripe_account_id,
             endpoint=inputs.schema_name,
             should_use_incremental_field=inputs.should_use_incremental_field,

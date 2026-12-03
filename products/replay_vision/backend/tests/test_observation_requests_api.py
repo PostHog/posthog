@@ -43,6 +43,7 @@ from products.replay_vision.backend.observation_requests import (
     request_progress,
     start_waiting_requests,
 )
+from products.replay_vision.backend.scan_outcomes import ScanOutcome
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
 
 
@@ -454,7 +455,9 @@ class TestUnansweredReason:
         expected: list[str],
     ) -> None:
         observation = None if error_reason is None else ReplayObservation(error_reason=error_reason)
-        session = RequestSession(session_id="s1", scan_outcome=scan_outcome, state=state, observation=observation)
+        session = RequestSession(
+            session_id="s1", scan_outcome=ScanOutcome(scan_outcome), state=state, observation=observation
+        )
 
         assert _unanswered_reason(session) == expected
 

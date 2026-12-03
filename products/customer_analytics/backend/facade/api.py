@@ -61,6 +61,7 @@ from pydantic import ValidationError as PydanticValidationError
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager, IntegrationNotFound
@@ -4472,6 +4473,7 @@ def _to_user_basic_info(user: "User | None") -> contracts.UserBasicInfo | None:
     if user is None:
         return None
     return contracts.UserBasicInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,
@@ -4490,6 +4492,7 @@ def _notebook_user_to_basic_info(
     if user is None:
         return None
     return contracts.UserBasicInfo(
+        type=UserType(user.type),
         id=user.id,
         uuid=user.uuid,
         distinct_id=user.distinct_id,

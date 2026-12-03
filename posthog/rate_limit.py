@@ -572,6 +572,12 @@ class PostHogAIAccessRequestIPThrottle(IPThrottle):
     rate = "1/day"
 
 
+# Each estimate compiles HogQL and runs a Trino EXPLAIN. Unlike the default throttles, this one also counts browser sessions.
+class ManagedWarehouseEstimateThrottle(UserRateThrottle):
+    scope = "managed_warehouse_estimate"
+    rate = "30/minute"
+
+
 class CodexConnectUserThrottle(UserRateThrottle):
     scope = "codex_connect_user"
     rate = "10/hour"
@@ -845,6 +851,19 @@ class DataQualityRunProjectRateThrottle(_TeamBucketRateThrottle):
     rate = "180/hour"
 
 
+# Planning or applying a model rename builds the team's catalog and resolves every model that reads the renamed
+# one, inside a web request. The project-global Burst/Sustained pair throttles only personal API keys, so these
+# also cover the session-authenticated UI. The plan and the rename share each bucket.
+class ModelRenameBurstRateThrottle(_UserBucketRateThrottle):
+    scope = "model_rename_burst"
+    rate = "10/minute"
+
+
+class ModelRenameSustainedRateThrottle(_UserBucketRateThrottle):
+    scope = "model_rename_sustained"
+    rate = "60/hour"
+
+
 # The llms.txt fetch pulls a caller-supplied file of up to 1 MB from an arbitrary host, holding a web
 # worker for the whole transfer, so like the heatmap pre-flight its budget is about worker occupancy.
 # It is not covered by the project-global Burst/Sustained pair, which only ever throttles personal
@@ -970,6 +989,58 @@ class AEOSearchDetailBurstRateThrottle(_TeamBucketRateThrottle):
 
 class AEOSearchDetailSustainedRateThrottle(_TeamBucketRateThrottle):
     scope = "aeo_search_detail_sustained"
+    rate = "600/hour"
+
+
+# An AEO brand detail aggregates two windows of checks, citations and searches per brand and filter set, and each
+# new set starts a cold read. A person switches brands and filters a click at a time, so the rates clear a reader
+# while bounding a loop that varies the filters.
+class AEOBrandDetailBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_brand_detail_burst"
+    rate = "60/minute"
+
+
+class AEOBrandDetailSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_brand_detail_sustained"
+    rate = "600/hour"
+
+
+# The AEO last run time is read when the report opens and again each time its numbers reload, so a person reads it
+# about once per filter click. The rates clear a reader while bounding a loop of session requests, which the
+# project-global Burst/Sustained pair does not count.
+class AEOLastRunBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_burst"
+    rate = "60/minute"
+
+
+class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_last_run_sustained"
+    rate = "600/hour"
+
+
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
+# An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
+# topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
+# detail's rates in a bucket of its own.
+class AEOTopicBrandPromptsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_burst"
+    rate = "60/minute"
+
+
+class AEOTopicBrandPromptsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_topic_brand_prompts_sustained"
     rate = "600/hour"
 
 
@@ -2359,6 +2430,21 @@ class TicketNoteBurstThrottle(UserRateThrottle):
 class TicketNoteSustainedThrottle(UserRateThrottle):
     scope = "ticket_note_sustained"
     rate = "60/hour"
+
+
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
 
 
 class TeamsAdminGraphThrottle(UserRateThrottle):

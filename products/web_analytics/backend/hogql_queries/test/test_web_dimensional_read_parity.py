@@ -275,6 +275,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_dimensional_matches_v2(
         self,
         _name,
@@ -347,7 +348,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
 
     @parameterized.expand(
         [
-            ("legacy_on_falls_back_to_v2", LEGACY, "2024-01-01", "2024-01-03", True),
+            ("legacy_on_falls_back_to_live", LEGACY, "2024-01-01", "2024-01-03", False),
             ("legacy_off_falls_back_to_live", None, "2024-01-01", "2024-01-03", False),
             ("range_starts_before_the_oldest_job", None, "2023-12-31", "2024-01-02", False),
         ]
@@ -587,6 +588,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ("overview", "DimensionalWebOverviewQueryBuilder"),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_timeout_falls_back_to_v2(self, _name, builder_name):
         self._assert_dimensional_failure(builder_name, ClickHouseQueryTimeOut(), falls_back=True, modifiers=LEGACY)
 
@@ -640,6 +642,7 @@ class TestWebDimensionalReadParity(WebAnalyticsPreAggregatedTestBase):
             ("no_filter", [], [3, 4, 3]),
         ]
     )
+    @pytest.mark.skip(reason="legacy pre-aggregated reads are off; removed in #145737")
     def test_overview_dimensional_matches_v2(self, _name, properties, expected_counts):
         def run(modifiers, web_query_modifiers):
             runner = WebOverviewQueryRunner(
