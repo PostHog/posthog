@@ -145,6 +145,7 @@ def resolve_run_preferences(
         choice = find_model_choice(override_model, available_model_choices())
         if choice is not None and _may_use(choice.model, user_id):
             return _coherent_preferences(choice.model, override_effort, fallback_runtime_adapter=choice.runtime_adapter)
+        override_effort = None
 
     # Slack's floor would make the project and user defaults unreachable from Slack: the
     # run would always carry an explicit model. Stepping aside when a central default

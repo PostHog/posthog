@@ -111,17 +111,21 @@ class TestResolveRunPreferences:
         assert resolved == AIPreferences("claude", "claude-fable-5", None)
 
     @pytest.mark.parametrize(
-        "access_error,expected_model",
-        [(None, "claude-fable-5"), ("not available for your account", SLACK_DEFAULT_MODEL)],
+        "access_error,expected",
+        [
+            (None, AIPreferences("claude", "claude-fable-5", "high")),
+            ("not available for your account", AIPreferences(None, None, None)),
+        ],
         ids=["user_in_the_rollout", "user_outside_the_rollout"],
     )
-    def test_a_gated_model_named_in_a_mention_needs_its_rollout_flag(self, catalogue, access_error, expected_model):
+    def test_a_gated_model_named_in_a_mention_needs_its_rollout_flag(self, catalogue, access_error, expected):
+        central = AIPreferences(runtime_adapter="claude", model="claude-sonnet-4-6", reasoning_effort="medium")
         with (
             patch("products.tasks.backend.facade.run_config.get_required_model_flag", return_value="tasks-preview"),
             patch("products.tasks.backend.facade.run_config.get_model_access_error", return_value=access_error),
             patch.object(run_preferences, "_distinct_id", return_value="viewer"),
         ):
-            assert _resolve(override_model="claude-fable-5").model == expected_model
+            assert _resolve("claude-fable-5", "high", central_default=central) == expected
 
     def test_the_rollout_flag_is_checked_for_the_person_who_wrote_the_mention(self, catalogue, db):
         organization = Organization.objects.create(name="Org")
