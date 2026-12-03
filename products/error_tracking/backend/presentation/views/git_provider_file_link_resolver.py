@@ -1,6 +1,7 @@
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache
@@ -9,6 +10,7 @@ import requests
 import structlog
 from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import serializers, viewsets
+from rest_framework.request import Request
 from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -272,7 +274,7 @@ class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={200: OpenApiResponse(response=GitProviderFileLinkResolveResponseSerializer)},
     )
     @action(methods=["GET"], detail=False, url_path="resolve_github")
-    def resolve_github(self, request, **kwargs):
+    def resolve_github(self, request: Request, **kwargs: Any) -> Response:
         serializer = GitProviderFileLinkResolveQuerySerializer(data=request.GET)
         if not serializer.is_valid():
             return Response({"found": False, "error": MISSING_REQUIRED_PARAMS_ERROR})
