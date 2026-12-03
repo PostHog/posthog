@@ -15,7 +15,7 @@ import {
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
 import { parseLiquidOutput } from './emailVariables'
-import { isProviderThumbnail } from './emailVideo'
+import { providerThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml } from './renderEmailHtml'
 
@@ -672,16 +672,18 @@ function socialIconsHtml(values: Record<string, any>): string {
 
 /**
  * The old editor's video as this editor's own. Its thumbnail already has a play button drawn on it, so this editor
- * doesn't add another, unless the thumbnail comes straight from the provider.
+ * doesn't add another. YouTube's own preview, which "Use old editor" hands over, goes back to following the link.
  */
 function videoBlock(values: Record<string, any>): JSONContent {
-    const thumbnail = String(values.video?.thumbnail ?? '')
+    const url = linkUrl(values.action) || String(values.video?.url || values.videoUrl?.url || '')
+    const stored = String(values.video?.thumbnail ?? '')
+    const thumbnail = stored === providerThumbnail(url) ? '' : stored
     return {
         type: 'emailVideo',
         attrs: {
-            url: linkUrl(values.action) || String(values.video?.url ?? values.videoUrl?.url ?? ''),
+            url,
             thumbnail,
-            playButton: !thumbnail || isProviderThumbnail(thumbnail),
+            playButton: !thumbnail,
             alt: 'Video',
             emailStyle: compact({ textAlign: 'center', padding: containerPadding(values) }),
         },

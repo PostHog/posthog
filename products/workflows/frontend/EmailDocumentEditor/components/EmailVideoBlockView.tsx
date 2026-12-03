@@ -1,16 +1,20 @@
 import { NodeSelection } from '@tiptap/pm/state'
 import { NodeViewProps, NodeViewWrapper } from '@tiptap/react'
 import clsx from 'clsx'
+import { useState } from 'react'
 
 import { IconPlay } from '@posthog/icons'
 
 import { EmailBlockStyle } from '../emailDocument'
 import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from '../emailVideo'
+import { safeImage } from '../renderEmailHtml'
 
 export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): JSX.Element {
     const style = (node.attrs.emailStyle ?? {}) as EmailBlockStyle
     const attrs = safeVideoAttrs(node.attrs)
-    const thumbnail = videoThumbnail(attrs)
+    // The email leaves out a thumbnail it can't link to, so the canvas does too.
+    const thumbnail = safeImage(videoThumbnail(attrs))
+    const [failed, setFailed] = useState<string | null>(null)
     const padding = style.padding ?? { top: 8, right: 0, bottom: 8, left: 0 }
     const align = style.textAlign ?? 'center'
     const blockSelected = selected && editor.state.selection instanceof NodeSelection
@@ -33,13 +37,15 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
             }}
         >
             <div contentEditable={false}>
-                {!thumbnail ? (
+                {!thumbnail || failed === thumbnail ? (
                     <div className="email-canvas-image-empty">
                         <IconPlay className="text-2xl" />
                         <span>
-                            {attrs.url
-                                ? 'Choose a thumbnail in the block’s settings. Only YouTube links get one automatically.'
-                                : 'Add a video link in the block’s settings'}
+                            {failed && failed === thumbnail
+                                ? "This thumbnail couldn't be loaded. Recipients may not see it either."
+                                : attrs.url
+                                  ? 'Choose a thumbnail in the block’s settings. Only YouTube links get one automatically.'
+                                  : 'Add a video link in the block’s settings'}
                         </span>
                     </div>
                 ) : attrs.playButton ? (
@@ -51,6 +57,8 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                             backgroundImage: `url("${thumbnail.replace(/"/g, '%22')}")`,
                         }}
                     >
+                        {/* A background image has no error event, so a hidden copy reports a thumbnail that won't load. */}
+                        <img src={thumbnail} alt="" hidden onError={() => setFailed(thumbnail)} />
                         <img
                             src={playButtonUrl()}
                             alt=""
@@ -60,7 +68,13 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         />
                     </div>
                 ) : (
-                    <img src={thumbnail} alt={attrs.alt} draggable={false} style={frameStyle} />
+                    <img
+                        src={thumbnail}
+                        alt={attrs.alt}
+                        draggable={false}
+                        style={frameStyle}
+                        onError={() => setFailed(thumbnail)}
+                    />
                 )}
             </div>
         </NodeViewWrapper>

@@ -260,7 +260,7 @@ describe('unlayerToEmailDocument', () => {
         expect(renderEmailHtml(conversion.document!.doc)).not.toContain('unlayer')
     })
 
-    it('hands a video to the old editor as its own video and gets the play button back for a provider thumbnail', () => {
+    it("hands a video to the old editor as its own video and gets YouTube's preview back as following the link", () => {
         const old = emailDocumentToUnlayer({
             type: 'doc',
             attrs: { page: {} },
@@ -281,7 +281,7 @@ describe('unlayerToEmailDocument', () => {
         })
         expect(unlayerToEmailDocument(old).document?.doc.content?.[0].attrs).toMatchObject({
             url: 'https://youtu.be/aqz-KE-bpKQ',
-            thumbnail: 'https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg',
+            thumbnail: '',
             playButton: true,
         })
     })

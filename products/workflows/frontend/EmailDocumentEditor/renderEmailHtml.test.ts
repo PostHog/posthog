@@ -110,6 +110,25 @@ describe('renderEmailHtml', () => {
         }
     )
 
+    it('reads a YouTube link typed without its scheme, and keeps the quotes of a Liquid thumbnail', () => {
+        const typed = renderEmailHtml(doc({ type: 'emailVideo', attrs: { url: 'youtu.be/aqz-KE-bpKQ' } }))
+        expect(typed).toContain('https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg')
+        expect(typed).toContain('<a href="https://youtu.be/aqz-KE-bpKQ"')
+
+        const liquid = renderEmailHtml(
+            doc({
+                type: 'emailVideo',
+                attrs: {
+                    url: 'https://vimeo.com/76979871',
+                    thumbnail: "{{ person.properties.thumb | default: 'https://example.com/a.png' }}",
+                },
+            })
+        )
+        expect(liquid).toContain(
+            "background-image:url('{{ person.properties.thumb | default: 'https://example.com/a.png' }}')"
+        )
+    })
+
     it.each([
         { name: 'a Vimeo link with no thumbnail', attrs: { url: 'https://vimeo.com/76979871' } },
         {

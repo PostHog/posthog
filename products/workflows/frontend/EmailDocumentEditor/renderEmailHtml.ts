@@ -79,7 +79,7 @@ export function safeEmailLink(url: unknown): string {
     return /^[^\s:/]+\.[^\s:]+/.test(trimmed) ? `https://${trimmed}` : ''
 }
 
-function safeImage(url: unknown): string {
+export function safeImage(url: unknown): string {
     if (typeof url !== 'string') {
         return ''
     }
@@ -648,7 +648,8 @@ function renderVideo(node: JSONContent, ctx: RenderContext): string {
         const cellCss = css({
             height: `${height}px`,
             'background-color': '#000000',
-            'background-image': `url('${source.replace(/'/g, '%27')}')`,
+            // A quote inside a Liquid tag is the tag's own, and encoding it would break the tag.
+            'background-image': `url('${escapeOutsideLiquid(source, (segment) => segment.replace(/'/g, '%27'))}')`,
             'background-size': 'cover',
             'background-position': 'center center',
             'background-repeat': 'no-repeat',

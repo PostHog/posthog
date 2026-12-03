@@ -7,7 +7,7 @@ import { setBlockAttribute } from '../emailCommands'
 import { EmailBlockStyle } from '../emailDocument'
 import { useEmailEditorContext } from '../emailEditorContext'
 import { providerThumbnail, safeVideoAttrs, videoSource } from '../emailVideo'
-import { safeEmailLink } from '../renderEmailHtml'
+import { safeEmailLink, safeImage } from '../renderEmailHtml'
 import { EmailFieldRow } from './fields/EmailFieldRow'
 import { EmailNumberField } from './fields/EmailNumberField'
 import { NUMBER_LIMITS } from './fields/numberLimits'
@@ -30,6 +30,7 @@ export function EmailVideoFields({
     const automatic = providerThumbnail(url)
     const source = videoSource(url)
     const broken = !!url.trim() && !safeEmailLink(url)
+    const brokenThumbnail = !!thumbnail.trim() && !safeImage(thumbnail)
 
     return (
         <>
@@ -59,6 +60,7 @@ export function EmailVideoFields({
                     fullWidth
                     value={thumbnail}
                     placeholder={automatic ? 'From YouTube' : 'https://example.com/thumbnail.png'}
+                    status={brokenThumbnail ? 'danger' : 'default'}
                     onChange={(next) => setBlockAttribute(editor, pos, 'thumbnail', next)}
                     data-attr="email-editor-video-thumbnail"
                 />
@@ -74,7 +76,11 @@ export function EmailVideoFields({
             >
                 {thumbnail ? 'Replace thumbnail' : 'Choose thumbnail'}
             </LemonButton>
-            {!thumbnail && source?.provider === 'vimeo' ? (
+            {brokenThumbnail ? (
+                <span className="text-xs text-danger">
+                    Enter a full image link, such as https://example.com/thumbnail.png, or this video won't show.
+                </span>
+            ) : !thumbnail && source?.provider === 'vimeo' ? (
                 <span className="text-xs text-danger">
                     Vimeo doesn't share a thumbnail address, so choose one or this video won't show.
                 </span>

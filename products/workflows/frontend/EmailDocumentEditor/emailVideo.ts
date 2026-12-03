@@ -23,7 +23,8 @@ const YOUTUBE_ID = /^[\w-]{11}$/
 export function videoSource(url: string): EmailVideoSource | null {
     let parsed: URL
     try {
-        parsed = new URL(url.trim())
+        // A link typed without its scheme is sent with https://, so it's read the same way here.
+        parsed = new URL(/^[a-z][a-z0-9+.-]*:/i.test(url.trim()) ? url.trim() : `https://${url.trim()}`)
     } catch {
         return null
     }
@@ -54,16 +55,6 @@ export function providerThumbnail(url: string): string {
 
 export function videoThumbnail(attrs: EmailVideoAttrs): string {
     return attrs.thumbnail.trim() || providerThumbnail(attrs.url)
-}
-
-/** A thumbnail the provider serves, which never has a play button of its own. */
-export function isProviderThumbnail(url: string): boolean {
-    try {
-        const host = new URL(url).hostname
-        return host === 'i.ytimg.com' || host === 'img.youtube.com' || host.endsWith('.vimeocdn.com')
-    } catch {
-        return false
-    }
 }
 
 export function safeVideoAttrs(attrs: Record<string, any> | undefined): EmailVideoAttrs {
