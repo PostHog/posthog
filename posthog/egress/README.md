@@ -155,7 +155,7 @@ The weekly Salesforce sweep allows 24 company lookups in flight; each outbound r
 `transport/transport.py` holds three bases:
 
 - **`EgressClient`**: gate, request, record, for a sync domain with a budget. A subclass sets `observability`, draws from its budget in `_consume`, and names its `EgressBudgetExhausted` subclass.
-  A call with no scope raises `ValueError` before it reaches the limiter or the network. A domain with identity-blind callers sets `unscoped_calls_skip_gate = True` on its client, and those calls are recorded without a gate (see `github/`).
+  A call with no scope raises `ValueError` before it reaches the limiter or the network. A domain with identity-blind callers sets `unscoped_calls_skip_gate = True` on its client, and those calls are recorded without a gate (see `github/` and `notion/`).
 - **`RecordedEgressClient`**: request and record with no gate, for an API that publishes no request limit a rate budget can model. `slack/` and `openai_auth/` use it.
 - **`AsyncEgressClient`**: the gated algorithm over aiohttp. `harmonic/` uses it.
 
