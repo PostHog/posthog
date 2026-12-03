@@ -16,7 +16,7 @@ import { RECONNECT_NOTICE_DELAY_MS } from '@/lib/useDelayedReconnecting'
 import { EMPTY_LIVE_SNAPSHOT } from '@/model/live'
 import { DEFAULT_LIVE_TRAFFIC_FILTERS } from '@/model/liveTrafficFilters'
 
-import { useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
+import { useLiveComparison, useLiveFeed, useLiveUsersOnline, useLiveWorld } from './hooks'
 import { useLivePreference } from './livePreference'
 import { clearLiveWorldShare, useLiveWorldShare } from './liveWorldStore'
 
@@ -29,7 +29,7 @@ let mockScope: ProjectScope | null = null
 const initialAppState = AppState.currentState
 const appStateListeners = new Set<(state: AppStateStatus) => void>()
 const mockFetchProject = jest.fn<Promise<LiveProjectApi>, []>()
-const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>]>()
+const mockFetchQuery = jest.fn<Promise<unknown>, [Record<string, unknown>, AbortSignal]>()
 // A hook under `MockFocus` reads its own focus, so a test can blur Live while another screen stays focused.
 jest.mock('expo-router', () => {
     const { createContext, useContext } = jest.requireActual<typeof import('react')>('react')
@@ -50,7 +50,7 @@ jest.mock('@/auth/useProjectScope', () => ({ useProjectScope: () => mockScope })
 jest.mock('@/api/live', () => ({
     ...jest.requireActual<typeof import('@/api/live')>('@/api/live'),
     fetchLiveProject: () => mockFetchProject(),
-    fetchLiveQuery: (query: Record<string, unknown>) => mockFetchQuery(query),
+    fetchLiveQuery: (query: Record<string, unknown>, signal: AbortSignal) => mockFetchQuery(query, signal),
 }))
 jest.mock('@/lib/analytics', () => ({ track: jest.fn() }))
 
@@ -171,6 +171,50 @@ async function refocus(rerender: (props: unknown) => void): Promise<void> {
 }
 
 describe('useLiveFeed', () => {
+    test('compares only the two filtered activity series in one window and stops on close', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        const selection = renderHook(() => useLivePreference())
+        act(() =>
+            selection.result.current.setLiveFilters('all', { ...DEFAULT_LIVE_TRAFFIC_FILTERS, countryCode: 'DE' })
+        )
+        const comparison = renderHook(() => useLiveComparison(true, false))
+        await advance(0)
+        expect(comparison.result.current.data).toHaveLength(2)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+        const [web, mobile] = mockFetchQuery.mock.calls.map(([query]) => query)
+        expect(web?.query).toContain(WEB_EVENT)
+        expect(mobile?.query).toContain(MOBILE_EVENT)
+        expect(web?.values).toEqual(mobile?.values)
+        for (const query of [web, mobile]) {
+            expect(query?.filters).toMatchObject({
+                filterTestAccounts: true,
+                properties: expect.arrayContaining([expect.objectContaining({ value: 'DE' })]),
+            })
+        }
+        comparison.unmount()
+        await advance(60_000)
+        expect(mockFetchQuery).toHaveBeenCalledTimes(2)
+    })
+    test('closing a comparison aborts the pending audience after its sibling fails', async () => {
+        liveProject({ ingested_event: true }, 'web')
+        mockFetchQuery.mockRejectedValueOnce(new Error('Web unavailable'))
+        let cancelled = false
+        mockFetchQuery.mockImplementationOnce(
+            (_query, signal) =>
+                new Promise((_resolve, reject) => {
+                    signal.addEventListener('abort', () => {
+                        cancelled = true
+                        reject(new Error('Cancelled'))
+                    })
+                })
+        )
+        const comparison = renderHook(() => useLiveComparison(false, false))
+        await advance(0)
+        comparison.unmount()
+        await advance(0)
+        expect(cancelled).toBe(true)
+    })
+
     test.each([
         { preference: 'all', exclude: false, expectedCount: 91 },
         { preference: 'all', exclude: true, expectedCount: 3 },
