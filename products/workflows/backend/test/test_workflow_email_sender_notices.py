@@ -294,12 +294,27 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
-            ("too_many_workflows", 26, 1, 25, "And 1 more workflow. Open it from Workflows ."),
-            ("too_many_steps", 3, 60, 1, "And 2 more workflows. Open them from Workflows ."),
+            ("too_many_workflows", 26, 1, 25, 25, "found. And 1 more workflow. Open it from Workflows ."),
+            (
+                "too_many_steps",
+                3,
+                60,
+                2,
+                100,
+                "found. And 20 more steps. Open the workflow to see them. And 1 more workflow. Open it from Workflows .",
+            ),
+            (
+                "one_workflow_with_too_many_steps",
+                1,
+                120,
+                1,
+                100,
+                "found. And 20 more steps. Open the workflow to see them. How",
+            ),
         ]
     )
     def test_one_email_lists_a_bounded_part_of_many_broken_workflows(
-        self, _name: str, workflow_count: int, step_count: int, shown: int, more: str
+        self, _name: str, workflow_count: int, step_count: int, shown: int, shown_steps: int, more: str
     ) -> None:
         flows = [
             self.workflow(
@@ -314,13 +329,13 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert isinstance(message, EmailMultiAlternatives)
         body = str(message.alternatives[0][0])
         text = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", body)).split())
-        assert f"{workflow_count} workflows" in message.subject
         assert listed_workflows(message) == [str(flow.id) for flow in flows[:shown]]
-        assert f"A sender can't be found. {more}" in text
-        assert f'/project/{self.team.id}/workflows"' in body
+        assert text.count("A sender can't be found.") == shown_steps
+        assert more in text
+        assert (f'/project/{self.team.id}/workflows"' in body) is (shown < workflow_count)
 
         last = flows[-1]
-        last.actions = [last.actions[0], email_step("step_0", "Welcome email", self.unverified)]
+        last.actions = [*last.actions[:-1], email_step(f"step_{step_count - 1}", "Welcome email", self.unverified)]
         last.save()
         notify_unusable_workflow_email_senders()
 
@@ -477,7 +492,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
             access_level="admin",
             organization_member=members["project_admin"],
         )
-        another = self.workflow("Renewals", email_step("renew", "Renewal email", self.verified))
+        another = self.workflow("Renewals", email_step("renew", "Renewal email", self.deleted))
         for who, scope, level in rules:
             if scope == "verified_domain":
                 OrganizationDomain.objects.create(
@@ -506,12 +521,18 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
         notify_unusable_workflow_email_senders()
 
-        recipients = {address for message in mail.outbox for address in message.to}
-        assert recipients == {people[name].email for name in emailed}
-        for user in people.values():
+        listed = {address: listed_workflows(message) for message in mail.outbox for address in message.to}
+        assert {address for address, flows in listed.items() if str(flow.id) in flows} == {
+            people[name].email for name in emailed
+        }
+        for name, user in people.items():
             self.client.force_login(user)
-            opened = self.client.get(f"/api/projects/{self.team.id}/hog_flows/{flow.id}").status_code == 200
-            assert opened == (user.email in recipients), user.email
+            can_open = [
+                str(workflow.id)
+                for workflow in (flow, another)
+                if self.client.get(f"/api/projects/{self.team.id}/hog_flows/{workflow.id}").status_code == 200
+            ]
+            assert sorted(listed.get(user.email, [])) == sorted(can_open), name
 
     def test_a_malformed_workflow_does_not_hide_the_projects_other_notices(self) -> None:
         malformed = email_step("welcome", "Welcome email", self.deleted)

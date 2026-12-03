@@ -3,6 +3,7 @@ import json
 import uuid
 import hashlib
 import datetime
+import dataclasses
 from collections.abc import Collection, Sequence
 from enum import Enum
 from typing import Any, Literal, Optional, cast
@@ -1016,9 +1017,10 @@ def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_
     message.send()
 
 
-# Keeps one email well under the size the Workflows transport accepts, however many workflows or steps break.
+# With workflow names capped at 400 characters, these bound one email however many workflows or steps break.
 WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
 WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
+WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX = 200
 
 
 def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
@@ -1058,10 +1060,16 @@ def _send_workflow_email_sender_unusable(
 ) -> None:
     shown = _shown_workflows(workflows)
     unlisted = workflows[len(shown) :]
-    # A change to an unlisted workflow that leaves the email the same sends nothing.
+    hidden_steps = [
+        len(workflow.steps) - len(shown_workflow.steps) for workflow, shown_workflow in zip(workflows, shown)
+    ]
+    # A change to a workflow or step the email doesn't list, that leaves the email the same, sends nothing.
     readable_breakage = hashlib.sha256(
         json.dumps(
-            [sorted(_broken_senders(workflow) for workflow in shown), sorted(workflow.id for workflow in unlisted)]
+            [
+                sorted([*_broken_senders(workflow), hidden] for workflow, hidden in zip(shown, hidden_steps)),
+                sorted(workflow.id for workflow in unlisted),
+            ]
         ).encode()
     )
     listed = [
@@ -1070,15 +1078,16 @@ def _send_workflow_email_sender_unusable(
             "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
             "steps": [
                 {
-                    "name": _without_links(step.name or ""),
+                    "name": _without_links(_shortened(step.name or "", WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX)),
                     "no_sender": step.has_no_sender,
                     "missing": any(not sender.unverified for sender in step.senders),
                     "unverified": any(sender.unverified for sender in step.senders),
                 }
                 for step in workflow.steps
             ],
+            "hidden_steps": hidden,
         }
-        for workflow in shown
+        for workflow, hidden in zip(shown, hidden_steps)
     ]
     source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
     message = EmailMessage(
@@ -1100,17 +1109,14 @@ def _send_workflow_email_sender_unusable(
 
 
 def _shown_workflows(workflows: list[WorkflowWithUnusableSenders]) -> list[WorkflowWithUnusableSenders]:
+    """The workflows one email lists, each with only the steps it lists."""
     shown: list[WorkflowWithUnusableSenders] = []
-    steps = 0
-    for workflow in workflows:
-        steps += len(workflow.steps)
-        # The first workflow always shows, so no email outgrows the notice each workflow got on its own before.
-        if shown and (
-            len(shown) == WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX
-            or steps > WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
-        ):
+    steps_left = WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
+    for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]:
+        if steps_left <= 0:
             break
-        shown.append(workflow)
+        shown.append(dataclasses.replace(workflow, steps=workflow.steps[:steps_left]))
+        steps_left -= len(workflow.steps)
     return shown
 
 
@@ -1129,6 +1135,10 @@ def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:
             for step in workflow.steps
         ),
     ]
+
+
+def _shortened(value: str, max_length: int) -> str:
+    return value if len(value) <= max_length else f"{value[: max_length - 1]}…"
 
 
 def _without_links(value: str) -> str:
