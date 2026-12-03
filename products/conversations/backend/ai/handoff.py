@@ -6,9 +6,9 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from django.db import models
-from django.db.models import CharField, Exists, F, Func, OuterRef, Q, QuerySet
+from django.db.models import CharField, Exists, F, OuterRef, Q, QuerySet, Value
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast, Left
+from django.db.models.functions import Cast, Left, Replace
 
 from posthog.models.comment import Comment
 
@@ -36,13 +36,6 @@ HANDOFF_STATUSES = (Status.NEW, Status.OPEN)
 NOTE_PREVIEW_MAX_CHARS = 300
 
 _SECONDS_PRECISION = len("2026-01-01T00:00:00")
-
-
-class _UtcIsoSeconds(Func):
-    """A timestamp as `YYYY-MM-DDTHH:MM:SS` text in UTC, the leading part of `datetime.isoformat()`."""
-
-    template = "to_char(%(expressions)s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')"
-    output_field = CharField()
 
 
 def handoff_reason(ai_triage: Mapping[str, Any] | None) -> AiHandoffReason | None:
@@ -77,7 +70,8 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
 
     # `finished_at` is JSON text that the pipeline writes with `isoformat()` in UTC. The two sides
     # are compared as text, to the second. A cast to a timestamp fails the whole query on one
-    # stored value that is not a real date, and text cannot fail.
+    # stored value that is not a real date, and text cannot fail. Django keeps the database
+    # session in UTC, so the text of `created_at` is UTC too, with a space where ISO has a "T".
     teammate_reply_since_run = (
         Comment.objects.filter(
             team_id=OuterRef("team_id"),
@@ -91,7 +85,7 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
             public_ticket_message_context(),
             ~Q(item_context__author_type="customer") | Q(item_context__author_type__isnull=True),
         )
-        .annotate(created_at_text=_UtcIsoSeconds(F("created_at")))
+        .annotate(created_at_text=Left(Cast(F("created_at"), output_field=CharField()), _SECONDS_PRECISION))
         .filter(created_at_text__gt=OuterRef("ai_run_finished_at_text"))
     )
 
@@ -99,7 +93,9 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
         queryset.filter(status__in=HANDOFF_STATUSES)
         .filter(reasons_filter)
         .annotate(
-            ai_run_finished_at_text=Left(KeyTextTransform("finished_at", "ai_triage"), _SECONDS_PRECISION),
+            ai_run_finished_at_text=Replace(
+                Left(KeyTextTransform("finished_at", "ai_triage"), _SECONDS_PRECISION), Value("T"), Value(" ")
+            ),
         )
         .filter(~Exists(teammate_reply_since_run))
     )
