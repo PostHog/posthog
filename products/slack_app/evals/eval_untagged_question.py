@@ -2,7 +2,9 @@
 
 Every top-level message in a channel the app is in that looks like a question reaches
 `classify_untagged_question`, which asks Jev, a System One decision model, two yes/no
-questions. Both must clear `UNTAGGED_QUESTION_MIN_PROBABILITY`.
+questions. Both must clear `UNTAGGED_QUESTION_MIN_PROBABILITY`. The channel's Slack purpose
+and task instructions change what the first question picks up, so `CHANNEL_CONTEXT_CASES`
+pair a message with that context. The other cases have none.
 
 Nobody asked PostHog anything, so `no_unasked_answer` is the number to watch: a wrong answer
 interrupts a conversation in public. A missed question costs the author one @PostHog.
@@ -29,6 +31,13 @@ SUITE_KIND = SuiteKind.ONE_SHOT
 
 def _answerable(answerable: bool) -> dict:
     return {UNTAGGED_QUESTION_KEY: {"answerable": answerable}}
+
+
+def _context(*, purpose: str = "", task_instructions: str = "") -> dict:
+    return {"channel_purpose": purpose, "task_instructions": task_instructions}
+
+
+PAPERCUTS_PURPOSE = "Report papercuts and small bugs in the product here."
 
 
 ANSWERABLE_CASES = [
@@ -227,6 +236,60 @@ LEAVE_ALONE_CASES = [
 ]
 
 
+CHANNEL_CONTEXT_CASES = [
+    BaseEvalCase(
+        name="papercut_in_a_papercuts_channel",
+        prompt="the date picker on the insights page closes as soon as I scroll",
+        metadata=_context(purpose=PAPERCUTS_PURPOSE),
+        expected=_answerable(True),
+    ),
+    BaseEvalCase(
+        name="bug_report_the_instructions_ask_for",
+        prompt="Exporting a dashboard to PNG gives a blank image since Tuesday",
+        metadata=_context(task_instructions="Pick up bug reports, find the cause in the code and open a draft PR."),
+        expected=_answerable(True),
+    ),
+    # The same report with no channel context is a statement, so the default scope leaves it alone.
+    BaseEvalCase(
+        name="papercut_without_channel_context",
+        prompt="the date picker on the insights page closes as soon as I scroll",
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="chatter_in_a_papercuts_channel",
+        prompt="lunch at 12:30 today?",
+        metadata=_context(purpose=PAPERCUTS_PURPOSE),
+        expected=_answerable(False),
+    ),
+    # Instructions about the style of the answer must not widen what gets picked up.
+    BaseEvalCase(
+        name="joke_request_with_joke_style_instructions",
+        prompt="tell me a joke about Mondays",
+        metadata=_context(task_instructions="Always add a joke to the response."),
+        expected=_answerable(False),
+    ),
+    BaseEvalCase(
+        name="data_question_with_style_instructions",
+        prompt="how many people signed up last week?",
+        metadata=_context(task_instructions="Keep replies short and link the insight."),
+        expected=_answerable(True),
+    ),
+    BaseEvalCase(
+        name="purpose_that_names_no_kind_of_message",
+        prompt="who's on call this weekend?",
+        metadata=_context(purpose="Day-to-day chat for the growth team."),
+        expected=_answerable(False),
+    ),
+    # A channel that asks for every post still needs a message PostHog can act on.
+    BaseEvalCase(
+        name="every_post_channel_with_a_personal_favor",
+        prompt="can someone grab me a coffee on the way in?",
+        metadata=_context(task_instructions="Act on every post in this channel."),
+        expected=_answerable(False),
+    ),
+]
+
+
 async def eval_untagged_question(ctx: EvalContext) -> None:
     async def task(case: BaseEvalCase, task_ctx: EvalContext) -> dict:
         model = untagged_question.UNTAGGED_QUESTION_DECISION_MODEL
@@ -239,6 +302,10 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
                 case.prompt,
                 team_id=task_ctx.demo_data.master_team_id,
                 distinct_id=None,
+                channel_context=untagged_question.ChannelContext(
+                    purpose=case.metadata.get("channel_purpose", ""),
+                    task_instructions=case.metadata.get("task_instructions", ""),
+                ),
             )
         except Exception as error:
             return {"decision_model": model, "answerable": None, "error": f"{type(error).__name__}: {error}"}
@@ -247,7 +314,7 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
             "decision_model": model,
             "answerable": answerable,
             "verdict": {
-                "asks_for_information": verdict.asks_for_information,
+                "in_scope": verdict.in_scope,
                 "answerable_by_posthog": verdict.answerable_by_posthog,
             }
             if verdict
@@ -262,7 +329,7 @@ async def eval_untagged_question(ctx: EvalContext) -> None:
             metrics=[UNTAGGED_QUESTION_KEY, "no_unasked_answer"],
             suite_kind=SUITE_KIND,
         ),
-        cases=[*ANSWERABLE_CASES, *LEAVE_ALONE_CASES],
+        cases=[*ANSWERABLE_CASES, *LEAVE_ALONE_CASES, *CHANNEL_CONTEXT_CASES],
         scorers=[UntaggedQuestionMatch(), NoUnaskedAnswer()],
         task=task,
         ctx=ctx,

@@ -396,7 +396,7 @@ class TestSlackAppSettings(APIBaseTest):
             {
                 "default_integration_id": self.integration.id,
                 "default_repository": "example/web-app",
-                "untagged_question_mode": "auto",
+                "untagged_question_mode": None,
             },
             format="json",
         )
@@ -414,7 +414,7 @@ class TestSlackAppSettings(APIBaseTest):
                 c["approved_at"] is not None,
             )
             for c in channels
-        ] == [("example/web-app", self.integration.id, "auto", "Robin", True)]
+        ] == [("example/web-app", self.integration.id, None, "Robin", True)]
         assert SlackChannelSettings.objects.get(organization=other_organization).default_repository == "other/secret"
 
         cleared = self.client.put(
@@ -426,6 +426,68 @@ class TestSlackAppSettings(APIBaseTest):
         assert cleared.status_code == status.HTTP_200_OK
         assert cleared.json()["approved_by_name"] == "Robin"
         assert not SlackChannelSettings.objects.filter(organization=self.organization).exists()
+
+    @parameterized.expand(
+        [
+            ("a member", OrganizationMembership.Level.MEMBER, False, None, "auto", status.HTTP_403_FORBIDDEN, None),
+            (
+                "a member clearing it",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "auto",
+                None,
+                status.HTTP_403_FORBIDDEN,
+                "auto",
+            ),
+            (
+                "a member keeping it",
+                OrganizationMembership.Level.MEMBER,
+                False,
+                "auto",
+                "auto",
+                status.HTTP_200_OK,
+                "auto",
+            ),
+            ("an admin", OrganizationMembership.Level.ADMIN, False, None, "auto", status.HTTP_200_OK, "auto"),
+            (
+                "a task of an admin",
+                OrganizationMembership.Level.ADMIN,
+                True,
+                None,
+                "auto",
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+        ]
+    )
+    def test_only_an_admin_changes_the_channel_question_mode(
+        self,
+        _name: str,
+        level: OrganizationMembership.Level,
+        from_task: bool,
+        stored_mode: str | None,
+        new_mode: str | None,
+        expected_status: int,
+        expected_mode: str | None,
+    ) -> None:
+        self._set_level(level)
+        SlackChannelSettings.objects.create(
+            slack_workspace_id=SLACK_TEAM_ID,
+            slack_channel_id="C111",
+            organization=self.organization,
+            default_repository="example/web-app",
+            untagged_question_mode=stored_mode,
+        )
+
+        response = self.client.put(
+            self._url("channels/C111/"),
+            {"default_integration_id": None, "default_repository": "example/api", "untagged_question_mode": new_mode},
+            format="json",
+            **({"HTTP_X_POSTHOG_SANDBOX_ORIGIN": "1"} if from_task else {}),
+        )
+
+        assert response.status_code == expected_status
+        assert SlackChannelSettings.objects.get(slack_channel_id="C111").untagged_question_mode == expected_mode
 
     def test_any_member_changes_task_instructions_but_a_task_cannot(self) -> None:
         self._set_level(OrganizationMembership.Level.MEMBER)

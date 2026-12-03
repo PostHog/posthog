@@ -36,7 +36,7 @@ export const SlackAppSettingsChannelsUpdateBody = /* @__PURE__ */ zod.object({
             zod.null(),
         ])
         .describe(
-            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.\n\n\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
+            "What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.\n\n\* `auto` - Answers automatically\n\* `ask` - Asks before answering\n\* `never` - Only answers @-mentions"
         ),
     task_instructions: zod
         .string()

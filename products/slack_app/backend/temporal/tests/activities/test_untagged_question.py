@@ -14,10 +14,11 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.slack_app.backend.api import claim_message_handled
-from products.slack_app.backend.models import SlackChannelSettings, SlackSettings, UntaggedFollowupMode
+from products.slack_app.backend.models import SlackChannel, SlackChannelSettings, SlackSettings, UntaggedFollowupMode
 from products.slack_app.backend.temporal.activities.untagged_question import (
     ANSWERABLE_QUESTION_ID,
-    ASKS_QUESTION_ID,
+    IN_SCOPE_QUESTION_ID,
+    ChannelContext,
     UntaggedQuestionVerdict,
     classify_untagged_question,
     classify_untagged_question_activity,
@@ -28,9 +29,9 @@ from products.slack_app.backend.temporal.types import PostHogCodeSlackMentionWor
 MODULE = "products.slack_app.backend.temporal.activities.untagged_question"
 
 
-def _result(asks: Any, answerable: Any) -> SystemOneResult:
+def _result(in_scope: Any, answerable: Any) -> SystemOneResult:
     return SystemOneResult(
-        model="jev", answers={ASKS_QUESTION_ID: asks, ANSWERABLE_QUESTION_ID: answerable}, input_tokens=None
+        model="jev", answers={IN_SCOPE_QUESTION_ID: in_scope, ANSWERABLE_QUESTION_ID: answerable}, input_tokens=None
     )
 
 
@@ -39,22 +40,30 @@ class TestClassifyUntaggedQuestion(SimpleTestCase):
         [
             ("both confident", NoulAnswer(probability=0.97), NoulAnswer(probability=0.91), True),
             ("a question PostHog cannot answer", NoulAnswer(probability=0.97), NoulAnswer(probability=0.6), False),
-            ("answerable but not a question", NoulAnswer(probability=0.5), NoulAnswer(probability=0.95), False),
+            ("answerable but out of scope", NoulAnswer(probability=0.5), NoulAnswer(probability=0.95), False),
             ("a refusal", NoulAnswer(probability=0.99), RefusalAnswer(), None),
         ]
     )
-    def test_both_judgments_must_clear_the_threshold(self, _name, asks, answerable, expected):
+    def test_both_judgments_must_clear_the_threshold(self, _name, in_scope, answerable, expected):
         client = MagicMock()
-        client.decide.return_value = _result(asks, answerable)
+        client.decide.return_value = _result(in_scope, answerable)
         with patch(f"{MODULE}.build_system_one_client", return_value=client):
             verdict = classify_untagged_question(
-                "How many people signed up last week?", team_id=1, distinct_id="user-1"
+                "How many people signed up last week?",
+                team_id=1,
+                distinct_id="user-1",
+                channel_context=ChannelContext(purpose="Report papercuts here.", task_instructions="Open a draft PR."),
             )
 
         assert (verdict.answerable if verdict else None) == expected
-        # The message travels as state, never inside the instructions.
-        state = client.decide.call_args.kwargs["state"]
-        assert state == {"message": "How many people signed up last week?"}
+        # The message and the channel text travel as state, never inside the instructions.
+        assert client.decide.call_args.kwargs["state"] == {
+            "message": "How many people signed up last week?",
+            "channel_purpose": "Report papercuts here.",
+            "task_instructions": "Open a draft PR.",
+        }
+        instructions = [question.instructions for question in client.decide.call_args.kwargs["questions"].values()]
+        assert not any("papercuts" in text or "draft PR" in text for text in instructions)
 
 
 class TestRequestUntaggedQuestionConfirmation(TestCase):
@@ -88,9 +97,25 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
             ("unset offers privately", None, True, True, []),
             ("channel never beats the authors auto", UntaggedFollowupMode.AUTO, True, False, [], "never", True),
             ("channel ask makes the authors auto ask first", UntaggedFollowupMode.AUTO, True, True, [], "ask", True),
-            ("channel cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "ask", True),
-            ("channel auto cannot loosen the authors never", UntaggedFollowupMode.NEVER, True, False, [], "auto", True),
-            ("channel auto keeps the authors own ask first", UntaggedFollowupMode.ASK, True, True, [], "auto", True),
+            ("channel ask replaces the authors never", UntaggedFollowupMode.NEVER, True, True, [], "ask", True),
+            (
+                "channel auto replaces the authors never and tells them",
+                UntaggedFollowupMode.NEVER,
+                False,
+                False,
+                ["slack app unprompted answer started automatically", "slack app channel mode override noticed"],
+                "auto",
+                True,
+            ),
+            (
+                "channel auto replaces the authors ask first and tells them",
+                UntaggedFollowupMode.ASK,
+                False,
+                False,
+                ["slack app unprompted answer started automatically", "slack app channel mode override noticed"],
+                "auto",
+                True,
+            ),
             (
                 "channel auto answers an author who never picked",
                 None,
@@ -111,10 +136,10 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
                 UntaggedFollowupMode.NEVER,
             ),
             (
-                "workspace never stays without channel auto",
+                "channel ask replaces the workspace never",
                 None,
                 True,
-                False,
+                True,
                 [],
                 "ask",
                 True,
@@ -161,6 +186,7 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
             patch("posthoganalytics.feature_enabled", return_value=flag_on),
             patch("products.slack_app.backend.api._post_untagged_question_prompt", return_value=True) as mock_prompt,
             patch(f"{MODULE}.channel_is_ext_shared", return_value=False),
+            patch(f"{MODULE}.post_slack_ephemeral"),
             patch("products.slack_app.backend.analytics.ph_background_capture") as capture_factory,
         ):
             stop = request_untagged_question_confirmation_activity(self.inputs)
@@ -168,6 +194,48 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
         assert stop is expect_stop
         assert mock_prompt.called is expect_prompt
         assert [c.kwargs["event"] for c in capture_factory.return_value.call_args_list] == expect_events
+
+    def test_the_override_notice_reaches_an_author_once(self):
+        SlackSettings.objects.create(
+            slack_workspace_id="T_WS", slack_user_id="U_ALICE", untagged_question_mode=UntaggedFollowupMode.NEVER
+        )
+        SlackChannelSettings.objects.create(
+            slack_workspace_id="T_WS",
+            slack_channel_id="C1",
+            organization=self.organization,
+            untagged_question_mode="auto",
+        )
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch(f"{MODULE}.channel_is_ext_shared", return_value=False),
+            patch(f"{MODULE}.post_slack_ephemeral") as mock_ephemeral,
+        ):
+            request_untagged_question_confirmation_activity(self.inputs)
+            request_untagged_question_confirmation_activity(self.inputs)
+
+        assert [(c.kwargs["channel"], c.kwargs["user"]) for c in mock_ephemeral.call_args_list] == [("C1", "U_ALICE")]
+
+    def test_the_classifier_reads_the_channels_purpose_and_task_instructions(self):
+        SlackChannel.objects.create(slack_workspace_id="T_WS", slack_channel_id="C1", purpose="Report papercuts here.")
+        SlackChannelSettings.objects.create(
+            slack_workspace_id="T_WS",
+            slack_channel_id="C1",
+            organization=self.organization,
+            task_instructions="Open a draft PR for each report.",
+        )
+        client = MagicMock()
+        client.decide.return_value = _result(NoulAnswer(probability=0.1), NoulAnswer(probability=0.1))
+        with (
+            patch("posthoganalytics.feature_enabled", return_value=True),
+            patch(f"{MODULE}.build_system_one_client", return_value=client),
+        ):
+            assert classify_untagged_question_activity(self.inputs) is False
+
+        state = client.decide.call_args.kwargs["state"]
+        assert (state["channel_purpose"], state["task_instructions"]) == (
+            "Report papercuts here.",
+            "Open a draft PR for each report.",
+        )
 
     def test_auto_stays_quiet_in_a_channel_shared_since_the_webhook(self):
         SlackSettings.objects.create(
@@ -187,7 +255,7 @@ class TestRequestUntaggedQuestionConfirmation(TestCase):
     def test_an_answerable_question_runs_only_when_it_claims_the_message(self, _name, claimed_by, expected):
         if claimed_by is not None:
             claim_message_handled("T_WS", self.inputs.event, claimed_by)
-        verdict = UntaggedQuestionVerdict(asks_for_information=0.99, answerable_by_posthog=0.99)
+        verdict = UntaggedQuestionVerdict(in_scope=0.99, answerable_by_posthog=0.99)
         info = MagicMock(workflow_run_id="run-1")
         with (
             patch(f"{MODULE}.classify_untagged_question", return_value=verdict),

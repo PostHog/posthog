@@ -3,7 +3,8 @@
 Who may change what:
 - Personal settings: the person, for the Slack user they linked in this workspace.
 - Workspace settings: the person who last connected Slack, a Slack admin or owner they linked, or a project admin.
-- Channel settings: anyone who can open the project.
+- Channel settings: anyone who can open the project. The question mode overrides each person's own choice, so only
+  the person who last connected Slack or a project admin can change it.
 """
 
 import re
@@ -499,14 +500,23 @@ def update_channel_settings(
         "slack_channel_id": slack_channel_id,
         "organization_id": organization_id,
     }
+    stored = (
+        SlackChannelSettingsRow.objects.filter(**lookup).values("task_instructions", "untagged_question_mode").first()
+    )
+    stored = stored or {"task_instructions": None, "untagged_question_mode": None}
     # Every later task in the channel follows the instructions, so a task must not change them: text that a task
     # read would otherwise become a standing instruction for other people's tasks.
-    if (
-        from_agent_task
-        and instructions
-        != SlackChannelSettingsRow.objects.filter(**lookup).values_list("task_instructions", flat=True).first()
-    ):
+    if from_agent_task and instructions != stored["task_instructions"]:
         raise SlackSettingsInvalid("Change the task instructions in PostHog. A task can't change them.")
+    if settings["untagged_question_mode"] != stored["untagged_question_mode"]:
+        # The same rule as the instructions: text that a task read must not turn on answers to everyone's messages.
+        if from_agent_task:
+            raise SlackSettingsInvalid("Change how PostHog answers questions here in PostHog. A task can't change it.")
+        if not is_installer_or_project_admin(integration, user):
+            raise WorkspaceSettingsError(
+                "Only a project admin or the person who connected Slack can change how PostHog answers questions "
+                "in a channel."
+            )
     approval = _approvals(slack_workspace_id, [slack_channel_id]).get(slack_channel_id)
     if all(value is None for value in settings.values()):
         SlackChannelSettingsRow.objects.filter(**lookup).delete()

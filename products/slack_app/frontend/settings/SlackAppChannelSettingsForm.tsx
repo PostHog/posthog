@@ -117,7 +117,7 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Questions without a tag"
-                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. Answer automatically applies only to people who haven't picked their own setting."
+                help="What PostHog does with a question in this channel that doesn't tag it, when it can answer it. This replaces each person's own setting. Only project admins can change it."
             >
                 <LemonSelect
                     fullWidth
@@ -129,12 +129,12 @@ export function SlackAppChannelSettingsForm({
             </LemonField.Pure>
             <LemonField.Pure
                 label="Task instructions"
-                help="The agent follows these in every task started in this channel. The request and each person's own instructions take priority."
+                help="The agent follows these in every task started in this channel. PostHog also reads them to decide which messages without a tag to pick up. The request and each person's own instructions take priority."
             >
                 <LemonTextArea
                     value={draft.task_instructions ?? ''}
                     onChange={(value) => setChannelDraft({ task_instructions: value || null })}
-                    placeholder="For example: Most work here is in the billing service. Keep replies short and link the pull request."
+                    placeholder="For example: Pick up bug reports, find the cause in the billing service and open a draft pull request."
                     maxLength={MAX_TASK_INSTRUCTIONS_LENGTH}
                     minRows={3}
                     data-attr="slack-app-channel-settings-task-instructions"
