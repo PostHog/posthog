@@ -214,7 +214,7 @@ describe('EmailStatusService', () => {
         expect(await failedWrites('delivered')).toBe(before + 1)
     })
 
-    it('times both rows of a refused send at one moment, failed row first', async () => {
+    it('writes both rows of a refused send in one message at one moment', async () => {
         const PinnedDate = Date
         let clock = now
         global.Date = class extends PinnedDate {
@@ -244,82 +244,11 @@ describe('EmailStatusService', () => {
         }
         await service.flush()
 
+        expect(kafka.messages(EMAIL_STATUS_OUTPUT)).toHaveLength(1)
         expect(kafka.produced(EMAIL_STATUS_OUTPUT).map((row) => [row.status, row.status_at])).toEqual([
             ['failed', '2026-01-02 04:00:00.001000'],
             ['queued', '2026-01-02 04:00:00.001000'],
         ])
-    })
-
-    it.each([
-        ['is delivered', true, ['failed', 'queued']],
-        ['fails', false, ['failed']],
-    ])('produces the queued row of a refused send only after its failed row %s', async (_desc, delivered, expected) => {
-        let settleFailedRow!: () => void
-        let failedRowArrived!: () => void
-        const failedRowSent = new Promise<void>((resolve) => (failedRowArrived = resolve))
-        const statusesProduced: string[] = []
-        const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
-            const { status } = parseJSON(message.value.toString())
-            statusesProduced.push(status)
-            if (status !== 'failed') {
-                return Promise.resolve()
-            }
-            failedRowArrived()
-            return new Promise<void>((resolve, reject) => {
-                settleFailedRow = delivered ? resolve : () => reject(new Error('broker down'))
-            })
-        }
-        const service = new EmailStatusService({ produce } as unknown as IngestionOutputs<EmailStatusOutput>, {
-            EMAIL_STATUS_ENABLED: true,
-        })
-
-        service.queueRefusedSend({
-            teamId: 2,
-            messageId,
-            recipient: 'refused@example.com',
-            functionId: 'flow-1',
-            reason: 'sandbox_recipient_not_member',
-            messageCreatedAt: undefined,
-        })
-        const flushed = service.flush()
-        await failedRowSent
-        expect(statusesProduced).toEqual(['failed'])
-        settleFailedRow()
-        await flushed
-
-        expect(statusesProduced).toEqual(expected)
-    })
-
-    it('drops and counts a refused send while the refused sends in flight are at their cap', async () => {
-        const recipientsProduced: string[] = []
-        const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
-            recipientsProduced.push(parseJSON(message.value.toString()).recipient)
-            return new Promise<void>(() => {})
-        }
-        const service = new EmailStatusService(
-            { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
-            { EMAIL_STATUS_ENABLED: true },
-            10,
-            1
-        )
-        const refuse = (recipient: string): void =>
-            service.queueRefusedSend({
-                teamId: 2,
-                messageId: new UUIDT().toString(),
-                recipient,
-                functionId: 'flow-1',
-                reason: 'transactional_email_paused',
-                messageCreatedAt: undefined,
-            })
-        const failedBefore = await failedWrites('failed')
-
-        refuse('first@example.com')
-        await service.flush()
-        refuse('second@example.com')
-        await service.flush()
-
-        expect(recipientsProduced).toEqual(['first@example.com'])
-        expect(await failedWrites('failed')).toBe(failedBefore + 1)
     })
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {

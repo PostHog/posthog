@@ -79,7 +79,11 @@ const copyOf = (invocation: CyclotronJobInvocation): CyclotronJobInvocation => p
 const recordsAtKafka = <T = unknown>(topic: string): T[] =>
     mockKafkaClient.produce.mock.calls
         .filter(([produced]) => produced === topic)
-        .map(([, , value]) => parseJSON(String(value)) as T)
+        .flatMap(([, , value]) =>
+            String(value)
+                .split('\n')
+                .map((row) => parseJSON(row) as T)
+        )
 
 const dueAtOf = (invocation: CyclotronJobInvocation): number =>
     invocation.queueScheduledAt ? new Date(String(invocation.queueScheduledAt)).getTime() : 0

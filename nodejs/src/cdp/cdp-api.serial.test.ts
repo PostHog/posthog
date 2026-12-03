@@ -2973,7 +2973,12 @@ describe('CDP API', () => {
             await delivered
         }
         const emailStatusRows = (): Record<string, unknown>[] =>
-            emailStatusRecords().map((value) => parseJSON(value.toString()))
+            emailStatusRecords().flatMap((value) =>
+                value
+                    .toString()
+                    .split('\n')
+                    .map((row) => parseJSON(row))
+            )
 
         const sendAccepted = (flowId: string, payload: Record<string, unknown>) =>
             supertest(app)
