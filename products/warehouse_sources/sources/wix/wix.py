@@ -192,8 +192,12 @@ def check_endpoint_permissions(api_key: str, site_id: str, endpoints: list[str])
 
         if response.status_code == 403:
             results[name] = f"This API key is missing the '{config.permission}' permission in Wix."
-        elif response.status_code == 404:
+        # Wix answers 404 or 428 when the app behind an endpoint is not installed on the site.
+        elif response.status_code in (404, 428):
             results[name] = "This app is not installed on the site."
+        # A 401 on one table, after the key passed validation, is Wix refusing that app on this site.
+        elif response.status_code == 401:
+            results[name] = "Wix refused this API key for this table. Check that the app is installed on the site."
         else:
             results[name] = None
     return results

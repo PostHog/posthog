@@ -997,12 +997,12 @@ def capture_task_status_shadow_metrics() -> None:
                 swept_runs_gauge.labels(profile=swept.profile).set(swept.count)
             fenced_tokens_gauge = Gauge(
                 "posthog_tasks_ended_run_gateway_tokens",
-                "Gateway tokens of ended task runs that the last pass revoked or would have revoked.",
+                "Gateway tokens of ended task runs that the last pass revoked.",
                 registry=registry,
-                labelnames=["profile", "outcome"],
+                labelnames=["profile"],
             )
             for fenced in tasks_facade.fence_ended_task_runs():
-                fenced_tokens_gauge.labels(profile=fenced.profile, outcome=fenced.outcome).set(fenced.count)
+                fenced_tokens_gauge.labels(profile=fenced.profile).set(fenced.count)
     except OperationalError as err:
         logger.warning("capture_task_status_shadow_metrics_transient_db_error", exception=err)
     except Exception as err:
@@ -1196,13 +1196,6 @@ def report_events_retention_shortened(organization_id: str, notice: dict[str, ob
     from posthog.models.events_plan_deletion import report_retention_shortened
 
     report_retention_shortened(UUID(organization_id), notice)
-
-
-@shared_task(ignore_result=False, track_started=True, max_retries=0)
-def check_async_migration_health() -> None:
-    from posthog.tasks.async_migrations import check_async_migration_health
-
-    check_async_migration_health()
 
 
 @shared_task(ignore_result=True)
@@ -1409,7 +1402,8 @@ def _queue_delete_team_recordings(team_ids: list[int], deleted_by: str) -> None:
     from temporalio import common
 
     from posthog.temporal.common.client import async_connect
-    from posthog.temporal.session_replay.delete_recordings.types import DeletionConfig, RecordingsWithTeamInput
+
+    from products.session_replay.backend.facade.contracts import DeletionConfig, RecordingsWithTeamInput
 
     config = DeletionConfig(deleted_by=deleted_by, reason="team deletion")
 

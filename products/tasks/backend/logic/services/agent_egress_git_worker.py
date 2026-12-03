@@ -12,6 +12,8 @@ from products.tasks.backend.logic.services.agent_egress_git import (
     GitGrantInvalidCredential,
     GitGrantUnavailable,
     GitReadCredential,
+    GitReadGrant,
+    git_read_repositories,
 )
 from products.tasks.backend.logic.services.run_actor import loop_owner_eligible_for_credentials
 from products.tasks.backend.models import AgentEgressRegistration, TaskRun
@@ -24,7 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _repository(run: TaskRun) -> str | None:
+def _repositories(run: TaskRun) -> tuple[str, ...] | None:
     state = run.state or {}
     if state.get("github_read_access") is not True or run.task.repository_integration_id is not None:
         return None
@@ -32,11 +34,8 @@ def _repository(run: TaskRun) -> str | None:
         run.task.created_by_id, run.task.team
     ):
         return None
-    repositories = state.get("repositories", [run.task.repository] if run.task.repository else [])
-    if not isinstance(repositories, list) or len(repositories) != 1 or not isinstance(repositories[0], str):
-        return None
     try:
-        return GitReadCredential.validate_repository(repositories[0].lower())
+        return tuple(repository.lower() for repository in git_read_repositories(state, run.task.repository))
     except ValueError:
         return None
 
@@ -66,14 +65,35 @@ def _refresh_enabled(registration: AgentEgressRegistration, run: TaskRun) -> boo
     )
 
 
+def _clear_withdrawn_grant(grants: AgentEgressGitGrants, registration: AgentEgressRegistration) -> None:
+    with transaction.atomic():
+        run = (
+            TaskRun.objects.select_for_update(of=("self",))
+            .select_related("task__team")
+            .get(id=registration.task_run_id, team_id=registration.team_id)
+        )
+        stored = (
+            AgentEgressRegistration.objects.for_team(registration.team_id)
+            .filter(id=registration.id)
+            .values_list("git_read_grant_version", "git_read_grant")
+            .first()
+        )
+        if stored is None or stored[1] is None:
+            return
+        registration.git_read_grant_version, payload = stored
+        repositories = _repositories(run) or ()
+        try:
+            grant = GitReadGrant.from_payload(payload)
+        except ValidationError:
+            _clear_grant(grants, registration)
+            return
+        if any(credential.repository not in repositories for credential in grant.credentials):
+            _clear_grant(grants, registration)
+
+
 def publish_agent_egress_git_grant(
     *, team_id: int, run_id: UUID, execution_id: UUID, sandbox_id: str, initialize: bool = False
 ) -> bool:
-    from products.tasks.backend.temporal.process_task.utils import (
-        mint_readonly_github_credential,
-        resolve_readonly_github_integration,
-    )
-
     grants = AgentEgressGitGrants(region=settings.AGENT_EGRESS_REGION)
     registration = grants.registry.lookup(team_id=team_id, run_id=run_id, execution_id=execution_id)
     if registration is None or registration.sandbox_id != sandbox_id:
@@ -82,20 +102,41 @@ def publish_agent_egress_git_grant(
     run = TaskRun.objects.select_related("task__team").get(id=run_id, team_id=team_id)
     if (initialize and previous_version is not None) or (not initialize and not _refresh_enabled(registration, run)):
         return False
-
-    with transaction.atomic():
-        repository = _repository(run)
-    integration = resolve_readonly_github_integration(team_id) if repository else None
-    if integration is None or repository is None:
-        _clear_grant(grants, registration)
-        return False
     try:
-        credential = mint_readonly_github_credential(integration, repository)
-    except Exception:
-        raise GitGrantUnavailable("Git credential mint unavailable") from None
-    if credential is None:
+        return _publish_grant(grants, registration, run)
+    except GitGrantUnavailable:
+        _clear_withdrawn_grant(grants, registration)
+        raise
+
+
+def _publish_grant(grants: AgentEgressGitGrants, registration: AgentEgressRegistration, run: TaskRun) -> bool:
+    from products.tasks.backend.temporal.process_task.utils import (
+        mint_readonly_github_credential,
+        resolve_readonly_github_integration,
+    )
+
+    team_id, run_id = run.team_id, run.id
+    with transaction.atomic():
+        repositories = _repositories(run)
+    integration = resolve_readonly_github_integration(team_id) if repositories else None
+    if integration is None or repositories is None:
         _clear_grant(grants, registration)
         return False
+    credentials = []
+    for repository in repositories:
+        try:
+            credential = mint_readonly_github_credential(integration, repository)
+        except Exception:
+            raise GitGrantUnavailable("Git credential mint unavailable") from None
+        if credential is None:
+            _clear_grant(grants, registration)
+            return False
+        try:
+            credentials.append(
+                GitReadCredential(repository=repository, token=credential.token, expires_at=credential.expires_at)
+            )
+        except ValidationError:
+            raise GitGrantUnavailable("Git credential publication unavailable") from None
 
     with transaction.atomic():
         run = (
@@ -103,7 +144,7 @@ def publish_agent_egress_git_grant(
         )
         current_integration = resolve_readonly_github_integration(team_id)
         if (
-            _repository(run) != repository
+            _repositories(run) != repositories
             or current_integration is None
             or current_integration.integration.id != integration.integration.id
             or current_integration.github_installation_id != integration.github_installation_id
@@ -111,15 +152,13 @@ def publish_agent_egress_git_grant(
             _clear_grant(grants, registration)
             return False
         try:
-            grants.publish(
+            grants.publish_repositories(
                 team_id=team_id,
                 run_id=run_id,
-                execution_id=execution_id,
-                credential=GitReadCredential(
-                    repository=repository, token=credential.token, expires_at=credential.expires_at
-                ),
+                execution_id=registration.execution_id,
+                credentials=tuple(credentials),
                 version=uuid4(),
-                previous_version=previous_version,
+                previous_version=registration.git_read_grant_version,
             )
         except (GitGrantInvalidCredential, ValidationError):
             raise GitGrantUnavailable("Git credential publication unavailable") from None

@@ -1,8 +1,15 @@
+from typing import Any
+
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
 from products.event_definitions.backend.facade.api import copy_definition_metadata_on_commit
+from products.event_definitions.backend.facade.contracts import DefinitionMetadata
 from products.event_definitions.backend.models import PropertyDefinition
+
+from ee.models.event_definition import fill_from_metadata, refuse_save_from_metadata
+
+_METADATA_FIELDS = ("description", "updated_at", "updated_by_id", "verified", "verified_at", "verified_by_id", "hidden")
 
 
 class EnterprisePropertyDefinition(PropertyDefinition):
@@ -32,7 +39,16 @@ class EnterprisePropertyDefinition(PropertyDefinition):
         db_column="tags",
     )
 
-    def save(self, *args, **kwargs) -> None:
+    @classmethod
+    def from_metadata(
+        cls, definition: PropertyDefinition, metadata: DefinitionMetadata | None
+    ) -> "EnterprisePropertyDefinition":
+        """The definition with its metadata, to read and serialize. Edits write the metadata table, so it can't be saved."""
+        instance = cls(propertydefinition_ptr_id=definition.id)
+        fill_from_metadata(instance, definition, metadata, _METADATA_FIELDS)
+        return instance
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        refuse_save_from_metadata(self)
         super().save(*args, **kwargs)
-        # Keep the team-scoped metadata table in step until reads move to it
         copy_definition_metadata_on_commit("property", self.pk)

@@ -1820,6 +1820,10 @@ h3.MarkdownNotebook__text-block--heading {
     align-items: center;
     min-width: 0;
     overflow: hidden;
+
+    &--badged > .MarkdownNotebook__component-toolbar-title {
+        flex: 0 1 auto;
+    }
 }
 
 .MarkdownNotebook__component-toolbar-title--input {

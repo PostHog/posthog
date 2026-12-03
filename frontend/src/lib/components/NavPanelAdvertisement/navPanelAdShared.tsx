@@ -4,6 +4,8 @@ import type { AssetSvgProps } from '@posthog/brand'
 import { IconX } from '@posthog/icons'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { isObject, isString } from 'lib/utils/guards'
+import { getRelativeNextPath, isHttpsUrl } from 'lib/utils/url'
 
 import { navPanelAdvertisementLogic } from './NavPanelAdvertisementLogic'
 
@@ -31,13 +33,23 @@ export const NAV_PANEL_PLACEMENT = {
 
 export type NavPanelPlacement = (typeof NAV_PANEL_PLACEMENT)[keyof typeof NAV_PANEL_PLACEMENT]
 
+const MAX_BROADCAST_CTAS = 2
+
+export interface BroadcastCta {
+    text: string
+    /** In-app path, `https://` URL, or `mailto:` link. Validation rejects anything else, including `javascript:`. */
+    href: string
+}
+
 export interface BroadcastPayload {
     /** Slug identifying this broadcast, e.g. 'managed-warehouse-beta'. Keys dismissal state. */
     broadcast: string
-    text: string
-    emoji: string
-    emojiLabel: string
     title: string
+    text?: string
+    /** Shown instead of `text`, after `BroadcastHtml` sanitizes it. */
+    html?: string
+    /** The first one is the primary action. */
+    ctas?: BroadcastCta[]
     /**
      * ProductKey the broadcast advertises, e.g. 'session_replay'. Optional, because a broadcast
      * need not be about a product at all (a legal notice, say). Set it whenever the broadcast does
@@ -51,16 +63,41 @@ export function broadcastDismissKey(broadcast: BroadcastPayload): string {
     return `broadcast-${broadcast.broadcast}`
 }
 
+function isNonEmptyString(value: unknown): value is string {
+    return isString(value) && value.trim() !== ''
+}
+
+function isOptionalString(value: unknown): value is string | undefined {
+    return value === undefined || isString(value)
+}
+
+function isSafeCtaHref(href: string): boolean {
+    return href.startsWith('mailto:') || isHttpsUrl(href) || getRelativeNextPath(href, window.location) !== null
+}
+
+function isBroadcastCta(value: unknown): value is BroadcastCta {
+    return isObject(value) && isNonEmptyString(value.text) && isString(value.href) && isSafeCtaHref(value.href)
+}
+
+function hasValidCtas(ctas: unknown): boolean {
+    return (
+        ctas === undefined || (Array.isArray(ctas) && ctas.length <= MAX_BROADCAST_CTAS && ctas.every(isBroadcastCta))
+    )
+}
+
+function hasValidBody({ text, html }: Record<string, unknown>): boolean {
+    return isOptionalString(text) && isOptionalString(html) && (isNonEmptyString(text) || isNonEmptyString(html))
+}
+
+/** A malformed payload hides the broadcast. Extra keys, such as the old `emoji`, are ignored. */
 export function isBroadcastPayload(value: unknown): value is BroadcastPayload {
     return (
-        typeof value === 'object' &&
-        value !== null &&
-        typeof (value as BroadcastPayload).broadcast === 'string' &&
-        typeof (value as BroadcastPayload).text === 'string' &&
-        typeof (value as BroadcastPayload).emoji === 'string' &&
-        typeof (value as BroadcastPayload).emojiLabel === 'string' &&
-        typeof (value as BroadcastPayload).title === 'string' &&
-        ['undefined', 'string'].includes(typeof (value as BroadcastPayload).productKey)
+        isObject(value) &&
+        isNonEmptyString(value.broadcast) &&
+        isNonEmptyString(value.title) &&
+        isOptionalString(value.productKey) &&
+        hasValidBody(value) &&
+        hasValidCtas(value.ctas)
     )
 }
 
@@ -138,7 +175,7 @@ export function ProductHogHero({
                 </strong>
                 {topRight}
             </div>
-            <p className="mb-0 text-secondary">{text}</p>
+            <div className="text-secondary">{text}</div>
             {hero.Icon ? (
                 // A surface has no hoggie: show its own logo toward the bottom-right, tilted by
                 // default (uprighted for marks that read wrong at an angle, e.g. the PostHog logo).
@@ -164,15 +201,11 @@ export function ProductHogHero({
 }
 
 export function AdvertisementCard({
-    emoji,
-    emojiLabel,
     title,
     text,
     hero,
     onClose,
 }: {
-    emoji?: string
-    emojiLabel?: string
     title: string
     text: React.ReactNode
     hero?: ProductHeroDisplay
@@ -207,19 +240,10 @@ export function AdvertisementCard({
             ) : (
                 <div className="flex flex-col gap-1 px-2 py-1.5">
                     <div className="flex items-start justify-between gap-2">
-                        <strong>
-                            {emoji ? (
-                                <>
-                                    <span role="img" aria-label={emojiLabel}>
-                                        {emoji}
-                                    </span>{' '}
-                                </>
-                            ) : null}
-                            {title}
-                        </strong>
+                        <strong>{title}</strong>
                         {dismissButton}
                     </div>
-                    <p className="mb-0 text-secondary">{text}</p>
+                    <div className="text-secondary">{text}</div>
                 </div>
             )}
         </div>

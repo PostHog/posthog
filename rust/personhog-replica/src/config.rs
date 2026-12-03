@@ -8,6 +8,9 @@ pub struct Config {
     #[envconfig(default = "127.0.0.1:50051")]
     pub grpc_address: SocketAddr,
 
+    #[envconfig(nested = true)]
+    pub follower: crate::follower_mode::FollowerSettings,
+
     /// Storage backend to use. Currently supported: "postgres"
     #[envconfig(default = "postgres")]
     pub storage_backend: String,
@@ -42,6 +45,15 @@ pub struct Config {
     /// (PERSONS_DB_DEADLINE_MS).
     #[envconfig(default = "2000")]
     pub hash_key_override_statement_timeout_ms: u64,
+
+    /// Max connections of a read pool that only `GetFlagContext` and `ResolvePersonIds`
+    /// use. Zero shares the replica pool with every other read.
+    #[envconfig(default = "0")]
+    pub flags_max_pg_connections: u32,
+
+    /// Statement timeout (ms) of the flag read pool.
+    #[envconfig(default = "5000")]
+    pub flags_statement_timeout_ms: u64,
 
     /// Max connections for the bulk pool (large batch reads, deletes).
     /// Kept small so bulk queries can't starve the fast pool.
@@ -178,6 +190,10 @@ impl Config {
         } else {
             Some(Duration::from_secs(self.idle_timeout_secs))
         }
+    }
+
+    pub fn flags_statement_timeout(&self) -> Option<u64> {
+        (self.flags_statement_timeout_ms > 0).then_some(self.flags_statement_timeout_ms)
     }
 
     pub fn statement_timeout(&self) -> Option<u64> {

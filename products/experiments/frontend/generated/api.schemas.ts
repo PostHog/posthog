@@ -406,6 +406,17 @@ export interface FeatureFlagConditionGroupSchemaApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -449,6 +460,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -801,8 +817,8 @@ export interface ExperimentBasicApi {
     excluded_variants?: string[] | null
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3317,8 +3333,8 @@ export interface ExperimentWriteApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3475,8 +3491,8 @@ export interface ExperimentApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by: UserBasicApi
     readonly created_at: string
     readonly updated_at: string
@@ -3629,8 +3645,8 @@ export interface PatchedExperimentWriteApi {
     filters?: unknown
     /** Whether the experiment is archived. */
     archived?: boolean
-    /** @nullable */
-    deleted?: boolean | null
+    /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+    deleted?: boolean
     readonly created_by?: UserBasicApi
     readonly created_at?: string
     readonly updated_at?: string

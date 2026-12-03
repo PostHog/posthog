@@ -43,6 +43,7 @@ use parquet::schema::types::ColumnPath;
 use uuid::Uuid;
 
 use crate::errors::{Error, Result};
+use crate::pkindex::write::FileIds;
 use crate::stats::create_add;
 
 /// Size of one output chunk. Small enough that the last, partly filled chunk wastes
@@ -129,6 +130,8 @@ pub(crate) struct StreamingWriter {
     num_indexed_cols: DataSkippingNumIndexedCols,
     stats_columns: Option<Vec<String>>,
     open: HashMap<String, OpenFile>,
+    /// PK index file ids; `None` names files with a UUIDv4, as delta-rs does.
+    file_ids: Option<Arc<FileIds>>,
 }
 
 impl StreamingWriter {
@@ -164,7 +167,15 @@ impl StreamingWriter {
             num_indexed_cols,
             stats_columns,
             open: HashMap::new(),
+            file_ids: None,
         })
+    }
+
+    /// Name files with the PK index ids of an upsert attempt instead of UUIDv4s, so a
+    /// reader finds the attempt's index segment from the file name.
+    pub(crate) fn with_file_ids(mut self, ids: Arc<FileIds>) -> Self {
+        self.file_ids = Some(ids);
+        self
     }
 
     /// Encode with `props` instead of delta-rs's write defaults. Compaction passes
@@ -271,7 +282,11 @@ impl StreamingWriter {
             drop(file.writer);
             let prefix = Path::parse(hive_partition_path(&file.partition_values))
                 .map_err(|e| Error::Generic(format!("bad partition path: {e}")))?;
-            let path = next_data_path(&prefix, &Uuid::new_v4(), &self.writer_properties);
+            let id = match &self.file_ids {
+                Some(ids) => ids.next_uuid(),
+                None => Uuid::new_v4(),
+            };
+            let path = next_data_path(&prefix, &id, &self.writer_properties);
             let (payload, size) = sink.into_payload();
             self.store
                 .put_with_retries(&path, payload, PUT_RETRIES)

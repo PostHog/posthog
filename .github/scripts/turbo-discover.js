@@ -393,22 +393,76 @@ function productOfFile(file) {
     return rest === undefined ? null : product
 }
 
+// Markdown in a product's prompts/ directory is a prompt that product code sends to a model, or that
+// its tests read, so a change to it reaches the product. Any other Markdown is documentation.
+// The product_prompts_read_at_runtime filter in ci-backend.yml starts this workflow for the same
+// files, because the backend filter's Markdown exclude drops them.
+const PRODUCT_PROMPT_MARKDOWN = /^products\/[^/]+\/(?!frontend\/)(.+\/)?prompts\/.+\.md$/
+
+function isProductPromptMarkdown(file) {
+    return PRODUCT_PROMPT_MARKDOWN.test(file)
+}
+
+// Core Markdown that Django reads at runtime. posthog/views.py renders the llms.txt template.
+// Keep in step with the core_markdown_read_at_runtime filter in ci-backend.yml, which sets
+// LEGACY_CHANGED for these files.
+const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
+
+// A file in a product's skills/ directory other than Python: Markdown, templates, data. Product code
+// reads these at runtime, and no code outside products/ reads them, so core cannot reach a change
+// to one. It runs the suites of the products that read it, its own and CROSS_PRODUCT_SKILLS_READERS,
+// and never Django. Python under skills/ is code that Turbo and the selector see like any other.
+const PRODUCT_SKILLS_DATA = /^products\/[^/]+\/skills\/.+(?<!\.py)$/
+
+function isProductSkillsData(file) {
+    return PRODUCT_SKILLS_DATA.test(file)
+}
+
+// The products whose backend reads another product's skills at runtime, with the path each one reads.
+// A skills file reaches its own product, and every reader whose path it sits under. A product that
+// reads only its own skills, such as context_layer, needs no entry.
+// The product_skills_read_at_runtime filter in ci-backend.yml starts this workflow for every skills file.
+const CROSS_PRODUCT_SKILLS_READERS = [
+    // tasks/backend/logic/services/local_skills.py walks and hashes every products/*/skills tree to
+    // build the skills that task sandboxes get.
+    { path: 'products/', reader: 'tasks' },
+    // skills/backend/bundled_skills.py reads the name of every products/*/skills skill.
+    { path: 'products/', reader: 'skills' },
+    // signals/backend/scout_harness/lazy_seed.py seeds this skill into each team's scout skills.
+    { path: 'products/replay_vision/skills/exploring-replay-vision-observations/', reader: 'signals' },
+]
+
+function skillsReadersOf(file) {
+    if (!isProductSkillsData(file)) {
+        return []
+    }
+    return CROSS_PRODUCT_SKILLS_READERS.filter(({ path }) => file.startsWith(path)).map(({ reader }) => reader)
+}
+
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
+
+function isUndeclaredProductInput(file) {
+    if (isProductPromptMarkdown(file)) {
+        return true
+    }
+    const match = UNDECLARED_PRODUCT_INPUT.exec(file)
+    if (!match) {
+        return false
+    }
+    const [, , root, rest] = match
+    return !rest.includes('__pycache__/') && !(root === 'backend' && rest.endsWith('.md'))
+}
 
 function productsWithUndeclaredInputChanges(changedFiles, allProductSet) {
     const products = new Set()
     for (const file of changedFiles) {
-        const match = UNDECLARED_PRODUCT_INPUT.exec(file)
-        if (!match) {
+        if (!isUndeclaredProductInput(file)) {
             continue
         }
-        const [, directory, root, rest] = match
-        if (rest.includes('__pycache__/') || (root === 'backend' && rest.endsWith('.md'))) {
-            continue
-        }
-        const product = moduleToProduct(directory)
-        if (allProductSet.has(product)) {
-            products.add(product)
+        for (const product of [moduleToProduct(productOfFile(file)), ...skillsReadersOf(file)]) {
+            if (allProductSet.has(product)) {
+                products.add(product)
+            }
         }
     }
     return [...products].sort()
@@ -828,11 +882,15 @@ function watchedPolicyChanges(changedFiles) {
 }
 
 // A file under a product that the product's code, or core's, can run or read: anything outside
-// its frontend and test directories, other than Markdown.
+// its frontend and test directories, other than Markdown that is not a prompt. Skills data is not
+// one either: productsWithUndeclaredInputChanges adds its readers apart from any core cascade.
 const NOT_PRODUCT_INPUT_DIRS = ['frontend', 'tests', 'test', '__pycache__']
 
 function isProductInputFile(file) {
-    if (productOfFile(file) === null || file.endsWith('.md')) {
+    if (productOfFile(file) === null || isProductSkillsData(file)) {
+        return false
+    }
+    if (file.endsWith('.md') && !isProductPromptMarkdown(file)) {
         return false
     }
     const directories = file.split('/').slice(2, -1)
@@ -849,13 +907,18 @@ function isProductDataFile(file) {
 // The products (dashed names, among allProducts) that a product input or a product test input of
 // the diff sits in. Turbo's affected query sees only a product's declared backend:test inputs,
 // and a product's own turbo.json can narrow those, so it can report none of these.
+// Skills data is left out: core cannot reach it, so it must not start a product's cascade into
+// Django. The script adds its readers' suites after the cascade.
 function productsReachedByFiles(changedFiles, allProducts, repoRoot = process.cwd()) {
     const allProductSet = new Set(allProducts)
     const inputProducts = (changedFiles ?? [])
         .filter(isProductInputFile)
         .map((file) => moduleToProduct(productOfFile(file)))
         .filter((product) => allProductSet.has(product))
-    const testInputProducts = productsWithUndeclaredInputChanges(changedFiles ?? [], allProductSet)
+    const testInputProducts = productsWithUndeclaredInputChanges(
+        (changedFiles ?? []).filter((file) => !isProductSkillsData(file)),
+        allProductSet
+    )
     const links = linksToChangedFiles(changedFiles ?? [], repoRoot)
     if (links === null) {
         console.error('::warning::git ls-files failed, so a changed symlink target is unknown — reaching every product')
@@ -1671,16 +1734,18 @@ function fallbackSelection(fallbackMode, reason, selection) {
 // Dagster code only through its own import, which the selector follows. That makes an empty Django
 // selection correct for such a diff. A deleted file has no imports left to follow, so it does not
 // qualify. Products and Markdown are not legacy edits, so they may sit beside the Dagster files.
+// The core Markdown that Django reads at runtime is the exception.
 function isDagsterOnlyLegacyEdit(changedFiles, fileExists) {
     if (!Array.isArray(changedFiles)) {
         return false
     }
     const isDagsterPython = (file) => file.startsWith('posthog/dags/') && file.endsWith('.py')
+    const isDocumentation = (file) => /\.mdx?$/.test(file) && !CORE_MARKDOWN_READ_AT_RUNTIME.includes(file)
     const dagsterFiles = changedFiles.filter(isDagsterPython)
     return (
         dagsterFiles.length > 0 &&
         dagsterFiles.every((file) => fileExists(file)) &&
-        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || /\.mdx?$/.test(file))
+        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || isDocumentation(file))
     )
 }
 
@@ -1846,14 +1911,16 @@ function isProductTestFile(file) {
 //   2  an isolated product's contract cascade
 //   3  a non-isolated product change, while it touches no models or migrations
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
-// because the cascade logic cannot say what it reaches. Markdown and frontend code cannot.
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt, skills data,
+// and frontend code, cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
     if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
         return null
     }
     const productFiles = []
     for (const file of changedFiles) {
-        if (/\.mdx?$/.test(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        if (isDocumentation || isProductSkillsData(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
             continue
         }
         if (productOfFile(file) === null) {
@@ -2032,20 +2099,103 @@ function buildDjangoShards(durations, ranNodeIds = {}, jsonTargets = []) {
     return result
 }
 
-// A workflow edit reaches an open PR before this script does, so an entry a
-// single turbo invocation can express keeps the pre-legs {filters, pytest_args}
-// keys beside its leg. An entry with several legs has no such expression and
-// carries legs alone, by which point the workflow reading it is the new one.
-function matrixEntry(group, legs) {
-    const entry = { group, legs }
-    if (legs.length === 1) {
-        entry.filters = legs[0].filters
-        entry.pytest_args = legs[0].pytest_args
-    }
-    return entry
+// Every product leg runs these from its folder. The target is the whole folder, so
+// products/conftest.py decides which subtrees a product run skips.
+// tools/hogli-commands/hogli_commands/test_runner.py holds the same list for
+// `hogli test products/<x>`, so change both.
+const PRODUCT_PYTEST_ARGV = Object.freeze(['-c', '../../pytest.ini', '--rootdir', '../..', '-v', '--tb=short', '.'])
+
+// The folder comes from where the backend:test task list puts the package, never from the product name.
+function getProductDirectories(testTasks) {
+    return new Map(
+        testTasks.filter((t) => isProductPackage(t.package)).map((t) => [packageToProduct(t.package), t.directory])
+    )
 }
 
-function buildMatrix(products, durations, productsScaled = false) {
+// One pytest run of one product: the CI loop runs `pytest <argv> <shard.argv>` from cwd.
+// The split flags stay out of argv because the quarantine rerun reuses argv unsplit.
+function productLeg(product, productDirs, shard = null) {
+    const cwd = productDirs.get(product)
+    if (!cwd) {
+        throw new Error(`product '${product}' has no directory in the backend:test task list`)
+    }
+    const label = shard ? `${product} [shard ${shard.group}/${shard.splits}]` : product
+    return { product, label, cwd, argv: [...PRODUCT_PYTEST_ARGV], shard }
+}
+
+// optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
+// order-preserving cuts as duration_based_chunks but balances them
+// optimally. The greedy rule in duration_based_chunks lets every shard
+// overrun the per-shard average, which on skewed suites starves trailing
+// shards down to zero tests (pytest exit 5, "no tests collected").
+// File granularity keeps that balance but skips the other shards' test files
+// before pytest imports them, so a shard collects only its own share.
+function productShard(group, splits) {
+    return {
+        group,
+        splits,
+        argv: [
+            '--splits',
+            String(splits),
+            '--group',
+            String(group),
+            '--splitting-algorithm',
+            'optimal_chunks',
+            '--split-granularity',
+            'file',
+        ],
+    }
+}
+
+// The CI loop would run a broken matrix wrong without noticing (a product that never runs, two legs writing one
+// report, a split product missing a shard, a leg with no argv, a cwd outside products/), so discover fails loudly.
+function checkMatrix(matrix, products, fileExists = fs.existsSync) {
+    const legsByProduct = new Map()
+    for (const entry of matrix) {
+        const seen = new Set()
+        for (const leg of entry.legs) {
+            // Two legs of one product in one job write the same products/<dir>/junit-product.xml.
+            if (seen.has(leg.product)) {
+                throw new Error(`matrix entry '${entry.group}' holds product '${leg.product}' twice`)
+            }
+            seen.add(leg.product)
+            if (!/^products\/[a-z0-9_]+$/.test(leg.cwd) || !fileExists(path.join(leg.cwd, 'package.json'))) {
+                throw new Error(`leg of '${leg.product}' runs from '${leg.cwd}', which is not a product folder`)
+            }
+            if (!Array.isArray(leg.argv) || leg.argv.length === 0) {
+                throw new Error(`leg of '${leg.product}' has no pytest arguments`)
+            }
+            // A shard without its split flags runs the whole product, once per shard.
+            if (leg.shard !== null && (!Array.isArray(leg.shard.argv) || leg.shard.argv.length === 0)) {
+                throw new Error(`shard leg of '${leg.product}' has no split flags`)
+            }
+            if (!legsByProduct.has(leg.product)) {
+                legsByProduct.set(leg.product, [])
+            }
+            legsByProduct.get(leg.product).push(leg)
+        }
+    }
+    for (const product of products) {
+        const legs = legsByProduct.get(product) ?? []
+        if (legs.length === 0) {
+            throw new Error(`product '${product}' has no leg in the matrix`)
+        }
+        if (legs.length === 1 && legs[0].shard === null) {
+            continue
+        }
+        const splits = legs[0].shard?.splits
+        const shardError = `split product '${product}' does not run shards 1..${splits} exactly once`
+        if (legs.some((leg) => leg.shard === null || leg.shard.splits !== splits)) {
+            throw new Error(shardError)
+        }
+        const groups = legs.map((leg) => leg.shard.group).sort((a, b) => a - b)
+        if (groups.length !== splits || groups.some((group, i) => group !== i + 1)) {
+            throw new Error(shardError)
+        }
+    }
+}
+
+function buildMatrix(products, durations, productsScaled, productDirs) {
     const matrix = []
     const packable = []
     const fillableJobs = []
@@ -2074,20 +2224,9 @@ function buildMatrix(products, durations, productsScaled = false) {
         const shards = productSplitShards(sizing)
         if (shards > 1) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → split across ${shards} shards`)
-            const filters = `--filter=@posthog/products-${product}`
-            // optimal_chunks (PostHog pytest-split fork) makes the same contiguous,
-            // order-preserving cuts as duration_based_chunks but balances them
-            // optimally. The greedy rule in duration_based_chunks lets every shard
-            // overrun the per-shard average, which on skewed suites starves trailing
-            // shards down to zero tests (pytest exit 5, "no tests collected").
-            // File granularity keeps that balance but skips the other shards' test files
-            // before pytest imports them, so a shard collects only its own share.
             const shardCost = work / shards + maxTest
             for (let i = 1; i <= shards; i++) {
-                const leg = {
-                    filters,
-                    pytest_args: `-- --splits ${shards} --group ${i} --splitting-algorithm optimal_chunks --split-granularity file`,
-                }
+                const leg = productLeg(product, productDirs, productShard(i, shards))
                 // work/shards + maxTest bounds every shard, whichever one
                 // optimal_chunks leaves lightest, so one shard can be offered to the
                 // packer without knowing which. Do not tighten this to work/shards:
@@ -2101,12 +2240,12 @@ function buildMatrix(products, durations, productsScaled = false) {
                         baseOverhead: PRODUCT_JOB_OVERHEAD_SECONDS,
                     })
                 } else {
-                    matrix.push(matrixEntry(`${product} (${i}/${shards})`, [leg]))
+                    matrix.push({ group: `${product} (${i}/${shards})`, legs: [leg] })
                 }
             }
         } else if (DEDICATED_BUCKET_PRODUCTS.has(product)) {
             console.error(`  ${product}: ${(work / 60).toFixed(1)} min work → dedicated job (never shared)`)
-            matrix.push(matrixEntry(product, [{ filters: `--filter=@posthog/products-${product}`, pytest_args: '' }]))
+            matrix.push({ group: product, legs: [productLeg(product, productDirs)] })
         } else {
             packable.push(product)
         }
@@ -2115,14 +2254,9 @@ function buildMatrix(products, durations, productsScaled = false) {
     for (const bucket of packProducts(packable, durations, productsScaled, fillableJobs)) {
         const group = [bucket.label, ...bucket.products].filter(Boolean).join(', ')
         console.error(`  job (${(bucket.cost / 60).toFixed(1)} min effective): ${group}`)
-        const legs = [...bucket.legs]
-        if (bucket.products.length > 0) {
-            legs.push({
-                filters: bucket.products.map((p) => `--filter=@posthog/products-${p}`).join(' '),
-                pytest_args: '',
-            })
-        }
-        matrix.push(matrixEntry(group, legs))
+        // One leg per product, so a failing product does not stop the ones after it.
+        const legs = [...bucket.legs, ...bucket.products.map((p) => productLeg(p, productDirs))]
+        matrix.push({ group, legs })
     }
 
     return matrix
@@ -2145,6 +2279,9 @@ module.exports = {
     getProductDuration,
     resolveProductSizing,
     buildMatrix,
+    checkMatrix,
+    getProductDirectories,
+    PRODUCT_PYTEST_ARGV,
     PRODUCT_JOB_OVERHEAD_SECONDS,
     PRODUCT_BUCKET_SAFETY_FACTOR,
     productSplitShards,
@@ -2343,7 +2480,9 @@ if (legacyChanged) {
             console.error('Schema diff unavailable — falling back to all products + Django')
             products = allProducts
         } else {
-            products = [...new Set([...products, ...schemaProducts])].sort()
+            // The schema scan walks every products/ folder, including the ones with no backend:test task.
+            const testedSchemaProducts = schemaProducts.filter((p) => allProductSet.has(p))
+            products = [...new Set([...products, ...testedSchemaProducts])].sort()
         }
         // Core (posthog/, ee/, etc.) imports schema heavily; always run Django on schema changes.
         runLegacy = true
@@ -2491,8 +2630,10 @@ if (jsonTargetFiles !== null) {
 
 const { mode, core_files, poe_files, temporal_files, compat_files, run_poe, run_temporal, segment_shards, ...metrics } =
     selectionDecision
+const matrix = buildMatrix(products, durations, productsScaled, getProductDirectories(allTestTasks))
+checkMatrix(matrix, products)
 const result = {
-    matrix: buildMatrix(products, durations, productsScaled),
+    matrix,
     run_legacy: runLegacy,
     run_legacy_reason: runLegacyReason,
     django_shards: djangoShards,

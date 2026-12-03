@@ -1,6 +1,8 @@
 version: 1
 owners: []
 rules:
+    - match: '/storage/customer_s3.py'
+      owners: batch-exports
     - match:
           - '/tag_management.py'
           - '/tag_management_access.py'
@@ -23,10 +25,15 @@ rules:
     - match: '/clickhouse/hcl/'
       owners: clickhouse
     - match:
+          - '/clickhouse/traces/stored_traces.py'
+          - '/clickhouse/traces/trace_ids.py'
+          - '/clickhouse/traces/test/'
+      owners: [team-apm, team-ai-observability]
+    - match:
           - '/csp_middleware.py'
           - '/test/test_csp_middleware.py'
       owners: team-security
-    - match: '/test/test_migration_1465_delete_user_interview_sharing_configurations.py'
+    - match: '/test/test_migration_1468_delete_user_interview_sharing_configurations.py'
       owners: team-security
     - match: '/data_freshness.py'
       owners: team-platform-features
@@ -45,11 +52,15 @@ rules:
       owners: team-growth
     - match: '/hogql/'
       owners: team-data-tools
+    - match: ['/hogql_client/', '/hogql_service/']
+      owners: team-query-performance
     - match:
           - '/inbox_providers.py'
           - '/test/test_inbox_providers.py'
       owners: team-growth
     - match: '/integrations/'
+      owners: team-warehouse-sources
+    - match: '/management/commands/backfill_integrations_to_service.py'
       owners: team-warehouse-sources
     - match:
           - '/llm/forecast_client.py'
@@ -72,6 +83,8 @@ rules:
           - '/request_log_signal_handlers.py'
           - '/test/test_request_log_signal_handlers.py'
       owners: team-apm
+    - match: '/service_accounts/'
+      owners: team-platform-features
     - match: '/slack/'
       owners: team-devex
     - match: '/taxonomy/'
@@ -111,8 +124,6 @@ rules:
           - '/usage_ingestion/test_*.py'
       owners: team-billing
     - match:
-          - '/async_migrations/examples/test_*.py'
-          - '/async_migrations/test/test_*.py'
           - '/local_bootstrap/test_*.py'
           - '/management/migration_profiling/test/test_*.py'
           - '/ownership/test/test_*.py'

@@ -21,3 +21,10 @@ export function showsPart(panel: SavedPanel, part: keyof ContentPanelParts): boo
 export function isPartShown(panel: SavedPanel, part: keyof ContentPanelParts, slots: PanelSlots): boolean {
     return hasPart(panel, part, slots) && showsPart(panel, part)
 }
+
+/** Marks a tile that is not mounted yet. Its menu and an image capture tell it apart from a tile that is loading. */
+export const TILE_PLACEHOLDER_CLASS = 'DashboardTileGrid__placeholder'
+export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
+export const DESCRIPTION_ICON_CLASS = 'dash-DescriptionIcon'
+/** On a description's text that only an image or a printed page shows, because neither has a hover to open the icon. */
+export const DESCRIPTION_IMAGE_ONLY_CLASS = 'dash-DescriptionIcon__image-text'

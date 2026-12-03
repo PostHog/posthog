@@ -830,6 +830,7 @@ mod tests {
                 name: None,
                 description: None,
                 created_at: chrono::Utc::now(),
+                receipt_age_ms: None,
             };
             let processed = parsed
                 .into_resolved()
@@ -911,6 +912,7 @@ mod tests {
             name: None,
             description: None,
             created_at: chrono::Utc::now(),
+            receipt_age_ms: None,
         };
         let assignment = serde_json::to_value(fingerprinted.processed_properties(&issue)).unwrap();
         assert_eq!(assignment["$exception_issue_id"], issue.id.to_string());
@@ -944,6 +946,7 @@ mod tests {
             name: None,
             description: None,
             created_at: chrono::Utc::now(),
+            receipt_age_ms: None,
         };
         let mut record = release_record("hash-abc");
         record.metadata = Some(serde_json::json!({
