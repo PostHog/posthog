@@ -3,9 +3,9 @@ import { readFile } from 'node:fs/promises'
 
 import type { CommonConfig } from '~/common/config'
 import { logger } from '~/common/utils/logger'
-import { FetchResponse, internalFetch } from '~/common/utils/request'
+import { internalFetch } from '~/common/utils/request'
 
-import { IntegrationReference, toIntegrationReference } from '../../utils/integration-reference'
+import { IntegrationReference, legacyIdOfReference, toIntegrationReference } from '../../utils/integration-reference'
 
 // These values match what the credentials service verifies (services/credentials-service/src/auth/
 // integrations.ts) and what the Django signer sends (posthog/integrations/backend/service_transport.py).
@@ -16,6 +16,11 @@ export const CREDENTIALS_SERVICE_TOKEN_LIFETIME_SECONDS = 60
 // The service refuses a `refs` claim or a `refs` body with more items than this.
 export const CREDENTIALS_SERVICE_MAX_REFS = 200
 export const CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS = 2000
+// The cap on a response body. 200 resolved rows with large configs stay well below it, and a body
+// past it fails as `response_too_large` before it is parsed.
+export const CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+// After a failed key read, the next call reads the file again once this time has passed.
+export const CREDENTIALS_SERVICE_KEY_RETRY_MS = 60_000
 // The same name as `CredentialsCaller.CDP` in Django. The service writes it to the audit log only.
 export const CREDENTIALS_SERVICE_DEFAULT_CALLER = 'cdp'
 
@@ -80,8 +85,14 @@ export type CredentialsServiceErrorKind =
     | 'timeout'
     /** The connection failed before an answer. */
     | 'network_error'
-    /** A 2xx answer that is not the JSON shape of the route. */
+    /**
+     * A 2xx answer that the client does not accept. `code` says why: `not_json`, `bad_shape`,
+     * `incomplete` (a requested ref has no outcome, or has two), `unexpected_ref` (a ref that was not
+     * requested), `wrong_team` (a record of another team) or `wrong_ref` (a record of another row).
+     */
     | 'bad_response'
+    /** The body is larger than `CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES`. */
+    | 'response_too_large'
     /** Any other status. */
     | 'unexpected_status'
 
@@ -109,6 +120,11 @@ export type CredentialsServiceResolveResult =
     | { ok: false; error: CredentialsServiceError }
 
 type SigningKeyState = { key: KeyObject } | { error: 'unreadable' | 'not_ed25519' }
+
+type BadResponseCode = 'not_json' | 'bad_shape' | 'incomplete' | 'unexpected_ref' | 'wrong_team' | 'wrong_ref'
+
+/** The status and the parsed body of one answer, read within the request timeout. */
+type Exchange = { status: number; body: unknown } | { status: number; bodyError: 'not_json' | 'too_large' }
 
 function base64UrlJson(value: unknown): string {
     return Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -155,16 +171,50 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function parseResolveBody(body: unknown): CredentialsServiceResolveResult | null {
+/** A legacy id ref must fit the safe-integer range, because the service refuses the whole batch otherwise. */
+function isServiceRef(ref: string): boolean {
+    return toIntegrationReference(ref) === ref && (!/^[0-9]+$/.test(ref) || legacyIdOfReference(ref) !== null)
+}
+
+function recordMatchesRef(record: Record<string, unknown>, ref: string): boolean {
+    // A mirrored row has a legacy id and a UUID, and the caller can ask for it by either one.
+    return (
+        ref === record.reference || ref === record.id || (record.legacy_id !== null && ref === String(record.legacy_id))
+    )
+}
+
+/**
+ * Checks the body against the request. The service scopes every query by the token owner, so a
+ * failed check means a bug or a fault between the client and the service. The caller then falls back.
+ */
+function parseResolveBody(
+    body: unknown,
+    teamId: number,
+    requested: readonly string[]
+): CredentialsServiceResolveResult | BadResponseCode {
     if (!isPlainObject(body) || !isPlainObject(body.records) || !isPlainObject(body.errors)) {
-        return null
+        return 'bad_shape'
     }
     if (!Array.isArray(body.missing) || !body.missing.every((ref) => typeof ref === 'string')) {
-        return null
+        return 'bad_shape'
     }
-    for (const resolved of Object.values(body.records)) {
+    const outcomes = [...Object.keys(body.records), ...body.missing, ...Object.keys(body.errors)]
+    const requestedSet = new Set(requested)
+    if (outcomes.some((ref) => !requestedSet.has(ref))) {
+        return 'unexpected_ref'
+    }
+    if (outcomes.length !== requested.length || new Set(outcomes).size !== requested.length) {
+        return 'incomplete'
+    }
+    for (const [ref, resolved] of Object.entries(body.records)) {
         if (!isPlainObject(resolved) || !isPlainObject(resolved.record) || !isPlainObject(resolved.credentials)) {
-            return null
+            return 'bad_shape'
+        }
+        if (resolved.record.team_id !== teamId) {
+            return 'wrong_team'
+        }
+        if (!recordMatchesRef(resolved.record, ref)) {
+            return 'wrong_ref'
         }
     }
     const errors: Record<IntegrationReference, { code: string }> = {}
@@ -195,6 +245,7 @@ function isTimeoutError(error: unknown): boolean {
  */
 export class CredentialsServiceClient {
     private signingKey: Promise<SigningKeyState> | null = null
+    private signingKeyFailedAt: number | null = null
 
     constructor(
         private readonly config: CredentialsServiceClientConfig,
@@ -211,7 +262,8 @@ export class CredentialsServiceClient {
      * each row belongs to `teamId`, so a reference of another team comes back in `missing`.
      *
      * Throws a RangeError for more than `CREDENTIALS_SERVICE_MAX_REFS` distinct references, for a
-     * reference that is not canonical, and for a `teamId` that is not a positive integer. The client
+     * reference that is not canonical or is a legacy id past the safe-integer range, and for a
+     * `teamId` that is not a positive integer. The client
      * does not split a large batch, so that one call is always one request and one token.
      */
     public async resolve(
@@ -221,7 +273,7 @@ export class CredentialsServiceClient {
         if (!Number.isSafeInteger(teamId) || teamId <= 0) {
             throw new RangeError('teamId must be a positive integer')
         }
-        if (refs.some((ref) => toIntegrationReference(ref) !== ref)) {
+        if (!refs.every(isServiceRef)) {
             throw new RangeError('every reference must be canonical')
         }
         const uniqueRefs = [...new Set(refs)].sort()
@@ -241,37 +293,28 @@ export class CredentialsServiceClient {
 
         const token = this.mintToken(signing.key, teamId, uniqueRefs)
         const url = `${this.config.CREDENTIALS_SERVICE_URL.replace(/\/+$/, '')}${RESOLVE_PATH}`
-        let response: FetchResponse
+        let exchange: Exchange
         try {
-            response = await this.fetchWithTimeout(url, token, uniqueRefs)
+            exchange = await this.exchangeWithTimeout(url, token, uniqueRefs)
         } catch (error) {
             const kind = isTimeoutError(error) ? 'timeout' : 'network_error'
             return this.fail({ kind, status: null, code: null }, uniqueRefs.length)
         }
+        const { status } = exchange
+        if ('bodyError' in exchange && exchange.bodyError === 'too_large') {
+            return this.fail({ kind: 'response_too_large', status, code: null }, uniqueRefs.length)
+        }
 
-        if (response.status >= 200 && response.status < 300) {
-            let body: unknown
-            try {
-                body = await response.json()
-            } catch {
-                return this.fail({ kind: 'bad_response', status: response.status, code: null }, uniqueRefs.length)
+        if (status >= 200 && status < 300) {
+            const parsed = 'body' in exchange ? parseResolveBody(exchange.body, teamId, uniqueRefs) : 'not_json'
+            if (typeof parsed === 'string') {
+                return this.fail({ kind: 'bad_response', status, code: parsed }, uniqueRefs.length)
             }
-            return (
-                parseResolveBody(body) ??
-                this.fail({ kind: 'bad_response', status: response.status, code: null }, uniqueRefs.length)
-            )
+            return parsed
         }
-
-        let code: string | null = null
-        try {
-            code = serviceErrorCode(await response.json())
-        } catch {
-            // A proxy in front of the service can answer with a body that is not JSON.
-        }
-        return this.fail(
-            { kind: errorKindForStatus(response.status), status: response.status, code },
-            uniqueRefs.length
-        )
+        // A proxy in front of the service can answer with a body that is not JSON. Then `code` is null.
+        const code = 'body' in exchange ? serviceErrorCode(exchange.body) : null
+        return this.fail({ kind: errorKindForStatus(status), status, code }, uniqueRefs.length)
     }
 
     private fail(error: CredentialsServiceError, refCount: number): CredentialsServiceResolveResult {
@@ -304,14 +347,9 @@ export class CredentialsServiceClient {
         return `${signingInput}.${signature}`
     }
 
-    private async fetchWithTimeout(url: string, token: string, refs: readonly string[]): Promise<FetchResponse> {
-        const request = internalFetch(url, {
-            method: 'POST',
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ refs }),
-            // This aborts the socket. The timer below gives the caller its answer at the same time.
-            timeoutMs: CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
-        })
+    /** Sends the request and reads the body under one deadline, so a stalled body is a timeout too. */
+    private async exchangeWithTimeout(url: string, token: string, refs: readonly string[]): Promise<Exchange> {
+        const exchange = this.exchange(url, token, refs)
         let timer: NodeJS.Timeout | undefined
         const timeout = new Promise<never>((_, reject) => {
             timer = setTimeout(() => {
@@ -321,22 +359,57 @@ export class CredentialsServiceClient {
             }, CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS)
         })
         try {
-            return await Promise.race([request, timeout])
+            return await Promise.race([exchange, timeout])
         } catch (error) {
-            // A response that comes after the timeout still holds a socket until its body is read.
-            void request.then((late) => late.dump()).catch(() => undefined)
+            // The fetch aborts its own socket at the same deadline. This only stops an unhandled rejection.
+            exchange.catch(() => undefined)
             throw error
         } finally {
             clearTimeout(timer)
         }
     }
 
-    /** Reads the key once per process. A failure stays cached, the same as a missing path. */
-    private loadSigningKey(): Promise<SigningKeyState> {
-        if (this.signingKey === null) {
+    private async exchange(url: string, token: string, refs: readonly string[]): Promise<Exchange> {
+        const response = await internalFetch(url, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ refs }),
+            // This aborts the socket, also during the body read. The timer in exchangeWithTimeout
+            // gives the caller its answer at the same time.
+            timeoutMs: CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
+            maxResponseBytes: CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES,
+        })
+        try {
+            return { status: response.status, body: await response.json() }
+        } catch (error) {
+            if (isTimeoutError(error)) {
+                throw error
+            }
+            // Matched by name, because the request module is often replaced in tests.
+            const tooLarge = (error as { name?: unknown })?.name === 'ResponseTooLargeError'
+            return { status: response.status, bodyError: tooLarge ? 'too_large' : 'not_json' }
+        }
+    }
+
+    /**
+     * Reads the key once per process and keeps it. A rotated key file takes effect after a restart,
+     * so the old public key must stay on the service until every caller has restarted. A failed read
+     * is tried again after `CREDENTIALS_SERVICE_KEY_RETRY_MS`, so a late mount recovers.
+     */
+    private async loadSigningKey(): Promise<SigningKeyState> {
+        if (
+            this.signingKey === null ||
+            (this.signingKeyFailedAt !== null &&
+                Date.now() - this.signingKeyFailedAt >= CREDENTIALS_SERVICE_KEY_RETRY_MS)
+        ) {
+            this.signingKeyFailedAt = null
             this.signingKey = readSigningKey(this.config.CREDENTIALS_SERVICE_INTEGRATIONS_SIGNING_KEY_PATH)
         }
-        return this.signingKey
+        const state = await this.signingKey
+        if ('error' in state && this.signingKeyFailedAt === null) {
+            this.signingKeyFailedAt = Date.now()
+        }
+        return state
     }
 }
 

@@ -10,7 +10,9 @@ import { logger } from '~/common/utils/logger'
 import { FetchResponse } from '~/common/utils/request'
 
 import {
+    CREDENTIALS_SERVICE_KEY_RETRY_MS,
     CREDENTIALS_SERVICE_MAX_REFS,
+    CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES,
     CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
     CredentialsServiceClient,
     CredentialsServiceErrorKind,
@@ -55,6 +57,11 @@ function textResponse(status: number, text: string): FetchResponse {
         text: () => Promise.resolve(text),
         dump: () => Promise.resolve(),
     }
+}
+
+function failingBodyResponse(status: number, errorName: string): FetchResponse {
+    const fail = (): Promise<never> => Promise.reject(Object.assign(new Error('body read failed'), { name: errorName }))
+    return { status, headers: {}, json: fail, text: fail, dump: () => Promise.resolve() }
 }
 
 function sentToken(callIndex = 0): string {
@@ -104,7 +111,12 @@ describe('CredentialsServiceClient', () => {
 
     beforeEach(() => {
         mockInternalFetch.mockReset()
-        mockInternalFetch.mockResolvedValue(jsonResponse(200, { records: {}, missing: [], errors: {} }))
+        // By default the service has no row for any requested ref.
+        mockInternalFetch.mockImplementation((_url, options) =>
+            Promise.resolve(
+                jsonResponse(200, { records: {}, missing: parseJSON(options!.body as string).refs, errors: {} })
+            )
+        )
     })
 
     afterEach(() => {
@@ -126,7 +138,11 @@ describe('CredentialsServiceClient', () => {
         expect(mockInternalFetch).toHaveBeenCalledTimes(1)
         const [url, options] = mockInternalFetch.mock.calls[0]
         expect(url).toBe('http://credentials-service.test:8080/v1/integrations/resolve')
-        expect(options).toMatchObject({ method: 'POST', timeoutMs: CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS })
+        expect(options).toMatchObject({
+            method: 'POST',
+            timeoutMs: CREDENTIALS_SERVICE_REQUEST_TIMEOUT_MS,
+            maxResponseBytes: CREDENTIALS_SERVICE_MAX_RESPONSE_BYTES,
+        })
         expect(parseJSON(options!.body as string)).toEqual({ refs: ['10', '9'] })
 
         const token = decodeToken(sentToken())
@@ -191,6 +207,8 @@ describe('CredentialsServiceClient', () => {
         ['a fractional team id', 1.5, ['1']],
         ['a reference with a leading zero', 1, ['01']],
         ['an uppercase UUID reference', 1, ['0F9C4D53-56D5-4C86-9E44-0E4B8A1D5A10']],
+        ['a legacy id past the safe-integer range in a mixed batch', 1, ['7', '9007199254740992']],
+        ['a legacy id of 20 digits', 1, ['12345678901234567890']],
     ])('throws for %s without a request', async (_name, teamId, refs) => {
         await expect(client().resolve(teamId, refs)).rejects.toThrow(RangeError)
         expect(mockInternalFetch).not.toHaveBeenCalled()
@@ -217,6 +235,51 @@ describe('CredentialsServiceClient', () => {
             records: { '7': RESOLVED_RECORD },
             missing: ['8'],
             errors: { '9': { code: 'unreadable_secret' } },
+        })
+    })
+
+    it('accepts a mirrored row asked for by its UUID', async () => {
+        const uuid = RESOLVED_RECORD.record.id
+        mockInternalFetch.mockResolvedValue(
+            jsonResponse(200, { records: { [uuid]: RESOLVED_RECORD }, missing: [], errors: {} })
+        )
+
+        await expect(client().resolve(1, [uuid])).resolves.toMatchObject({ ok: true, records: { [uuid]: {} } })
+    })
+
+    it.each<[string, readonly string[], unknown, string]>([
+        ['an empty answer for a requested ref', ['7'], { records: {}, missing: [], errors: {} }, 'incomplete'],
+        [
+            'a ref in two buckets',
+            ['7'],
+            { records: { '7': RESOLVED_RECORD }, missing: ['7'], errors: {} },
+            'incomplete',
+        ],
+        ['a ref that was not requested', ['7'], { records: {}, missing: ['7', '8'], errors: {} }, 'unexpected_ref'],
+        [
+            'a record of another team',
+            ['7'],
+            {
+                records: { '7': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, team_id: 2 } } },
+                missing: [],
+                errors: {},
+            },
+            'wrong_team',
+        ],
+        ['a record of another row', ['8'], { records: { '8': RESOLVED_RECORD }, missing: [], errors: {} }, 'wrong_ref'],
+        ['a body with the wrong shape', ['7'], { records: [] }, 'bad_shape'],
+        [
+            'a record that has no credentials',
+            ['7'],
+            { records: { '7': { record: RESOLVED_RECORD.record } }, missing: [], errors: {} },
+            'bad_shape',
+        ],
+    ])('rejects a success with %s', async (_name, refs, body, code) => {
+        mockInternalFetch.mockResolvedValue(jsonResponse(200, body))
+
+        await expect(client().resolve(1, refs)).resolves.toEqual({
+            ok: false,
+            error: { kind: 'bad_response', status: 200, code },
         })
     })
 
@@ -267,20 +330,37 @@ describe('CredentialsServiceClient', () => {
         await expect(client().resolve(1, ['1'])).resolves.toEqual({ ok: false, error: { kind, status, code } })
     })
 
-    it.each([
-        ['an error status without a JSON body', textResponse(502, '<html>bad gateway</html>'), 'unavailable', 502],
-        ['a success without a JSON body', textResponse(200, 'not json'), 'bad_response', 200],
-        ['a success with the wrong shape', jsonResponse(200, { records: [] }), 'bad_response', 200],
+    it.each<[string, FetchResponse, CredentialsServiceErrorKind, number | null, string | null]>([
         [
-            'a success with a record that has no credentials',
-            jsonResponse(200, { records: { '1': { record: {} } }, missing: [], errors: {} }),
-            'bad_response',
-            200,
+            'an error status without a JSON body',
+            textResponse(502, '<html>bad gateway</html>'),
+            'unavailable',
+            502,
+            null,
         ],
-    ])('maps %s to a typed error', async (_name, response, kind, status) => {
+        ['a success without a JSON body', textResponse(200, 'not json'), 'bad_response', 200, 'not_json'],
+        [
+            'a success body past the byte cap',
+            failingBodyResponse(200, 'ResponseTooLargeError'),
+            'response_too_large',
+            200,
+            null,
+        ],
+        [
+            'an error body past the byte cap',
+            failingBodyResponse(500, 'ResponseTooLargeError'),
+            'response_too_large',
+            500,
+            null,
+        ],
+        ['a body read aborted by the fetch timeout', failingBodyResponse(200, 'AbortError'), 'timeout', null, null],
+    ])('maps %s to a typed error', async (_name, response, kind, status, code) => {
         mockInternalFetch.mockResolvedValue(response)
 
-        await expect(client().resolve(1, ['1'])).resolves.toEqual({ ok: false, error: { kind, status, code: null } })
+        await expect(client().resolve(1, ['1'])).resolves.toEqual({
+            ok: false,
+            error: { kind, status, code },
+        })
     })
 
     it.each([
@@ -303,15 +383,18 @@ describe('CredentialsServiceClient', () => {
         })
     })
 
-    it('times out after the request timeout when the service does not answer', async () => {
+    it.each<[string, () => Promise<FetchResponse>]>([
+        ['no headers arrive', () => new Promise(() => undefined)],
+        [
+            'the body stalls after the headers',
+            () => Promise.resolve({ ...jsonResponse(200, {}), json: () => new Promise(() => undefined) }),
+        ],
+    ])('times out after the request timeout when %s', async (_name, answer) => {
         // The key file read is real I/O, so it finishes before the clock is faked.
         const instance = client()
         await instance.resolve(1, ['1'])
         jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] })
-        let answer: (response: FetchResponse) => void = () => undefined
-        const late = jsonResponse(200, { records: {}, missing: [], errors: {} })
-        const dump = jest.spyOn(late, 'dump')
-        mockInternalFetch.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+        mockInternalFetch.mockImplementation(answer)
 
         let settled: unknown = undefined
         const call = instance.resolve(1, ['1']).then((result) => (settled = result))
@@ -321,10 +404,6 @@ describe('CredentialsServiceClient', () => {
         await jest.advanceTimersByTimeAsync(1)
         await call
         expect(settled).toEqual({ ok: false, error: { kind: 'timeout', status: null, code: null } })
-
-        answer(late)
-        await jest.advanceTimersByTimeAsync(0)
-        expect(dump).toHaveBeenCalled()
     })
 
     it.each([
@@ -372,7 +451,24 @@ describe('CredentialsServiceClient', () => {
         expect(mockInternalFetch).not.toHaveBeenCalled()
     })
 
-    it('reads the key file once per client', async () => {
+    it('reads the key file again after a failed read once the retry interval has passed', async () => {
+        const path = join(keyDir, 'late-mount.pem')
+        const now = Date.now()
+        const clock = jest.spyOn(Date, 'now').mockReturnValue(now)
+        const instance = client({ keyPath: path })
+        await expect(instance.resolve(1, ['1'])).resolves.toMatchObject({ ok: false })
+
+        writeFileSync(path, privateKeyPem)
+        clock.mockReturnValue(now + CREDENTIALS_SERVICE_KEY_RETRY_MS - 1)
+        await expect(instance.resolve(1, ['1'])).resolves.toMatchObject({ ok: false })
+        expect(mockInternalFetch).not.toHaveBeenCalled()
+
+        clock.mockReturnValue(now + CREDENTIALS_SERVICE_KEY_RETRY_MS + 1)
+        await expect(instance.resolve(1, ['1'])).resolves.toMatchObject({ ok: true })
+        expect(mockInternalFetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps a key that loaded when the file changes', async () => {
         const path = join(keyDir, 'rotating.pem')
         writeFileSync(path, privateKeyPem)
         const instance = client({ keyPath: path })
