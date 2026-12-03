@@ -140,7 +140,17 @@ export const SettingsEnvironmentMarketingAnalytics: Story = {
     parameters: {
         featureFlags: [...STORYBOOK_FEATURE_FLAGS, 'advance-marketing-analytics-settings'],
         msw: {
-            mocks: { post: { '/api/environments/:team_id/query/DatabaseSchemaQuery/': { tables: {}, joins: [] } } },
+            mocks: {
+                get: {
+                    '/api/projects/:id/marketing_analytics/brand_name_suggestions/': {
+                        suggestions: [
+                            { name: 'Acme Cloud', origin: 'brand_campaign', search_spend_share: 0.42 },
+                            { name: 'acme', origin: 'search_console', search_spend_share: 0.3 },
+                        ],
+                    },
+                },
+                post: { '/api/environments/:team_id/query/DatabaseSchemaQuery/': { tables: {}, joins: [] } },
+            },
         },
     },
 }

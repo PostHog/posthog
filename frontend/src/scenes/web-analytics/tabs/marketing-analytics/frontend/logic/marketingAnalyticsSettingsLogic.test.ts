@@ -62,6 +62,10 @@ describe('marketing settings project changes', () => {
             entry_point: 'direct',
         })
         expect(teamLogic.values.currentTeam?.marketing_analytics_config?.brand_names).toEqual(['Acme'])
+        logic.actions.addBrandNameSuggestion('search_console')
+        expect(posthog.capture).toHaveBeenCalledWith('marketing analytics brand name suggestion added', {
+            origin: 'search_console',
+        })
         logic.actions.setSetupEntryPoint('dashboard_goal_suggestions')
         await expectLogic(logic, () => logic.actions.removeConversionGoal('purchases')).toFinishAllListeners()
         expect(posthog.capture).toHaveBeenCalledWith('marketing analytics settings updated', {

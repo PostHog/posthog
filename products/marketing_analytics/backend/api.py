@@ -32,6 +32,7 @@ from posthog.schema import (
     ConversionGoalFilter2,
     ConversionGoalFilter3,
     DateRange,
+    MarketingAnalyticsRecommendationsQuery,
     MarketingAnalyticsTableQuery,
     SourceMap,
 )
@@ -67,7 +68,11 @@ from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedR
 from products.marketing_analytics.backend.hogql_queries.adapters.base import ExternalConfig, QueryContext
 from products.marketing_analytics.backend.hogql_queries.adapters.factory import MarketingSourceFactory
 from products.marketing_analytics.backend.hogql_queries.adapters.self_managed import SelfManagedAdapter
+from products.marketing_analytics.backend.hogql_queries.brand_suggestions import BrandSuggestionSource
 from products.marketing_analytics.backend.hogql_queries.constants import CONVERSION_GOAL_KIND_CHOICES
+from products.marketing_analytics.backend.hogql_queries.marketing_recommendations_query_runner import (
+    MarketingAnalyticsRecommendationsQueryRunner,
+)
 from products.marketing_analytics.backend.hogql_queries.utils import map_url_to_provider
 from products.marketing_analytics.backend.models.conversion_setup import ConversionRecommendationRun
 from products.marketing_analytics.backend.services.conversion_goals_inspector import (
@@ -667,6 +672,24 @@ class EventSuggestionsResponseSerializer(serializers.Serializer):
     candidates = CandidateEventSerializer(many=True, help_text="Ranked candidate events for conversion goals")
     lookback_days = serializers.IntegerField(help_text="Lookback window in days used for the analysis")
     excluded_events_count = serializers.IntegerField(help_text="Number of system/autocaptured events excluded")
+
+
+class BrandNameSuggestionSerializer(serializers.Serializer):
+    name = serializers.CharField(help_text="Brand name to suggest, as it would be saved.")
+    origin = serializers.ChoiceField(
+        choices=BrandSuggestionSource.choices,
+        help_text="Where the name comes from: the Search Console domain, the top searches of a campaign named brand or marca, or the project name.",
+    )
+    search_spend_share = serializers.FloatField(
+        allow_null=True,
+        help_text="Share of Google Ads search term spend in the last 30 days whose search contains the name, from 0 to 1. Null without search term spend.",
+    )
+
+
+class BrandNameSuggestionsResponseSerializer(serializers.Serializer):
+    suggestions = BrandNameSuggestionSerializer(
+        many=True, help_text="Up to 5 brand names not saved yet, most search spend first."
+    )
 
 
 # --- suggest_utm_mappings ---
@@ -1712,6 +1735,32 @@ class MarketingAnalyticsViewSet(TeamAndOrgViewSetMixin, GenericViewSet):
                 {"detail": "Failed to suggest conversion goals. Check server logs for details."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
+
+    @validated_request(
+        responses={
+            200: OpenApiResponse(
+                response=BrandNameSuggestionsResponseSerializer,
+                description="Brand names to save for Google Ads recommendations",
+            ),
+        },
+        summary="Suggest brand names",
+        description="Suggest brand names for Google Ads recommendations from the Search Console domain, the top searches of campaigns named brand or marca, and the project name, each with the share of search term spend it matches in the last 30 days. Read-only.",
+    )
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="brand_name_suggestions",
+        required_scopes=["marketing_analytics:read"],
+        throttle_classes=[ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle],
+    )
+    def brand_name_suggestions(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        runner = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="-30d")),
+            team=self.team,
+            user=cast(User, request.user),
+        )
+        suggestions = [asdict(suggestion) for suggestion in runner.brand_name_suggestions()]
+        return Response(BrandNameSuggestionsResponseSerializer({"suggestions": suggestions}).data)
 
     @validated_request(
         query_serializer=SuggestUtmMappingsQuerySerializer,

@@ -11,6 +11,7 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
 import type {
     ApplySetupOpsApi,
     ApplySetupOpsResponseApi,
+    BrandNameSuggestionsResponseApi,
     ConversionGoalWriteApi,
     ConversionGoalWriteResponseApi,
     ConversionGoalsListResponseApi,
@@ -57,6 +58,27 @@ export const marketingAnalyticsApplySetupOpsCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(applySetupOpsApi),
     })
+}
+
+export const getMarketingAnalyticsBrandNameSuggestionsRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/marketing_analytics/brand_name_suggestions/`
+}
+
+/**
+ * Suggest brand names for Google Ads recommendations from the Search Console domain, the top searches of campaigns named brand or marca, and the project name, each with the share of search term spend it matches in the last 30 days. Read-only.
+ * @summary Suggest brand names
+ */
+export const marketingAnalyticsBrandNameSuggestionsRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<BrandNameSuggestionsResponseApi> => {
+    return apiMutator<BrandNameSuggestionsResponseApi>(
+        getMarketingAnalyticsBrandNameSuggestionsRetrieveUrl(projectId),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getMarketingAnalyticsConversionGoalsRetrieveUrl = (projectId: string) => {

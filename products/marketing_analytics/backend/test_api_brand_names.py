@@ -57,3 +57,11 @@ class TestBrandNamesApi(APIBaseTest):
 
         assert self._patch(None) is None
         assert TeamMarketingAnalyticsConfig.objects.get(team=self.team).brand_names is None
+
+    def test_suggestions_without_connected_sources_offer_the_project_name(self) -> None:
+        response = self.client.get(f"/api/projects/{self.team.pk}/marketing_analytics/brand_name_suggestions/")
+
+        assert response.status_code == 200, response.json()
+        assert response.json() == {
+            "suggestions": [{"name": self.team.name, "origin": "project_name", "search_spend_share": None}]
+        }

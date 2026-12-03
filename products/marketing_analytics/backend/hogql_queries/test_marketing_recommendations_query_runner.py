@@ -1151,6 +1151,51 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
         ]
 
+    def test_brand_name_suggestions_read_sites_campaign_names_and_search_terms(self) -> None:
+        campaigns = self._table(
+            "campaign",
+            {"campaign_id": "Int64", "campaign_name": "String"},
+            "campaign_id,campaign_name\n1,Brand | Search\n2,Generic\n",
+        )
+        term_columns = {
+            "search_term_view_search_term": "String",
+            "campaign_id": "Int64",
+            "segments_date": "Date",
+            "metrics_clicks": "Int64",
+            "metrics_impressions": "Int64",
+            "metrics_cost_micros": "Int64",
+            "metrics_conversions": "Float64",
+            "search_term_view_status": "String",
+        }
+        terms = self._table(
+            "search_term_stats",
+            term_columns,
+            ",".join(term_columns) + "\n"
+            "acme,1,2026-01-15,10,100,300000000,1,NONE\n"
+            "crm software,2,2026-01-15,10,100,500000000,1,NONE\n"
+            "pricing,2,2026-01-15,10,100,200000000,1,NONE\n",
+        )
+        sites = self._table("sites", {"site_url": "String"}, "site_url\nsc-domain:crm-software.com\n")
+
+        suggestions = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds", campaignTable=campaigns, searchTermTable=terms
+                    ),
+                    MarketingAnalyticsRecommendationsSource(sourceType="GoogleSearchConsole", sitesTable=sites),
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).brand_name_suggestions()
+
+        assert [(s.name, s.origin, s.search_spend_share) for s in suggestions] == [
+            ("crm-software", "search_console", 0.5),
+            ("acme", "brand_campaign", 0.3),
+        ]
+
     def test_customer_goals_and_brand_names_change_the_cache_key(self) -> None:
         def cache_key() -> str:
             return MarketingAnalyticsRecommendationsQueryRunner(

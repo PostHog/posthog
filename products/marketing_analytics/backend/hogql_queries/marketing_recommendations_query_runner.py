@@ -49,6 +49,11 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models import User
 
 from products.marketing_analytics.backend.hogql_queries.access_control import MarketingAnalyticsAccessMixin
+from products.marketing_analytics.backend.hogql_queries.brand_suggestions import (
+    BrandNameSuggestion,
+    SearchTermSpend,
+    suggest_brand_names,
+)
 from products.marketing_analytics.backend.hogql_queries.constants import INTEGRATION_PRIMARY_SOURCE
 from products.marketing_analytics.backend.hogql_queries.conversion_goal_conditions import conversion_goal_condition
 from products.marketing_analytics.backend.hogql_queries.conversion_goal_processor import goal_sums_a_property
@@ -541,6 +546,36 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             dataGaps=data_gaps,
             conversionSource=_conversion_source(posthog) if ads else None,
         )
+
+    def brand_name_suggestions(self) -> list[BrandNameSuggestion]:
+        ads = [source for source in self.sources if source.sourceType == "GoogleAds"]
+        organic = [source for source in self.sources if source.sourceType == "GoogleSearchConsole"]
+        return suggest_brand_names(
+            site_urls=[url for source in organic for url in self._site_urls(source)],
+            campaign_names={
+                campaign_id: name for source in ads for campaign_id, name in self._campaign_names(source).items()
+            },
+            terms=[
+                SearchTermSpend(term=term.term, campaign_id=term.campaign_id, cost=term.cost)
+                for source in ads
+                for term in self._search_terms(source, None)
+            ],
+            project_name=self.team.name,
+            saved=self.team.marketing_analytics_config.brand_names or [],
+        )
+
+    def _campaign_names(self, source: MarketingAnalyticsRecommendationsSource) -> dict[str, str]:
+        if not self._readable(source.campaignTable):
+            return {}
+        assert source.campaignTable
+        return {
+            row[0]: row[1]
+            for row in self._select(
+                "SELECT toString(campaign_id), any(campaign_name) FROM {table} GROUP BY campaign_id",
+                source.campaignTable,
+            )
+            if row[1]
+        }
 
     def _project_sources(self) -> list[MarketingAnalyticsRecommendationsSource]:
         table_keys = all_queryable_table_keys(self.team.pk)

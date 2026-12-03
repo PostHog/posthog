@@ -29,6 +29,11 @@ import {
 import { ExternalDataSource } from '~/types'
 
 import { sourceManagementLogic } from 'products/data_warehouse/frontend/shared/logics/sourceManagementLogic'
+import { marketingAnalyticsBrandNameSuggestionsRetrieve } from 'products/marketing_analytics/frontend/generated/api'
+import type {
+    BrandNameSuggestionApi,
+    BrandSuggestionSourceEnumApi,
+} from 'products/marketing_analytics/frontend/generated/api.schemas'
 
 import type { PaginatedResponse } from '../../../../../../lib/api'
 import type { ProductIntentProperties } from '../../../../../../lib/utils/product-intents'
@@ -88,6 +93,8 @@ export interface marketingAnalyticsSettingsLogicValues {
     currentTeamId: number | null // teamLogic
     attribution_mode: AttributionMode
     attribution_window_days: number
+    brandNameSuggestions: BrandNameSuggestionApi[] | null
+    brandNameSuggestionsLoading: boolean
     conversion_goals: ConversionGoalFilter[]
     filter_test_accounts: boolean
     integrationCampaignTables: Record<string, string>
@@ -113,11 +120,29 @@ export interface marketingAnalyticsSettingsLogicValues {
 export interface marketingAnalyticsSettingsLogicActions {
     addProductIntent: (properties: ProductIntentProperties) => ProductIntentProperties // teamLogic
     updateCurrentTeam: (payload: Partial<TeamType>) => Partial<TeamType> // teamLogic
+    addBrandNameSuggestion: (origin: BrandSuggestionSourceEnumApi) => {
+        origin: BrandSuggestionSourceEnumApi
+    }
     addOrUpdateConversionGoal: (conversionGoal: ConversionGoalFilter) => {
         conversionGoal: ConversionGoalFilter
     }
     closeIntegrationSettingsModal: () => {
         value: true
+    }
+    loadBrandNameSuggestions: () => any
+    loadBrandNameSuggestionsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadBrandNameSuggestionsSuccess: (
+        brandNameSuggestions: BrandNameSuggestionApi[],
+        payload?: any
+    ) => {
+        brandNameSuggestions: BrandNameSuggestionApi[]
+        payload?: any
     }
     loadIntegrationCampaigns: (integration: string) => {
         integration: string
@@ -293,6 +318,9 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
         }),
         updateBrandNames: (brandNames: string[] | null) => ({
             brandNames,
+        }),
+        addBrandNameSuggestion: (origin: BrandSuggestionSourceEnumApi) => ({
+            origin,
         }),
         updateFilterTestAccounts: (filterTestAccounts: boolean) => ({
             filterTestAccounts,
@@ -668,6 +696,10 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
             updateAttributionWindowDays: () => trackSettingsUpdated('attribution_window_days'),
             updateAttributionMode: () => trackSettingsUpdated('attribution_mode'),
             updateBrandNames: () => trackSettingsUpdated('brand_names'),
+            addBrandNameSuggestion: ({ origin }) => {
+                // pinned: analytics event name — renaming breaks the suggestion adoption insight
+                posthog.capture('marketing analytics brand name suggestion added', { origin })
+            },
             // Persist only: this one is a dashboard filter, not a trip to the settings screen.
             updateFilterTestAccounts: () => updateCurrentTeam('filter_test_accounts'),
             updateCampaignNameMappings: () => trackSettingsUpdated('campaign_name_mappings'),
@@ -742,6 +774,20 @@ export const marketingAnalyticsSettingsLogic = kea<marketingAnalyticsSettingsLog
         }
     }),
     loaders(({ values }) => ({
+        brandNameSuggestions: [
+            null as BrandNameSuggestionApi[] | null,
+            {
+                loadBrandNameSuggestions: async () => {
+                    // An optional row, so a failed load hides it instead of showing an error toast.
+                    try {
+                        return (await marketingAnalyticsBrandNameSuggestionsRetrieve(String(values.currentTeamId)))
+                            .suggestions
+                    } catch {
+                        return []
+                    }
+                },
+            },
+        ],
         marketingAnalyticsConfig: {
             loadMarketingAnalyticsConfig: async () => {
                 if (values.currentTeam) {
