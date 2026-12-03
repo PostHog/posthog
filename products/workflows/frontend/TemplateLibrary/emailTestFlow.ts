@@ -61,6 +61,7 @@ export async function sendFromTestSender({
     } as OwnEmailAction
     const sandboxAction = withSandboxEmail(toSandboxAction(ownAction), { to: { email: recipient } })
     const configuration = emailTestFlow(name, teamId, sandboxAction)
+    // nosemgrep: prefer-codegen-api-namespaced-workflows -- The generated hogFlowsInvocationsCreate returns void, and this caller needs the test result.
     const result = await api.hogFlows.createTestInvocation('new', {
         configuration,
         globals: {
