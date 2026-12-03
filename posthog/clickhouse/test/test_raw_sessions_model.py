@@ -335,6 +335,91 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
         self.assertEqual(len(responses), 1)
         self.assertEqual(responses[0]["vitals_lcp"], 42)
 
+    @parameterized.expand(
+        [
+            (f"{name}_{source}", source, events, *expected)
+            for source in ("mv", "backfill")
+            for name, events, expected in [
+                (
+                    "flag_call_before_pageview",
+                    ["flag_call", "pageview"],
+                    ("ExampleBrowser", "/landing", "/landing", "ad"),
+                ),
+                (
+                    "flag_call_after_pageview",
+                    ["pageview", "flag_call"],
+                    ("ExampleBrowser", "/landing", "/landing", "ad"),
+                ),
+                ("only_flag_calls", ["flag_call"], ("", "", "", "")),
+            ]
+        ]
+    )
+    def test_minimal_flag_call_does_not_set_session_values(
+        self, _name, source, events, expected_browser, expected_entry_url, expected_end_url, expected_utm_source
+    ):
+        distinct_id = create_distinct_id()
+        session_id = create_session_id()
+        timestamps = ["2024-03-08T00:00:00Z", "2024-03-08T00:00:01Z"]
+        for event, timestamp in zip(events, timestamps):
+            if event == "flag_call":
+                _create_event(
+                    team=self.team,
+                    event="$feature_flag_called",
+                    distinct_id=distinct_id,
+                    properties={"$session_id": session_id, "$feature_flag": "flag", "$feature_flag_response": True},
+                    timestamp=timestamp,
+                )
+            else:
+                _create_event(
+                    team=self.team,
+                    event="$pageview",
+                    distinct_id=distinct_id,
+                    properties={
+                        "$session_id": session_id,
+                        "$browser": "ExampleBrowser",
+                        "$current_url": "/landing",
+                        "utm_source": "ad",
+                    },
+                    timestamp=timestamp,
+                )
+
+        if source == "mv":
+            responses = self.select_by_session_id(session_id)
+        else:
+            responses = query_with_columns(
+                f"""
+                SELECT
+                    argMinMerge(browser) AS initial_browser,
+                    argMinMerge(entry_url) AS entry_url,
+                    argMaxMerge(end_url) AS end_url,
+                    argMinMerge(initial_utm_source) AS initial_utm_source,
+                    min(min_timestamp) AS min_timestamp,
+                    max(max_timestamp) AS max_timestamp
+                FROM ({RAW_SESSION_TABLE_BACKFILL_SELECT_SQL()} AND team_id = %(team_id)s)
+                WHERE session_id_v7 = toUInt128(toUUID(%(session_id)s))
+                GROUP BY session_id_v7
+                """,
+                {"session_id": session_id, "team_id": self.team.id},
+            )
+        self.assertEqual(len(responses), 1)
+        session = responses[0]
+        self.assertEqual(
+            (
+                session["initial_browser"],
+                session["entry_url"],
+                session["end_url"],
+                session["initial_utm_source"],
+            ),
+            (expected_browser, expected_entry_url, expected_end_url, expected_utm_source),
+        )
+        self.assertEqual(
+            (session["min_timestamp"], session["max_timestamp"]),
+            (
+                datetime.datetime(2024, 3, 8, tzinfo=datetime.UTC),
+                datetime.datetime(2024, 3, 8, 0, 0, len(events) - 1, tzinfo=datetime.UTC),
+            ),
+        )
+
     @parameterized.expand([None, "sharded_events"])
     def test_backfill_sql(self, events_table: str | None) -> None:
         distinct_id = create_distinct_id()
