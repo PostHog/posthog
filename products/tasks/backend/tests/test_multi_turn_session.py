@@ -34,8 +34,8 @@ from products.tasks.backend.logic.services.custom_prompt_internals import (
     TurnPollResult,
     TurnPollTimeout,
     _create_task_and_trigger,
-    _extract_agent_error,
     create_task_and_trigger,
+    extract_agent_error,
     poll_for_turn,
 )
 from products.tasks.backend.logic.services.custom_prompt_multi_turn_runner import (
@@ -1270,13 +1270,13 @@ class TestExtractAgentError:
     )
     def test_extracts_category_and_message(self, category, message):
         log = "\n".join([_user_message_line("prompt"), _agent_error_line(message, category=category)])
-        result = _extract_agent_error(log)
+        result = extract_agent_error(log)
         assert result == AgentError(message=message, category=category)
         assert result.describe() == f"{category}: {message}"
 
     def test_extracts_message_without_category(self):
         message = "API Error: 429 rate_limit_error"
-        result = _extract_agent_error(_agent_error_line(message))
+        result = extract_agent_error(_agent_error_line(message))
         assert result == AgentError(message=message, category=None)
         assert result.describe() == message
 
@@ -1286,17 +1286,17 @@ class TestExtractAgentError:
             '"errorCategory":', '"error_category":'
         )
 
-        result = _extract_agent_error(log)
+        result = extract_agent_error(log)
 
         assert result == AgentError(message=message, category="upstream_connection_error")
 
     def test_returns_none_when_no_error_line(self):
         log = "\n".join([_agent_message_line("hello"), _end_turn_line()])
-        assert _extract_agent_error(log) is None
+        assert extract_agent_error(log) is None
 
     def test_returns_none_for_empty_log(self):
-        assert _extract_agent_error(None) is None
-        assert _extract_agent_error("") is None
+        assert extract_agent_error(None) is None
+        assert extract_agent_error("") is None
 
     def test_ignores_error_lines_before_skip_cursor(self):
         # The previous turn's error must not leak into the current turn's drain.
@@ -1306,7 +1306,7 @@ class TestExtractAgentError:
             _agent_error_line("API Error: 429 rate_limit_error", category="upstream_provider_failure"),
         ]
         log = "\n".join(turn_1 + turn_2)
-        result = _extract_agent_error(log, skip_lines=len(turn_1))
+        result = extract_agent_error(log, skip_lines=len(turn_1))
         assert result == AgentError(message="API Error: 429 rate_limit_error", category="upstream_provider_failure")
 
     def test_returns_last_error_when_multiple(self):
@@ -1316,7 +1316,7 @@ class TestExtractAgentError:
                 _agent_error_line("API Error: 429 rate_limit_error", category="upstream_provider_failure"),
             ]
         )
-        result = _extract_agent_error(log)
+        result = extract_agent_error(log)
         assert result == AgentError(message="API Error: 429 rate_limit_error", category="upstream_provider_failure")
 
 

@@ -97,7 +97,7 @@ STRUCTURED_OUTPUT_TOOL_NAME = "StructuredOutput"
 _TOOL_CALL_UPDATES = frozenset({"tool_call", "tool_call_update"})
 
 # Pi reports the normal end of a turn as "stop". ACP adapters report the same state as "end_turn".
-_PI_END_TURN_STOP_REASON = "stop"
+PI_END_TURN_STOP_REASON = "stop"
 
 
 @dataclass(frozen=True)
@@ -943,7 +943,7 @@ async def _drain_final_log(
     # (Temporal's "Activity task failed"). Only on FAILED — CANCELLED is a user action and
     # COMPLETED-with-no-message is the empty-turn path, neither of which we want to relabel.
     if refreshed_status == TaskRun.Status.FAILED:
-        agent_error = _extract_agent_error(final_state.full_log, skip_lines=original_skip_lines)
+        agent_error = extract_agent_error(final_state.full_log, skip_lines=original_skip_lines)
         if agent_error is not None:
             cause_text = agent_error.describe()
             # Persist the real cause so the TaskRun stops showing "Activity task failed".
@@ -970,7 +970,7 @@ async def _drain_final_log(
     raise RuntimeError(message)
 
 
-def _extract_agent_error(log_content: str | None, skip_lines: int = 0) -> AgentError | None:
+def extract_agent_error(log_content: str | None, skip_lines: int = 0) -> AgentError | None:
     """Scan log lines for the agent's structured terminal-error notification.
 
     Returns the last `_posthog/error` entry carrying a non-empty message (with the
@@ -1053,7 +1053,7 @@ def _stream_new_lines(
         update = params.get("update") if isinstance(params, dict) else None
         if not isinstance(update, dict):
             continue
-        text = _extract_text(update)
+        text = extract_text(update)
         if text:
             output_fn(text)
     return max(printed_lines, len(lines))
@@ -1069,7 +1069,7 @@ class TurnLogState:
     refused: bool
 
 
-def _is_subagent_update(update: dict[str, object]) -> bool:
+def is_subagent_update(update: dict[str, object]) -> bool:
     # Older Codex adapters omit parent metadata on updates but namespace child tool IDs.
     tool_call_id = update.get("toolCallId")
     if isinstance(tool_call_id, str) and tool_call_id.startswith("subagent:"):
@@ -1097,7 +1097,7 @@ def _pi_turn_text(lines: list[str]) -> str | None:
 
     Pi logs one line for each streamed text delta, so a turn's text can span several polls and
     the lines of one poll can hold only its tail. This reads back through the whole log for that
-    reason. Each delta carries its own whitespace, so this joins them unstripped: `_extract_text`
+    reason. Each delta carries its own whitespace, so this joins them unstripped: `extract_text`
     strips each entry, which deletes the spaces between words.
 
     Pi writes a compaction summary as one assistant chunk directly after the completed `compacting`
@@ -1140,10 +1140,10 @@ def _check_logs(task_run, skip_lines: int = 0) -> TurnLogState:
     `refused` flags a provider refusal (stopReason "refusal") — a terminal turn
     state: without it the poll loop would wait out its whole budget on a turn that already died.
     """
-    return _check_log_content(read_run_log(task_run.log), skip_lines)
+    return check_log_content(read_run_log(task_run.log), skip_lines)
 
 
-def _check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
+def check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
     if not log_content.strip():
         return TurnLogState(
             agent_finished=False,
@@ -1181,7 +1181,7 @@ def _check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
             continue
         pi_event = _pi_event(entry)
         if pi_event is not None:
-            if pi_event.get("type") == "turn_completed" and pi_event.get("stopReason") == _PI_END_TURN_STOP_REASON:
+            if pi_event.get("type") == "turn_completed" and pi_event.get("stopReason") == PI_END_TURN_STOP_REASON:
                 agent_finished = True
                 pi_turn_ended = True
             continue
@@ -1211,7 +1211,7 @@ def _check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
             continue
         # Child activity can interleave with a parent's streamed answer without ending it.
         # Child text must not become part of the response the caller validates either.
-        if _is_subagent_update(update):
+        if is_subagent_update(update):
             continue
         parsed_updates.append(update)
     # Walk backwards from the end to find the final agent response.
@@ -1228,7 +1228,7 @@ def _check_log_content(log_content: str, skip_lines: int = 0) -> TurnLogState:
                 break
             continue
         found_agent_msg = True
-        text = _extract_text(update)
+        text = extract_text(update)
         if text:
             trailing_parts.append(text)
     trailing_parts.reverse()
@@ -1363,7 +1363,7 @@ def _ended_on_pending_finalization(full_log: str | None) -> bool:
     return False
 
 
-def _extract_text(update: dict) -> str | None:
+def extract_text(update: dict) -> str | None:
     content = update.get("content")
     if isinstance(content, dict) and content.get("type") == "text" and isinstance(content.get("text"), str):
         candidate = content["text"].strip()
