@@ -520,6 +520,7 @@ class TestReconcile(BaseTest):
         assert confirm.call_args.kwargs == {
             "kwargs": {
                 "scans": {"slack": {"candidates": [missing_row.id] if missing_row else [], "counts": {"match": 1}}},
+                "failed": [],
                 "repair": True,
                 "force": False,
                 "push": False,
@@ -527,11 +528,30 @@ class TestReconcile(BaseTest):
             "countdown": countdown,
         }
 
+    def test_kinds_of_a_run_share_one_candidate_budget(self) -> None:
+        self.enrolled[self.team.id] = frozenset({ALL_KINDS})
+        slack_rows = [self._row() for _ in range(2)]
+        self._row(kind="github")
+
+        with (
+            patch("posthog.integrations.mirror.reconcile.MAX_CANDIDATES", 2),
+            patch("posthog.integrations.mirror.reconcile.DigestClient", return_value=self.service),
+            patch.object(confirm_integration_kinds, "apply_async") as confirm,
+        ):
+            reconcile_integration_kinds.apply(kwargs={"kinds": ["slack", "github"]})
+
+        scans = confirm.call_args.kwargs["kwargs"]["scans"]
+        assert scans == {
+            "slack": {"candidates": [row.id for row in slack_rows], "counts": {}},
+            "github": {"candidates": [], "counts": {"missing_in_service": 1}},
+        }
+
     @parameterized.expand([("hourly_run", True), ("command_run", False)])
-    def test_one_run_pushes_every_kind_into_one_group(self, _name: str, push: bool) -> None:
+    def test_one_run_pushes_a_bounded_set_of_series_into_one_group(self, _name: str, push: bool) -> None:
         self._mirror(self._row())
         self._row()
         self._mirror(self._row(kind="github"))
+        self._row(team=self._other_team(), kind="github")
 
         with (
             _captured_registry() as (registry, pushed),
@@ -539,29 +559,32 @@ class TestReconcile(BaseTest):
         ):
             reconcile_integration_kinds.apply(kwargs={"kinds": ["github", "slack"], "push": push})
 
-        def sample(kind: str, category: Category) -> float | None:
-            return registry.get_sample_value(
-                "integrations_mirror_reconcile_rows", {"kind": kind, "category": category.value}
-            )
-
         if not push:
             assert pushed.call_count == 0
             return
         assert [call.args for call in pushed.call_args_list] == [("integrations_mirror_reconcile",)]
-        assert (
-            sample("slack", Category.MATCH),
-            sample("slack", Category.MISSING_IN_SERVICE),
-            sample("github", Category.MATCH),
-        ) == (1, 1, 1)
+        series = {
+            (sample.name, tuple(sorted(sample.labels.items())), sample.value)
+            for metric in registry.collect()
+            for sample in metric.samples
+            if sample.value
+        }
+        assert series == {
+            ("integrations_mirror_reconcile_rows", (("category", "missing_in_service"), ("kind", "slack")), 1),
+            ("integrations_mirror_reconcile_category_rows", (("category", "match"),), 2),
+            ("integrations_mirror_reconcile_category_rows", (("category", "missing_in_service"),), 1),
+            ("integrations_mirror_reconcile_category_rows", (("category", "not_enrolled"),), 1),
+            ("integrations_mirror_reconcile_kinds", (("outcome", "reconciled"),), 2),
+        }
 
     def test_a_failed_scan_leaves_out_only_its_kind(self) -> None:
         self._mirror(self._row())
         real_scan = scan_kind
 
-        def scan(kind: str) -> Any:
+        def scan(kind: str, **options: Any) -> Any:
             if kind == "github":
                 raise IntegrationServiceError("unavailable", "down")
-            return real_scan(kind, client=self.service)
+            return real_scan(kind, client=self.service, **options)
 
         with (
             _captured_registry() as (registry, _pushed),
@@ -569,18 +592,11 @@ class TestReconcile(BaseTest):
         ):
             reconcile_integration_kinds.apply(kwargs={"kinds": ["github", "slack"], "push": True})
 
-        assert (
-            registry.get_sample_value(
-                "integrations_mirror_reconcile_rows", {"kind": "slack", "category": Category.MATCH.value}
-            )
-            == 1
-        )
-        assert (
-            registry.get_sample_value(
-                "integrations_mirror_reconcile_rows", {"kind": "github", "category": Category.MATCH.value}
-            )
-            is None
-        )
+        def kinds(outcome: str) -> float | None:
+            return registry.get_sample_value("integrations_mirror_reconcile_kinds", {"outcome": outcome})
+
+        match = registry.get_sample_value("integrations_mirror_reconcile_category_rows", {"category": "match"})
+        assert (kinds("reconciled"), kinds("failed"), match) == (1, 1, 1)
 
     @parameterized.expand(
         [
