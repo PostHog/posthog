@@ -1,4 +1,8 @@
+import { MOCK_DEFAULT_ORGANIZATION } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
+
+import { OrganizationMembershipLevel } from 'lib/constants'
 
 import { useMocks } from '~/mocks/jest'
 import type { MockResolverInfo } from '~/mocks/utils'
@@ -137,6 +141,14 @@ describe('previous provider pick on the ready step', () => {
         await pick('Bring your suppressions and contacts from Resend')
         expect(await app.rtl.screen.findByText('Import from Resend')).toBeInTheDocument()
 
+        await app.rtl.waitFor(() =>
+            expect(
+                sentEvents
+                    .filter((sent) => sent.event === 'workflows import run')
+                    .map(({ properties: { source, stage, entry_point } }) => ({ source, stage, entry_point }))
+            ).toEqual([{ source: 'resend', stage: 'selected', entry_point: 'email-domain' }])
+        )
+
         app.rtl.fireEvent.click(app.rtl.screen.getByLabelText('close'))
         await pick('Postmark')
         await pick('Resend')
@@ -183,7 +195,7 @@ describe('previous provider pick on the ready step', () => {
 
     it('records a pick made while the import list loads when the list fails', async () => {
         backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
-        backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
+        backend.fail('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
         const releaseProviders = backend.hold('import_providers')
         await openReadyStep()
 
@@ -192,6 +204,36 @@ describe('previous provider pick on the ready step', () => {
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
         )
+    })
+
+    it('retries the import list once when it fails while the card is open', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
+        backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
+        await openReadyStep()
+
+        await pick('Resend')
+        await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
+        )
+    })
+
+    it('offers Customer.io only to organization admins, as the import window does', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('customerio', 'Customer.io')]
+        app.initKeaTests(true, undefined, undefined, {
+            ...MOCK_DEFAULT_ORGANIZATION,
+            membership_level: OrganizationMembershipLevel.Member,
+        })
+        app.featureFlagLogic.mount()
+        await openReadyStep()
+
+        await pick('Customer.io')
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([
+                { provider: 'Customer.io', surface: 'email_domain_ready', import_offered: false },
+            ])
+        )
+        expect(app.rtl.screen.queryByText(/^Bring your/)).toBeNull()
     })
 
     it('offers no import to someone who can only view workflows', async () => {

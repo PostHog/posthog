@@ -10,7 +10,7 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
     const logic = previousProviderLogic(props)
     const { pickedProvider, importer } = useValues(logic)
     const { pickProvider } = useActions(logic)
-    const { openImportModal } = useActions(providerImportLogic)
+    const { openImportModal, selectProvider } = useActions(providerImportLogic)
     return (
         <section className="rounded-lg border bg-surface-primary p-5 flex flex-col gap-4">
             <div className="flex flex-col gap-0.5">
@@ -42,7 +42,11 @@ export function PreviousProviderCard(props: PreviousProviderLogicProps): JSX.Ele
                     type="secondary"
                     className="self-start"
                     icon={<IconDownload />}
-                    onClick={() => openImportModal(importer.key, 'email-domain')}
+                    onClick={() => {
+                        openImportModal(null, 'email-domain')
+                        // Selecting it after opening records the import funnel's selected step, as a click in the window does.
+                        selectProvider(importer.key)
+                    }}
                     data-attr="email-domain-previous-provider-import"
                 >
                     {importer.steps.some((step) => step.key === 'contacts')
