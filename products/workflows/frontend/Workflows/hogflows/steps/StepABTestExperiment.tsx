@@ -6,8 +6,9 @@ import { LemonField } from 'lib/lemon-ui/LemonField'
 import { urls } from 'scenes/urls'
 
 import { abTestExperimentLogic } from './abTestExperimentLogic'
+import { experimentSplit } from './abTestSplitsLogic'
 
-type FlagVariant = { key: string; rollout_percentage: number }
+const VARIANTS = ['control', 'test']
 
 /** A published test's split, metric and goal live in its experiment, so the panel only shows them. */
 export function StepABTestExperiment({ experimentId }: { experimentId: number }): JSX.Element {
@@ -19,14 +20,16 @@ export function StepABTestExperiment({ experimentId }: { experimentId: number })
     if (!experiment) {
         return (
             <div className="text-sm text-secondary">
-                Couldn't load this test's experiment. <Link to={urls.experiment(experimentId)}>Open it</Link> to see the
-                test.
+                Couldn't load this test's experiment.{' '}
+                <Link to={urls.experiment(experimentId)} target="_blank">
+                    Open it
+                </Link>{' '}
+                to see the test.
             </div>
         )
     }
 
-    const multivariate = experiment.feature_flag?.filters?.multivariate as { variants?: FlagVariant[] } | undefined
-    const variants = multivariate?.variants ?? []
+    const split = experimentSplit(experiment)
     const metric = experiment.metrics?.[0]
     const metricWindow = metric?.conversion_window
     const metricText = `${metric?.name || 'Primary metric'}${metricWindow ? `, within ${metricWindow} ${metric?.conversion_window_unit}${metricWindow === 1 ? '' : 's'}` : ''}`
@@ -42,10 +45,10 @@ export function StepABTestExperiment({ experimentId }: { experimentId: number })
             </div>
             <LemonField.Pure label="Split">
                 <div className="flex flex-col gap-1 text-sm">
-                    {variants.map((variant, index) => (
+                    {VARIANTS.map((variant, index) => (
                         <span
-                            key={variant.key}
-                        >{`${index === 0 ? 'Control' : 'Challenger'}: ${variant.rollout_percentage}%`}</span>
+                            key={variant}
+                        >{`${index === 0 ? 'Control' : 'Challenger'}: ${split[variant] ?? 0}%`}</span>
                     ))}
                 </div>
             </LemonField.Pure>
