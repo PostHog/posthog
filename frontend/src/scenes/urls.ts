@@ -219,6 +219,7 @@ export const urls = {
         configId: string | ':configId'
     ): string => `/settings/organization-authentication/${feature}/${configId}`,
     oauthApplication: (id: string): string => `/settings/organization-oauth-apps/${id}`,
+    serviceAccount: (id: string): string => `/settings/organization-service-accounts/${id}`,
     dataDeletionRequestNew: (): string => '/settings/environment-danger-zone/data-deletion/new',
     featurePreview: (flagKey: string): string => combineUrl('/settings/user-feature-previews', {}, flagKey).url,
     organizationCreationConfirm: (): string => '/organization/confirm-creation',

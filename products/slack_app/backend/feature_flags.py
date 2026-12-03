@@ -54,14 +54,9 @@ logger = structlog.get_logger(__name__)
 
 
 SLACK_APP_AGENT_DESIGN_FLAG = "slack-app-agent-design"
-SLACK_APP_FORKING_FLAG = "slack-app-forking"
 SLACK_APP_ONBOARDING_FLAG = "slack-app-onboarding"
-SLACK_APP_LINK_SEARCH_SCOPES_FLAG = "slack-app-link-search-scopes"
-SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG = "slack-app-connect-tool-from-chat"
-SLACK_APP_DAILY_WORK_FOCUS_FLAG = "slack-app-daily-work-focus"
-SLACK_APP_SLACK_MCP_FLAG = "slack-app-slack-mcp"
-SLACK_APP_DAILY_SUMMARY_FLAG = "slack-app-daily-summary"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
+SLACK_APP_DAILY_FOCUS_POSTHOG_CONTEXT_FLAG = "slack-app-daily-focus-posthog-context"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
@@ -198,62 +193,11 @@ def is_slack_app_assistant_enabled(integration: IntegrationRecord) -> bool:
 def is_slack_app_forking_enabled(integration: IntegrationRecord) -> bool:
     """Gate for the fork menu under a reply.
 
-    A fork can land in a DM and be answered there, so it inherits the assistant
-    surface's scope requirements wholesale — ``im:history`` in particular, without
-    which the forked thread would answer once and then go deaf to follow-ups.
-    Gating on the assistant scopes rather than its flag keeps the two rollouts
-    independent: a workspace can get forking without opting into cold-start DMs.
-
-    Keyed on the Slack workspace like its neighbours, not the team: the menu hangs off
-    a reply, and a workspace connected to two projects would otherwise show it on some
-    replies and not others.
+    A fork can land in a DM and be answered there, so it needs the assistant
+    surface's scopes, ``im:history`` in particular, without which the forked thread
+    would answer once and then go deaf to follow-ups.
     """
-    if not has_scopes(integration, ASSISTANT_REQUIRED_SCOPES):
-        return False
-    return _workspace_flag_enabled(
-        SLACK_APP_FORKING_FLAG,
-        integration,
-        failure_log_key="slack_app_forking_feature_flag_check_failed",
-    )
-
-
-def is_slack_app_link_search_scopes_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The account link asks for the search scopes only once the Slack app manifest declares them. Slack refuses an
-    authorize request for an undeclared scope, so this flag guards every account link, not only the onboarding."""
-    return _workspace_flag_enabled(
-        SLACK_APP_LINK_SEARCH_SCOPES_FLAG,
-        integration,
-        failure_log_key="slack_app_link_search_scopes_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
-def is_slack_app_slack_mcp_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The Slack account link also connects the person's Slack MCP."""
-    return _workspace_flag_enabled(
-        SLACK_APP_SLACK_MCP_FLAG,
-        integration,
-        failure_log_key="slack_app_slack_mcp_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
-def is_slack_app_connect_tool_from_chat_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    return _workspace_flag_enabled(
-        SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG,
-        integration,
-        failure_log_key="slack_app_connect_tool_from_chat_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
-
-
-def is_slack_app_daily_work_focus_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    return _workspace_flag_enabled(
-        SLACK_APP_DAILY_WORK_FOCUS_FLAG,
-        integration,
-        failure_log_key="slack_app_daily_work_focus_feature_flag_check_failed",
-        distinct_id=distinct_id,
-    )
+    return has_scopes(integration, ASSISTANT_REQUIRED_SCOPES)
 
 
 def is_slack_app_web_settings_enabled(integration: IntegrationRecord) -> bool:
@@ -304,9 +248,9 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
     )
 
 
-def is_slack_app_daily_focus_agent_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The daily work focus runs as an agent that reads Slack through the person's Slack MCP, instead of the search,
-    classifiers and channel index."""
+def is_slack_app_daily_focus_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    """The work focus DM, after the account link and then every workday, written by an agent that reads Slack through
+    the person's Slack MCP."""
     return _workspace_flag_enabled(
         SLACK_APP_DAILY_FOCUS_AGENT_FLAG,
         integration,
@@ -315,12 +259,13 @@ def is_slack_app_daily_focus_agent_enabled(integration: IntegrationRecord, disti
     )
 
 
-def is_slack_app_daily_summary_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """The daily work focus also tells the person what moved in the channels they share with the bot."""
+def is_slack_app_daily_focus_posthog_context_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    """The work focus agent also reads the person's activity summary and their own feature flags through the PostHog
+    MCP, to rank Slack threads and to offer rollout and cleanup work."""
     return _workspace_flag_enabled(
-        SLACK_APP_DAILY_SUMMARY_FLAG,
+        SLACK_APP_DAILY_FOCUS_POSTHOG_CONTEXT_FLAG,
         integration,
-        failure_log_key="slack_app_daily_summary_feature_flag_check_failed",
+        failure_log_key="slack_app_daily_focus_posthog_context_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

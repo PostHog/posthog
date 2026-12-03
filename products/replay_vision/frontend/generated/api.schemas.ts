@@ -1557,6 +1557,40 @@ export interface ScannerExperimentScopeApi {
     start_on_launch?: boolean
 }
 
+export type ScannerStatusEnumApi = (typeof ScannerStatusEnumApi)[keyof typeof ScannerStatusEnumApi]
+
+export const ScannerStatusEnumApi = {
+    Off: 'off',
+    NoSampling: 'no_sampling',
+    ReplayOff: 'replay_off',
+    NoRecordings: 'no_recordings',
+    LimitReached: 'limit_reached',
+    QuotaExhausted: 'quota_exhausted',
+    FilterError: 'filter_error',
+    Paused: 'paused',
+    Starting: 'starting',
+    Delayed: 'delayed',
+    NoMatches: 'no_matches',
+    Throttled: 'throttled',
+    Running: 'running',
+} as const
+
+export type ScannerStatusReasonEnumApi = (typeof ScannerStatusReasonEnumApi)[keyof typeof ScannerStatusReasonEnumApi]
+
+export const ScannerStatusReasonEnumApi = {
+    Manual: 'manual',
+    FreeCreditsUsed: 'free_credits_used',
+    NoAiConsent: 'no_ai_consent',
+    CreatorLostAccess: 'creator_lost_access',
+    ExperimentDeleted: 'experiment_deleted',
+    CreditLimit: 'credit_limit',
+    ExperimentNotRunning: 'experiment_not_running',
+    FilterError: 'filter_error',
+    NoPrincipal: 'no_principal',
+    NeverMatched: 'never_matched',
+    NoMatchesSinceChange: 'no_matches_since_change',
+} as const
+
 /**
  * * `manual` - Turned off by a person
  * * `free_credits_used` - Free credits used
@@ -1704,6 +1738,10 @@ export interface ReplayScannerApi {
      * @nullable
      */
     readonly sweep_interval_minutes: number | null
+    /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+    readonly status: ScannerStatusEnumApi
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    readonly status_reason: ScannerStatusReasonEnumApi | null
     /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
      * @nullable
@@ -1875,6 +1913,10 @@ export interface PatchedReplayScannerApi {
      * @nullable
      */
     readonly sweep_interval_minutes?: number | null
+    /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`. */
+    readonly status?: ScannerStatusEnumApi
+    /** Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as `disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
+    readonly status_reason?: ScannerStatusReasonEnumApi | null
     /**
      * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
      * @nullable
@@ -2747,6 +2789,13 @@ export const ScoutRoleEnumApi = {
     Operational: 'operational',
 } as const
 
+export type ScoutRunBillingEnumApi = (typeof ScoutRunBillingEnumApi)[keyof typeof ScoutRunBillingEnumApi]
+
+export const ScoutRunBillingEnumApi = {
+    Included: 'included',
+    Billed: 'billed',
+} as const
+
 /**
  * * `announced` - announced
  * * `retired` - retired
@@ -2940,6 +2989,8 @@ export interface SignalScoutConfigApi {
     readonly scout_origin: ScoutOriginEnumApi
     /** What this scout is to the harness: `specialist` for one that watches a product surface, or `operational` for one PostHog ships to watch the self-driving system itself. An operational scout is exempt from the inactivity sweep and from the enabled-scout cap, and is not a scout a project should delete. Always `specialist` for a custom scout. */
     readonly scout_role: ScoutRoleEnumApi
+    /** Whether this scout's runs cost the project credits: `included` for a scout PostHog runs at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is a PostHog system scout, such as an operational one, and the project has not edited it. Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` scout saves the project nothing, so do not pause one to cut cost. */
+    readonly run_billing: ScoutRunBillingEnumApi
     /** Set when PostHog is retiring this scout, and null otherwise. Carries the phase, the reason to show, what replaces the scout, and when it stops running. Only a canonical scout the project has not edited is ever marked: a project's own copy keeps running and reads as null. */
     readonly deprecation: ScoutDeprecationApi | null
     /** Who answers for this scout, seed-creator first. Ownership is recorded on the scout's skill rather than on this config, so editing the skill or toggling the scout leaves it unchanged. Reports the scout files suggest these people as reviewers. Prefer this over `created_by`-style fields, which only say who last flipped a switch. Empty when nobody owns the scout, when the owners are no longer members with access to the project, or when the caller is a scout sandbox token: owners are member PII, and a scout reads them through the skill API instead. */

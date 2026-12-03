@@ -22,6 +22,7 @@ use crate::{
         ERRORS, EVENT_PROCESSING_FAILURES, PROCESS_BATCH_EVENTS, PROCESS_IN_FLIGHT,
         PROCESS_REQUESTS_TOTAL, PROCESS_REQUEST_DURATION_MS,
     },
+    modes::processing::lane::Lane,
     stages::http_pipeline::HttpEventPipeline,
     types::{
         batch::Batch,
@@ -364,7 +365,8 @@ async fn run_pipeline(
         })?;
 
     let slow_log_threshold_ms = ctx.config.process_slow_log_threshold_ms;
-    let pipeline = HttpEventPipeline::new(ctx.clone(), item_results);
+    let lane = Lane::from_request(&headers, item_results);
+    let pipeline = HttpEventPipeline::new(ctx.clone(), item_results, lane);
     let input = Batch::from(events);
     let output = pipeline.process(input).await;
 
@@ -393,9 +395,9 @@ async fn run_pipeline(
                 .iter()
                 .filter(|item| matches!(item, ProcessOutcome::Dropped(_)))
                 .count();
-            let failed_event_count = failure.as_ref().map_or(0, |(count, _)| *count);
+            let unprocessed_event_count = failure.as_ref().map_or(0, |(count, _)| *count);
             let output_event_count =
-                batch_event_count.saturating_sub(suppressed_event_count + failed_event_count);
+                batch_event_count.saturating_sub(suppressed_event_count + unprocessed_event_count);
 
             metrics::counter!(
                 PROCESS_REQUESTS_TOTAL,
@@ -405,18 +407,28 @@ async fn run_pipeline(
             )
             .increment(1);
 
-            if let Some((_, first_error)) = failure {
+            // A `retry` is handed back to the caller on purpose, such as an event shed in a flood,
+            // so only a `fail` is reported as an error.
+            let fails: Vec<&String> = batch
+                .inner_ref()
+                .iter()
+                .filter_map(|outcome| match outcome {
+                    ProcessOutcome::Failed { message, .. } => Some(message),
+                    _ => None,
+                })
+                .collect();
+            if let Some(first_error) = fails.first() {
                 error!(
                     request_id = %request_id,
                     error = %first_error,
                     duration_ms,
                     batch_event_count,
-                    failed_event_count,
+                    failed_event_count = fails.len(),
                     team_count,
                     "Completed /process request with failed events"
                 );
                 common_posthog::capture_exception(
-                    Arc::new(UnhandledError::Other(first_error)),
+                    Arc::new(UnhandledError::Other(first_error.to_string())),
                     capture_context,
                 );
             } else if is_slow {

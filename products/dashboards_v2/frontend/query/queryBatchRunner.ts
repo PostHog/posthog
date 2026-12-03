@@ -5,7 +5,8 @@ import { PropertyOperator } from '~/types'
 import { getDashboardV2QueryBatchCreateUrl } from 'products/dashboards/frontend/generated/api'
 import type { QueryBatchRequestApi } from 'products/dashboards/frontend/generated/api.schemas'
 
-import { analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
+import { analyticsBreakdownFilter, analyticsPropertyFilters } from '../filters/analytics/analyticsPropertyFilters'
+import { appliedVariables } from '../filters/variable/variableFilterSpec'
 import { type Frame, type QueryBatchLine, readNdjson } from './queryBatchLines'
 import { QueryBatchTimer, startBoardLoad } from './queryBatchTiming'
 import type { DataFrame, QueryRequest, QueryResult, RunQuery } from './queryTypes'
@@ -57,17 +58,26 @@ function batchTarget(request: QueryRequest, index: number): QueryBatchRequestApi
     // Without a time, the endpoint runs a query node over its own saved range, as a v1 insight tile does.
     const target: QueryBatchRequestApi['queries'][number]['target'] =
         query.language === 'query'
-            ? { refId, language: 'query', query: JSON.stringify(query.query) }
+            ? { refId, language: 'query', query: JSON.stringify(withBreakdown(query.query, request.filters ?? [])) }
             : { refId, language: query.language, query: query.query }
     const properties = batchProperties(request)
+    const variables = appliedVariables(request.filters ?? [], target.query)
     return {
         target: legend ? { ...target, legend } : target,
         ...(time ? { time: { from: time.from, to: time.to } } : {}),
         ...(properties.length > 0 ? { properties } : {}),
+        ...(variables ? { variables } : {}),
     }
 }
 
-// The query batch endpoint's limits on a property filter's values.
+// The endpoint applies a target's `filters` as v1 dashboard filters, which replace a Trends, Funnels or Retention
+// query's own breakdown.
+function withBreakdown(node: unknown, filters: NonNullable<QueryRequest['filters']>): unknown {
+    const { kind, source } = node as { kind?: string; source?: { kind?: string } }
+    const breakdown = analyticsBreakdownFilter(filters, source?.kind ?? kind ?? '')
+    return breakdown ? { query: node, filters: { breakdown_filter: breakdown } } : node
+}
+
 const MAX_PROPERTY_VALUES = 100
 const MAX_VALUE_LENGTH = 1000
 

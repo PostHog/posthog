@@ -18,21 +18,35 @@ if [ ! -f .env ]; then
     fi
 fi
 
-# SITE_URL on devboxes points at the public per-workspace subdomain; rewrite
-# the three PostHog-pointing keys so MCP's OAuth metadata advertises a host
-# browsers can actually reach. Runs every start (not just first creation) so
-# .env stays in sync when the workspace subdomain changes.
+# SITE_URL on devboxes points at the public per-workspace subdomain, which the
+# workspace itself cannot reach. Inside a Coder workspace, rewrite the
+# PostHog-pointing keys so MCP calls the API through local Caddy, while OAuth
+# metadata, links and UI-app analytics advertise a host browsers can actually
+# reach. Elsewhere (e.g. a laptop with an ngrok SITE_URL) they all follow
+# SITE_URL. Runs every start (not just first creation) so .env stays in sync
+# when the workspace subdomain changes.
 loopback_re='^https?://(localhost|127\.0\.0\.1)([:/]|$)'
 if [ -n "${SITE_URL:-}" ] && ! [[ "${SITE_URL}" =~ $loopback_re ]]; then
+    rewritten=("POSTHOG_MCP_APPS_ANALYTICS_BASE_URL=${SITE_URL}")
+    if [ -n "${CODER_WORKSPACE_NAME:-}" ]; then
+        local_api_url=http://localhost:8010
+        rewritten+=(
+            "POSTHOG_API_BASE_URL=${local_api_url}"
+            "POSTHOG_ANALYTICS_HOST=${local_api_url}"
+            "POSTHOG_PUBLIC_URL=${SITE_URL}"
+        )
+    else
+        rewritten+=("POSTHOG_API_BASE_URL=${SITE_URL}" "POSTHOG_ANALYTICS_HOST=${SITE_URL}")
+    fi
+    rewritten_keys=$(printf '%s\n' "${rewritten[@]%%=*}" | paste -sd '|' -)
     tmp=$(mktemp)
-    grep -Ev '^(POSTHOG_API_BASE_URL|POSTHOG_MCP_APPS_ANALYTICS_BASE_URL|POSTHOG_ANALYTICS_HOST)=' .env > "$tmp" || true
+    grep -Ev "^(${rewritten_keys})=" .env > "$tmp" || true
     mv "$tmp" .env
     # Leading \n guards against the prior file missing a trailing newline.
-    printf '\n%s\n%s\n%s\n' \
-        "POSTHOG_API_BASE_URL=${SITE_URL}" \
-        "POSTHOG_MCP_APPS_ANALYTICS_BASE_URL=${SITE_URL}" \
-        "POSTHOG_ANALYTICS_HOST=${SITE_URL}" \
-        >> .env
+    {
+        printf '\n'
+        printf '%s\n' "${rewritten[@]}"
+    } >> .env
 fi
 
 if [ "$RUNTIME" = "hono" ]; then
