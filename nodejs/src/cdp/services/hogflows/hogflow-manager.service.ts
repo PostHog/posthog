@@ -67,7 +67,7 @@ const PRIMARY_RESULT_TTL_MS = 60 * 1000
 const PRIMARY_RESULT_MAX_SIZE = 10_000
 
 type CachedHogFlow = { flow: HogFlow; rowVersion: string }
-type HogFlowRow = HogFlow & { row_version: string; unchanged: boolean }
+type HogFlowRow = { id: HogFlow['id']; row_version: string } & ({ unchanged: true } | (HogFlow & { unchanged: false }))
 
 export class HogFlowManagerService {
     private lazyLoader: LazyLoader<HogFlow>
@@ -243,6 +243,10 @@ export class HogFlowManagerService {
         this.lazyLoaderByTeam.markForRefresh(teamId.toString())
         this.lazyLoader.markForRefresh(hogFlowIds)
         hogFlowIds.forEach((id) => {
+            const cachedFlow = this.lazyLoader.peek(id)
+            if (cachedFlow) {
+                this.rowVersions.delete(cachedFlow)
+            }
             this.primaryResults.delete(id)
             this.primaryReads.delete(id)
         })
@@ -300,15 +304,16 @@ export class HogFlowManagerService {
         )
 
         return response.rows.reduce<Record<string, HogFlow | undefined>>((acc, row) => {
-            const { row_version: rowVersion, unchanged, ...item } = row
-            const kept = unchanged ? cached.get(item.id) : undefined
-            counterHogFlowRefreshes
-                .labels({ outcome: kept ? 'kept' : cached.has(item.id) ? 'changed' : 'not_cached' })
-                .inc()
-            if (kept) {
-                acc[item.id] = kept.flow
+            const cachedFlow = cached.get(row.id)
+            if (row.unchanged) {
+                if (cachedFlow) {
+                    counterHogFlowRefreshes.labels({ outcome: 'kept' }).inc()
+                    acc[row.id] = cachedFlow.flow
+                }
                 return acc
             }
+            counterHogFlowRefreshes.labels({ outcome: cachedFlow ? 'changed' : 'not_cached' }).inc()
+            const { row_version: rowVersion, unchanged: _unchanged, ...item } = row
             this.rowVersions.set(item, rowVersion)
             // Ensure billable_action_types is properly parsed as an array
             // PostgreSQL might return empty JSON arrays as empty objects

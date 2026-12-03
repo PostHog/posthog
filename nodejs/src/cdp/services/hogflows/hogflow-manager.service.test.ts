@@ -97,8 +97,10 @@ describe('HogFlowManager', () => {
             'testKey'
         )
 
+        const unchangedFlow = items.find((item) => item.id === hogFlows[1].id)
+
         // This is normally dispatched by django
-        manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id])
+        manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id, hogFlows[1].id])
 
         items = await manager.getHogFlowsForTeam(teamId1)
 
@@ -106,6 +108,10 @@ describe('HogFlowManager', () => {
             id: hogFlows[0].id,
             name: 'Test Hog Flow team 1 updated',
         })
+        // A reload reads the row again even when the row looks unchanged
+        const reloadedFlow = items.find((item) => item.id === hogFlows[1].id)
+        expect(reloadedFlow).toEqual(unchangedFlow)
+        expect(reloadedFlow).not.toBe(unchangedFlow)
     })
 
     describe('cache staleness bounds', () => {
