@@ -7,6 +7,8 @@
          count() AS total,
          countIf(has_error) AS errors,
          countIf(has_feedback) AS feedback,
+         countIf(has_slow) AS slow,
+         countIf(has_issue) AS needs_review,
          argMaxIf(tuple(trace_id, first_timestamp), tuple(negate(toUnixTimestamp64Milli(first_timestamp)), trace_id), 0) AS previous,
          greater(countIf(0), 0) AS has_previous
   FROM
@@ -14,7 +16,9 @@
             min(toTimeZone(events.timestamp, 'UTC')) AS first_timestamp,
             max(toTimeZone(events.timestamp, 'UTC')) AS last_timestamp,
             greater(countIf(equals(CAST(events.properties.`$ai_is_error`, 'Nullable(String)'), 'true')), 0) AS has_error,
-            greater(countIf(in(events.event, tuple('$ai_metric', '$ai_feedback'))), 0) AS has_feedback
+            greater(countIf(in(events.event, tuple('$ai_metric', '$ai_feedback'))), 0) AS has_feedback,
+            ifNull(greaterOrEquals(round(if(equals(countIf(ifNull(greater(ifNull(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), 0), 0), 0)), 0), NULL, if(ifNull(greater(maxIf(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), and(equals(events.event, '$ai_trace'), ifNull(greater(ifNull(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), 0), 0), 0))), 0), 0), maxIf(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), and(equals(events.event, '$ai_trace'), ifNull(greater(ifNull(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), 0), 0), 0))), if(equals(countIf(and(ifNull(greater(ifNull(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), 0), 0), 0), notEquals(events.event, '$ai_generation'))), 0), sumIf(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), equals(events.event, '$ai_generation')), sumIf(if(isFinite(accurateCastOrNull(events.properties.`$ai_latency`, 'Float64')), accurateCastOrNull(events.properties.`$ai_latency`, 'Float64'), NULL), in(ifNull(CAST(events.properties.`$ai_parent_id`, 'Nullable(String)'), ''), tuple('', CAST(events.properties.`$ai_trace_id`, 'Nullable(String)'))))))), 2), 10.0), 0) AS has_slow,
+            and(or(has_error, has_slow), ifNull(notIn(trace_id, []), 1)) AS has_issue
      FROM events_json AS events
      WHERE and(equals(events.team_id, 99999), and(in(events.event, tuple('$ai_trace', '$ai_span', '$ai_generation', '$ai_embedding', '$ai_metric', '$ai_feedback')), greaterOrEquals(events.timestamp, toDateTime64('2026-08-26 09:50:00.000000', 6, 'UTC')), lessOrEquals(events.timestamp, toDateTime64('today', 6, 'UTC')), isNotNull(events.properties.`$ai_trace_id`), notEquals(CAST(events.properties.`$ai_trace_id`, 'Nullable(String)'), '')), or(isNull(events.properties.ai_support_impersonated), ifNull(notEquals(CAST(events.properties.ai_support_impersonated, 'Nullable(String)'), 'true'), 1)))
      GROUP BY trace_id

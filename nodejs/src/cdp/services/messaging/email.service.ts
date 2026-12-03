@@ -50,7 +50,6 @@ import {
 } from './email-tracking.service'
 import { UtmTagging, htmlForSes, tagEmailLinks, utmTagsFor } from './helpers/email-html'
 import { plainTextFromHtml } from './helpers/email-text'
-import { escapeHtml } from './helpers/escape-html'
 import { mailDevTransport, mailDevWebUrl } from './helpers/maildev'
 import { SES_EMAIL_STATUS_TAG, SES_MESSAGE_ID_TAG, SES_SENSITIVE_TAG } from './helpers/ses'
 import {
@@ -114,7 +113,6 @@ const AUTO_SUBMITTED_HEADER_NAME = 'Auto-Submitted'
 const AUTO_SUBMITTED_HEADER_VALUE = 'auto-generated'
 const AUTO_SUBMITTED_HEADER: MessageHeader = { Name: AUTO_SUBMITTED_HEADER_NAME, Value: AUTO_SUBMITTED_HEADER_VALUE }
 const SES_HEADER_VALUE_MAX_LENGTH = 870
-const UNSUBSCRIBE_URL_PLACEHOLDER = /\{\{\s*unsubscribe_url\s*\}\}/g
 
 // References ends with the parent's ID (RFC 5322 section 3.6.4). One that would pass SES's header limit keeps the
 // thread root and the newest IDs, as RFC 5537 section 3.4.4 does.
@@ -1239,11 +1237,10 @@ export class EmailService {
             // function. Checking here means callers can't bypass it by taking a different upstream
             // route. Suppressed addresses are removed from every list. A suppressed `to` is replaced by
             // the first deliverable cc address, and the send is skipped only when none is left.
-            const recipients = this.withoutMarketingCopies(invocation, params, addLog)
             const suppressionOptions: SuppressionCheckOptions = {
                 transactional: invocation.hogFunction?.metadata?.message_category_type === 'transactional',
             }
-            const suppression = await removeSuppressedRecipients(recipients, (email) =>
+            const suppression = await removeSuppressedRecipients(params, (email) =>
                 this.emailSuppressionService.isSuppressed(invocation.teamId, email, suppressionOptions)
             )
             if (suppression.skip) {
@@ -1267,16 +1264,16 @@ export class EmailService {
                 )
             }
             // Always send the lists the suppression check parsed, so delivery uses the addresses it checked.
-            const deliverableParams = this.withUnsubscribeLink(invocation, {
-                ...recipients,
+            const deliverableParams = {
+                ...params,
                 to:
                     suppression.promotedTo ??
-                    (recipients.to?.email
-                        ? { ...recipients.to, email: quoteMailbox(unquoteMailbox(recipients.to.email)) }
-                        : recipients.to),
+                    (params.to?.email
+                        ? { ...params.to, email: quoteMailbox(unquoteMailbox(params.to.email)) }
+                        : params.to),
                 cc: suppression.cc,
                 bcc: suppression.bcc,
-            })
+            }
 
             return {
                 kind: 'proceed',
@@ -1833,49 +1830,6 @@ export class EmailService {
                 : { email: sendEmailParams, oneAttempt: this.sesOneAttemptTeams(result.invocation.teamId) }
         )
         return messageIdOrSendError(outcome, from.email)
-    }
-
-    private withoutMarketingCopies(
-        invocation: CyclotronJobInvocationHogFunction,
-        params: CyclotronInvocationQueueParametersEmailType,
-        addLog: ReturnType<typeof createAddLogFunction>
-    ): CyclotronInvocationQueueParametersEmailType {
-        if (invocation.state?.send?.category?.type !== 'marketing') {
-            return params
-        }
-        if (params.cc?.trim() || params.bcc?.trim()) {
-            addLog(
-                'warn',
-                "Not sending this email's copies: a marketing email goes only to its recipient, with their own unsubscribe link."
-            )
-        }
-        return { ...params, cc: undefined, bcc: undefined }
-    }
-
-    private withUnsubscribeLink(
-        invocation: CyclotronJobInvocationHogFunction,
-        params: CyclotronInvocationQueueParametersEmailType
-    ): CyclotronInvocationQueueParametersEmailType {
-        if (invocation.state?.send?.category?.type !== 'marketing' || !params.to?.email) {
-            return params
-        }
-        const url = this.recipientTokensService.generatePreferencesUrl(
-            { team_id: invocation.teamId, identifier: unquoteMailbox(params.to.email) },
-            preferencesTokenSourceForInvocation(invocation)
-        )
-        const expandedBytes = (body: string | undefined, link: string): number =>
-            (body?.match(UNSUBSCRIBE_URL_PLACEHOLDER) ?? []).reduce(
-                (total, placeholder) => total + Buffer.byteLength(link) - placeholder.length,
-                Buffer.byteLength(body ?? '')
-            )
-        if (exceedsLargestSend(expandedBytes(params.html, escapeHtml(url)) + expandedBytes(params.text, url))) {
-            throw new MessageTooLargeError()
-        }
-        return {
-            ...params,
-            html: params.html.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => escapeHtml(url)),
-            text: params.text?.replace(UNSUBSCRIBE_URL_PLACEHOLDER, () => url),
-        }
     }
 
     private generateUnsubscribeHeaders(

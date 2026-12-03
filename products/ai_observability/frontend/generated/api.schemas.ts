@@ -219,6 +219,51 @@ export interface _ErrorResponseApi {
     detail: string
 }
 
+export type LatestClusterRunStatusApi = (typeof LatestClusterRunStatusApi)[keyof typeof LatestClusterRunStatusApi]
+
+export const LatestClusterRunStatusApi = {
+    NotSetUp: 'not_set_up',
+    NoRun: 'no_run',
+    Ok: 'ok',
+} as const
+
+export interface TopClusterApi {
+    /** The cluster's id within its run. */
+    id: number
+    /** The cluster's title, written when the run labelled its clusters. */
+    title: string
+    /** How many items the run placed in the cluster. */
+    size: number
+    /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+    share: number
+}
+
+export interface ClusterRunSummaryApi {
+    /** The run's id, as the clusters page reads it. */
+    id: string
+    /** The name of the clustering job the run belongs to. */
+    jobName: string
+    /** When the run finished and recorded its clusters. */
+    ranAt: string
+    /** The start of the time window the run analysed. */
+    windowStart: string
+    /** The end of the time window the run analysed. */
+    windowEnd: string
+    /** The length of the time window the run analysed, in whole days, at least 1. */
+    windowDays: number
+    /** How many items the run analysed, outliers included. */
+    itemsAnalysed: number
+    /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+    clusters: TopClusterApi[]
+}
+
+export interface LatestClusterRunApi {
+    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+    status: LatestClusterRunStatusApi
+    /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+    run: ClusterRunSummaryApi | null
+}
+
 export type TraceMetricChangeToneApi = (typeof TraceMetricChangeToneApi)[keyof typeof TraceMetricChangeToneApi]
 
 export const TraceMetricChangeToneApi = {
@@ -294,6 +339,8 @@ export interface ErrorListApi {
     counts: ErrorListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -312,6 +359,8 @@ export interface ErrorGroupDetailApi {
     item: ErrorListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -2131,6 +2180,8 @@ export interface SessionTurnApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
+    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
     /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -2260,6 +2311,8 @@ export interface ToolListApi {
     counts: ToolListCountsApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
     nothingCaptured: boolean
     /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -2271,6 +2324,8 @@ export interface ToolGroupDetailApi {
     item: ToolListItemApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
 }
@@ -2350,6 +2405,8 @@ export interface TraceListItemApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
+    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
 }
@@ -2361,6 +2418,10 @@ export interface TraceListCountsApi {
     errors: number
     /** How many of them have user feedback. */
     feedback: number
+    /** How many of them took at least 10 seconds. */
+    slow: number
+    /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+    needsReview: number
 }
 
 export interface TraceListApi {
@@ -2370,6 +2431,8 @@ export interface TraceListApi {
     counts: TraceListCountsApi | null
     /** The cursor of the next page, or null on the last one. */
     nextCursor: string | null
+    /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
+    slowAfterMs: number
 }
 
 export interface TraceClusterApi {
@@ -3113,6 +3176,8 @@ export interface TraceMetricsApi {
     bucketSize: TraceMetricBucketSizeApi
     /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
     bucketStarts: string[]
+    /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+    lastBucketPartial: boolean
     /** One tile for each metric. */
     tiles: TraceMetricTileApi[]
 }
@@ -4902,6 +4967,8 @@ export interface EvaluationResultApi {
     bucketStatus: BucketStatusEnumApi[]
     /** Key of the category a categorical evaluation's trend follows. */
     trackedCategory: string | null
+    /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+    urgencyRank: number
 }
 
 /**
@@ -5645,7 +5712,7 @@ export interface ClusteringRunRequestApi {
      */
     kmeans_max_k?: number
     /**
-     * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+     * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
      * @maxLength 50
      */
     run_label?: string
@@ -8511,10 +8578,12 @@ export type AiObservabilityTracesListParams = {
      */
     tool?: string
     /**
-     * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
+     * * `slow` - slow
+     * * `needs_review` - needs_review
      * @minLength 1
      */
     view?: AiObservabilityTracesListView
@@ -8526,6 +8595,8 @@ export type AiObservabilityTracesListView =
 export const AiObservabilityTracesListView = {
     Errors: 'errors',
     Feedback: 'feedback',
+    Slow: 'slow',
+    NeedsReview: 'needs_review',
 } as const
 
 export type AiObservabilityTracesClustersRetrieveParams = {
@@ -8898,11 +8969,13 @@ export type EvaluationsBackfillsListParams = {
 
 export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**
@@ -8935,11 +9008,13 @@ export const EvaluationsRunsRetrieveOutcome = {
 
 export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**
@@ -8950,11 +9025,13 @@ export type EvaluationsScoreDistributionRetrieveParams = {
 
 export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string
     /**

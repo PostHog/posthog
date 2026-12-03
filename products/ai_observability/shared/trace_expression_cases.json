@@ -101,8 +101,34 @@
             { "event": "$ai_span", "latency": 0, "parent_id": null }
         ],
         "latency": null,
+        "slow": false,
         "errored": false,
         "identified": [true, true],
+        "cost": null,
+        "person": "user-1",
+        "session": null
+    },
+    {
+        "name": "ten_seconds_is_slow",
+        "events": [
+            { "event": "$ai_generation", "latency": 6.0, "parent_id": null },
+            { "event": "$ai_generation", "latency": 4.0, "parent_id": null }
+        ],
+        "latency": 10.0,
+        "slow": true,
+        "errored": false,
+        "identified": [true, true],
+        "cost": null,
+        "person": "user-1",
+        "session": null
+    },
+    {
+        "name": "under_ten_seconds_is_not_slow",
+        "events": [{ "event": "$ai_generation", "latency": 9.99, "parent_id": null }],
+        "latency": 9.99,
+        "slow": false,
+        "errored": false,
+        "identified": [true],
         "cost": null,
         "person": "user-1",
         "session": null

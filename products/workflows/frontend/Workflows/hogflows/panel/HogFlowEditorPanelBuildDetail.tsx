@@ -69,9 +69,11 @@ export function HogFlowEditorPanelBuildDetail(): JSX.Element | null {
         setVariableType,
     } = useActions(hogFlowOutputMappingLogic(logicProps))
 
+    const selectedTemplateId =
+        selectedNode && 'template_id' in selectedNode.data.config ? selectedNode.data.config.template_id : null
     useEffect(() => {
         setSelectedActionId(selectedNode?.data.id ?? null)
-    }, [selectedNode?.data.id]) // oxlint-disable-line react-hooks/exhaustive-deps
+    }, [selectedNode?.data.id, selectedTemplateId]) // oxlint-disable-line react-hooks/exhaustive-deps
 
     const Step = useHogFlowStep(selectedNode?.data)
 

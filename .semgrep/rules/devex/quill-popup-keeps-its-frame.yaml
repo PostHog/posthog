@@ -1,0 +1,35 @@
+rules:
+    - id: quill-popup-keeps-its-frame
+      message: |
+          This turns off the border, ring or shadow that a quill popup draws around its content.
+          The popup clips everything outside its edge, so a frame drawn by the content instead,
+          such as a `ring-1` or `shadow-md`, is cut off and the popup shows no edge at all.
+
+          Leave the popup's frame on and give the content no frame of its own. To change the
+          padding or the width, set `p-*` or `w-*` on the popup.
+      severity: ERROR
+      languages: [typescript]
+      paths:
+          include:
+              - /frontend/src
+              - /products/*/frontend
+          exclude:
+              - '**/*.test.ts'
+              - '**/*.test.tsx'
+      patterns:
+          - pattern-either:
+                - pattern: <$POPUP ... className=$CLASSES ... />
+                - pattern: <$POPUP ... className=$CLASSES ...>...</$POPUP>
+          - metavariable-regex:
+                metavariable: $POPUP
+                regex: ^(PopoverContent|DropdownMenuContent|DropdownMenuSubContent|ComboboxContent|AutocompleteContent|SelectContent|MenubarContent|ContextMenuContent)$
+          # The class value is a string, a template literal or a `cn(...)` call, so search its source text.
+          - metavariable-pattern:
+                metavariable: $CLASSES
+                language: generic
+                patterns:
+                    - pattern-regex: '(^|[\s''"`!:])(ring-0|border-0|border-none|shadow-none)(!|[\s''"`]|$)'
+      metadata:
+          category: correctness
+          technology:
+              - react
