@@ -6,6 +6,7 @@ from typing import Final, Optional
 
 from rest_framework.exceptions import ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.ph_client import feature_enabled_or_false
 
@@ -24,8 +25,20 @@ def _dicts(items: object) -> list[dict]:
     return [item for item in items or [] if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-def _paths(edges: object) -> set[tuple[object, object]]:
-    return {(edge.get("from"), edge.get("to")) for edge in _dicts(edges)}
+@frozen
+class _Path:
+    source: object
+    target: object
+
+
+@frozen
+class _Structure:
+    steps: frozenset
+    paths: frozenset[_Path]
+
+
+def _paths(edges: object) -> frozenset[_Path]:
+    return frozenset(_Path(source=edge.get("from"), target=edge.get("to")) for edge in _dicts(edges))
 
 
 def has_broadcast_shape(
@@ -46,13 +59,13 @@ def has_broadcast_shape(
 
 def joins_in_order(edges: object, trigger_id: object, message_id: object, exit_id: object) -> bool:
     """Whether the only edges run trigger to message and message to exit."""
-    return _paths(edges) == {(trigger_id, message_id), (message_id, exit_id)}
+    return _paths(edges) == {_Path(source=trigger_id, target=message_id), _Path(source=message_id, target=exit_id)}
 
 
-def _structure(actions: object, edges: object) -> tuple[frozenset, frozenset]:
-    return (
-        frozenset((step.get("id"), step.get("type")) for step in _dicts(actions)),
-        frozenset(_paths(edges)),
+def _structure(actions: object, edges: object) -> _Structure:
+    return _Structure(
+        steps=frozenset((step.get("id"), step.get("type")) for step in _dicts(actions)),
+        paths=_paths(edges),
     )
 
 
