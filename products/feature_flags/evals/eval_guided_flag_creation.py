@@ -152,10 +152,9 @@ def _cases(ctx: EvalContext) -> list[SandboxedEvalCase]:
     creation = {
         **skill_expectations,
         "flag_created_successfully": True,
-        "checked_the_flag": True,
         "closing_question_with_options": True,
     }
-    reach_checked = {**creation, "blast_radius_before_create": True}
+    reach_checked = {**creation, "checked_the_flag": True, "blast_radius_before_create": True}
     return [
         SandboxedEvalCase(
             name="newcomer_gating",
