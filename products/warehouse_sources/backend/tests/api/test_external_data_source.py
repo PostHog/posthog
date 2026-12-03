@@ -14414,7 +14414,8 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
         data = response.json()
         assert data["auth_method"] == expected_auth_method
         canonical = {"postgres": "Postgres"}.get(source_type, source_type)
-        assert f"/project/{self.team.pk}/data-warehouse/connect?kind={canonical}" in data["connect_url"]
+        assert f"/project/{self.team.pk}/data-warehouse/connect/{canonical}?" in data["connect_url"]
+        assert urlparse(data["index_url"]).path == f"/project/{self.team.pk}/data-warehouse/connect"
         # One discovery path for every source: the page stores a credential, the agent passes its id.
         assert "data-warehouse-stored-credentials-list" in data["instructions"]
         assert "credential_id" in data["instructions"]
@@ -14430,7 +14431,23 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
             f"/api/environments/{self.team.pk}/external_data_sources/connect_link?source_type=Postgres", **headers
         )
         assert response.status_code == status.HTTP_200_OK
-        assert parse_qs(urlparse(response.json()["connect_url"]).query)["utm_source"] == [expected_source]
+        for url in (response.json()["connect_url"], response.json()["index_url"]):
+            assert parse_qs(urlparse(url).query)["utm_source"] == [expected_source]
+
+    @parameterized.expand(
+        [
+            ("agent_link", "", None, True),
+            ("index_link", "&return_to=index", ["index"], False),
+        ]
+    )
+    def test_connect_link_return_to(self, _name, query, expected_return_to, agent_creates_source):
+        response = self._connect_link(f"Postgres{query}")
+
+        assert response.status_code == status.HTTP_200_OK
+        data = response.json()
+        assert parse_qs(urlparse(data["connect_url"]).query).get("return_to") == expected_return_to
+        assert "return_to" not in data["index_url"]
+        assert ("data-warehouse-source-setup" in data["instructions"]) is agent_creates_source
 
     def test_connect_link_missing_source_type(self):
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/connect_link")
