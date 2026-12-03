@@ -4,7 +4,7 @@ import { timeOf } from './timeSeriesFrames'
 
 const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/
 
-/** Formats times drawn as text, such as axis ticks, as short as still tells the given times apart. Undefined when any of them is not a time. */
+/** Undefined when any of `times` is not a time. */
 export function shortTimeFormat(
     times: unknown[],
     timezone: string | undefined

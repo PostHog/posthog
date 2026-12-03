@@ -18,10 +18,7 @@ function shapeOf(frames: DataFrame[]): Shape {
     return fields.some((field) => field.type === 'string') ? 'categories' : 'number'
 }
 
-/**
- * Up to four kinds of chart that suit the shape of `frames`, always with `current` among them. Without frames, the
- * ones for data over time, the shape of the sample data.
- */
+/** Without frames, suggests the time series types, since the sample data is a time series. */
 export function suggestedVizTypes(frames: DataFrame[] | undefined, current: string, available: string[]): string[] {
     const suggested = SUGGESTED_BY_SHAPE[frames ? shapeOf(frames) : 'time'].filter((type) => available.includes(type))
     if (!suggested.includes(current) && available.includes(current)) {

@@ -10,7 +10,6 @@ export const NO_OPTIONS = z.strictObject({})
 
 export type NoOptions = z.infer<typeof NO_OPTIONS>
 
-/** The groups of the chart type menu, in menu order. */
 export const VIZ_GROUPS = ['Time series', 'Total value', 'Breakdown', 'Distribution', 'Flow'] as const
 
 export type VizGroup = (typeof VIZ_GROUPS)[number]

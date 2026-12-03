@@ -3,7 +3,6 @@ import './PreviewChoices.css'
 import type { MenuAction } from './menuAction'
 import type { MenuParts } from './MenuActionList'
 
-/** Exclusive choices as a grid, each drawn by its `preview` above its label. */
 export function PreviewChoices({ choices, parts }: { choices: MenuAction[]; parts: MenuParts }): JSX.Element {
     const { Item } = parts
     return (

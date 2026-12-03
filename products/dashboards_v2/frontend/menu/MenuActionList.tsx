@@ -224,7 +224,6 @@ function SwatchRow({
     )
 }
 
-/** The featured choices as previews, then a submenu of previews for each section. */
 function FeaturedChoices({
     action,
     choices,

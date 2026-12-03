@@ -37,15 +37,9 @@ type MenuActionBase = {
      * menu itself. Null shows a crossed-out swatch, for no color.
      */
     swatch?: string | null
-    /**
-     * Draws what the choice would look like. When every choice of a `choice` submenu has one, they show as a grid of
-     * previews in the submenu. Called only while the submenu is open.
-     */
+    /** Called only while the submenu is open. A `choice` submenu whose choices all have one shows them as a grid. */
     preview?: () => ReactNode
-    /**
-     * On a submenu of choices with previews: the few to show first under `label`, worked out when the menu opens.
-     * Every choice is also in a submenu named after its `section`.
-     */
+    /** The choices shown first. Every choice also sits in a submenu named after its `section`. */
     featured?: { label: string; keys: () => string[] }
     /** Set on a swatch row to end it with a swatch that opens a field for any hex color. */
     customColor?: { value: string | null; onPick: (hex: string) => void }
