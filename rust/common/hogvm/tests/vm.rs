@@ -113,10 +113,12 @@ fn return_inside_try_unwinds_stale_throw_frames() {
     for (name, raw) in [
         (
             "single try block",
+            // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'caught' } }; helper(); throw Error('real error')
             r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]"#,
         ),
         (
             "nested try blocks",
+            // Compiled Hog: fun helper() { try { try { return 'ok' } catch (i) { return 'inner' } } catch (o) { return 'outer' } }; helper(); throw Error('real error')
             r#"["_H", 1, 52, "helper", 0, 0, 49, 50, 29, 50, 7, 32, "ok", 38, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "inner", 38, 35, 39, 2, 35, 49, 35, 35, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "outer", 38, 35, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 35, 32, "real error", 2, "Error", 1, 49, 35]"#,
         ),
     ] {
@@ -137,16 +139,19 @@ fn return_preserves_enclosing_caller_try_frame() {
     for (name, raw, expected) in [
         (
             "callee returning inside try",
+            // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'helper-caught' } }; try { helper(); throw Error('caller error') } catch (e) { return e.message }
             r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "helper-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]"#,
             "caller error",
         ),
         (
             "callee without try",
+            // Compiled Hog: fun helper() { return 'ok' }; try { helper(); throw Error('caller error') } catch (e) { return e.message }
             r#"["_H", 1, 52, "helper", 0, 0, 3, 32, "ok", 38, 53, 0, 50, 15, 36, 0, 54, 0, 35, 32, "caller error", 2, "Error", 1, 49, 51, 39, 17, 36, 1, 32, "type", 45, 36, 1, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 35]"#,
             "caller error",
         ),
         (
             "nested callee returning inside try",
+            // Compiled Hog: fun inner() { try { return 'inner' } catch (e) { return 'inner-caught' } }; fun outer() { try { inner(); throw Error('outer error') } catch (e) { return e.message } }; return outer()
             r#"["_H", 1, 52, "inner", 0, 0, 24, 50, 7, 32, "inner", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "inner-caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "outer", 0, 1, 35, 50, 15, 55, 0, 54, 0, 35, 32, "outer error", 2, "Error", 1, 49, 51, 39, 17, 36, 0, 32, "type", 45, 36, 0, 32, "message", 45, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 1, true, 0, 36, 1, 54, 0, 38, 35, 57]"#,
             "outer error",
         ),

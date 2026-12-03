@@ -381,6 +381,7 @@ fn a_restored_vm_counts_what_a_closure_that_captures_itself_holds() {
 
 #[test]
 fn return_inside_try_does_not_swallow_sibling_throw_across_async_resume() {
+    // Compiled Hog: fun helper() { try { return 'ok' } catch (e) { return 'caught' } }; fun send(p) { let res := asyncFetch(p); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return res.status }; return send(helper())
     let raw = r#"["_H", 1, 52, "helper", 0, 0, 24, 50, 7, 32, "ok", 38, 51, 39, 14, 36, 0, 32, "type", 45, 32, "caught", 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 52, "send", 1, 0, 36, 36, 0, 2, "asyncFetch", 1, 33, 400, 36, 1, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 1, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 36, 1, 32, "status", 45, 38, 35, 53, 0, 36, 0, 54, 0, 36, 2, 36, 1, 54, 1, 38, 35, 35, 35]"#;
     let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
     let context = ExecutionContext::with_defaults(program)
@@ -410,6 +411,7 @@ fn return_inside_try_does_not_swallow_sibling_throw_across_async_resume() {
 
 #[test]
 fn restore_drops_stale_throw_frames_from_pre_fix_snapshot() {
+    // Pre-fix snapshot captured at asyncFetch for: fun helper() { let a := 1; let b := 2; let c := 3; try { return 'ok' } catch (e) { return 'caught' } }; let res := asyncFetch(helper()); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return res.status
     let base_node_state = r#"{"bytecodes":{"root":{"bytecode":["_H",1,52,"helper",0,0,33,33,1,33,2,33,3,50,7,32,"ok",38,51,39,14,36,3,32,"type",45,32,"caught",38,39,2,35,49,35,35,31,38,35,35,35,53,0,36,0,54,0,36,1,2,"asyncFetch",1,33,400,36,2,32,"status",45,14,40,14,32,"Request failed: ",36,2,32,"status",45,2,"concat",2,2,"Error",1,49,36,2,32,"status",45,38,35,35,35]}},"stack":[{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"helper","chunk":"root","argCount":0,"upvalueCount":0,"ip":7},"upvalues":[]},"ok"],"upvalues":[],"callStack":[{"ip":51,"chunk":"root","stackStart":0,"argCount":0,"closure":{"__hogClosure__":true,"callable":{"__hogCallable__":"local","name":"","chunk":"root","argCount":0,"upvalueCount":0,"ip":1},"upvalues":[]}}],"throwStack":[{"callStackLen":2,"stackLen":4,"catchIp":21}],"declaredFunctions":{},"ops":12,"asyncSteps":1,"syncDuration":0,"maxMemUsed":486}"#;
     let restored: VmSnapshot = serde_json::from_str(base_node_state).unwrap();
     let tokens: Vec<Value> = restored.bytecodes["root"]["bytecode"]
@@ -430,4 +432,30 @@ fn restore_drops_stale_throw_frames_from_pre_fix_snapshot() {
         "unexpected error: {:?}",
         failure.error
     );
+}
+
+#[test]
+fn restore_preserves_active_try_frame_at_current_call_depth() {
+    // Compiled Hog: fun run() { try { let res := asyncFetch('https://api.example.com'); if (res.status >= 400) { throw Error(f'Request failed: {res.status}') }; return 'ok' } catch (e) { return f'caught: {e.message}' } }; return run()
+    let raw = r#"["_H", 1, 52, "run", 0, 0, 62, 50, 37, 32, "https://api.example.com", 2, "asyncFetch", 1, 33, 400, 36, 0, 32, "status", 45, 14, 40, 14, 32, "Request failed: ", 36, 0, 32, "status", 45, 2, "concat", 2, 2, "Error", 1, 49, 32, "ok", 38, 35, 51, 39, 22, 36, 0, 32, "type", 45, 32, "caught: ", 36, 0, 32, "message", 45, 2, "concat", 2, 38, 39, 2, 35, 49, 35, 35, 31, 38, 53, 0, 36, 0, 54, 0, 38, 35]"#;
+    let program = Program::new(serde_json::from_str(raw).unwrap()).unwrap();
+    let context = ExecutionContext::with_defaults(program)
+        .with_async_functions(HashSet::from(["asyncFetch".to_string()]))
+        .with_max_async_steps(4);
+
+    let Resumable::Suspended {
+        function, state, ..
+    } = execute_resumable(&context).unwrap()
+    else {
+        panic!("expected suspension");
+    };
+    assert_eq!(function, "asyncFetch");
+
+    let text = serde_json::to_string(&state).unwrap();
+    let restored: VmSnapshot = serde_json::from_str(&text).unwrap();
+    let Resumable::Finished(value) = resume(&context, &restored, json!({ "status": 403 })).unwrap()
+    else {
+        panic!("expected finished value");
+    };
+    assert_eq!(value, json!("caught: Request failed: 403"));
 }
