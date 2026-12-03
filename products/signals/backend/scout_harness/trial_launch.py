@@ -19,6 +19,10 @@ from posthog.storage import object_storage
 from posthog.temporal.oauth import SCOUT_DEFAULT_WRITE_SCOPES, scout_scope_posture
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.signals.backend.agent_instructions import SignalAgentRole, resolve_custom_image_id
 from products.signals.backend.agent_runtime import STEP_SCOUT, AgentRuntime, resolve_agent_runtime
 from products.signals.backend.models import SignalScoutConfig, SignalScoutNote, SignalScoutRun, SignalScratchpad
@@ -213,7 +217,9 @@ def _validate_source(context: TrialContext) -> SignalScoutConfig:
         raise ScoutTrialLaunchError("The operator no longer has access to this project.")
     for version in (None, context.skill_version):
         source = get_skill_by_name_from_db(team, context.skill_name, version)
-        if source is None or not access.check_access_level_for_object(source, required_level="editor"):
+        if source is None or not authorization.check(
+            resource=resource_for_object(source, team=team), action=Action.EDIT, subject=Subject(user_id=user.pk)
+        ):
             raise ScoutTrialLaunchError("Skill editor access is required for the source scout.")
     validate_scout_repositories(list(config.repositories or []), {"team": team})
     current = load_skill_for_run(team, context.skill_name)

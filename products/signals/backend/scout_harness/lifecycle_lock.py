@@ -21,11 +21,12 @@ import structlog
 from prometheus_client import Counter
 
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
-from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.user_permissions import UserPermissions
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.signals.backend.models import SignalScoutConfig
 from products.skills.backend.models.skills import LLMSkill
 
@@ -136,8 +137,7 @@ def resolve_scout_lifecycle_owner_id(team: Team, skill_name: str, config: Signal
 def user_holds_scout_lifecycle_claims(*, team: Team, configs: Sequence[SignalScoutConfig], user: User) -> bool:
     if not configs:
         return True
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)):
         return True
     owners = _resolve_scout_lifecycle_owner_ids(team, {config.skill_name: config for config in configs})
     return all(owner_id == user.pk for owner_id in owners.values())
@@ -156,8 +156,7 @@ def user_holds_scout_lifecycle_claim(
     editor can rewrite that owner list, so reading it here would let an editor appoint themselves
     and pass the gate.
     """
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)):
         return True
     return resolve_scout_lifecycle_owner_id(team, skill_name, config) == user.pk
 

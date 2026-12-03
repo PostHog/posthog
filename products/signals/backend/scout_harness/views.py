@@ -58,13 +58,13 @@ from posthog.clickhouse.query_tagging import tag_queries
 # completing 2FA.
 from posthog.dataclasses import frozen
 from posthog.exceptions import InsufficientScope
-from posthog.models.organization import OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.permissions import (
     AccessControlPermission,
     APIScopePermission,
     get_authenticator_scopes,
+    request_subject,
     scopes_missing_after_legacy_fallback,
 )
 from posthog.rate_limit import (
@@ -75,9 +75,10 @@ from posthog.rate_limit import (
 )
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.oauth import SCOUT_DEFAULT_WRITE_SCOPES, SCOUT_GRANTABLE_WRITE_SCOPES
-from posthog.user_permissions import UserPermissions
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.activity_summary.search import (
     MAX_MEMBERS_WITH_ACTIVITY,
     MemberActivity,
@@ -2451,10 +2452,12 @@ class SignalScratchpadViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 def _assert_can_steer_scouts(view: TeamAndOrgViewSetMixin, denial: str) -> None:
     # Bound to the CANONICAL team: scouts read the parent project's rows, so a child-environment
     # request must clear the parent's RBAC, mirroring `ScoutCanonicalTeamAccessPermission`.
-    # (`view.user_access_control` binds to the URL team, hence the explicit construction.)
     canonical_team = view.team.parent_team or view.team
-    access = UserAccessControl(user=cast(User, view.request.user), team=canonical_team)
-    if not access.check_access_level_for_resource("llm_skill", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=canonical_team.id),
+        action=Action.EDIT,
+        subject=request_subject(view.request),
+    ):
         raise exceptions.PermissionDenied(denial)
 
 
@@ -3256,7 +3259,11 @@ def create_scout_for_source(
     should go through `create_scout_with_generated_slug`, which derives one and handles the
     collision case this function cannot see.
     """
-    if not UserAccessControl(user=user, team=team).check_access_level_for_resource("llm_skill", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=team.id),
+        action=Action.EDIT,
+        subject=Subject(user_id=user.pk),
+    ):
         raise exceptions.PermissionDenied("Creating a scout requires editor access to skills.")
 
     _assert_scout_tool_selection_access(request=request, team=team, data=config_options)
@@ -3572,8 +3579,7 @@ def _assert_scout_author_or_admin(
     denial: str,
 ) -> None:
     user = cast(User, request.user)
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if authorization.check(resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)):
         return
     if resolve_scout_acting_user_id(team, skill_name, config) == user.pk:
         return
@@ -3581,8 +3587,10 @@ def _assert_scout_author_or_admin(
 
 
 def has_skill_editor_access(user: User, team: Team) -> bool:
-    return UserAccessControl(user=user, team=team.parent_team or team).check_access_level_for_resource(
-        "llm_skill", "editor"
+    return authorization.check(
+        resource=Resource(type=ResourceType.LLM_SKILL, project_id=(team.parent_team or team).id),
+        action=Action.EDIT,
+        subject=Subject(user_id=user.pk),
     )
 
 
@@ -3800,8 +3808,9 @@ def _assert_can_change_scout_report_actions(
     if resolve_scout_acting_user_id(team, skill_name, config) == user.pk:
         return
     widens = bool(requested_actions - current_actions) or requested_cap > current_cap
-    level = UserPermissions(user=user, team=team).current_team.effective_membership_level
-    if not widens and level is not None and level >= OrganizationMembership.Level.ADMIN:
+    if not widens and authorization.check(
+        resource=Resource.project(team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+    ):
         return
     raise exceptions.PermissionDenied(
         "Only the person this scout's runs act as can grant it report actions. A project admin can only remove them."

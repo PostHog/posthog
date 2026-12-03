@@ -23,6 +23,8 @@ from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.oauth_provenance import SANDBOX_OAUTH_APP_CLIENT_IDS
 
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.first_report_experiment import DISPATCHED_VARIANT_KEY
 from products.signals.backend.models import (
     SignalFirstReportNotification,
@@ -288,7 +290,7 @@ class TestInboxOnboarding(APIBaseTest):
         config.save()
         with (
             patch("products.signals.backend.github_optional.ResearchAccessPolicy.enabled", return_value=eligible),
-            patch("products.signals.backend.facade.onboarding.UserAccessControl") as parent_access,
+            patch("products.signals.backend.facade.onboarding.authorization") as authorization,
             patch.object(
                 InboxOnboardingReconciler,
                 "has_repository",
@@ -297,14 +299,17 @@ class TestInboxOnboarding(APIBaseTest):
             patch("products.signals.backend.tasks.launch_inbox_onboarding_job.delay") as launch,
             self.captureOnCommitCallbacks(execute=True),
         ):
-            parent_access.return_value.check_access_level_for_resource.return_value = parent_task_editor
+            authorization.check.return_value = parent_task_editor
             response = self.client.post(
                 f"/api/projects/{activation_team.id}/signals/onboarding/complete/", self.draft, format="json"
             )
         assert response.status_code == status, response.json()
         if child_environment and eligible and not automatic:
-            parent_access.assert_called_once_with(user=self.user, team=self.team)
-            parent_access.return_value.check_access_level_for_resource.assert_called_once_with("task", "editor")
+            authorization.check.assert_called_once_with(
+                resource=Resource(type=ResourceType.TASK, project_id=self.team.id),
+                action=Action.EDIT,
+                subject=Subject(user_id=self.user.pk),
+            )
         config.refresh_from_db()
         assert config.onboarding["variant"] == "control"
         if status == 200:

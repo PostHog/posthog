@@ -88,9 +88,11 @@ from posthog.permissions import (
 )
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
 from posthog.temporal.common.client import sync_connect
-from posthog.user_permissions import UserPermissions
 
 from products.alerts.backend.facade.api import list_enabled_alerts
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.data_warehouse.backend.facade.api import trigger_external_data_workflow
 from products.signals.backend.agent_instructions import CUSTOM_IMAGE_FIELDS, STEERING_FIELDS
 from products.signals.backend.artefact_schemas import (
@@ -1096,8 +1098,9 @@ class SignalTeamConfigViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not changed:
             return
         user = cast(User, self.request.user)
-        level = UserPermissions(user=user, team=self.team).current_team.effective_membership_level
-        if level is None or level < OrganizationMembership.Level.ADMIN:
+        if not authorization.check(
+            resource=Resource.project(self.team.id), action=Action.EDIT, subject=Subject(user_id=user.pk)
+        ):
             raise exceptions.PermissionDenied("Only a project admin can change the default custom images.")
         if changed.get("scout_custom_image_id") is not None and not has_skill_editor_access(user, self.team):
             raise exceptions.PermissionDenied(
@@ -8572,7 +8575,8 @@ class SignalUserAutonomyConfigView(APIView):
     @extend_schema(
         request=SignalUserAutonomyConfigCreateSerializer, responses={200: SignalUserAutonomyConfigSerializer}
     )
-    def post(self, request, user_id, **kwargs):
+    def post(self, request: Request, user_id: str, **kwargs: object) -> Response:
+        requester = cast(User, request.user)
         user = self._resolve_user(request, user_id)
         serializer = SignalUserAutonomyConfigCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -8596,8 +8600,13 @@ class SignalUserAutonomyConfigView(APIView):
             integration_id = validated.get("slack_notification_integration_id")
             integration = None
             if integration_id is not None:
-                current_team_id = request.user.current_team_id
-                if current_team_id is None or current_team_id not in UserPermissions(user).team_ids_visible_for_user:
+                current_team_id = requester.current_team_id
+                visible_projects = authorization.list_objects(
+                    resource=Resource(type=ResourceType.PROJECT),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=user.pk),
+                )
+                if current_team_id is None or not visible_projects.allows(str(current_team_id)):
                     raise serializers.ValidationError(
                         {"slack_notification_integration_id": "Unknown Slack integration for this user."}
                     )
@@ -8632,7 +8641,7 @@ class SignalUserAutonomyConfigView(APIView):
             workspace = (
                 defaults["slack_notification_integration"]
                 if integration_in_request
-                else saved_notification_integration(user, request.user.current_team_id)
+                else saved_notification_integration(user, requester.current_team_id)
             )
             if wants_direct_message:
                 defaults["slack_notification_channel"] = resolve_own_direct_message_target(user, workspace)

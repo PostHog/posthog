@@ -18,10 +18,12 @@ from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentic
 from posthog.exceptions import InsufficientScope
 from posthog.models.user import User
 from posthog.oauth_provenance import is_sandbox_oauth_request
-from posthog.permissions import APIScopePermission, get_authenticator_scopes
+from posthog.permissions import APIScopePermission, get_authenticator_scopes, request_subject
 from posthog.scopes.checks import scopes_not_covered
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.signals.backend.facade.onboarding import (
     InboxOnboarding,
     InboxOnboardingPermissionError,
@@ -229,8 +231,11 @@ class InboxOnboardingViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 )
         canonical_team = self.team.parent_team or self.team
         user = cast(User, request.user)
-        access = UserAccessControl(user=user, team=canonical_team)
-        if not access.check_access_level_for_resource("signal_scout", "editor" if write else "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.SIGNAL_SCOUT, project_id=canonical_team.id),
+            action=Action.EDIT if write else Action.VIEW,
+            subject=request_subject(request),
+        ):
             raise PermissionDenied("You do not have access to these scout choices.")
         if write and not can_create_onboarding_scout(user, canonical_team):
             raise PermissionDenied("Saving scout choices requires editor access to skills.")
