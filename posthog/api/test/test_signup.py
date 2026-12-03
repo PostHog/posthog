@@ -3732,6 +3732,25 @@ class TestInviteSignupAPI(APIBaseTest):
         )
         self.assertIsNone(result)
 
+    def test_process_social_invite_signup_skips_a_join_that_exclusive_membership_refuses(self):
+        # The login goes on without the join, the same as a refused domain auto-join.
+        other_organization = Organization.objects.create(name="Other org")
+        other_organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        other_organization.enforce_exclusive_membership = True
+        other_organization.save()
+        user = User.objects.create_and_join(organization=other_organization, email="joiner@example.com", password=None)
+        invite = OrganizationInvite.objects.create(target_email=user.email, organization=self.organization)
+
+        result = process_social_invite_signup(
+            mock.MagicMock(), str(invite.id), user.email, "Joiner", user, backend=mock.MagicMock()
+        )
+
+        self.assertEqual(result, user)
+        self.assertFalse(user.organizations.filter(pk=self.organization.pk).exists())
+        self.assertTrue(OrganizationInvite.objects.filter(pk=invite.pk).exists())
+
     def test_process_social_invite_signup_raises_auth_failed_when_account_creation_fails(self):
         # SocialAuthExceptionMiddleware redirects only AuthException and DRF errors to the login page, anything else is a 500
         invite = OrganizationInvite.objects.create(target_email="collision@example.com", organization=self.organization)
@@ -4179,3 +4198,21 @@ class TestSAMLInviteLookup(APIBaseTest):
             invite.save(update_fields=["created_at"])
 
         assert lookup_invite_for_saml(member.email, identifier) is None
+
+    @parameterized.expand([("inviting_organization_exclusive", True), ("current_organization_exclusive", False)])
+    def test_reports_no_invite_when_exclusive_membership_refuses_the_join(self, _name, inviting_is_exclusive):
+        # A refused invite would fail the SSO login, and the person could not log in to leave their other organization.
+        identifier = self._saml_identifier_for("exclusive.example.com")
+        other_organization = Organization.objects.create(name="Other org")
+        user = User.objects.create_and_join(
+            organization=other_organization, email="joiner@exclusive.example.com", password=None
+        )
+        exclusive_organization = self.organization if inviting_is_exclusive else other_organization
+        exclusive_organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_organization.enforce_exclusive_membership = True
+        exclusive_organization.save()
+        OrganizationInvite.objects.create(organization=self.organization, target_email=user.email)
+
+        assert lookup_invite_for_saml(user.email, identifier) is None

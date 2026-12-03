@@ -25,7 +25,7 @@ from social_django.models import UserSocialAuth
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import SearchMatchTypeSerializerMixin, UserBasicSerializer
-from posthog.constants import INTERNAL_BOT_EMAIL_SUFFIX
+from posthog.constants import INTERNAL_BOT_EMAIL_SUFFIX, AvailableFeature
 from posthog.event_usage import groups
 from posthog.helpers.trigram_search import (
     MAX_SEARCH_LENGTH,
@@ -399,7 +399,7 @@ class OrganizationMemberViewSet(
 
     @extend_schema(
         operation_id="members_in_other_organizations_list",
-        description="Members of this organization who also belong to at least one other organization. Admins and owners only.",
+        description="Members of this organization who also belong to at least one other organization. Admins and owners only, on plans with member governance.",
         responses=UserBasicSerializer(many=True),
     )
     @action(
@@ -411,6 +411,8 @@ class OrganizationMemberViewSet(
         permission_classes=[OrganizationAdminReadPermissions],
     )
     def in_other_organizations(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        if not self.organization.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE):
+            raise exceptions.PermissionDenied("Member governance is not available for this organization.")
         organization_id = self.organization.id
         users = (
             User.objects.filter(organization_membership__organization_id=organization_id)

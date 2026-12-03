@@ -11,6 +11,7 @@ from parameterized import parameterized
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
+from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import User, UserType
@@ -508,13 +509,18 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
 
     @parameterized.expand(
         [
-            ("admin", OrganizationMembership.Level.ADMIN, status.HTTP_200_OK),
-            ("member", OrganizationMembership.Level.MEMBER, status.HTTP_403_FORBIDDEN),
+            ("admin", OrganizationMembership.Level.ADMIN, True, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, True, status.HTTP_403_FORBIDDEN),
+            ("admin_without_entitlement", OrganizationMembership.Level.ADMIN, False, status.HTTP_403_FORBIDDEN),
         ]
     )
-    def test_list_members_in_other_organizations(self, _name, level, expected_status):
+    def test_list_members_in_other_organizations(self, _name, level, entitled, expected_status):
         self.organization_membership.level = level
         self.organization_membership.save()
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        self.organization.save()
         other_organization = Organization.objects.create(name="Other org")
         in_both = User.objects.create_and_join(self.organization, "both@posthog.com", None)
         in_both.join(organization=other_organization)

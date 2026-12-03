@@ -369,9 +369,16 @@ class VercelIntegration:
                 user = existing_user
                 user_created = False
                 # Always add existing user to the new organization - they're installing so they should be a member
-                VercelIntegration._add_user_to_organization(
-                    existing_user, organization, OrganizationMembership.Level.OWNER
-                )
+                try:
+                    VercelIntegration._add_user_to_organization(
+                        existing_user, organization, OrganizationMembership.Level.OWNER
+                    )
+                except ExclusiveMembershipError:
+                    # The contact email can belong to someone other than the installer, so don't name their organization.
+                    raise exceptions.ValidationError(
+                        "The contact email belongs to a PostHog user whose organization doesn't let its members join other organizations.",
+                        code="exclusive_membership",
+                    )
             else:
                 user = VercelIntegration._create_user_for_email(
                     email=config.account.contact.email,

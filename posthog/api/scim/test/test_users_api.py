@@ -371,8 +371,17 @@ class TestSCIMUsersAPI(APILicensedTest):
         assert User.objects.filter(email__in=["iuser@example.com", "İuser@example.com"]).count() == 1
         assert User.objects.get(pk=existing.pk).email == "iuser@example.com"
 
-    @parameterized.expand([("scim_organization_is_exclusive", "scim"), ("other_organization_is_exclusive", "other")])
-    def test_existing_user_in_another_organization_is_refused_with_exclusive_membership(self, _name, exclusive):
+    @parameterized.expand(
+        [
+            ("post_scim_organization_is_exclusive", "post", "scim"),
+            ("post_other_organization_is_exclusive", "post", "other"),
+            ("put_reactivation", "put", "other"),
+            ("patch_reactivation", "patch", "other"),
+        ]
+    )
+    def test_existing_user_in_another_organization_is_refused_with_exclusive_membership(
+        self, _name: str, method: str, exclusive: str
+    ) -> None:
         other_org = Organization.objects.create(name="Other Org")
         existing_user = User.objects.create_user(
             email="existing@example.com", password=None, first_name="Existing", is_email_verified=True
@@ -393,9 +402,29 @@ class TestSCIMUsersAPI(APILicensedTest):
             "active": True,
         }
 
-        response = self.client.post(
-            f"/scim/v2/{self.config.scim_slug}/Users", data=user_data, content_type="application/scim+json"
-        )
+        url = f"/scim/v2/{self.config.scim_slug}/Users"
+        if method == "post":
+            response = self.client.post(url, data=user_data, content_type="application/scim+json")
+        else:
+            SCIMProvisionedUser.objects.create(
+                user=existing_user,
+                identity_provider_config=self.config,
+                username=existing_user.email,
+                identity_provider=SCIMProvisionedUser.IdentityProvider.OTHER,
+                active=False,
+            )
+            url += f"/{existing_user.id}"
+            if method == "put":
+                response = self.client.put(url, data=user_data, content_type="application/scim+json")
+            else:
+                response = self.client.patch(
+                    url,
+                    data={
+                        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                        "Operations": [{"op": "replace", "path": "active", "value": True}],
+                    },
+                    content_type="application/scim+json",
+                )
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.json()
         assert "Other Org" not in response.json()["detail"]
