@@ -10,6 +10,7 @@ import pytest
 import time_machine
 from unittest.mock import MagicMock, patch
 
+from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError
 from django.test import override_settings
 
@@ -30,6 +31,7 @@ from products.tasks.backend import model_catalog
 from products.tasks.backend.constants import RESERVED_SANDBOX_ENVIRONMENT_VARIABLE_KEYS
 from products.tasks.backend.exceptions import (
     GatewayTokenUnavailableError,
+    ProcessTaskError,
     ProcessTaskFatalError,
     ProcessTaskTransientError,
 )
@@ -191,6 +193,76 @@ class TestSandboxProductRouted:
 
     def test_whitespace_and_blank_entries_tolerated(self):
         assert sandbox_product_routed("signals_custom_agent", "custom_agent", " , signals_custom_agent , ")
+
+
+_EVERY_TEST_PRODUCT = {"posthog_code", "slack_app", "signals_scout", "signals"}
+
+
+class TestEveryProductRouting:
+    @pytest.mark.parametrize("debug", [True, False])
+    @pytest.mark.parametrize(
+        "products_csv,routed_in_debug,routed_outside_debug",
+        [
+            ("*", _EVERY_TEST_PRODUCT, set()),
+            (
+                "slack_app,signals_scout:web-analytics",
+                {"slack_app", "signals_scout"},
+                {"slack_app", "signals_scout"},
+            ),
+            ("*,signals_scout:web-analytics", _EVERY_TEST_PRODUCT, {"signals_scout"}),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "ai_product,ai_stage",
+        [("posthog_code", None), ("slack_app", None), ("signals_scout", "scout:web-analytics"), ("signals", None)],
+    )
+    def test_wildcard_routes_every_product_only_in_debug(
+        self, settings: Settings, debug, products_csv, routed_in_debug, routed_outside_debug, ai_product, ai_stage
+    ) -> None:
+        settings.DEBUG = debug
+        routed = routed_in_debug if debug else routed_outside_debug
+        assert sandbox_product_routed(ai_product, ai_stage, products_csv) is (ai_product in routed)
+
+    @pytest.mark.parametrize("debug", [True, False])
+    def test_wildcard_run_tells_the_agent_its_product_only_in_debug(self, mint_settings, debug) -> None:
+        mint_settings.DEBUG = debug
+        mint_settings.SANDBOX_AI_GATEWAY_PRODUCTS = "*"
+        with patch("products.tasks.backend.temporal.process_task.utils.mint_scoped_token", return_value="phe_abc"):
+            if debug:
+                env = ai_gateway_env_vars(team_id=123, origin_product="signals_scout", ai_stage="scout:logs")
+                assert env["AI_GATEWAY_PRODUCTS"] == "signals_scout"
+            else:
+                with pytest.raises(ProcessTaskFatalError, match="isn't configured"):
+                    ai_gateway_env_vars(team_id=123, origin_product="signals_scout", ai_stage="scout:logs")
+
+    @pytest.mark.parametrize(
+        "origin_product,internal,profile_billing_product,reason",
+        [
+            ("signal_report", False, None, "not_configured"),
+            ("user_created", False, "account_audit", "no_account_audit_provenance"),
+            ("user_created", False, "autoresearch", "no_autoresearch_provenance"),
+            ("user_created", False, "conversations", "no_conversations_provenance"),
+            ("user_created", True, None, "no_background_agents_provenance"),
+            ("slack", False, None, "no_slack_provenance"),
+        ],
+    )
+    def test_wildcard_keeps_mintable_and_provenance_gates(
+        self, mint_settings, origin_product, internal, profile_billing_product, reason
+    ) -> None:
+        mint_settings.DEBUG = True
+        mint_settings.SANDBOX_AI_GATEWAY_PRODUCTS = "*"
+        with (
+            patch("products.tasks.backend.temporal.process_task.utils.mint_scoped_token") as mint,
+            pytest.raises(ProcessTaskError) as refused,
+        ):
+            ai_gateway_env_vars(
+                team_id=123,
+                origin_product=origin_product,
+                internal=internal,
+                profile_billing_product=profile_billing_product,
+            )
+        assert refused.value.context["reason"] == reason
+        mint.assert_not_called()
 
 
 @pytest.fixture(autouse=True)
@@ -489,6 +561,68 @@ class TestMintScopedToken:
             post.return_value = self._response(201, {"token": "phe_abc"})
             assert mint_scoped_token(ai_product="signals_scout", team_id=123) == "phe_abc"
         assert post.call_args.kwargs["json"]["ttl_seconds"] == 86400
+
+
+DEV_TOKEN = "phe_dev_mode_token"
+
+
+class TestDevModeTokenPassThrough:
+    def _response(self) -> MagicMock:
+        response = MagicMock()
+        response.status_code = 201
+        response.json.return_value = {"token": "phe_minted", "capture_mode": "none"}
+        return response
+
+    @pytest.mark.parametrize("debug", [True, False])
+    @pytest.mark.parametrize("dev_token", [DEV_TOKEN, None])
+    @pytest.mark.parametrize("mint_key", ["phs_test_mint", None])
+    def test_mint_resolves_the_dev_token_mint_key_and_debug(self, mint_settings, debug, dev_token, mint_key) -> None:
+        mint_settings.DEBUG = debug
+        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = dev_token
+        mint_settings.SANDBOX_AI_GATEWAY_MINT_KEY = mint_key
+        with patch.object(requests, "post", return_value=self._response()) as post:
+            if dev_token and not debug:
+                with pytest.raises(ImproperlyConfigured, match="only works with DEBUG on"):
+                    mint_scoped_token(ai_product="signals_scout", team_id=123, capture_mode="none")
+                expected_token = None
+            else:
+                token = mint_scoped_token(ai_product="signals_scout", team_id=123, capture_mode="none")
+                expected_token = dev_token or ("phe_minted" if mint_key else None)
+                assert token == expected_token
+        assert post.called == (expected_token == "phe_minted")
+
+    def test_a_dev_token_without_the_phe_prefix_is_refused(self, mint_settings) -> None:
+        mint_settings.DEBUG = True
+        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = "phs_not_a_dev_token"
+        with patch.object(requests, "post") as post, pytest.raises(ImproperlyConfigured, match="phe_"):
+            mint_scoped_token(ai_product="signals_scout", team_id=123)
+        post.assert_not_called()
+
+    @pytest.mark.parametrize("debug", [True, False])
+    def test_the_dev_token_is_never_revoked(self, mint_settings, debug) -> None:
+        mint_settings.DEBUG = debug
+        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = DEV_TOKEN
+        with patch.object(requests, "post") as post:
+            if debug:
+                revoke_private_gateway_token(DEV_TOKEN)
+            else:
+                with pytest.raises(ImproperlyConfigured, match="only works with DEBUG on"):
+                    revoke_private_gateway_token(DEV_TOKEN)
+        post.assert_not_called()
+
+    @pytest.mark.parametrize("debug", [True, False])
+    def test_env_vars_route_a_run_on_the_dev_token_alone(self, mint_settings, debug) -> None:
+        mint_settings.DEBUG = debug
+        mint_settings.SANDBOX_AI_GATEWAY_DEV_TOKEN = DEV_TOKEN
+        mint_settings.SANDBOX_AI_GATEWAY_MINT_KEY = None
+        with patch.object(requests, "post") as post:
+            if debug:
+                env = ai_gateway_env_vars(team_id=123, origin_product="signals_scout", ai_stage="scout")
+                assert env["AI_GATEWAY_TOKEN"] == DEV_TOKEN
+            else:
+                with pytest.raises(ProcessTaskFatalError, match="only works with DEBUG on"):
+                    utils.run_gateway_env_vars(MagicMock(team_id=123, run_id="run"), MagicMock())
+        post.assert_not_called()
 
 
 class TestAiGatewayEnvVars:
