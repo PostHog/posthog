@@ -20,4 +20,5 @@ export type {
 export { QuillComposerLayout } from '../components/quill/QuillComposerLayout'
 export type { QuillComposerLayoutProps } from '../components/quill/QuillComposerLayout'
 export { QuillComposerSendButton } from '../components/quill/QuillComposerSendButton'
+export { COMPOSER_MENU_CLASS } from '../components/quill/composerMenuClass'
 export { QuillTaskComposerSkeleton } from '../components/quill/QuillTaskComposerSkeleton'

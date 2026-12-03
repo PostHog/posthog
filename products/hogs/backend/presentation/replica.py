@@ -302,9 +302,17 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         field = serializers.CharField(max_length=255, allow_null=True)
         model = field.run_validation(request.data.get("model"))
         billing = field.run_validation(request.data.get("billing"))
+        effort = field.run_validation(request.data.get("effort"))
         return Response(
             api.chat_models(
-                self.team_id, request.user.pk, topic_id, True, model, billing, protocol_name=self.protocol_name
+                self.team_id,
+                request.user.pk,
+                topic_id,
+                True,
+                model,
+                billing,
+                effort,
+                protocol_name=self.protocol_name,
             )
         )
 

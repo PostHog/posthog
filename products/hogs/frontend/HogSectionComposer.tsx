@@ -105,9 +105,9 @@ export function HogSectionComposer({
                 draftScope={[hog, section, item ?? ''].join(':')}
                 refresh={refresh}
                 waiting={conversation(snapshot).some((message) => message.waiting)}
-                hogNames={Object.values(hogs)
+                mentionables={Object.values(hogs)
                     .filter((other) => other !== snapshot)
-                    .map((other) => other.state.topic.name)}
+                    .map((other) => other.state.topic)}
                 starters={[]}
                 context={subject}
                 placeholder={placeholder}

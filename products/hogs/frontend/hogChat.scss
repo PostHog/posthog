@@ -70,17 +70,6 @@
     margin-inline: auto;
 }
 
-.HogsChatComposer__subject {
-    max-width: min(100%, 360px);
-    padding: 2px 6px;
-    overflow: hidden;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    border: 1px solid var(--hogs-border);
-    border-radius: 6px;
-}
-
 .HogsChatTasks {
     width: 100%;
     padding: 4px;
@@ -151,85 +140,16 @@
     color: var(--hogs-muted);
 }
 
-.HogsChatBriefing {
-    display: flex;
-    flex: none;
-    gap: 8px;
-    align-items: center;
-    padding: 6px 8px 6px 12px;
-    margin-bottom: 4px;
-    font-size: 13px;
-    background: var(--fill-hover);
-    border-radius: 8px;
+.HogsChatComposer__anchor {
+    position: relative;
+    height: 0;
 }
 
-.HogsChatBriefing > svg {
-    width: 16px;
-    height: 16px;
-    color: var(--muted-foreground);
-}
-
-.HogsChatBriefing > span {
-    flex: 1;
-    color: var(--muted-foreground);
-}
-
-.HogsHogFilePicker {
-    display: flex;
-    flex-direction: column;
-    max-height: 14rem;
-    padding: 4px;
-    margin-top: 6px;
-    overflow-y: auto;
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-}
-
-.HogsHogFilePicker header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 2px 4px 4px 8px;
-    font-size: 12px;
-}
-
-.HogsHogFilePicker > button {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    min-width: 0;
-    padding: 6px 8px;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
-    background: transparent;
-    border: 0;
-    border-radius: 6px;
-}
-
-.HogsHogFilePicker > button:hover,
-.HogsHogFilePicker > button:focus-visible {
-    background: var(--fill-hover);
-}
-
-.HogsHogFilePicker > button > svg {
-    flex: none;
-    width: 14px;
-    height: 14px;
-    color: var(--muted-foreground);
-}
-
-.HogsHogFilePicker > button > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.HogsHogFilePicker p {
-    padding: 6px 8px;
-    margin: 0;
-    color: var(--muted-foreground);
+.HogsMentionMenu {
+    position: absolute;
+    bottom: 6px;
+    left: 0;
+    width: min(320px, 100%);
 }
 
 .HogsChat .HogsChatFooter {

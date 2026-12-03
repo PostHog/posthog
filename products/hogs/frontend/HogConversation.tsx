@@ -19,6 +19,13 @@ import {
 } from '@posthog/icons'
 import {
     Button,
+    Callout,
+    CalloutActions,
+    CalloutClose,
+    CalloutContent,
+    CalloutDescription,
+    CalloutIcon,
+    CalloutTitle,
     ChatMessageFooter,
     ChatMessageScroller,
     ChatMessageScrollerContent,
@@ -306,29 +313,40 @@ export function HogConversation({ project, hog }: { project: number; hog: string
             </ChatMessageScrollerProvider>
             <div className="HogsChat__column HogsChat__footer">
                 {needs.length > 0 && !hideBriefing && (
-                    <div className="HogsChatBriefing" role="status">
-                        <IconBell />
-                        <strong>Needs you</strong>
-                        <span>{needs.length} waiting</span>
-                        <Button
-                            size="sm"
-                            variant="outline"
-                            nativeButton={false}
-                            render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
-                        >
-                            Review
-                        </Button>
-                        <Button size="sm" onClick={() => setHideBriefing(true)}>
-                            Not now
-                        </Button>
-                    </div>
+                    <Callout className="mb-2">
+                        <CalloutIcon>
+                            <IconBell />
+                        </CalloutIcon>
+                        <CalloutContent>
+                            <CalloutTitle>Needs you</CalloutTitle>
+                            <CalloutDescription>
+                                {needs.length} {needs.length === 1 ? 'item is' : 'items are'} waiting for your review.
+                            </CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button
+                                size="sm"
+                                variant="outline"
+                                nativeButton={false}
+                                render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
+                            >
+                                Review
+                            </Button>
+                        </CalloutActions>
+                        <CalloutClose aria-label="Not now" onClick={() => setHideBriefing(true)} />
+                    </Callout>
                 )}
                 {session?.column === 'NeedsYou' && session.action && (
-                    <div className="my-2 rounded border p-3">
-                        <p>The agent asks for your OK</p>
-                        <strong>{session.action.label}</strong>
-                        <div className="mt-2 flex gap-2">
+                    <Callout tone="warning" className="mb-2">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutTitle>The agent asks for your OK</CalloutTitle>
+                            <CalloutDescription>{session.action.label}</CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
                             <Button
+                                size="sm"
+                                variant="primary"
                                 disabled={command.busy}
                                 onClick={() =>
                                     void command.run({
@@ -344,6 +362,8 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                 Approve
                             </Button>
                             <Button
+                                size="sm"
+                                variant="outline"
                                 disabled={command.busy}
                                 onClick={() =>
                                     void command.run({
@@ -356,10 +376,22 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                             >
                                 Decline
                             </Button>
-                        </div>
-                    </div>
+                        </CalloutActions>
+                    </Callout>
                 )}
-                {(error || command.error) && <p role="alert">{error || command.error}</p>}
+                {(error || command.error) && (
+                    <Callout tone="destructive" role="alert" className="mb-2">
+                        <CalloutIcon />
+                        <CalloutContent>
+                            <CalloutDescription>{error || command.error}</CalloutDescription>
+                        </CalloutContent>
+                        <CalloutActions>
+                            <Button size="sm" variant="outline" onClick={refresh}>
+                                Retry
+                            </Button>
+                        </CalloutActions>
+                    </Callout>
+                )}
                 <HogChatComposer
                     stop={
                         waiting &&
@@ -394,9 +426,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                     waiting={waiting}
                     refresh={refresh}
                     draft={draft}
-                    hogNames={Object.values(hogs)
+                    mentionables={Object.values(hogs)
                         .filter((other) => other.state.topic.id !== hog)
-                        .map((other) => other.state.topic.name)}
+                        .map((other) => other.state.topic)}
                     starters={
                         messages.length
                             ? []

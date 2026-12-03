@@ -71,6 +71,7 @@ def start_turn(
             ),
             options=TaskRunOptions(
                 model=topic.chat_model or None,
+                reasoning_effort=topic.chat_effort or None,
                 mcp_scopes=HOGS_MCP_SCOPES,
                 output_schema={
                     "type": "object",
@@ -79,7 +80,7 @@ def start_turn(
                     "additionalProperties": False,
                 },
             ),
-            extra_run_state={"hogs_topic_id": str(topic.pk)},
+            extra_run_state={"hogs_topic_id": str(topic.pk), **chat_model_access(topic)},
         )
         if created.latest_run is None:
             raise ValidationError("PostHog Tasks did not create a run.")
@@ -96,6 +97,8 @@ def start_turn(
             owner.pk,
             validated_data={
                 **({"model": topic.chat_model} if topic.chat_model else {}),
+                **({"reasoning_effort": topic.chat_effort} if topic.chat_effort else {}),
+                **chat_model_access(topic),
                 "resume_from_run_id": str(resume_id),
                 "pending_user_message": (
                     f"{agent_instructions()}\n\nYour private topic in project {topic.team_id} is {topic.pk}."
@@ -115,6 +118,10 @@ def start_turn(
         run_id=run_id,
     )
     return True
+
+
+def chat_model_access(topic: Topic) -> dict[str, str]:
+    return {"codex_model_access": topic.chat_billing or "posthog-gateway"}
 
 
 def steer_turn(topic: Topic, owner: User, current: ChatTurn, message_id: UUID, text: str) -> bool:

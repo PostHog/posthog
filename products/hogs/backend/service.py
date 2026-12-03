@@ -233,6 +233,7 @@ def chat_models(
     update: bool,
     selected: str | None,
     billing: str | None,
+    effort: str | None = None,
     *,
     protocol_name: str = "hogs",
 ) -> dict[str, JsonValue]:
@@ -244,25 +245,39 @@ def chat_models(
     )
     choices = [c for c in plan_model_choices(TASK_RUN_GATEWAY_PRODUCT, plan_pin) if c.allowed]
     if update:
-        if topic is None or (selected and selected not in {c.model for c in choices}):
+        choice = next((c for c in choices if c.model == selected), None)
+        if topic is None or (selected and choice is None):
             raise ValidationError("Select an available model.")
-        if billing not in (None, "posthog-gateway"):
-            raise ValidationError("Hogs runs use the PostHog gateway.")
+        if effort and (choice is None or effort not in choice.supported_efforts):
+            raise ValidationError("Select a reasoning effort this model supports.")
+        if billing not in (None, "posthog-gateway", "own-subscription"):
+            raise ValidationError("Select PostHog credits or your ChatGPT plan.")
+        if billing == "own-subscription" and (choice is None or choice.runtime_adapter != "codex"):
+            raise ValidationError("Only Codex models can use your ChatGPT plan.")
         topic.chat_model = selected or ""
-        topic.save(update_fields=["chat_model"])
+        topic.chat_effort = effort or ""
+        topic.chat_billing = billing or ""
+        topic.save(update_fields=["chat_model", "chat_effort", "chat_billing"])
     return {
         "models": [
             {
                 "id": c.model,
                 "name": c.label,
                 "runtime": c.runtime_adapter,
+                "model": c.model,
+                "display_name": c.label,
+                "runtime_adapter": c.runtime_adapter,
                 "supported_efforts": list(c.supported_efforts),
+                "cost_multiplier": c.cost_multiplier,
+                "context_window": c.context_window,
+                "allowed": c.allowed,
                 f"{protocol_name}_tools": True,
             }
             for c in choices
         ],
         "selected": topic.chat_model if topic and topic.chat_model else None,
-        "billing": "posthog-gateway",
+        "effort": topic.chat_effort if topic and topic.chat_effort else None,
+        "billing": topic.chat_billing if topic and topic.chat_billing else "posthog-gateway",
     }
 
 
