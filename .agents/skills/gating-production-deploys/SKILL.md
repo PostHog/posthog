@@ -81,7 +81,9 @@ and projection. Selective channels compare each destination frontier with the
 successful build and publish only eligible digests. Review a channel's
 infrastructure and policy entry before the entry merges, and its seed evidence
 and consumer binding before consumers switch to it. Services built elsewhere
-retain their existing publisher family.
+retain their existing publisher family. Before a manual dispatch, a re-run of an
+older run or any change to a channel's repository, follow the
+[rules for manual operations](references/ordered-image-releases.md#rules-for-manual-operations).
 
 The publisher validates source policy offline, then authenticates with the
 selective role and checks origin access through the frontier lookup. It copies
