@@ -196,7 +196,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
     @parameterized.expand(
         [
             ("known_key", "password-reset", ["user0@example.com", "user1@example.com"], None),
-            ("known_key_whose_first_row_kafka_refuses", "password-reset", ["user1@example.com"], "user0@example.com"),
+            ("known_key_whose_first_send_kafka_refuses", "password-reset", ["user1@example.com"], "user0@example.com"),
             ("new_key", "welcome", [], None),
         ]
     )
@@ -210,10 +210,10 @@ class TestTransactionalEmailBatch(APIBaseTest):
         def take_rows(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
             if topic != KAFKA_EMAIL_STATUS:
                 return
-            row = json.loads(value)
-            if row["recipient"] == refused_by_kafka:
+            message = [json.loads(row) for row in value.splitlines()]
+            if message[0]["recipient"] == refused_by_kafka:
                 raise BufferError("Local: Queue full")
-            rows.append(row)
+            rows.extend(message)
 
         with patch.object(KafkaProducerForTests, "produce", take_rows):
             response = self._batch("code", recipients, template_key=key, **{"from": "security@example.org"})

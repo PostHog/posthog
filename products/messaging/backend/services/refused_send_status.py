@@ -1,12 +1,12 @@
+import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from time import monotonic, time
+from time import time
 from typing import Any
 from uuid import UUID
 
 import structlog
 
-from posthog.kafka_client.client import ProduceResult
 from posthog.kafka_client.routing import get_producer
 from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.uuidt import UUIDT
@@ -16,46 +16,24 @@ logger = structlog.get_logger(__name__)
 _STATUS_AT_BITS = 48
 _QUEUED_RANK = 0
 _FAILED_RANK = 2
-_DELIVERY_WAIT_SECONDS = 1.0
 
 
 def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[str], reason: str) -> None:
-    def produce(row: dict[str, Any]) -> ProduceResult | None:
-        try:
-            return producer.produce(topic=KAFKA_EMAIL_STATUS, data=row, key=row["message_id"])
-        except Exception as e:
-            logger.warning(
-                "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
-            )
-            return None
-
     try:
         producer = get_producer(topic=KAFKA_EMAIL_STATUS)
-        sends = [
-            (failed_row, queued)
-            for failed, queued in (
-                _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000))
-                for recipient in recipients
-            )
-            if (failed_row := produce(failed)) is not None
-        ]
-        deadline = monotonic() + _DELIVERY_WAIT_SECONDS
-        while not all(row.done() for row, _ in sends) and (remaining := deadline - monotonic()) > 0:
-            producer.poll(min(remaining, 0.1))
-        unconfirmed = 0
-        for failed_row, queued in sends:
-            if _delivered(failed_row):
-                produce(queued)
-            else:
-                unconfirmed += 1
-        if unconfirmed:
-            logger.warning(
-                "transactional_email_refused_send_rows_unconfirmed", team_id=team_id, reason=reason, count=unconfirmed
-            )
+        for recipient in recipients:
+            rows = _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000))
+            try:
+                producer.produce(
+                    topic=KAFKA_EMAIL_STATUS,
+                    data=rows,
+                    key=rows[0]["message_id"],
+                    value_serializer=_json_each_row,
+                )
+            except Exception as e:
+                _log_failure(team_id, reason, e)
     except Exception as e:
-        logger.warning(
-            "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
-        )
+        _log_failure(team_id, reason, e)
 
 
 def _refused_send_rows(
@@ -80,12 +58,16 @@ def _refused_send_rows(
     ]
 
 
-def _delivered(result: ProduceResult) -> bool:
-    try:
-        result.get(timeout=0)
-    except Exception:
-        return False
-    return True
+# ClickHouse reads a JSONEachRow message of two rows as both rows, so a refused send's failed and queued rows land
+# together or not at all, and the log never lists a refused send as queued.
+def _json_each_row(rows: list[dict[str, Any]]) -> bytes:
+    return b"\n".join(json.dumps(row).encode() for row in rows)
+
+
+def _log_failure(team_id: int, reason: str, error: Exception) -> None:
+    logger.warning(
+        "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(error).__name__
+    )
 
 
 def _clickhouse_time(ms: int) -> str:

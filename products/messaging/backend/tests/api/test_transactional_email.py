@@ -17,7 +17,6 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 import requests
-from confluent_kafka import KafkaError
 from parameterized import parameterized
 from prometheus_client import REGISTRY
 from rest_framework import status
@@ -26,7 +25,7 @@ from structlog.testing import capture_logs
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
-from posthog.kafka_client.client import KafkaProducerForTests, ProduceResult
+from posthog.kafka_client.client import KafkaProducerForTests
 from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.models import OrganizationMembership, ProjectSecretAPIKey, Team, User
 from posthog.models.instance_setting import override_instance_config
@@ -628,7 +627,7 @@ class TestTransactionalEmail(APIBaseTest):
             key = "password-reset" if form == "code" else "welcome"
             client = self._psak_client(["hog_flow:write"])
             url, body = self.send_email_url, self._code_send(template_key=key, **fields)
-        rows: list[tuple[bytes | None, dict[str, Any]]] = []
+        messages: list[tuple[bytes | None, list[dict[str, Any]]]] = []
         refused_at = datetime(2026, 1, 3, 10, 0, 0, 123000, tzinfo=UTC)
 
         with (
@@ -636,7 +635,9 @@ class TestTransactionalEmail(APIBaseTest):
                 KafkaProducerForTests,
                 "produce",
                 lambda _producer, topic, value, key=None, **_kwargs: (
-                    rows.append((key, json.loads(value))) if topic == KAFKA_EMAIL_STATUS else None
+                    messages.append((key, [json.loads(row) for row in value.splitlines()]))
+                    if topic == KAFKA_EMAIL_STATUS
+                    else None
                 ),
             ),
             time_machine.travel(refused_at, tick=False),
@@ -647,94 +648,53 @@ class TestTransactionalEmail(APIBaseTest):
         assert response.json()["code"] == expected_code
         mock_post.assert_not_called()
         if not logged:
-            assert rows == []
+            assert messages == []
             return
-        message_id = rows[0][1]["message_id"]
+        message_id = messages[0][1][0]["message_id"]
         assert int(message_id.replace("-", "")[:12], 16) == int(refused_at.timestamp() * 1000)
-        assert rows == [
+        assert messages == [
             (
                 message_id.encode(),
-                {
-                    "team_id": self.team.id,
-                    "message_id": message_id,
-                    "status": status_name,
-                    "version": str(rank * 2**48 + int(refused_at.timestamp() * 1000)),
-                    "created_at": "2026-01-03 10:00:00.123000",
-                    "status_at": "2026-01-03 10:00:00.123000",
-                    "reason": reason,
-                    "recipient": "user@example.com",
-                    "function_id": str(self.hog_flow_id),
-                    "sending_domain": "",
-                },
+                [
+                    {
+                        "team_id": self.team.id,
+                        "message_id": message_id,
+                        "status": status_name,
+                        "version": str(rank * 2**48 + int(refused_at.timestamp() * 1000)),
+                        "created_at": "2026-01-03 10:00:00.123000",
+                        "status_at": "2026-01-03 10:00:00.123000",
+                        "reason": reason,
+                        "recipient": "user@example.com",
+                        "function_id": str(self.hog_flow_id),
+                        "sending_domain": "",
+                    }
+                    for status_name, rank, reason in (("failed", 2, expected_code), ("queued", 0, ""))
+                ],
             )
-            for status_name, rank, reason in (("failed", 2, expected_code), ("queued", 0, ""))
         ]
 
-    @parameterized.expand(
-        [
-            ("kafka_takes_only_the_first_row", [("failed", "sender_not_verified")], []),
-            ("kafka_never_delivers_the_failed_row", [("failed", "sender_not_verified")], [1]),
-            (
-                "kafka_delivers_the_failed_row_while_the_api_waits",
-                [("failed", "sender_not_verified"), ("queued", "")],
-                [],
-            ),
-            ("workflow_lookup_fails", [], []),
-        ]
-    )
-    def test_a_refused_send_answers_as_before_whatever_happens_to_its_log_rows(
-        self, mock_post, _flag, _capture, fault, expected_rows, unconfirmed_counts
-    ):
+    @parameterized.expand([("kafka_refuses_the_rows",), ("workflow_lookup_fails",)])
+    def test_a_refused_send_answers_as_before_whatever_happens_to_its_log_rows(self, mock_post, _flag, _capture, fault):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
         rows: list[dict[str, Any]] = []
 
         def take_rows(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
             if topic != KAFKA_EMAIL_STATUS:
                 return
-            if rows and fault == "kafka_takes_only_the_first_row":
+            if fault == "kafka_refuses_the_rows":
                 raise BufferError("Local: Queue full")
-            rows.append(json.loads(value))
+            rows.extend(json.loads(row) for row in value.splitlines())
 
-        class FailedRowSettlesOnPoll:
-            def __init__(self, error: KafkaError | None) -> None:
-                self.error = error
-                self.pending: list[ProduceResult] = []
-
-            def produce(self, topic: str, data: dict[str, Any], **_kwargs: Any) -> ProduceResult:
-                rows.append(data)
-                result = ProduceResult(topic=topic)
-                if data["status"] == "failed":
-                    self.pending.append(result)
-                else:
-                    result.set_result(None, None)
-                return result
-
-            def poll(self, _timeout: float) -> int:
-                for result in self.pending:
-                    result.set_result(self.error, None)
-                return len(self.pending)
-
-        broken = (
+        with (
+            patch.object(KafkaProducerForTests, "produce", take_rows),
             patch(
-                "products.messaging.backend.services.refused_send_status.get_producer",
-                return_value=FailedRowSettlesOnPoll(
-                    KafkaError(KafkaError._MSG_TIMED_OUT) if fault == "kafka_never_delivers_the_failed_row" else None
-                ),
-            )
-            if fault.startswith("kafka_") and fault != "kafka_takes_only_the_first_row"
-            else patch(
                 "products.messaging.backend.services.transactional_email.get_workflow_summary",
                 side_effect=OperationalError("canceling statement due to statement timeout"),
             )
             if fault == "workflow_lookup_fails"
-            else nullcontext()
-        )
-        with (
-            patch.object(KafkaProducerForTests, "produce", take_rows),
-            broken,
+            else nullcontext(),
             patch("posthoganalytics.api_key", "phc_test"),
             patch("posthoganalytics.capture_exception") as reported,
-            capture_logs() as logs,
         ):
             response = self._psak_client(["hog_flow:write"]).post(
                 self.send_email_url,
@@ -743,10 +703,7 @@ class TestTransactionalEmail(APIBaseTest):
             )
 
         assert (response.status_code, response.json()["code"]) == (400, "sender_not_verified")
-        assert [(row["status"], row["reason"]) for row in rows] == expected_rows
-        assert [
-            log["count"] for log in logs if log["event"] == "transactional_email_refused_send_rows_unconfirmed"
-        ] == unconfirmed_counts
+        assert rows == []
         reported_errors = [str(error) for call in reported.call_args_list for error in _error_chain(call.args[0])]
         assert not any("security@example.org" in error for error in reported_errors), reported_errors
 
