@@ -21,6 +21,7 @@ import { ScoutEnabledSwitch } from './ScoutConfigControls'
 import { ScoutNextRunLabel } from './ScoutNextRunLabel'
 import { ScoutReportActionsTag } from './ScoutReportActionsTag'
 import { ScoutRosterRunBoxes } from './ScoutRosterRunBoxes'
+import { ScoutRunBillingBadge } from './ScoutRunBillingBadge'
 import { ScoutStatusDot } from './ScoutStatusDot'
 import { ScoutToolsTag } from './ScoutToolsTag'
 import { ScoutWriteAccessTag } from './ScoutWriteAccessTag'
@@ -77,6 +78,7 @@ export const ScoutRosterCard = memo(function ScoutRosterCard({ row }: { row: Sco
                         <ScoutReportActionsTag reportActions={config.report_actions} emit={config.emit} />
                         <ScoutToolsTag allowedTools={config.allowed_mcp_tools} />
                         <ScoutExemptionBadge config={config} group={group} />
+                        <ScoutRunBillingBadge config={config} />
                         <ScoutLifecycleBadge config={config} />
                         <ScoutDeprecationBadge config={config} />
                     </div>

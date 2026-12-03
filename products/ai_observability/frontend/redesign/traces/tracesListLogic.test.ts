@@ -16,12 +16,13 @@ import { AnyPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types
 import type { TraceListApi } from '../../generated/api.schemas'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
+import { traceReviewChangesLogic } from '../trace/traceReviewChangesLogic'
 import { makeTraceListPage } from './testFixtures'
 import { TRACES_LIST_FILTERS, tracesListLogic } from './tracesListLogic'
 
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const LIST_PATH = urls.aiObservabilityTraces()
-const COUNTS = { total: 3, errors: 1, feedback: 0 }
+const COUNTS = { total: 3, errors: 1, feedback: 0, slow: 0, needsReview: 1 }
 const FIRST_PAGE = makeTraceListPage(['trace-a', 'trace-b'], { counts: COUNTS, nextCursor: 'cursor-2' })
 const SECOND_PAGE = makeTraceListPage(['trace-c'])
 const FIRST_PAGE_PARAMS = { date_from: '-24h', filter_test_accounts: 'false', limit: '50' }
@@ -96,6 +97,71 @@ describe('tracesListLogic', () => {
             canShowNext: true,
             canShowPrevious: false,
         })
+    })
+
+    it('reads the first page and its counts again when a review is saved or removed', async () => {
+        await mountAt(`${LIST_PATH}?view=needs_review`)
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests).toEqual([
+            { ...FIRST_PAGE_PARAMS, view: 'needs_review' },
+            { ...FIRST_PAGE_PARAMS, view: 'needs_review' },
+        ])
+    })
+
+    it('keeps the rows under an open drawer when a review changes, refreshes the counts, keeps them across a next page, and reads the rows once it closes', async () => {
+        const reviewed = { ...COUNTS, needsReview: 0 }
+        await mountAt(`${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z`)
+        answer = (params) => [
+            200,
+            params.get('cursor') === 'cursor-2' ? SECOND_PAGE : makeTraceListPage(['trace-b'], { counts: reviewed }),
+        ]
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', limit: '1' })
+        expect(ids()).toEqual(['trace-a', 'trace-b'])
+        expect(logic.values.counts).toEqual(reviewed)
+
+        logic.actions.showNextPage()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review', cursor: 'cursor-2' })
+        expect(ids()).toEqual(['trace-c'])
+        expect(logic.values.counts).toEqual(reviewed)
+
+        router.actions.push(`${LIST_PATH}?view=needs_review`)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toEqual({ ...FIRST_PAGE_PARAMS, view: 'needs_review' })
+        expect(ids()).toEqual(['trace-b'])
+        expect(logic.values.counts).toEqual(reviewed)
+    })
+
+    it('drops a counts refresh that the selection changed under, so the old counts never show', async () => {
+        const stale = { ...COUNTS, needsReview: 0 }
+        const counts = deferred()
+        await mountAt(`${LIST_PATH}?view=needs_review&trace=trace-a&ts=2026-09-01T10:15:00Z`)
+        answer = async (params) => {
+            if (params.get('limit') === '1') {
+                await counts.promise
+                return [200, makeTraceListPage(['trace-b'], { counts: stale })]
+            }
+            return [200, FIRST_PAGE]
+        }
+
+        traceReviewChangesLogic.actions.reviewChanged('trace-a')
+        await waitFor(() => expect(requests.at(-1)?.limit).toBe('1'))
+        shellScopeLogic.actions.setDateRange('-7d', null)
+        await expectLogic(logic).toFinishAllListeners()
+        counts.resolve()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(requests.at(-1)).toMatchObject({ view: 'needs_review', date_from: '-7d', limit: '50' })
+        expect(logic.values.counts).toEqual(COUNTS)
     })
 
     it('reads once from the filters in the url at mount', async () => {

@@ -1,3 +1,9 @@
+.TileActions {
+    display: flex;
+    gap: 0.25rem;
+    align-items: center;
+}
+
 /* Pure CSS, so hovering costs no render. */
 .TileActions--hover {
     opacity: 0;

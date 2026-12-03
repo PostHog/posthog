@@ -1,6 +1,5 @@
 import { createContext, useContext } from 'react'
 
-import type { TimeRangeController } from '../../filters/time/useTimeRangeController'
 import type { FiltersController } from '../../filters/useFiltersController'
 import type { MenuAction } from '../../menu/menuAction'
 import type { PanelType } from '../../panels/core/panelDefinition'
@@ -50,16 +49,11 @@ export type DashboardController = {
     refresh?: RefreshController
     /**
      * Left out, the dashboard has no filters. With it, an editor can allow filters on the dashboard, and then add any of
-     * `types`. A host adds its own kinds of filter to `types`. Each viewer's picked values live with the host, such as in
-     * the URL, and are never saved with the dashboard.
-     * `useFiltersController` keeps them in component state.
+     * `types`, and with `time` a viewer picks a range that overrides the saved one. A host adds its own kinds of filter
+     * to `types`. Each viewer's picked values live with the host, such as in the URL, and are never saved with the
+     * dashboard. `useFiltersController` keeps them in component state.
      */
     filters?: FiltersController
-    /**
-     * Left out, the dashboard shows its saved range with no picker. With it, a viewer picks a range that overrides the
-     * saved one and is never saved. `useTimeRangeController` keeps it in component state.
-     */
-    timeRange?: TimeRangeController
     /** Left out, the dashboard shows no undo or redo. */
     history?: { canUndo: boolean; canRedo: boolean; onUndo: () => void; onRedo: () => void }
 }
@@ -87,16 +81,26 @@ export type DashboardState = Omit<
     /** Opens or closes a section for this person only. It is not saved and is not an undo step. */
     onSectionFoldedChange: (id: string, collapsed: boolean) => void
     activeTab: GridTab
+    /** One tab with no tiles yet: nothing to filter, refresh or switch between. */
+    isBlank: boolean
     sizeOf: SizeOf
-    can: (action: DashboardAction) => boolean
+    isAbleTo: (action: DashboardAction) => boolean
     /** Downloads the tab on screen, or with `tileId`, just that tile. */
     downloadImage: (format: ImageFormat, tileId?: string) => void
     /** Puts a PNG of the tab on screen, or with `tileId` of that tile, on the clipboard. */
     copyImage: (tileId?: string) => void
+    /** Downloads every tab stacked in one image, showing each tab in turn while it is drawn. */
+    downloadAllTabsImage: (format: ImageFormat) => void
     downloadingImage: boolean
+    refreshTile: (id: string) => void
+    /** The refresh count of each tile refreshed on its own, read with the dashboard's own count. */
+    tileRefreshes: Record<string, number>
     /** The tile shown on its own over the dashboard, or null. Only the screen keeps it. */
     slideshowTileId: string | null
     showSlideshow: (id: string | null) => void
+    /** Whether the Lock filters dialog is open. Only the screen keeps it. */
+    lockingFilters: boolean
+    showLockFilters: (open: boolean) => void
 }
 
 export const DashboardStateContext = createContext<DashboardState | null>(null)

@@ -36,6 +36,13 @@ class TestSlackAppIntegrationHooks(BaseTest):
             organization=self.organization,
             default_integration_id=store_integration_id(integration.id),
         )
+        SlackChannelSettings.objects.create(
+            slack_workspace_id=SLACK_TEAM_ID,
+            slack_channel_id="C3",
+            organization=self.organization,
+            default_integration_id=store_integration_id(integration.id),
+            task_instructions="Keep replies short.",
+        )
 
         IntegrationManager.any.with_source_rows().delete(self.team.id, integration.id, ignore_usages=True)
 
@@ -46,3 +53,4 @@ class TestSlackAppIntegrationHooks(BaseTest):
         assert (workspace.default_integration_id, workspace.external_channels_enabled) == (None, False)
         assert (kept_channel.default_integration_id, kept_channel.default_repository) == (None, "example/web-app")
         assert not SlackChannelSettings.objects.filter(slack_channel_id="C2").exists()
+        assert SlackChannelSettings.objects.get(slack_channel_id="C3").task_instructions == "Keep replies short."

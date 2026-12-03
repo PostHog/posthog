@@ -507,6 +507,7 @@ describe('fetch', () => {
             keepAlive?: boolean
             lookupHangs?: boolean
             lookups?: { address: string; family: number }[][]
+            exemptTeams?: string
         }>([
             {
                 name: 'rejects over the limit',
@@ -563,6 +564,15 @@ describe('fetch', () => {
                 addresses: [ipv4],
                 teams: [1, 1, 1, 2],
                 expected: [200, 200, 'ConnectionRateLimitError', 200],
+                expectedConnections: 3,
+            },
+            {
+                name: 'lets an exempt team through',
+                enforced: 'true',
+                addresses: [ipv4],
+                teams: [2, 2, 2],
+                exemptTeams: '2',
+                expected: [200, 200, 200],
                 expectedConnections: 3,
             },
             {
@@ -624,6 +634,7 @@ describe('fetch', () => {
                 keepAlive,
                 lookupHangs,
                 lookups,
+                exemptTeams,
             }) => {
                 let connections = 0
                 const closing = http.createServer((_req, res) => {
@@ -646,6 +657,7 @@ describe('fetch', () => {
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '0.001',
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_BURST: '2',
                             EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED: enforced,
+                            EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS: exemptTeams ?? '',
                         },
                         async (fresh) => {
                             require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)

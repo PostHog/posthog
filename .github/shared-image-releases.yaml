@@ -68,7 +68,6 @@ filters:
         - products/alerts_platform/backend/temporal/telemetry.py
         - products/alerts_platform/backend/temporal/sources.py
         - products/experiments/backend/temporal/recalculation/metrics.py
-        - products/logs/backend/temporal/metrics.py
         - products/logs/backend/temporal/volume_tick/metrics.py
         - products/tasks/backend/temporal/metrics.py
         - posthog/temporal/ai_observability/eval_reports/metrics.py
@@ -1173,7 +1172,7 @@ filters:
         - products/ai_observability/backend/facade/clustering_runtime.py
         - products/ai_observability/backend/temporal/clustering_execution.py
         - products/ai_observability/backend/logic/clustering/constants.py
-        - products/ai_observability/backend/logic/clustering/eligibility.py
+        - products/ai_observability/backend/logic/clustering/eligibility_queries.py
         - products/ai_observability/backend/logic/clustering/execution.py
         - products/ai_observability/backend/logic/clustering/scope.py
         - products/ai_observability/backend/models/clustering_config.py

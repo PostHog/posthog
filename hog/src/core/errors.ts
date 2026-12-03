@@ -110,7 +110,13 @@ export class HogError extends Error {
     }
 }
 
-export function wrapFailure(code: string, context: string, cause: unknown, hint?: string): HogError {
+export function wrapFailure(
+    code: string,
+    context: string,
+    cause: unknown,
+    hint?: string,
+    details?: Readonly<Record<string, unknown>>
+): HogError {
     const message = cause instanceof Error ? cause.message : String(cause)
     // A cause with its own exit code, such as a revoked login that needs a person, keeps its code, hint,
     // details and exit code, because they say what has to happen next. The context only goes in front.
@@ -118,7 +124,7 @@ export function wrapFailure(code: string, context: string, cause: unknown, hint?
         return cause.withMessage(`${context}: ${message}`)
     }
     const serverDetail = cause instanceof HogError ? cause.serverDetail : undefined
-    return new HogError(code, `${context}: ${message}`, hint, EXIT_FAILURE, undefined, serverDetail)
+    return new HogError(code, `${context}: ${message}`, hint, EXIT_FAILURE, details, serverDetail)
 }
 
 export const SERVER_DETAIL_HIDDEN = "PostHog's reason is hidden in CI. Run the command outside CI to see it."

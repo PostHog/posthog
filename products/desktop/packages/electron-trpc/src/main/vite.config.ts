@@ -16,7 +16,7 @@ export default defineConfig({
       fileName: () => "main.mjs",
     },
     outDir: path.resolve(__dirname, "../../dist"),
-    rollupOptions: {
+    rolldownOptions: {
       external: ["electron"],
     },
   },

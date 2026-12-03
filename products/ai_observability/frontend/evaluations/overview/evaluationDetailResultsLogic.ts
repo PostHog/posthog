@@ -19,16 +19,15 @@ import { evaluationGradedHogQL } from '../constants'
 import { llmEvaluationLogic } from '../llmEvaluationLogic'
 import type { EvaluationConfig } from '../types'
 import { type BucketInterval, bucketDateRange } from './evaluationOverviewDisplay'
+import { OVERVIEW_MAX_DAYS, overviewPeriod } from './evaluationPeriod'
 import { type DetailsLoad, fetchEvaluationDetails } from './evaluationResultDrawerLogic'
 import type { TrendBreakdownSeries } from './EvaluationResultTrendChart'
 import {
-    OVERVIEW_MAX_DAYS,
     type OverviewFailure,
     type OverviewRequest,
     failureOf,
     markRefreshedAfterChange,
     needsRefreshAfterChange,
-    overviewPeriod,
 } from './evaluationsOverviewLogic'
 
 export interface EvaluationDetailResultsLogicProps {

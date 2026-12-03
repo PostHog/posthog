@@ -23,7 +23,6 @@ from posthog.utils import absolute_uri
 from products.mcp_store.backend.facade.api import team_tools_not_connected
 from products.mcp_store.backend.facade.contracts import UnconnectedTeamTool
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.feature_flags import is_slack_app_connect_tool_from_chat_enabled
 from products.slack_app.backend.services.slack_messages import section_block
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, get_workspace_integration
 
@@ -57,9 +56,6 @@ def offer_tool_connections(
     workflow_id: str,
 ) -> bool:
     """Returns whether the offer went out."""
-    distinct_id = User.objects.filter(id=user_id).values_list("distinct_id", flat=True).first()
-    if not is_slack_app_connect_tool_from_chat_enabled(integration, distinct_id):
-        return False
     # One tool at a time, so the offer stays one short line with one button.
     tool = next(
         (

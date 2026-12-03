@@ -33,15 +33,31 @@
         "valid": false
     },
     {
+        "name": "custom property placeholder",
+        "query": "select * from deals where org_id = {account_external_id} and arr > {custom_arr}",
+        "valid": true
+    },
+    {
+        "name": "custom property placeholder alone",
+        "query": "select * from deals where arr > {custom_arr}",
+        "valid": false
+    },
+    {
+        "name": "nested custom property placeholder",
+        "query": "select * from deals where org_id = {account_external_id} and arr > {custom.arr}",
+        "error": "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}.",
+        "valid": false
+    },
+    {
         "name": "other placeholder",
         "query": "select {foo}, count() from events where org_id = {account_external_id}",
-        "error": "SQL account widgets only support the {account_external_id} placeholder.",
+        "error": "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}.",
         "valid": false
     },
     {
         "name": "placeholder expression",
         "query": "select * from {if(account_external_id = '', events, persons)} where org_id = {account_external_id}",
-        "error": "SQL account widgets only support the {account_external_id} placeholder.",
+        "error": "SQL account widgets only support the {account_external_id} placeholder and custom property placeholders, such as {custom_arr}.",
         "valid": false
     },
     {
