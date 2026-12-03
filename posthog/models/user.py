@@ -98,6 +98,9 @@ class Notifications(TypedDict, total=False):
     pipeline_notifications_disabled: dict[
         str, bool
     ]  # Maps pipeline ID (e.g. "hog_function:<uuid>", "plugin_config:<id>", "batch_export:<uuid>") to disabled status (True = do not email for this pipeline)
+    messaging_failures_disabled: dict[
+        str, bool
+    ]  # Maps team_id (str) to disabled status (True = no messaging failure emails for that project). Absent = on.
 
 
 NOTIFICATION_DEFAULTS: Notifications = {
@@ -138,6 +141,7 @@ NOTIFICATION_DEFAULTS: Notifications = {
     "organization_member_join_email_disabled": {},  # No per-org opt-out until user configures
     "realtime_notifications_disabled": {},  # No opt-outs by default
     "pipeline_notifications_disabled": {},  # No per-pipeline opt-out until user configures
+    "messaging_failures_disabled": {},
 }
 
 # We don't need the following attributes in most cases, so we defer them by default

@@ -265,3 +265,26 @@ class PushTokenImportRowFailureReason(LabeledStrEnum):
 class TeamMemberSlackDmOutcome(LabeledStrEnum):
     SENT = "sent"
     SKIPPED = "skipped"
+
+
+class MessagingFailureKind(StrEnum):
+    WORKFLOW_FAILING = "workflow_failing"
+    BROADCAST_FAILED = "broadcast_failed"
+    TRANSACTIONAL_REJECTIONS = "transactional_rejections"
+
+
+class SenderNoticeKind(StrEnum):
+    EMAIL_SENDING_SUSPENDED = "email_sending_suspended"
+    EMAIL_SENDING_UNSUSPENDED = "email_sending_unsuspended"
+    WORKFLOW_EMAIL_SENDING_PAUSED = "workflow_email_sending_paused"
+    WORKFLOW_EMAIL_SENDING_WARNING = "workflow_email_sending_warning"
+    EMAIL_SENDING_REPUTATION_FINDING = "email_sending_reputation_finding"
+    EMAIL_SENDER_DOMAIN_SENDING_STOPPED = "email_sender_domain_sending_stopped"
+    WORKFLOW_EMAIL_SENDER_UNUSABLE = "workflow_email_sender_unusable"
+    EMAIL_SENDING_TIER_DEMOTED = "email_sending_tier_demoted"
+
+
+class NoticeSkipReason(StrEnum):
+    FLAG_OFF = "flag_off"
+    DEDUPED = "deduped"
+    NO_RECIPIENTS = "no_recipients"

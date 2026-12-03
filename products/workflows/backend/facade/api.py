@@ -20,8 +20,11 @@ from products.workflows.backend.facade.contracts import (
     EmailDomainVerification,
     EmailSendingSuspensionChange,
     FlowUtmUpdate,
+    MessagingFailure,
     RecentWorkflow,
+    ReportOutcome,
     SendCalendarBatchJob,
+    SenderNotice,
     TeamUtmDefaults,
     TierDecision,
     TwilioAccount,
@@ -36,6 +39,7 @@ from products.workflows.backend.facade.contracts import (
     WorkflowViewAccess,
     WorkflowVisionScanDailyLimits,
 )
+from products.workflows.backend.facade.enums import MessagingFailureKind
 from products.workflows.backend.models import HogFlow, TeamWorkflowsConfig
 from products.workflows.backend.models.hog_flow.hog_flow import (
     MESSAGING_ACTION_TYPES,
@@ -44,7 +48,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     static_cohort_ids,
 )
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services import email_utm_defaults
+from products.workflows.backend.services import email_utm_defaults, messaging_failure_notices
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
@@ -687,3 +691,20 @@ def plan_flow_utm_update(
     actions: list[Any], draft: dict[str, Any] | None, defaults: TeamUtmDefaults, enable_where_off: bool
 ) -> FlowUtmUpdate | None:
     return email_utm_defaults.plan_flow_update(actions, draft, defaults, enable_where_off)
+
+
+def report_messaging_failure(failure: MessagingFailure) -> ReportOutcome:
+    """Tell a resource's owners that it fails. Call it on every check while it fails: it notifies only when an
+    episode opens, its signature changes, or 7 days pass since the last notice."""
+    return messaging_failure_notices.report_failure(failure)
+
+
+def report_messaging_recovered(team_id: int, kind: MessagingFailureKind, resource_id: str) -> None:
+    """Close the resource's open episode, so its next failure notifies again."""
+    messaging_failure_notices.report_recovered(team_id, kind, resource_id)
+
+
+def send_sender_notice(notice: SenderNotice) -> ReportOutcome:
+    """Send a sender notice now, to the project's admins and the workflow's creator, whatever their mute.
+    With the flag off it sends nothing and returns `notified=False`, so the caller keeps its own path."""
+    return messaging_failure_notices.send_sender_notice(notice)

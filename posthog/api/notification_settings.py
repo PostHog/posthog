@@ -65,6 +65,12 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
         )
 
 
+def _validate_team_ids(key: str, incoming: dict) -> None:
+    for team_id in incoming:
+        if not isinstance(team_id, str) or not team_id.isdigit():
+            raise serializers.ValidationError(f"{key} keys must be project ids, got {team_id!r}", code="invalid_input")
+
+
 def validate_notification_settings(instance: User, notification_settings: Notifications) -> Notifications:
     current_settings: dict[str, Any] = dict(instance.notification_settings)
 
@@ -76,6 +82,7 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
         "web_analytics_weekly_digest_project_enabled",
         "organization_member_join_email_disabled",
         "pipeline_notifications_disabled",
+        "messaging_failures_disabled",
     )
 
     for key, value in notification_settings.items():
@@ -102,6 +109,8 @@ def validate_notification_settings(instance: User, notification_settings: Notifi
             merged = {**current_settings.get(key, {}), **value}
             if key == "pipeline_notifications_disabled":
                 _validate_pipeline_notifications(value, merged)
+            if key == "messaging_failures_disabled":
+                _validate_team_ids(key, value)
             current_settings[key] = merged
         elif key == "realtime_notifications_disabled":
             if not isinstance(value, dict):

@@ -2849,6 +2849,7 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},
                 "realtime_notifications_disabled": {},
                 "pipeline_notifications_disabled": {},
+                "messaging_failures_disabled": {},
             },
         )
 
@@ -2893,26 +2894,30 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},
                 "realtime_notifications_disabled": {},
                 "pipeline_notifications_disabled": {},
+                "messaging_failures_disabled": {},
             },
         )
 
-    def test_notification_settings_project_settings_are_merged_not_replaced(self):
+    @parameterized.expand([("project_weekly_digest_disabled",), ("messaging_failures_disabled",)])
+    def test_notification_settings_project_settings_are_merged_not_replaced(self, key):
         # First update
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {123: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {123: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         # Second update with different project
-        response = self.client.patch(
-            "/api/users/@me/", {"notification_settings": {"project_weekly_digest_disabled": {456: True}}}
-        )
+        response = self.client.patch("/api/users/@me/", {"notification_settings": {key: {456: True}}})
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         response_data = response.json()
-        self.assertEqual(
-            response_data["notification_settings"]["project_weekly_digest_disabled"], {"123": True, "456": True}
+        self.assertEqual(response_data["notification_settings"][key], {"123": True, "456": True})
+
+    def test_messaging_failures_disabled_rejects_keys_that_are_not_project_ids(self):
+        response = self.client.patch(
+            "/api/users/@me/", {"notification_settings": {"messaging_failures_disabled": {"hog_flow:1": True}}}
         )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "invalid_input")
 
     def test_notification_settings_organization_member_join_settings_are_merged_not_replaced(self):
         # First update
@@ -3185,6 +3190,7 @@ class TestUserAPI(APIBaseTest):
                 "organization_member_join_email_disabled": {},  # Default value
                 "realtime_notifications_disabled": {},  # Default value
                 "pipeline_notifications_disabled": {},  # Default value
+                "messaging_failures_disabled": {},  # Default value
             },
         )
 

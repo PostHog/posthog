@@ -21,8 +21,11 @@ from products.workflows.backend.facade.enums import (
     HogFlowScheduleStatus,
     HogFlowTemplateExitCondition,
     HogFlowTemplateScope,
+    MessagingFailureKind,
+    NoticeSkipReason,
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
+    SenderNoticeKind,
     SetupStepKey,
     TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
@@ -1602,3 +1605,50 @@ class TeamMemberSlackDmInFlight(Exception):
 
 class TeamMemberSlackDmLookupUnavailable(Exception):
     """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""
+
+
+@frozen
+class MessagingFailure:
+    team_id: int
+    kind: MessagingFailureKind
+    resource_id: str
+    resource_name: str
+    signature: str
+    failed: int | None
+    total: int | None
+    window_hours: int
+    top_error: str | None
+    fix_url: str
+    creator_user_id: int | None
+
+
+@frozen
+class SenderNoticeContext:
+    """The variables a sender notice's email template reads. Each kind subclasses it with its own fields."""
+
+
+@frozen
+class SenderNoticeBell:
+    title: str
+    body: str
+    source_url: str
+
+
+@frozen
+class SenderNotice:
+    team_id: int
+    kind: SenderNoticeKind
+    campaign_key: str
+    template_name: str
+    subject: str
+    template_context: SenderNoticeContext
+    bell: SenderNoticeBell | None
+    workflow_id: str | None = None
+
+
+@frozen
+class ReportOutcome:
+    notified: bool
+    reason: NoticeSkipReason | None
+    bell_recipient_ids: tuple[int, ...]
+    email_recipient_ids: tuple[int, ...]

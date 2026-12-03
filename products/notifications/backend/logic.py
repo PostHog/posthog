@@ -17,6 +17,7 @@ from products.notifications.backend.cache import invalidate_unread_count_for_use
 from products.notifications.backend.facade.contracts import NotificationData
 from products.notifications.backend.facade.enums import (
     RESOURCE_EDITED_EVENT_TYPE,
+    DeliveryPolicy,
     NotificationOnlyResourceType,
     NotificationType,
     TargetType,
@@ -238,11 +239,12 @@ def create_notification(data: NotificationData) -> NotificationEvent | None:
         resolved_user_ids = resolver.filter_by_access_control(resolved_user_ids, str(data.resource_type), team)
 
     # Per-user pref filter must run AFTER AC — prefs cannot override access denials.
-    resolved_user_ids = _filter_by_user_preferences(
-        resolved_user_ids,
-        notification_type=data.notification_type,
-        team_id=data.team_id,
-    )
+    if data.delivery_policy == DeliveryPolicy.RESPECT_PREFERENCES:
+        resolved_user_ids = _filter_by_user_preferences(
+            resolved_user_ids,
+            notification_type=data.notification_type,
+            team_id=data.team_id,
+        )
 
     if not resolved_user_ids:
         logger.warning(

@@ -28,6 +28,16 @@ class NotificationType(str, Enum):
     FIRST_REPORT_COMPLETED = "first_report_completed"
     REPORT_CLAIM_TAKEN_OVER = "report_claim_taken_over"
     ALERT_DESTINATION_REFUSED = "alert_destination_refused"
+    MESSAGING_WORKFLOW_FAILING = "messaging_workflow_failing"
+    MESSAGING_BROADCAST_FAILED = "messaging_broadcast_failed"
+    MESSAGING_TRANSACTIONAL_REJECTED = "messaging_transactional_rejected"
+
+
+class DeliveryPolicy(str, Enum):
+    RESPECT_PREFERENCES = "respect_preferences"
+    # Reaches every recipient who may see it, whatever their per-type mute, for notices about work that stays
+    # broken until someone acts.
+    MANDATORY = "mandatory"
 
 
 class Priority(str, Enum):

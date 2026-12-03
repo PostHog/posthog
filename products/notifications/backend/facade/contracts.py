@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from uuid import UUID
 
 from products.notifications.backend.facade.enums import (
+    DeliveryPolicy,
     NotificationResourceType,
     NotificationType,
     Priority,
@@ -46,3 +47,4 @@ class NotificationData:
     metadata: dict[str, Any] | None = None
     resolver: RecipientsResolverProtocol | None = field(default=None, compare=False)
     idempotency_key: str | None = None
+    delivery_policy: DeliveryPolicy = DeliveryPolicy.RESPECT_PREFERENCES
