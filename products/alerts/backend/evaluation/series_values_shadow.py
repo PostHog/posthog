@@ -266,7 +266,10 @@ def _compare_in(
             precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
-    return compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    comparison = compare_precomputed_values(precomputed, [{"days": request.live_days, "data": request.live_values}])
+    if request.partly_served and comparison.outcome in ("match", "mismatch", "partial"):
+        return ShadowComparison(outcome="served", freshly_built=comparison.freshly_built, features=comparison.features)
+    return comparison
 
 
 def _capture(err: Exception, team_id: int, alert_id: str) -> None:

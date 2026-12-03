@@ -605,8 +605,9 @@ The payload also gives `settled_hours`, for example `{"kinds": ["event_name"], "
 A stored day is read only when it was built at least that many hours after it ended.
 A check reads the stored days from the start of its range up to the first day that is missing or was built sooner, and reads the rest from events.
 It then records `partly_served`, and `not_served_reason` says why the rest was not stored: `not_ready` or `not_settled`.
-A partly served check is still compared where `alerts-series-values-precompute` is on for the project, because the comparison is what builds the missing days.
-With that flag off it is not compared, so turning the flag off stops every comparison and its build.
+Where `alerts-series-values-precompute` is on for the project, a partly served check still starts a comparison, because the comparison is what builds the missing days.
+That comparison records `served` and counts no buckets, because its reference already holds the stored days the check read.
+With the flag off no comparison starts, so turning the flag off stops every comparison and its build.
 A check whose range reaches today reads the day that ended at the last midnight UTC.
 That day ended less than 24 hours ago, so a value of 24 or more always leaves it on events.
 With a lower value, a comparison must first rebuild that day at least `settled_hours` after midnight UTC.
