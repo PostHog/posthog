@@ -486,7 +486,7 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             }
             // Off the URL at once, so a settings menu click that carries the query cannot bring it back later.
             router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
-            actions.setPendingPreset(String(preset))
+            actions.setPendingPreset(typeof preset === 'string' ? preset : null)
             actions.openPendingPreset()
         },
         openPendingPreset: () => {

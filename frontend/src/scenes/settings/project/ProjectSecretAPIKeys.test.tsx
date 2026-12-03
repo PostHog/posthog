@@ -2,8 +2,9 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { router } from 'kea-router'
+import { expectLogic } from 'kea-test-utils'
 
 import { LemonDialog } from '@posthog/lemon-ui'
 
@@ -61,7 +62,7 @@ const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> 
             '/api/projects/:team_id/project_secret_api_keys': async ({ request }) => {
                 const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
                 const allowed: readonly string[] = PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
-                if (!scopes.every((scope) => allowed.includes(scope))) {
+                if (scopes.length === 0 || !scopes.every((scope) => allowed.includes(scope))) {
                     return [400, { attr: 'scopes', detail: 'Invalid scope.' }]
                 }
                 const key = { ...createKeys(1)[0], id: 'created', label, scopes }
@@ -288,6 +289,16 @@ describe('<ProjectSecretAPIKeys />', () => {
             expectsDialog: false,
         },
         {
+            description: 'ignores a preset that is not a string',
+            path: keysUrl,
+            preset: ['transactional_email'],
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
+            expectsDialog: false,
+        },
+        {
             description: 'leaves the page as it is in a legacy child environment',
             path: keysUrl,
             preset: 'transactional_email',
@@ -315,7 +326,7 @@ describe('<ProjectSecretAPIKeys />', () => {
                 // Settings menu clicks carry the current query along.
                 router.actions.push(visitBeforeKeysLoad, router.values.searchParams)
                 releaseKeys()
-                await waitFor(() => expect(logic.values.keysLoaded).toBe(true))
+                await expectLogic(logic).toDispatchActions(['loadKeysSuccess'])
                 router.actions.push(path, router.values.searchParams)
             }
             releaseKeys()
