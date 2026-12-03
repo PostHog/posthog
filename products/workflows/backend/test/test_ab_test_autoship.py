@@ -19,6 +19,7 @@ from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseVal
 from posthog.hogql_queries.query_runner import ExecutionMode
 from posthog.models.user import User
 
+from products.approvals.backend.exceptions import ApprovalRequired
 from products.workflows.backend.models import HogFlow
 from products.workflows.backend.services.ab_test_autoship import MetricResult, autoship_workflow_ab_tests, pick_winner
 from products.workflows.backend.tasks.ab_tests import autoship_workflow_ab_tests_task, notify_workflow_ab_test_shipped
@@ -222,6 +223,12 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             (
                 "a refusal tells the creator and stops",
                 PermissionDenied(),
+                ["Your A/B test in Onboarding has a winner to ship"],
+                1,
+            ),
+            (
+                "an approval policy tells the creator and stops",
+                ApprovalRequired(change_request=None, message="Needs approval", required_approvers={}),
                 ["Your A/B test in Onboarding has a winner to ship"],
                 1,
             ),
