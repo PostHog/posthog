@@ -1939,7 +1939,9 @@ class WidgetUploadIPThrottle(_CountedWidgetThrottle):
     rate = "20/minute"
 
     def get_cache_key(self, request: "Request", view: "APIView") -> str:
-        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+        from posthog.utils import get_ip_address
+
+        return self.cache_format % {"scope": self.scope, "ident": get_ip_address(request)}
 
 
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)

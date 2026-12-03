@@ -166,7 +166,7 @@ class WidgetMessageSerializer(WidgetAuthSerializer):
         required=False, default=dict, help_text="Session context (replay URL, current URL, etc.)"
     )
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any]) -> dict[str, Any]:
         data = super().validate(data)
         has_session = "widget_session_id" in data
         has_identity = "identity_distinct_id" in data and "identity_hash" in data

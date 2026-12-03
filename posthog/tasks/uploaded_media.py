@@ -25,7 +25,7 @@ UPLOADED_MEDIA_ABANDONED_SWEPT_COUNTER = Counter(
 SWEEP_BATCH_SIZE = 1000
 
 
-def _sweep_abandoned_media_upload(media_id: UUID, cutoff: datetime) -> bool:
+def sweep_abandoned_media_upload(media_id: UUID, cutoff: datetime) -> bool:
     with transaction.atomic():
         media = (
             UploadedMedia.objects.select_for_update(skip_locked=True)
@@ -70,7 +70,7 @@ def sweep_abandoned_media_uploads() -> int:
         .values_list("pk", flat=True)[:SWEEP_BATCH_SIZE]
     )
 
-    swept = sum(_sweep_abandoned_media_upload(media_id, cutoff) for media_id in abandoned_ids)
+    swept = sum(sweep_abandoned_media_upload(media_id, cutoff) for media_id in abandoned_ids)
 
     UPLOADED_MEDIA_ABANDONED_SWEPT_COUNTER.labels(outcome="swept").inc(swept)
     if swept:

@@ -8,15 +8,21 @@ URL only to a viewer with a verified identity.
 
 import uuid
 import hashlib
+from datetime import timedelta
+from io import BytesIO
 from typing import Any
 
 from django.core.cache import cache
+from django.db import transaction
+from django.utils import timezone
 
 import structlog
+from PIL import ExifTags, Image
 
 from posthog.dataclasses import frozen
 from posthog.models.team import Team
 from posthog.models.uploaded_media import UploadedMedia, is_inline_safe_content_type, sniff_image_content_type
+from posthog.tasks.uploaded_media import sweep_abandoned_media_upload
 from posthog.token_bucket import BucketDecision, BucketUnavailable, Budget, consume
 
 from products.conversations.backend.services.attachments import (
@@ -32,6 +38,9 @@ WIDGET_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024
 WIDGET_MAX_ATTACHMENTS_PER_MESSAGE = 5
 # How long an upload waits for its message. The abandoned-upload sweep deletes the file later.
 WIDGET_ATTACHMENT_CLAIM_SECONDS = 60 * 60
+# Longer than the claim window, so the sweep never deletes an upload that a message can still take.
+WIDGET_ATTACHMENT_ABANDONED_AFTER = timedelta(hours=2)
+ABANDONED_UPLOAD_SWEEP_BATCH_SIZE = 5000
 
 PDF_CONTENT_TYPE = "application/pdf"
 _PDF_MAGIC = b"%PDF-"
@@ -39,7 +48,9 @@ _PDF_MAGIC = b"%PDF-"
 # Unverified uploaders can create a new session for each request, so a limit for each session
 # would not hold. They share one budget for the team, separate from verified uploaders, so a
 # flood of unverified uploads cannot stop a verified customer from attaching a file.
-UNVERIFIED_TEAM_UPLOAD_BUDGET = Budget(burst=30, per_hour=30)
+UNVERIFIED_TEAM_UPLOAD_BUDGET = Budget(burst=60, per_hour=30)
+# Smaller than the team budget, so one address cannot use up the team budget alone.
+UNVERIFIED_IP_UPLOAD_BUDGET = Budget(burst=10, per_hour=10)
 VERIFIED_UPLOADER_BUDGET = Budget(burst=10, per_hour=30)
 
 # The Comment.item_context key that lists a widget message's attachments, so a response can
@@ -94,17 +105,54 @@ def sniff_widget_attachment_content_type(content: bytes) -> str | None:
     return None
 
 
-def take_widget_upload_budget(team: Team, uploader: WidgetUploader) -> bool:
+def strip_image_metadata(content: bytes, content_type: str) -> bytes | None:
+    """The image without the metadata a camera adds, or None when it cannot be written again.
+
+    A phone photo holds its GPS position, capture time and device in EXIF and XMP. Only JPEG is
+    rewritten, because that is the format phone cameras produce among the accepted types. The
+    orientation tag stays, so the photo still shows the right way up.
+    """
+    if content_type != "image/jpeg":
+        return content
+    try:
+        with Image.open(BytesIO(content), formats=("JPEG",)) as image:
+            kept = Image.Exif()
+            orientation = image.getexif().get(ExifTags.Base.Orientation)
+            if orientation is not None:
+                kept[ExifTags.Base.Orientation] = orientation
+            output = BytesIO()
+            # "keep" reuses the source quantization tables, so the rewrite does not degrade the photo.
+            image.save(
+                output,
+                format="JPEG",
+                quality="keep",
+                exif=kept.tobytes(),
+                icc_profile=image.info.get("icc_profile"),
+            )
+    except Exception:
+        logger.warning("conversations_widget_attachment_metadata_strip_failed", exc_info=True)
+        return None
+    return output.getvalue()
+
+
+def take_widget_upload_budget(team: Team, uploader: WidgetUploader, ip_address: str) -> bool:
     if uploader.verified:
-        decision = consume(f"conversations_widget_upload:verified:{team.id}:{uploader.key}", VERIFIED_UPLOADER_BUDGET)
+        checks = [(f"conversations_widget_upload:verified:{team.id}:{uploader.key}", VERIFIED_UPLOADER_BUDGET)]
     else:
-        decision = consume(f"conversations_widget_upload:unverified:{team.id}", UNVERIFIED_TEAM_UPLOAD_BUDGET)
-    match decision:
-        case BucketDecision():
-            return decision.allowed
-        case BucketUnavailable():
-            # Without the limiter, only an uploader that the team's backend signed for can upload.
-            return uploader.verified
+        ip_digest = hashlib.sha256(ip_address.encode()).hexdigest()
+        # The address budget goes first, so a request that it refuses takes nothing from the team budget.
+        checks = [
+            (f"conversations_widget_upload:unverified_ip:{team.id}:{ip_digest}", UNVERIFIED_IP_UPLOAD_BUDGET),
+            (f"conversations_widget_upload:unverified:{team.id}", UNVERIFIED_TEAM_UPLOAD_BUDGET),
+        ]
+    for key, budget in checks:
+        match consume(key, budget):
+            case BucketDecision(allowed=False):
+                return False
+            case BucketUnavailable():
+                # Without the limiter, only an uploader that the team's backend signed for can upload.
+                return uploader.verified
+    return True
 
 
 def _staged_cache_key(team_id: int, attachment_id: str) -> str:
@@ -179,7 +227,9 @@ def activate_staged_attachments(team: Team, staged: list[StagedWidgetAttachment]
     ).update(pending=False)
     if activated != len(media_ids):
         raise WidgetAttachmentUnavailable(", ".join(item.id for item in staged))
-    cache.delete_many([_staged_cache_key(team.id, item.id) for item in staged])
+    claim_keys = [_staged_cache_key(team.id, item.id) for item in staged]
+    # A rollback makes the uploads pending again, and their claims must still be there for a retry.
+    transaction.on_commit(lambda: cache.delete_many(claim_keys))
     urls = {
         str(media.id): media.get_absolute_url()
         for media in UploadedMedia.objects.filter(team_id=team.id, id__in=media_ids)
@@ -213,7 +263,7 @@ def widget_message_body(
     *,
     show_attachment_urls: bool,
 ) -> WidgetMessageBody:
-    """What a widget response shows of a message. An unverified viewer gets the file names only."""
+    """What a widget response shows of a message. Without show_attachment_urls, files appear by name only."""
     files = (item_context or {}).get(WIDGET_ATTACHMENTS_CONTEXT_KEY)
     if not isinstance(files, list) or not files:
         return WidgetMessageBody(content=content or "", rich_content=rich_content, attachments=[])
@@ -229,3 +279,23 @@ def widget_message_body(
         },
         attachments=[{"name": attachment["name"], "content_type": attachment["content_type"]} for attachment in files],
     )
+
+
+def sweep_abandoned_widget_uploads() -> int:
+    """Delete widget uploads that no message took. Returns the number of files removed.
+
+    The widget upload endpoint is public, so abandoned uploads can arrive faster than the daily
+    sweep of all pending media removes them.
+    """
+    cutoff = timezone.now() - WIDGET_ATTACHMENT_ABANDONED_AFTER
+    abandoned_ids = list(
+        UploadedMedia.objects.filter(
+            pending=True, purpose=CONVERSATIONS_ATTACHMENT_MEDIA_PURPOSE, created_at__lt=cutoff
+        )
+        .order_by("created_at")
+        .values_list("pk", flat=True)[:ABANDONED_UPLOAD_SWEEP_BATCH_SIZE]
+    )
+    swept = sum(sweep_abandoned_media_upload(media_id, cutoff) for media_id in abandoned_ids)
+    if swept:
+        logger.info("conversations_widget_uploads_swept", swept=swept)
+    return swept

@@ -14,22 +14,15 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from posthog.auth import WidgetAuthentication
-from posthog.models import Team
 from posthog.rate_limit import WidgetUploadIPThrottle
+from posthog.utils import get_ip_address
 
-from products.conversations.backend.api.serializers import (
-    WidgetAttachmentSerializer,
-    WidgetAttachmentUploadSerializer,
-    validate_origin,
-)
-from products.conversations.backend.api.widget import (
-    IdentityVerificationFailed,
-    _request_identity_secrets,
-    _verify_identity,
-)
+from products.conversations.backend.api.serializers import WidgetAttachmentSerializer, WidgetAttachmentUploadSerializer
+from products.conversations.backend.api.widget import _widget_sender, _widget_team
 from products.conversations.backend.services.widget_attachments import (
     sniff_widget_attachment_content_type,
     stage_widget_attachment,
+    strip_image_metadata,
     take_widget_upload_budget,
     widget_uploader,
 )
@@ -49,33 +42,20 @@ class WidgetAttachmentView(APIView):
     parser_classes = [MultiPartParser]
 
     def post(self, request: Request) -> Response:
-        team: Team | None = request.auth  # type: ignore[assignment]  # ty: ignore[invalid-assignment]
-        if not team:
-            return Response({"error": "Authentication required"}, status=status.HTTP_403_FORBIDDEN)
-
-        if request.data.get("_hp"):
-            return Response({"error": "Invalid request"}, status=status.HTTP_400_BAD_REQUEST)
-
-        if not validate_origin(request, team):
-            return Response({"error": "Origin not allowed"}, status=status.HTTP_403_FORBIDDEN)
-
+        team = _widget_team(request)
+        if isinstance(team, Response):
+            return team
         serializer = WidgetAttachmentUploadSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(
                 {"error": "Invalid request data", "details": serializer.errors}, status=status.HTTP_400_BAD_REQUEST
             )
 
-        try:
-            identity_secrets = _request_identity_secrets(serializer.validated_data, team)
-            verified_distinct_id = _verify_identity(serializer.validated_data, team, identity_secrets)
-        except IdentityVerificationFailed as e:
-            return Response({"error": e.public_error}, status=status.HTTP_403_FORBIDDEN)
-
-        if verified_distinct_id is None and "widget_session_id" not in serializer.validated_data:
-            return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
+        sender = _widget_sender(serializer.validated_data, team)
+        if isinstance(sender, Response):
+            return sender
         uploader = widget_uploader(
-            widget_session_id=str(serializer.validated_data.get("widget_session_id", "")),
-            verified_distinct_id=verified_distinct_id,
+            widget_session_id=sender.widget_session_id, verified_distinct_id=sender.verified_distinct_id
         )
 
         if not settings.OBJECT_STORAGE_ENABLED:
@@ -84,21 +64,23 @@ class WidgetAttachmentView(APIView):
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
-        if not take_widget_upload_budget(team, uploader):
+        if not take_widget_upload_budget(team, uploader, get_ip_address(request)):
             return Response({"error": "Too many uploads. Try again later."}, status=status.HTTP_429_TOO_MANY_REQUESTS)
 
         file = serializer.validated_data["file"]
         content = file.read()
         content_type = sniff_widget_attachment_content_type(content)
-        if content_type is None:
+        stored_content = strip_image_metadata(content, content_type) if content_type is not None else None
+        if content_type is None or stored_content is None:
             return Response(
                 {
-                    "error": "This file type is not supported. Upload a PNG, JPEG, GIF, WebP, AVIF or BMP image, or a PDF."
+                    "error": "This file type is not supported. "
+                    "Upload a PNG, JPEG, GIF, WebP, AVIF or BMP image, or a PDF."
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        staged = stage_widget_attachment(team, uploader, file.name, content_type, content)
+        staged = stage_widget_attachment(team, uploader, file.name, content_type, stored_content)
         if staged is None:
             return Response(
                 {"error": "Could not store the file. Try again."}, status=status.HTTP_503_SERVICE_UNAVAILABLE
