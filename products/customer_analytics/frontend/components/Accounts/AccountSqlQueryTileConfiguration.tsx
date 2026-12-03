@@ -8,7 +8,7 @@ import { SQLEditorMode } from 'scenes/data-warehouse/editor/sqlEditorModes'
 
 import { ProductKey } from '~/queries/schema/schema-general'
 
-import { ACCOUNT_SQL_QUERY_PLACEHOLDER } from './accountSqlQuery'
+import { ACCOUNT_SQL_QUERY_PLACEHOLDER, getAccountSqlQueryConnectionError } from './accountSqlQuery'
 import { accountSqlQueryEditorLogic } from './accountSqlQueryEditorLogic'
 import { AccountSqlQueryTile } from './AccountSqlQueryTile'
 import type { AccountViewTileConfigEditorProps } from './accountViewTileConfig'
@@ -19,24 +19,25 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
     const logic = accountSqlQueryEditorLogic({ ...props, tabId })
     const { account, accountLoading, accountLoadFailed, previewConfig, previewRevision } = useValues(logic)
     const { runPreview, setVisualization, loadAccount } = useActions(logic)
+    const connectionError = getAccountSqlQueryConnectionError(props.config.connectionId)
     const runDisabledReason = props.saving
         ? 'Saving changes'
         : accountLoading
           ? 'Loading the account'
           : !account?.external_id?.trim()
             ? 'This account needs an external ID before you can preview its query'
-            : undefined
+            : connectionError
     return (
         <div className="flex flex-col gap-2 ph-no-capture">
+            {connectionError ? <LemonBanner type="error">{connectionError}</LemonBanner> : null}
             <LemonLabel
                 info={
                     <>
-                        Filter an account ID column in every SELECT's WHERE clause, including subqueries and UNION
-                        branches. For example:{' '}
+                        Use {ACCOUNT_SQL_QUERY_PLACEHOLDER} to filter results to the current account. For example:{' '}
                         <code>SELECT * FROM system.accounts WHERE external_id = {ACCOUNT_SQL_QUERY_PLACEHOLDER}</code>.
-                        For warehouse tables, choose the column that stores the account's external ID. The validator
-                        relies on your column choice. Every OR branch must keep this filter. Use the column directly,
-                        without a SELECT or WITH alias. Joins are not supported.
+                        For warehouse tables, compare it with the column that stores the account's external ID. Joins,
+                        subqueries, and CTEs work too. Only the placeholder's presence is checked, so make sure the
+                        query filters by it.
                     </>
                 }
             >
@@ -60,14 +61,18 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                     hideVariables
                     hideFilters
                     hideAiTools
-                    hideConnectionSelector
+                    connectionSelectorConfig={{
+                        requireHogQL: true,
+                        showSourceActions: false,
+                    }}
+                    allowRawSql={false}
                     captureQueryTelemetry={false}
                     onRunQuery={runPreview}
                     runQueryDisabledReason={runDisabledReason}
                     runQueryTooltip="Preview for this account"
                 />
             </div>
-            {previewConfig && account?.external_id ? (
+            {previewConfig && account?.external_id && (
                 <div className="min-h-80">
                     <LemonLabel>Preview for this account</LemonLabel>
                     <AccountSqlQueryTile
@@ -79,8 +84,6 @@ export function AccountSqlQueryTileConfiguration(props: AccountViewTileConfigEdi
                         onVisualizationChange={setVisualization}
                     />
                 </div>
-            ) : (
-                <p className="m-0 text-xs text-secondary">Run the query to preview its results and choose a chart.</p>
             )}
         </div>
     )

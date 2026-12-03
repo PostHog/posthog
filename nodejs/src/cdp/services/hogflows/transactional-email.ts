@@ -7,6 +7,7 @@ import {
     MAX_EMAIL_ATTACHMENTS,
 } from '~/cdp/schema/cyclotron'
 import { SHA256_HEX } from '~/cdp/services/messaging/attachment-store'
+import { SES_TAG_VALUE } from '~/cdp/services/messaging/helpers/transactional-email-identity'
 
 export const MAX_COPY_RECIPIENTS = 10
 export const ATTACHMENT_FILENAME_MAX_LENGTH = 255
@@ -142,6 +143,32 @@ const attachmentHeaderValue = (field: string, maxLength: number) => {
         .optional()
 }
 
+// SES sends at most 15 headers, and PostHog adds up to 7 of its own.
+const MAX_CUSTOM_HEADERS = 8
+const MAX_TAGS = 10
+const LIST_HEADERS: ReadonlySet<string> = new Set([
+    'in-reply-to',
+    'references',
+    'list-unsubscribe',
+    'list-unsubscribe-post',
+    'list-id',
+])
+// PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them. Django
+// checks these rules, and refuses a name sent twice, in products/messaging/backend/presentation/views/code_send_fields.py.
+// SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
+// three times its UTF-8 size.
+const fitsAnSesHeader = (value: string): boolean =>
+    /^[\x00-\x7f]*$/.test(value) ? value.length <= 870 : Buffer.byteLength(value) <= 200
+
+const isCustomHeaderAllowed = (name: string): boolean => {
+    const lowered = name.toLowerCase()
+    return (
+        /^[A-Za-z0-9][A-Za-z0-9-]{0,76}$/.test(name) &&
+        !/^x-(posthog|ses)-/.test(lowered) &&
+        (LIST_HEADERS.has(lowered) || lowered.startsWith('x-'))
+    )
+}
+
 export const AcceptedSendSchema = z
     .object({
         content: z
@@ -210,6 +237,32 @@ export const AcceptedSendSchema = z
             .strict()
             .readonly()
             .optional(),
+        headers: z
+            .record(
+                z.string().refine(isCustomHeaderAllowed, { message: 'PostHog does not send this header' }),
+                z
+                    .string()
+                    .min(1)
+                    .refine(fitsAnSesHeader, { message: 'a header value is too long for SES once encoded' })
+                    .refine(...withoutControlCharacters('a header value'))
+            )
+            .refine((headers) => Object.keys(headers).length <= MAX_CUSTOM_HEADERS, {
+                message: `at most ${MAX_CUSTOM_HEADERS} headers`,
+            })
+            .refine(
+                (headers) =>
+                    Object.entries(headers).every(
+                        ([name, value]) => /^[\x00-\x7f]*$/.test(value) || name.toLowerCase().startsWith('x-')
+                    ),
+                { message: 'only an X- header takes non-ASCII text' }
+            )
+            .readonly()
+            .optional(),
+        tags: z
+            .record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/), z.string().regex(SES_TAG_VALUE))
+            .refine((tags) => Object.keys(tags).length <= MAX_TAGS, { message: `at most ${MAX_TAGS} tags` })
+            .readonly()
+            .optional(),
         category: z
             .object({
                 id: z.string().min(1),
@@ -251,6 +304,8 @@ export const acceptedSendEmailFields = (
     ...(send?.bcc && { bcc: send.bcc.join(', ') }),
     ...(send?.attachments && { attachments: send.attachments.map((file) => ({ ...file })) }),
     ...(send?.thread && { thread: { inReplyTo: send.thread.inReplyTo, references: [...send.thread.references] } }),
+    ...(send?.headers && { headers: { ...send.headers } }),
+    ...(send?.tags && { tags: { ...send.tags } }),
 })
 
 export const withSendCategory = <Step extends { type: string; config: object }>(

@@ -119,6 +119,7 @@ describe('CyclotronJobQueuePostgresV2 on Cyclotron Postgres', () => {
             CDP_CYCLOTRON_BACKGROUND_DEPTH_CHECK: false,
             CDP_CYCLOTRON_BOUNDED_FAIR_DEQUEUE: false,
             CDP_CYCLOTRON_RELEASE_WRITE_RETRY: false,
+            CDP_CYCLOTRON_RELEASE_WRITE_RETRY_UNTIL_LIMIT_TEAMS: '',
             CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE: insertBatchSize,
             CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES: false,
             CDP_CYCLOTRON_STRIP_PERSON_FROM_STATE_TEAMS: '',

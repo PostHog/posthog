@@ -7,7 +7,7 @@ import { JobQueue } from '../services/job-queue/job-queue.interface'
 import { CyclotronJobInvocation, CyclotronJobInvocationHogFlow, CyclotronJobInvocationResult } from '../types'
 import { createInvocationResult } from '../utils/invocation-utils'
 import { CdpConsumerBaseDeps } from './cdp-base.consumer'
-import { CdpCyclotronWorkerHogFlow } from './cdp-cyclotron-worker-hogflow.consumer'
+import { CdpCyclotronWorkerHogFlow, frequencyCapHoldLines } from './cdp-cyclotron-worker-hogflow.consumer'
 
 export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     protected override name = 'CdpCyclotronWorkerEmailSandbox'
@@ -20,9 +20,12 @@ export class CdpCyclotronWorkerEmailSandbox extends CdpCyclotronWorkerHogFlow {
     public override async processInvocations(
         invocations: CyclotronJobInvocation[]
     ): Promise<CyclotronJobInvocationResult[]> {
+        const heldLines = frequencyCapHoldLines(invocations)
         const { loadedInvocations, canceledResults } = await this.loadHogFlows(invocations)
         const results = await Promise.all(loadedInvocations.map((invocation) => this.runSandboxEmailStep(invocation)))
-        return [...canceledResults, ...results]
+        const allResults = [...canceledResults, ...results]
+        await this.releaseLeftFrequencyCapHolds(heldLines, allResults)
+        return allResults
     }
 
     private async runSandboxEmailStep(

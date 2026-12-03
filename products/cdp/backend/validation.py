@@ -23,6 +23,12 @@ from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
+from posthog.models.property.filter_group_validation import (
+    filter_group_error,
+    filter_group_has_empty_group,
+    filter_group_has_leaf,
+    log_record_filter_group_error,
+)
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -1405,6 +1411,9 @@ def require_viewer_access_to_added_actions(context: dict[str, Any], submitted: A
         )
 
 
+_EMPTY_LOG_FILTER_GROUP = {"type": "AND", "values": [{"type": "AND", "values": []}]}
+
+
 class HogFunctionFiltersSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=["events", "internal-events", "person-updates", *DATA_WAREHOUSE_SOURCES],
@@ -1418,6 +1427,10 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
     bytecode = serializers.JSONField(required=False, allow_null=True)
     transpiled = serializers.JSONField(required=False)
     filter_test_accounts = serializers.BooleanField(required=False)
+    filter_group = serializers.JSONField(
+        required=False,
+        help_text="Log transformations only. An AND/OR tree of log property filters; only matching records are transformed.",
+    )
     bytecode_error = serializers.CharField(required=False)
     bytecode_contract = serializers.CharField(required=False)
 
@@ -1426,7 +1439,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
         self.initial_data = data
         return super().to_internal_value(data)
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any] | None) -> dict[str, Any]:
         function_type = self.context.get("function_type")
         team = self.context["get_team"]()
 
@@ -1446,9 +1459,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             data["source"] = "internal-events"
 
         if function_type == "transformation_log":
-            # Filter bytecode is compiled against event-shaped globals, which log records
-            # don't have — silently accepting filters would mis-evaluate at ingestion time.
-            # Log transformations express conditions in Hog code instead.
+            # Event filters compile against event-shaped globals, which log records lack; use filter_group.
             disallowed = [
                 key
                 for key in ("events", "actions", "properties", "data_warehouse", "filter_test_accounts")
@@ -1456,9 +1467,33 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             ]
             if disallowed:
                 raise serializers.ValidationError(
-                    f"Filters are not supported for log transformations (got: {', '.join(disallowed)}). "
-                    "Use conditions in the Hog code instead."
+                    f"Event filters are not supported for log transformations (got: {', '.join(disallowed)}). "
+                    "Use filter_group to match log records instead."
                 )
+            filter_group = data.get("filter_group")
+            if filter_group is None:
+                return {}
+            # Validate before the empty check: a malformed group must not fall through to "match every record".
+            error = filter_group_error(filter_group) or log_record_filter_group_error(filter_group)
+            if error:
+                raise serializers.ValidationError({"filter_group": error})
+            if not filter_group_has_leaf(filter_group):
+                # Only the editor's empty value clears filters; any other leafless tree is likely a mistake.
+                if filter_group == _EMPTY_LOG_FILTER_GROUP:
+                    return {}
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group has no filters. Add a filter or remove filter_group."}
+                )
+            if filter_group_has_empty_group(filter_group):
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group contains an empty group, which would never match any record."}
+                )
+            # Event filter fields don't apply to log records; ingestion matches filter_group directly.
+            return {"filter_group": filter_group}
+
+        if data.get("filter_group"):
+            raise serializers.ValidationError({"filter_group": "Only log transformations support filter_group."})
+        data.pop("filter_group", None)
 
         if data.get("source") == "events":
             # Don't allow events or actions for person-updates

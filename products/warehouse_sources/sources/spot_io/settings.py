@@ -5,9 +5,10 @@ from products.warehouse_sources.sources.sdk import DependentEndpointConfig, Incr
 
 SPOT_IO_BASE_URL = "https://api.spotinst.io"
 
-# The `costs/detailed` endpoint requires a fromDate/toDate window on every call and its rows
-# carry no per-row timestamp we could track a real incremental watermark from (each row is one
-# instance's totals over the whole window), so every sync re-pulls a fixed trailing window
+# The cost endpoints (elastigroup `costs/detailed` and stateful node `costs`) require a
+# fromDate/toDate window on every call and their rows carry no per-row timestamp we could track a
+# real incremental watermark from (each row is one instance's or one node's totals over the whole
+# window), so every sync re-pulls a fixed trailing window
 # rather than advancing a cursor. 30 days keeps the response bounded while covering the typical
 # billing-review horizon.
 DEFAULT_COST_LOOKBACK_DAYS = 30
@@ -115,6 +116,51 @@ SPOT_IO_ENDPOINTS: dict[str, SpotIoEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "ocean_cluster_id"},
+        ),
+    ),
+    # Virtual Node Groups (launch specs) of every Ocean AWS cluster in the account. Without the
+    # optional `oceanId` filter the endpoint lists the groups of all clusters, and each row
+    # carries its `oceanId`.
+    "ocean_virtual_node_groups": SpotIoEndpointConfig(
+        name="ocean_virtual_node_groups",
+        path="/ocean/aws/k8s/launchSpec",
+        partition_key="createdAt",
+        primary_key="id",
+    ),
+    # Ocean Insights cluster configurations. Unpaginated, with no timestamp filter.
+    "ocean_insights_clusters": SpotIoEndpointConfig(
+        name="ocean_insights_clusters",
+        path="/ocean/insights/k8s/cluster",
+        partition_key="createdAt",
+        primary_key="id",
+    ),
+    # Running hours, savings and costs of each stateful node over the same trailing window as
+    # `elastigroup_costs`. The cost row does not carry the node id, so it is injected from the parent.
+    "stateful_node_costs": SpotIoEndpointConfig(
+        name="stateful_node_costs",
+        path="/aws/ec2/managedInstance/{managedInstanceId}/costs",
+        primary_key="stateful_node_id",
+        fanout=DependentEndpointConfig(
+            parent_name="stateful_nodes",
+            resolve_param="managedInstanceId",
+            resolve_field="id",
+            include_from_parent=["id", "name"],
+            parent_field_renames={"id": "stateful_node_id", "name": "stateful_node_name"},
+        ),
+    ),
+    # Deployment (roll) history of each elastigroup. Roll rows do not carry their group id, so it
+    # is injected from the parent. The API has no time filter, so this is a full refresh.
+    "elastigroup_deployments": SpotIoEndpointConfig(
+        name="elastigroup_deployments",
+        path="/aws/ec2/group/{groupId}/roll",
+        partition_key="createdAt",
+        primary_key=["elastigroup_id", "id"],
+        fanout=DependentEndpointConfig(
+            parent_name="elastigroups",
+            resolve_param="groupId",
+            resolve_field="id",
+            include_from_parent=["id", "name"],
+            parent_field_renames={"id": "elastigroup_id", "name": "elastigroup_name"},
         ),
     ),
 }

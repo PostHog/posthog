@@ -645,7 +645,8 @@ class RevertShareBucketSerializer(DataclassSerializer):
             },
             "merged_pr_count": {"help_text": "PRs merged in this bucket, all authors and bots included."},
             "reverting_pr_count": {
-                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "Of those, PRs whose title names a revert: GitHub's 'Revert \"...\"', the same wording "
+                "after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title."
             },
             "revert_share": {
@@ -782,7 +783,8 @@ class RepoOverviewSerializer(DataclassSerializer):
             },
             "merged_pr_count_prev": {"help_text": "Merged-PR count over the previous window."},
             "reverting_pr_count": {
-                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"' or a "
+                "help_text": "PRs merged in the window whose title names a revert: GitHub's 'Revert \"...\"', the "
+                "same wording after a conventional-commit type such as 'fix(scope): revert \"...\"', or a "
                 "conventional-commit 'revert: ...' / 'revert(scope): ...' title. Counts the revert when it merges, "
                 "not the change it undid, which may have merged in an earlier window. Same population as "
                 "merged_pr_count."
@@ -907,8 +909,8 @@ class RepoOverviewSerializer(DataclassSerializer):
                 "allow_null": True,
             },
             "merge_queue_avg_attempts_per_merge": {
-                "help_text": "Mean distinct gate attempts (distinct gate branches, flake-bisection branches "
-                "collapsed) per queue-landed merge. Null when no queue-landed merges.",
+                "help_text": "Mean gate attempts (distinct gate branches, each bisection probe included) "
+                "per queue-landed merge. Null when no queue-landed merges.",
                 "allow_null": True,
             },
             "merge_queue_avg_attempts_per_merge_prev": {
@@ -926,7 +928,7 @@ class RepoOverviewSerializer(DataclassSerializer):
             },
             "merge_queue_failed_gate_merge_share": {
                 "help_text": "Fraction (0-1) of queue-landed merges with at least one failed gate run before "
-                "merging. Derived from CI run conclusions, not the queue's own eviction records. Null when no "
+                "merging. Derived from CI run and job conclusions, not the queue's own eviction records. Null when no "
                 "queue-landed merges.",
                 "allow_null": True,
             },

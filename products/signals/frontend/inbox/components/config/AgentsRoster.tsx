@@ -5,6 +5,7 @@ import {
     IconArrowUpRight,
     IconChevronDown,
     IconChevronRight,
+    IconExternal,
     IconFilter,
     IconGear,
     IconPlus,
@@ -25,6 +26,7 @@ import { FlaggedFeature } from 'lib/components/FlaggedFeature'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 import { LemonTagType } from 'lib/lemon-ui/LemonTag/LemonTag'
+import { urls } from 'scenes/urls'
 
 import type { CISignalsSyncStatusEnumApi } from 'products/engineering_analytics/frontend/generated/api.schemas'
 import type { SourceFilterCatalogApi } from 'products/signals/frontend/generated/api.schemas'
@@ -153,6 +155,8 @@ interface RosterEntity {
     detail?: string
     kind?: string
     enabled: boolean
+    /** The entity's own page, which a button next to the name opens in a new tab. */
+    url?: string
 }
 
 interface SourceFilters {
@@ -292,6 +296,20 @@ function EntityRow({
                         <LemonTag className="shrink-0" size="small" type="muted">
                             {entityKindLabel(entity.kind)}
                         </LemonTag>
+                    )}
+                    {entity.url && (
+                        <LemonButton
+                            to={entity.url}
+                            targetBlank
+                            hideExternalLinkIcon
+                            icon={<IconExternal />}
+                            size="xsmall"
+                            type="tertiary"
+                            className="-my-1"
+                            tooltip="Open in new tab"
+                            aria-label={`Open ${entity.name} in a new tab`}
+                            data-attr="signal-source-entity-link"
+                        />
                     )}
                 </div>
                 {entity.detail && <span className="truncate text-xs leading-4 text-muted">{entity.detail}</span>}
@@ -904,6 +922,7 @@ export function AgentsRoster(): JSX.Element {
                 detail: scanner.description || undefined,
                 kind: scanner.scanner_type,
                 enabled: scanner.emits_signals ?? false,
+                url: urls.replayVision(scanner.id),
             })),
         [visionScanners]
     )
