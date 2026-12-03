@@ -1,8 +1,6 @@
 """Ticket actions that link issues in GitHub, GitLab, Linear and Jira to a support ticket."""
 
-from typing import TYPE_CHECKING, Any, cast
-
-from django.db.models import Model
+from typing import TYPE_CHECKING, Any
 
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema
@@ -23,8 +21,8 @@ from posthog.permissions import is_service_auth, request_subject
 from posthog.rate_limit import TicketIssueTrackerBurstThrottle, TicketIssueTrackerSustainedThrottle
 
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.enums import Action
-from products.authorization.backend.presentation.resources import resource_for_object
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.conversations.backend.models import Ticket, TicketExternalReference
 from products.conversations.backend.services.external_issues import (
     ExternalIssueError,
@@ -201,8 +199,15 @@ class TicketExternalReferenceActionsMixin(viewsets.GenericViewSet):
     def _usable_integration(self, request: Request, integration_id: int) -> IntegrationRecord:
         integration = get_issue_tracker_integration(self.team.id, integration_id)
         # The ticket permission says nothing about the integration, and a member can be denied one.
+        # Built from the record, not the model, so it works with either integrations storage backend.
+        resource = Resource(
+            type=ResourceType.INTEGRATION,
+            id=str(integration.id),
+            project_id=integration.team_id,
+            created_by_id=integration.created_by_id,
+        )
         if not is_service_auth(request) and not authorization.check(
-            resource=resource_for_object(cast(Model, integration)),
+            resource=resource,
             action=Action.VIEW,
             subject=request_subject(request),
         ):
