@@ -1,6 +1,7 @@
 """Tests for discovery and the start and finish of a recalculation run."""
 
 from datetime import timedelta
+from typing import Literal
 
 import pytest
 import time_machine
@@ -17,7 +18,7 @@ from temporalio.exceptions import ApplicationError
 
 from posthog.schema import PrecomputationMode
 
-from posthog.models.instance_setting import get_instance_setting, override_instance_config
+from posthog.models.instance_setting import get_instance_setting
 from posthog.models.team.extensions import get_or_create_team_extension
 
 from products.experiments.backend.hogql_queries.experiment_query_runner import ExperimentQueryRunner
@@ -28,10 +29,9 @@ from products.experiments.backend.models.experiment import (
     ExperimentToSavedMetric,
 )
 from products.experiments.backend.models.team_experiments_config import TeamExperimentsConfig
-from products.experiments.backend.recalculation.kill_switch import RECALCULATION_ENABLED_SETTING
 from products.experiments.backend.temporal.models import RecalculationProgressUpdate
 from products.experiments.backend.temporal.recalculation.run_state import RECALCULATION_PAUSED_ERROR_TYPE
-from products.experiments.backend.test.utils import pause_team_recalculations
+from products.experiments.backend.test.utils import pause_recalculations
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 from . import test_helpers
@@ -288,7 +288,9 @@ class TestRecalculationActivities(BaseTest):
             ("team_started_run_continues", "team", True),
         ]
     )
-    def test_mark_started_while_recalculation_is_paused(self, _name: str, paused_for: str, started_before_pause: bool):
+    def test_mark_started_while_recalculation_is_paused(
+        self, _name: str, paused_for: Literal["instance", "team"], started_before_pause: bool
+    ):
         recalc = self._recalc(self._experiment(flag_key="progress-paused"))
 
         def _start() -> str | None:
@@ -303,12 +305,7 @@ class TestRecalculationActivities(BaseTest):
             )
 
         first = _start() if started_before_pause else None
-        pause = (
-            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
-            if paused_for == "instance"
-            else pause_team_recalculations(self.team.id)
-        )
-        with pause:
+        with pause_recalculations(paused_for, self.team.id):
             if started_before_pause:
                 assert _start() == first
             else:
@@ -330,18 +327,13 @@ class TestRecalculationActivities(BaseTest):
         ]
     )
     def test_discover_while_recalculation_is_paused_stops_before_reading_the_experiment(
-        self, _name: str, paused_for: str, status: str, expected_queries: list[str]
+        self, _name: str, paused_for: Literal["instance", "team"], status: str, expected_queries: list[str]
     ):
         recalc = self._recalc(self._experiment(flag_key="discover-paused"))
         recalc.status = status
         recalc.save(update_fields=["status"])
 
-        pause = (
-            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
-            if paused_for == "instance"
-            else pause_team_recalculations(self.team.id)
-        )
-        with pause, CaptureQueriesContext(connection) as queries:
+        with pause_recalculations(paused_for, self.team.id), CaptureQueriesContext(connection) as queries:
             get_instance_setting.cache_clear()  # type: ignore[attr-defined]
             with pytest.raises(ApplicationError) as exc_info:
                 test_helpers._discover(str(recalc.id))

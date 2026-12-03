@@ -167,8 +167,8 @@ def find_scheduled_recalculation_candidates() -> ScheduledRecalculationSelection
         .order_by("id")
     )
 
-    # Cache per team: the flag is evaluated locally, but a team with many experiments would
-    # otherwise repeat the same lookup once per row.
+    # Cache per team: both flags are evaluated locally, but a team with many experiments would
+    # otherwise repeat the same lookups once per row.
     enabled_teams: dict[int, bool] = {}
     enabled_ids: list[int] = []
     for experiment_id, team_id, organization_id in rows:

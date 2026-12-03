@@ -1,5 +1,3 @@
-from typing import Any
-
 from unittest.mock import patch
 
 from django.db import OperationalError
@@ -26,14 +24,7 @@ class TestRecalculationEnabled(SimpleTestCase):
 
 class TestTeamRecalculationPaused(SimpleTestCase):
     def _client_holding_pause_for_us_team_2(self) -> Client:
-        client = Client(
-            project_api_key="test-key",
-            personal_api_key="test-personal-key",
-            host="http://localhost:8000",
-            poll_interval=99999,
-            send=False,
-            enable_exception_autocapture=False,
-        )
+        client = Client(project_api_key="test-key", send=False)
         client.feature_flags = [
             {
                 "id": 1,
@@ -75,8 +66,5 @@ class TestTeamRecalculationPaused(SimpleTestCase):
             assert team_recalculation_paused(team_id) is expected
 
     def test_a_failed_flag_read_counts_as_not_paused(self):
-        def fail(*_args: Any, **_kwargs: Any) -> bool:
-            raise ConnectionError("flag definitions unavailable")
-
-        with patch("posthoganalytics.feature_enabled", side_effect=fail):
+        with patch("posthoganalytics.feature_enabled", side_effect=ConnectionError("flag definitions unavailable")):
             assert team_recalculation_paused(2) is False

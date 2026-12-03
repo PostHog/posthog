@@ -14,7 +14,6 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.constants import AvailableFeature
 from posthog.models import OrganizationMembership
-from posthog.models.instance_setting import override_instance_config
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.metric_calculation.config import (
@@ -32,14 +31,13 @@ from products.experiments.backend.recalculation.admission import (
     RECALCULATION_AGE_LIMIT_FEATURE_FLAG,
     RECALCULATION_WINDOW_TOO_LONG_MESSAGE,
 )
-from products.experiments.backend.recalculation.kill_switch import RECALCULATION_ENABLED_SETTING
 from products.experiments.backend.recalculation.payloads import RUN_ENTRY_HIDDEN_MESSAGE
 from products.experiments.backend.temporal.models import ExperimentMetricsRecalculationWorkflowInputs
 from products.experiments.backend.temporal.recalculation.calculation import (
     _calculate_experiment_metric_for_recalculation_sync,
 )
 from products.experiments.backend.temporal.recalculation.routing import RECALCULATION_ACTIVITY_QUEUE_FEATURE_FLAG
-from products.experiments.backend.test.utils import patch_calculation_key_version, pause_team_recalculations
+from products.experiments.backend.test.utils import patch_calculation_key_version, pause_recalculations
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.warehouse_sources.backend.facade.models import ExternalDataSource
 
@@ -385,12 +383,7 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             else None
         )
 
-        pause = (
-            override_instance_config(RECALCULATION_ENABLED_SETTING, False)
-            if paused_for == "instance"
-            else pause_team_recalculations(self.team.id)
-        )
-        with pause:
+        with pause_recalculations(paused_for, self.team.id):
             resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json")
 
         if active is not None:

@@ -99,6 +99,13 @@ def _metric() -> dict:
     return {"kind": "ExperimentMetric", "metric_type": "mean", "uuid": str(uuid4())}
 
 
+_PAUSED_ACTIVITY_CALLS = [
+    ("discovery", lambda test: dataclasses.astuple(_discover()), (12, [])),
+    ("exposure_check", lambda test: _check_exposures(test.experiment.id, 12), False),
+    ("start", lambda test: _start_recalculation(test.experiment.id, 12).skip_reason, SKIP_RECALCULATION_PAUSED),
+]
+
+
 @time_machine.travel("2026-09-15T12:00:00Z", tick=False)
 class TestScheduledRecalculationActivities(BaseTest):
     def setUp(self) -> None:
@@ -174,13 +181,7 @@ class TestScheduledRecalculationActivities(BaseTest):
         assert capture.call_args.kwargs["properties"]["reason"] == reason
         assert capture.call_args.kwargs["properties"]["hour"] == 12
 
-    @parameterized.expand(
-        [
-            ("discovery", lambda test: dataclasses.astuple(_discover()), (12, [])),
-            ("exposure_check", lambda test: _check_exposures(test.experiment.id, 12), False),
-            ("start", lambda test: _start_recalculation(test.experiment.id, 12).skip_reason, SKIP_RECALCULATION_PAUSED),
-        ]
-    )
+    @parameterized.expand(_PAUSED_ACTIVITY_CALLS)
     def test_activity_reads_only_the_setting_while_recalculation_is_paused(
         self, _name: str, run: Callable[["TestScheduledRecalculationActivities"], object], expected: object
     ):
@@ -194,13 +195,7 @@ class TestScheduledRecalculationActivities(BaseTest):
             assert run(self) == expected
         assert [q["sql"] for q in queries.captured_queries if "posthog_instancesetting" not in q["sql"]] == []
 
-    @parameterized.expand(
-        [
-            ("discovery", lambda test: dataclasses.astuple(_discover()), (12, [])),
-            ("exposure_check", lambda test: _check_exposures(test.experiment.id, 12), False),
-            ("start", lambda test: _start_recalculation(test.experiment.id, 12).skip_reason, SKIP_RECALCULATION_PAUSED),
-        ]
-    )
+    @parameterized.expand(_PAUSED_ACTIVITY_CALLS)
     def test_activity_skips_a_team_whose_recalculations_are_paused(
         self, _name: str, run: Callable[["TestScheduledRecalculationActivities"], object], expected: object
     ):
