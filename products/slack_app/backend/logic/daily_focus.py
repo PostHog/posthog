@@ -242,12 +242,20 @@ def mark_daily_focus_sending(integration: WorkspaceIntegration, slack_user_id: s
     )
 
 
+@frozen
+class RerunDailyFocus:
+    # The run reads the messages sent after this.
+    since: datetime
+    # The claimed run time, which the row's last_run_at names until another run claims a newer one.
+    run_at: datetime
+
+
 def claim_daily_focus_rerun(
     integration: WorkspaceIntegration, slack_user_id: str, zone: ZoneInfo
-) -> tuple[datetime, datetime] | None:
-    """Claims a run now for a person whose daily work focus is on, and returns its ``since`` and ``run_at``. The run
-    reads the same window as a scheduled run today. The next scheduled run stays where it is, and reads back only to
-    this run. None when the daily work focus is off."""
+) -> RerunDailyFocus | None:
+    """Claims a run now for a person whose daily work focus is on. The run reads the same window as a scheduled run
+    today. A future scheduled run stays where it is, and reads back only to this run. None when the daily work focus
+    is off."""
     # Whole seconds, because the run carries run_at as epoch seconds and the send claim compares it with last_run_at.
     run_at = timezone.now().replace(microsecond=0)
     with transaction.atomic():
@@ -255,9 +263,12 @@ def claim_daily_focus_rerun(
         if row is None or row.next_run_at is None:
             return None
         row.last_run_at = run_at
-        row.save(update_fields=["last_run_at", "updated_at"])
-    since = max(previous_run_before(run_at, zone, row.at), run_at - MAX_LOOKBACK)
-    return since, run_at
+        # A due run that the sweep did not claim yet would claim last_run_at back from this run, so its send guard
+        # would drop this run's DM. This run takes its place.
+        if row.next_run_at <= run_at:
+            row.next_run_at = next_run_after(run_at, zone, row.at)
+        row.save(update_fields=["last_run_at", "next_run_at", "updated_at"])
+    return RerunDailyFocus(since=max(previous_run_before(run_at, zone, row.at), run_at - MAX_LOOKBACK), run_at=run_at)
 
 
 def stop_daily_focus_without_installation(slack_workspace_id: str, slack_user_id: str, integration_id: int) -> None:

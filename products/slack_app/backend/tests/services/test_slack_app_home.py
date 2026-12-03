@@ -886,15 +886,23 @@ class TestDailyFocusControls:
         )
         assert bool(state and state.enabled) is bool(expected_next_run)
 
-    @pytest.mark.parametrize("rerun_flag", [True, False], ids=["flag on", "flag off"])
+    @pytest.mark.parametrize(
+        "rerun_flag, scheduled, expected_next_run",
+        [
+            (True, datetime(2026, 11, 10, 8, 0, tzinfo=UTC), datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
+            # Today's 09:00 run is due but not swept yet. It would claim the row back and drop this run's DM.
+            (True, datetime(2026, 11, 9, 8, 0, tzinfo=UTC), datetime(2026, 11, 10, 8, 0, tzinfo=UTC)),
+            (False, datetime(2026, 11, 9, 8, 0, tzinfo=UTC), datetime(2026, 11, 9, 8, 0, tzinfo=UTC)),
+        ],
+        ids=["future run", "due run", "flag off"],
+    )
     def test_run_now_claims_a_run_that_the_agent_can_send(
-        self, slack_integration, mock_slack_client, link_user, rerun_flag
+        self, slack_integration, mock_slack_client, link_user, rerun_flag, scheduled, expected_next_run
     ):
         self._link(slack_integration, link_user)
         slack_integration.config = {"scope": "users:read,users:read.email,im:history"}
         slack_integration.save()
-        scheduled = datetime(2026, 11, 10, 8, 0, tzinfo=UTC)
-        earlier_run = datetime(2026, 11, 9, 8, 0, tzinfo=UTC)
+        earlier_run = datetime(2026, 11, 6, 8, 0, tzinfo=UTC)
         SlackDailyFocus.objects.for_team(slack_integration.team_id).create(
             team_id=slack_integration.team_id,
             slack_workspace_id=SLACK_WORKSPACE_ID,
@@ -920,7 +928,7 @@ class TestDailyFocusControls:
             self._click({"action_id": ACTION_RERUN_DAILY_FOCUS})
 
         row = SlackDailyFocus.objects.unscoped().get(slack_workspace_id=SLACK_WORKSPACE_ID, slack_user_id="U001")
-        assert row.next_run_at == scheduled
+        assert row.next_run_at == expected_next_run
         if not rerun_flag:
             assert row.last_run_at == earlier_run
             assert not sync_connect.return_value.start_workflow.called

@@ -161,8 +161,7 @@ def rerun_daily_focus(integration: WorkspaceIntegration, slack_user_id: str) -> 
     claimed = claim_daily_focus_rerun(integration, slack_user_id, person_zone(integration, slack_user_id))
     if claimed is None:
         return "turned_off"
-    since, run_at = claimed
-    start_daily_focus_agent(integration, slack_user_id, since=since, run_at=run_at)
+    start_daily_focus_agent(integration, slack_user_id, since=claimed.since, run_at=claimed.run_at)
     return AGENT_STARTED
 
 
