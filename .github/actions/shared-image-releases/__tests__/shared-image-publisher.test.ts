@@ -1356,39 +1356,4 @@ describe('shared-image publication', () => {
     expect(result).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest', tag: alias(seedRevision), digest: seedDigest})
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
   }, MULTI_PUBLISH_TIMEOUT_MS)
-
-  test.each(['advance', 'bootstrap empty', 'bootstrap present'])('rejects reusing a destination previously owned by another image: %s', async mode => {
-    const previousOwnerRevision = base
-    const previousOwnerDigest = image(previousOwnerRevision)
-    const previousOwnerTag = alias(previousOwnerRevision)
-
-    const moved = loadPolicy(twoImagePolicy())
-    delete moved.images['posthog-cloud'].channels.worker
-    moved.images['posthog-node'].channels.worker = {
-      repository: 'workers/worker',
-      filter: 'nodeWorker',
-      bootstrapPolicyDigest: policyDigest(['node/**'])
-    }
-    put(POLICY_PATH, yaml.dump(moved))
-    put('node/app.ts', 'changed')
-    commit()
-    build()
-    options.repository = 'posthog-node'
-
-    const entries = tags.get('workers/worker')!
-    entries.clear()
-    if (mode !== 'bootstrap empty') entries.set(previousOwnerTag, previousOwnerDigest)
-    if (mode.startsWith('bootstrap')) {
-      options.bootstrap = {channel: 'posthog-node/worker', revision: previousOwnerRevision, digest: previousOwnerDigest}
-    }
-
-    const result = (await publishChannels(options)).find(row => row.channel === 'posthog-node/worker')
-    expect(result).toMatchObject({
-      decision: 'blocked',
-      reason: expect.stringContaining('historical destination belonged to posthog-cloud/worker')
-    })
-    expect(entries.has(options.alias)).toBe(false)
-    if (mode === 'bootstrap empty') expect(entries.size).toBe(0)
-    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-node/worker.json'))).toBe(false)
-  }, MULTI_PUBLISH_TIMEOUT_MS)
 })

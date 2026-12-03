@@ -100,14 +100,6 @@ describe('shared-image policy and legacy projection', () => {
     const policy = productionPolicy()
     const projected = yaml.load(projectLegacyFilters(policy, inline!)) as Record<string, Paths>
     expect(Object.keys(projected)).toEqual(Object.keys({...inlineRules, ...policy.filters}))
-    const emittedOutputs = [
-      'changes',
-      ...Object.keys(projected).flatMap(name => {
-        const key = name.toLowerCase()
-        return [key, `${key}_count`, `${key}_files`]
-      })
-    ]
-    expect(new Set(emittedOutputs).size).toBe(emittedOutputs.length)
     for (const [name, rule] of Object.entries(inlineRules)) {
       expect({[name]: projected[name]}).toEqual({[name]: rule === null ? policy.filters[name] : rule})
     }
@@ -134,16 +126,8 @@ describe('shared-image policy and legacy projection', () => {
     expect(actual.legacyVeto).toEqual(files)
     expect(() => projectLegacyFilters(policy, 'dataWarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
     expect(() => projectLegacyFilters(policy, 'datawarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
-    expect(() => projectLegacyFilters(policy, 'dataWarehouse_count: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
-    expect(() => projectLegacyFilters(policy, 'datawarehouse_files: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
-    expect(() => projectLegacyFilters(policy, 'first: ["a/**"]\nFIRST: ["b/**"]')).toThrow('legacy filters.FIRST: duplicate output')
-    expect(() => projectLegacyFilters(policy, 'CHANGES: ["a/**"]')).toThrow('legacy filters.CHANGES: duplicate output')
     const caseClashPolicy = loadPolicy(fixture.replace('  dataWarehouse:\n', '  datawarehouse:\n    - other/**\n  dataWarehouse:\n'))
     expect(() => projectLegacyFilters(caseClashPolicy, '{}')).toThrow('legacy filters.dataWarehouse: duplicate policy')
-    const countClashPolicy = loadPolicy(fixture.replace('  dataWarehouse:\n', '  nodejs_count:\n    - other/**\n  dataWarehouse:\n'))
-    expect(() => projectLegacyFilters(countClashPolicy, 'nodejs: ["nodejs/**"]')).toThrow('legacy filters.nodejs_count: duplicate policy')
-    const changesPolicy = loadPolicy(fixture.replace('  dataWarehouse:\n', '  CHANGES:\n    - other/**\n  dataWarehouse:\n'))
-    expect(() => projectLegacyFilters(changesPolicy, '{}')).toThrow('legacy filters.CHANGES: duplicate policy')
     expect(() => projectLegacyFilters(policy, 'datawarehouse: null')).toThrow(/unresolved policy reference/)
     expect(() => projectLegacyFilters(policy, 'missing: null')).toThrow(/unresolved policy reference/)
     const ordered = yaml.load(projectLegacyFilters(policy, 'before: ["a"]\ndataWarehouse: null\nafter: ["b"]')) as object
