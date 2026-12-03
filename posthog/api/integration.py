@@ -366,6 +366,7 @@ _USAGE_TYPE_LABELS: dict[str, str] = {
     "workflow": "active workflows",
     "hog_function": "enabled data pipelines",
     "batch_export": "batch exports",
+    "knowledge_source": "business knowledge sources",
 }
 
 

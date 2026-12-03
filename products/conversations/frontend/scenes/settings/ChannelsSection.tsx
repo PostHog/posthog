@@ -27,7 +27,6 @@ export function ChannelsSection(): JSX.Element {
     const { featureFlags } = useValues(featureFlagLogic)
     const { hashParams, searchParams } = useValues(router)
     const teamsEnabled = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED]
-    const githubEnabled = !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_GITHUB_CHANNEL]
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const widgetEnabled = !!currentTeam?.conversations_settings?.widget_enabled
@@ -89,7 +88,7 @@ export function ChannelsSection(): JSX.Element {
             ),
             content: <TeamsSection />,
         },
-        githubEnabled && {
+        {
             key: 'github' as const,
             label: (
                 <span className="flex items-center gap-1.5">
