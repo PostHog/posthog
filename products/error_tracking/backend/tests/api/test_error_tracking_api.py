@@ -199,7 +199,8 @@ class TestErrorTrackingStackFrameBatchGetRequestSerializer(SimpleTestCase):
             ("empty_raw_ids", {"raw_ids": []}, False),
             ("null_symbol_set", {"symbol_set": None}, False),
             ("raw_ids_only", {"raw_ids": ["hash/0"]}, True),
-            ("symbol_set_only", {"symbol_set": "symbol-set-id"}, True),
+            ("symbol_set_only", {"symbol_set": "0190f2b6-7d3e-7c4a-9b1e-2f6a8c5d4e3b"}, True),
+            ("non_uuid_symbol_set", {"symbol_set": "symbol-set-id"}, False),
         ]
     )
     def test_requires_a_filter(self, _name: str, data: dict, expected_valid: bool) -> None:
@@ -2256,6 +2257,13 @@ class TestErrorTracking(APIBaseTest):
         )
         self.assertEqual(len(response.json()["results"]), 1)
         self.assertEqual(response.json()["results"][0]["symbol_set_ref"], symbol_set.ref)
+
+        # a symbol set that is not a UUID is rejected, not a 500
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/stack_frames/batch_get", data={"symbol_set": "not-a-uuid"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["attr"], "symbol_set")
 
         # a malformed raw_id (non-integer part) is handled gracefully, not a 500
         data = {"raw_ids": ["abc/not-an-int"]}

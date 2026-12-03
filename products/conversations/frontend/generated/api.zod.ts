@@ -9,6 +9,119 @@
  */
 import * as zod from 'zod'
 
+/**
+ * Return the Gmail forwarding confirmation link for a pending customer communication channel.
+ */
+export const ConversationsEmailConfirmForwardingCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Connect a support or customer communication email address to the project.
+ */
+export const conversationsEmailConnectCreateBodyFromNameMax = 255
+
+export const conversationsEmailConnectCreateBodyKindDefault = `support`
+
+export const ConversationsEmailConnectCreateBody = /* @__PURE__ */ zod.object({
+    from_email: zod.email().describe('Email address that receives forwarded mail and sends replies.'),
+    from_name: zod
+        .string()
+        .max(conversationsEmailConnectCreateBodyFromNameMax)
+        .describe('Display name used for outbound email.'),
+    kind: zod
+        .enum(['support', 'customer_communication'])
+        .describe('\* `support` - Support\n\* `customer_communication` - Customer communication')
+        .default(conversationsEmailConnectCreateBodyKindDefault)
+        .describe(
+            'Whether the address handles support or customer communication.\n\n\* `support` - Support\n\* `customer_communication` - Customer communication'
+        ),
+    owner_id: zod
+        .number()
+        .nullish()
+        .describe('Organization member who owns a customer communication channel. Must be omitted for support.'),
+})
+
+/**
+ * Disconnect an email channel from the project.
+ */
+export const ConversationsEmailDisconnectCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Send a test email to verify the outbound pipeline works.
+ */
+export const ConversationsEmailSendTestCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Make a support channel the team's default send-from identity.
+ */
+export const ConversationsEmailSetDefaultCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Change an email channel's sender display name.
+ */
+export const conversationsEmailSetDisplayNameCreateBodyFromNameMax = 255
+
+export const ConversationsEmailSetDisplayNameCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    from_name: zod
+        .string()
+        .max(conversationsEmailSetDisplayNameCreateBodyFromNameMax)
+        .describe('Display name used for outbound email.'),
+})
+
+/**
+ * Set the sender name template used for replies a person writes.
+ */
+export const conversationsEmailSetSenderNameTemplateCreateBodySenderNameTemplateMax = 255
+
+export const ConversationsEmailSetSenderNameTemplateCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    sender_name_template: zod
+        .string()
+        .max(conversationsEmailSetSenderNameTemplateCreateBodySenderNameTemplateMax)
+        .describe(
+            'Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.'
+        ),
+})
+
+/**
+ * Set the sender trusted to name the customer on relayed support email.
+ */
+export const conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderOneMax = 254
+
+export const conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderTwoMax = 0
+
+export const ConversationsEmailSetTrustedRelayCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+    trusted_relay_sender: zod
+        .union([
+            zod.email().max(conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderOneMax),
+            zod.string().max(conversationsEmailSetTrustedRelayCreateBodyTrustedRelaySenderTwoMax),
+        ])
+        .describe('Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery.'),
+})
+
+/**
+ * Trigger Mailgun DNS verification and update local config.
+ */
+export const ConversationsEmailVerifyDomainCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
+/**
+ * Send a verification email to confirm forwarding for a pending customer communication channel.
+ */
+export const ConversationsEmailVerifyForwardingCreateBody = /* @__PURE__ */ zod.object({
+    config_id: zod.uuid().describe('Email channel ID.'),
+})
+
 export const conversationsIntercomImportsCreateBodyRegionDefault = `us`
 export const conversationsIntercomImportsCreateBodyAccessTokenMax = 500
 

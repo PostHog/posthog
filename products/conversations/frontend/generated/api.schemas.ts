@@ -40,6 +40,191 @@ export interface AIReplyPlaybookApi {
     readonly max_chars: number
 }
 
+export interface ConfigIdApi {
+    /** Email channel ID. */
+    config_id: string
+}
+
+export interface EmailConfirmForwardingResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+    /** Authenticated Google forwarding confirmation URL. Opening it does not verify forwarding to PostHog. */
+    readonly confirmation_url: string
+}
+
+export interface EmailChannelErrorApi {
+    /** Reason the request failed. */
+    readonly error: string
+}
+
+/**
+ * * `support` - Support
+ * * `customer_communication` - Customer communication
+ */
+export type EmailChannelKindEnumApi = (typeof EmailChannelKindEnumApi)[keyof typeof EmailChannelKindEnumApi]
+
+export const EmailChannelKindEnumApi = {
+    Support: 'support',
+    CustomerCommunication: 'customer_communication',
+} as const
+
+export interface EmailConnectApi {
+    /** Email address that receives forwarded mail and sends replies. */
+    from_email: string
+    /**
+     * Display name used for outbound email.
+     * @maxLength 255
+     */
+    from_name: string
+    /** Whether the address handles support or customer communication.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication */
+    kind?: EmailChannelKindEnumApi
+    /**
+     * Organization member who owns a customer communication channel. Must be omitted for support.
+     * @nullable
+     */
+    owner_id?: number | null
+}
+
+export interface EmailDnsRecordApi {
+    /** DNS record type. */
+    record_type?: string
+    /** DNS record hostname. */
+    name?: string
+    /** DNS record value. */
+    value?: string
+    /** Mailgun verification status. */
+    valid?: string
+}
+
+export interface EmailDnsRecordsApi {
+    /** DNS records required for outbound sending. */
+    sending_dns_records?: EmailDnsRecordApi[]
+}
+
+/**
+ * * `pending_confirmation` - Pending confirmation
+ * * `active` - Active
+ * * `confirmation_expired` - Confirmation expired
+ */
+export type EmailChannelConnectionStatusEnumApi =
+    (typeof EmailChannelConnectionStatusEnumApi)[keyof typeof EmailChannelConnectionStatusEnumApi]
+
+export const EmailChannelConnectionStatusEnumApi = {
+    PendingConfirmation: 'pending_confirmation',
+    Active: 'active',
+    ConfirmationExpired: 'confirmation_expired',
+} as const
+
+export interface EmailChannelConfigApi {
+    /** Email channel ID. */
+    readonly id: string
+    /** Whether the channel handles support or customer communication.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication */
+    readonly kind: EmailChannelKindEnumApi
+    /**
+     * User who owns a customer communication channel, or null for support.
+     * @nullable
+     */
+    readonly owner_id: number | null
+    /** Sender and forwarding source email address. */
+    readonly from_email: string
+    /** Outbound sender display name. */
+    readonly from_name: string
+    /** Sender name for replies a person writes, with `{author_first_name}`. Blank uses the display name. */
+    readonly sender_name_template: string
+    /**
+     * PostHog address to configure as a forwarding destination.
+     * @nullable
+     */
+    readonly forwarding_address: string | null
+    /** Sending domain registered with Mailgun. */
+    readonly domain: string
+    /** Whether Mailgun verified the domain. */
+    readonly domain_verified: boolean
+    /** DNS records required to verify the sending domain. */
+    readonly dns_records: EmailDnsRecordsApi | null
+    /** Exact sender address trusted to supply the customer in X-PostHog-Requester or Reply-To. */
+    readonly trusted_relay_sender: string
+    /** Whether this support channel is the team's fallback sender. */
+    readonly is_default: boolean
+    /** Whether forwarding setup is pending, active, or expired.
+     *
+     * * `pending_confirmation` - Pending confirmation
+     * * `active` - Active
+     * * `confirmation_expired` - Confirmation expired */
+    readonly connection_status: EmailChannelConnectionStatusEnumApi
+    /**
+     * When the pending forwarding setup expires.
+     * @nullable
+     */
+    readonly setup_expires_at: string | null
+    /** Whether an authenticated forwarding confirmation is ready for the owner. */
+    readonly confirmation_available: boolean
+}
+
+export interface EmailConnectResponseApi {
+    /** Whether the channel was connected. */
+    readonly ok: boolean
+    /** Connected email channel. */
+    readonly config: EmailChannelConfigApi
+}
+
+export interface EmailChannelOperationResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+}
+
+export interface EmailSendTestResponseApi {
+    /** Whether the operation succeeded. */
+    readonly ok: boolean
+    /** Address that received the test email. */
+    readonly sent_to: string
+}
+
+export interface EmailSetDisplayNameApi {
+    /** Email channel ID. */
+    config_id: string
+    /**
+     * Display name used for outbound email.
+     * @maxLength 255
+     */
+    from_name: string
+}
+
+export interface EmailSetSenderNameTemplateApi {
+    /** Email channel ID. */
+    config_id: string
+    /**
+     * Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.
+     * @maxLength 255
+     */
+    sender_name_template: string
+}
+
+export interface EmailSetTrustedRelayApi {
+    /** Email channel ID. */
+    config_id: string
+    /** Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery. */
+    trusted_relay_sender: string
+}
+
+export interface EmailStatusResponseApi {
+    /** Connected email channels. */
+    readonly configs: readonly EmailChannelConfigApi[]
+}
+
+export interface EmailVerifyDomainResponseApi {
+    /** Whether Mailgun verified the domain. */
+    readonly domain_verified: boolean
+    /** DNS records required to verify the domain. */
+    readonly dns_records: EmailDnsRecordsApi
+}
+
 export type IntercomImportJobRegionEnumApi =
     (typeof IntercomImportJobRegionEnumApi)[keyof typeof IntercomImportJobRegionEnumApi]
 
@@ -1571,6 +1756,25 @@ export interface ZendeskImportErrorApi {
     /** Human-readable error message. */
     detail: string
 }
+
+export type ConversationsEmailStatusRetrieveParams = {
+    /**
+     * Email channel kind to return. Defaults to support channels.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     * @minLength 1
+     */
+    kind?: ConversationsEmailStatusRetrieveKind
+}
+
+export type ConversationsEmailStatusRetrieveKind =
+    (typeof ConversationsEmailStatusRetrieveKind)[keyof typeof ConversationsEmailStatusRetrieveKind]
+
+export const ConversationsEmailStatusRetrieveKind = {
+    Support: 'support',
+    CustomerCommunication: 'customer_communication',
+} as const
 
 export type ConversationsMacrosListParams = {
     /**
