@@ -78,13 +78,13 @@ _dq='"' _bs=$'\\'
 # are legal in filenames and render correctly, so they are not rejected. Empty means
 # a cd/pwd -P failed upstream, leaving nothing to protect.
 unrenderable_path() { # $1 = path
-    case "$1" in "" | *"$_dq"* | *"$_bs"*) return 0 ;; esac
+    case "$1" in "" | *"$_dq"* | *"$_bs"* | *$'\x1e'* | *$'\x1f'*) return 0 ;; esac # \x1e, \x1f: seen-list separators
     return 1
 }
 
-# Global git config files: the three the base profile names, and every file they
-# include. Git outside the sandbox runs what they set (core.fsmonitor, core.hooksPath),
-# so sandboxed code must not change them. Seatbelt matches physical paths, so every
+# Global git config files: the three the base profile names, the ones GIT_CONFIG_GLOBAL
+# and XDG_CONFIG_HOME select, and every file they include. Git outside the sandbox runs
+# what they set (core.fsmonitor, core.hooksPath), so sandboxed code must not change them. Seatbelt matches physical paths, so every
 # entry on the way to each file is write-denied, a missing one too. Sandboxed git
 # reads none of the included files (see flatten_gitcfg).
 gitcfg_targets=()     # read-allowed: the top-level config files and the symlinks to them
@@ -158,45 +158,62 @@ protect_gitcfg() { # $1 = path as git opens it, $2 = 1 to read-allow
     done
 }
 
-# Writes the include paths in config file $1 to $gitcfg_includes, NUL-separated. Git
-# runs from / with the system and global config off, so neither the current repo nor
-# a broken global config hides an include. Fails unless git exits 0.
+# Reads the include paths in config file $1 into gitcfg_inc_list. Git runs from /
+# with the system and global config off, so neither the current repo nor a broken
+# global config hides an include. Fails unless git exits 0. Nothing is written to
+# $TMPDIR, which sandboxed code can write while this runs.
 list_gitcfg_includes() { # $1 = config file
-    local entry raw="$gitcfg_includes.raw"
-    (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
-        GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        /usr/bin/git config --file "$1" --null --list) >"$raw" 2>/dev/null || return 1
-    : >"$gitcfg_includes"
+    local entry ok=0
+    gitcfg_inc_list=()
     while IFS= read -r -d '' entry; do
+        [[ "$entry" == __ok__ ]] && ok=1 && continue # git keys always contain a dot
         [[ "$entry" == *$'\n'* ]] || continue
         case "${entry%%$'\n'*}" in
-            include.path | includeif.*.path) printf '%s\0' "${entry#*$'\n'}" >>"$gitcfg_includes" ;;
+            include.path | includeif.*.path) gitcfg_inc_list+=("${entry#*$'\n'}") ;;
         esac
-    done <"$raw"
+    done < <(cd / && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        /usr/bin/git config --file "$1" --null --list 2>/dev/null && printf '__ok__\0')
+    [[ $ok -eq 1 ]]
 }
 
-# Includes are followed to git's depth limit of 10, whatever their includeIf
-# condition: git outside the sandbox can meet any of them.
+# The walk starts from every file git can read as global config: the defaults, and
+# the files GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME select.
 gitcfg_queue=()
 for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
     protect_gitcfg "$_cfg" 1 && gitcfg_queue+=("$_cfg")
 done
-gitcfg_includes="$(mktemp "$tmpdir/posthog-dev-sandbox-includes.XXXXXX")" || gitcfg_includes=""
+for _cfg in "${GIT_CONFIG_GLOBAL:-}" "${XDG_CONFIG_HOME:+$XDG_CONFIG_HOME/git/config}"; do
+    case "$_cfg" in
+        "" | /dev/null) continue ;;
+        /*) protect_gitcfg "$_cfg" 0 && gitcfg_queue+=("$_cfg") ;;
+        *) gitcfg_unprotected+="$_cfg (relative paths are not supported)"$'\n' ;;
+    esac
+done
+
+# Includes are followed to git's depth limit of 10, whatever their includeIf
+# condition: git outside the sandbox can meet any of them.
 gitcfg_visited=$'\x1f'
 gitcfg_depth=0
 while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
     gitcfg_next=()
     for _cfg in "${gitcfg_queue[@]}"; do
         /usr/bin/grep -qi 'include' "$_cfg" 2>/dev/null || continue
-        if [[ -z "$gitcfg_includes" ]] || ! list_gitcfg_includes "$_cfg"; then
+        if ! list_gitcfg_includes "$_cfg"; then
             gitcfg_unprotected+="$_cfg (git cannot read it)"$'\n'
             continue
         fi
-        while IFS= read -r -d '' _inc; do
+        _incs=()
+        for _inc in ${gitcfg_inc_list[@]+"${gitcfg_inc_list[@]}"}; do
+            _incs+=("$_inc")
+            # A git that supports :(optional) on includes reads the path after it.
+            [[ "$_inc" != ':(optional)'* ]] || _incs+=("${_inc#":(optional)"}")
+        done
+        for _inc in ${_incs[@]+"${_incs[@]}"}; do
             case "$_inc" in
                 \~/*) _inc="$HOME/${_inc#\~/}" ;;
-                \~*)
-                    gitcfg_unprotected+="$_inc (~user paths are not supported)"$'\n'
+                \~* | '%(prefix)/'*)
+                    gitcfg_unprotected+="$_inc (path form not supported)"$'\n'
                     continue
                     ;;
                 /*) ;;
@@ -209,12 +226,11 @@ while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
             case "$gitcfg_visited" in *$'\x1f'"$_visit"$'\x1f'*) continue ;; esac
             gitcfg_visited+="$_visit"$'\x1f'
             gitcfg_next+=("$_inc")
-        done <"$gitcfg_includes"
+        done
     done
     gitcfg_queue=(${gitcfg_next[@]+"${gitcfg_next[@]}"})
     gitcfg_depth=$((gitcfg_depth + 1))
 done
-[[ -z "$gitcfg_includes" ]] || rm -f "$gitcfg_includes" "$gitcfg_includes.raw"
 
 # Fail closed: sandboxed code could make an unprotected config run commands outside
 # the sandbox the next time git reads it.

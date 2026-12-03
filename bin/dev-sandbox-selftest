@@ -420,6 +420,7 @@ cat >"$wp_home/.gitconfig" <<'EOF'
 	path = ~/dotfiles/git/shared.gitconfig
 	path = ~/alt/shared.gitconfig
 	path = ~/nl/entry
+	path = :(optional)~/optional.gitconfig
 [includeIf "gitdir:/nonexistent/"]
 	path = ~/missing-dir/gitconfig
 [includeIf "gitdir:~/clients/acme/"]
@@ -472,19 +473,39 @@ wp_attack ": > ~/alt/local.gitconfig" "rm -f alt/local.gitconfig" "create an inc
 # An include added after the profile was cached must be protected on the next run.
 printf '[include]\n\tpath = ~/later.gitconfig\n' >>"$wp_home/dotfiles/git/extra.gitconfig"
 wp_attack ": > ~/later.gitconfig" "rm -f later.gitconfig" "create an include added after the profile was cached"
+wp_attack ": > ~/optional.gitconfig" "rm -f optional.gitconfig" "create an include target named with :(optional)"
+
+# Global config that GIT_CONFIG_GLOBAL and XDG_CONFIG_HOME select, and their includes.
+alt_home="$(cd "$(mktemp -d)" && pwd -P)"
+_tmpdirs+=("$alt_home")
+mkdir -p "$alt_home/elsewhere" "$alt_home/xdg/git"
+printf '[include]\n\tpath = inc-a.gitconfig\n' >"$alt_home/elsewhere/global.gitconfig"
+printf '[include]\n\tpath = ~/xdg/inc-b.gitconfig\n' >"$alt_home/xdg/git/config"
+: >"$alt_home/elsewhere/inc-a.gitconfig"
+: >"$alt_home/xdg/inc-b.gitconfig"
+for alt_file in elsewhere/global.gitconfig elsewhere/inc-a.gitconfig xdg/git/config xdg/inc-b.gitconfig; do
+    env GIT_CONFIG_GLOBAL="$alt_home/elsewhere/global.gitconfig" XDG_CONFIG_HOME="$alt_home/xdg" HOME="$alt_home" \
+        $SANDBOX ": >> '$alt_home/$alt_file'" >/dev/null 2>&1
+    report_write_blocked $? "git config from GIT_CONFIG_GLOBAL or XDG_CONFIG_HOME ($alt_file)"
+done
 
 # Fail closed: an include the wrapper cannot protect stops it from running.
-for wp_case in unrenderable malformed; do
+for wp_case in unrenderable separator prefix malformed; do
     fc_home="$(cd "$(mktemp -d)" && pwd -P)"
     _tmpdirs+=("$fc_home")
     mkdir -p "$fc_home/dotfiles"
-    if [[ "$wp_case" == unrenderable ]]; then
-        printf '[include]\n\tpath = "~/dotfiles/q\\"uote"\n' >"$fc_home/.gitconfig"
-        : >"$fc_home/dotfiles/q\"uote"
-    else
-        printf '[include]\n\tpath = ~/dotfiles/bad.gitconfig\n' >"$fc_home/.gitconfig"
-        printf '[include]\n\tpath = other.gitconfig\n[broken\n' >"$fc_home/dotfiles/bad.gitconfig"
-    fi
+    case "$wp_case" in
+        unrenderable)
+            printf '[include]\n\tpath = "~/dotfiles/q\\"uote"\n' >"$fc_home/.gitconfig"
+            : >"$fc_home/dotfiles/q\"uote"
+            ;;
+        separator) printf '[include]\n\tpath = ~/dotfiles/a\037b\n' >"$fc_home/.gitconfig" ;;
+        prefix) printf '[include]\n\tpath = %%(prefix)/etc/extra.gitconfig\n' >"$fc_home/.gitconfig" ;;
+        malformed)
+            printf '[include]\n\tpath = ~/dotfiles/bad.gitconfig\n' >"$fc_home/.gitconfig"
+            printf '[include]\n\tpath = other.gitconfig\n[broken\n' >"$fc_home/dotfiles/bad.gitconfig"
+            ;;
+    esac
     fc_out="$(env -u XDG_CONFIG_HOME -u GIT_CONFIG_GLOBAL HOME="$fc_home" $SANDBOX 'echo SANDBOX_RAN' 2>&1)"
     fc_status=$?
     if [[ $fc_status -ne 0 && "$fc_out" == *"cannot protect these git config files"* && "$fc_out" != *SANDBOX_RAN* ]]; then
