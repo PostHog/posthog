@@ -37,6 +37,7 @@ from posthog.rate_limit import (
     ModelRenameSustainedRateThrottle,
     RunSavedQueryRateThrottle,
 )
+from posthog.rbac.query_access import assert_materializing_keeps_property_rules
 from posthog.temporal.common.client import sync_connect
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
@@ -975,6 +976,8 @@ class DataWarehouseSavedQueryViewSet(TeamAndOrgViewSetMixin, AccessControlViewSe
             body.is_valid(raise_exception=True)
             old_name = saved_query.name
             new_name, context = self._validated_new_name(saved_query, body.validated_data["name"])
+            # The new name can be one a materialized view reads, and that refresh runs without the user.
+            assert_materializing_keeps_property_rules(self.team_id, cast(User, request.user))
 
             def authorize(plan: ModelRenamePlan) -> None:
                 report.plan = plan

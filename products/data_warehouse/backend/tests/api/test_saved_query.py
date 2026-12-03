@@ -368,6 +368,9 @@ class TestSavedQuery(APIBaseTest):
             ("create", "own_rule", 403),
             ("rename", "team_rule", 200),
             ("rename", "own_rule", 403),
+            ("rename_action", "team_rule", 200),
+            ("rename_action", "own_rule", 403),
+            ("rename_action_on_a_query_that_no_longer_resolves", "team_rule", 200),
         ]
     )
     def test_creating_or_renaming_a_view_follows_property_access(self, change: str, rule: str, expected: int) -> None:
@@ -386,10 +389,19 @@ class TestSavedQuery(APIBaseTest):
                 format="json",
             )
         else:
+            sql = "SELECT dropped_column FROM events" if change.endswith("no_longer_resolves") else "SELECT 1 AS x"
             view = DataWarehouseSavedQuery.objects.create(
-                team=self.team, name="event_names", query={"kind": "HogQLQuery", "query": "SELECT 1 AS x"}
+                team=self.team, name="event_names", query={"kind": "HogQLQuery", "query": sql}
             )
-            response = self.client.patch(f"{url}{view.id}", {"name": "event_names_old"}, format="json")
+            if change == "rename":
+                response = self.client.patch(f"{url}{view.id}", {"name": "event_names_old"}, format="json")
+            else:
+                plan = self.client.post(f"{url}{view.id}/rename_plan/", {"name": "event_names_old"}, format="json")
+                response = self.client.post(
+                    f"{url}{view.id}/rename/",
+                    {"name": "event_names_old", "plan_token": plan.json()["plan_token"]},
+                    format="json",
+                )
 
         self.assertEqual(response.status_code, expected, response.content)
 
