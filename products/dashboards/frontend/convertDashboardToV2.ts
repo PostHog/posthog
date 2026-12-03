@@ -14,8 +14,8 @@ export function useCanConvertToV2(dashboard: Pick<DashboardType, 'user_access_le
     const { user } = useValues(userLogic)
     const hasDashboardV2 = useFeatureFlag('DASHBOARD_V2')
     const hasDashboardV2Users = useFeatureFlag('DASHBOARD_V2_USERS')
-    // TODO(2026-12-03): drop the staff check only once conversion copies the source dashboard's access rules to the
-    // new board (per-board rules come with #143092). Until then a converted board falls back to project-level access.
+    // TODO(2026-12-03): once #143092 adds per-board access rules, copy the source dashboard's rules to the new board.
+    // Until then a converted board falls back to project-level access.
     // Staff only while the conversion is checked against real dashboards.
     return (
         !!user?.is_staff &&
