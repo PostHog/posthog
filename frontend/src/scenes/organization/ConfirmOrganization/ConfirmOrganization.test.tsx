@@ -17,6 +17,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { ConfirmOrganization } from './ConfirmOrganization'
+import { confirmOrganizationLogic } from './confirmOrganizationLogic'
 
 describe('ConfirmOrganization', () => {
     beforeEach(() => {
@@ -72,6 +73,27 @@ describe('ConfirmOrganization', () => {
         expect(roleSelect).toHaveFocus()
         expect(roleSelect).toHaveClass('LemonButton--status-danger')
         expect(screen.getByText('Please select your role to continue')).toBeInTheDocument()
+    })
+
+    it('offers a fresh login with the same provider, keeping the next page, when the request timed out', async () => {
+        useMocks({ post: { '/api/social_signup/': () => [504] } })
+        router.actions.push('/organization/confirm-creation', {
+            email: 'spike@spike.com',
+            first_name: 'Spike',
+            backend: 'google-oauth2',
+            next: '/oauth/authorize?client_id=example',
+        })
+        confirmOrganizationLogic.actions.setConfirmOrganizationValues({
+            organization_name: 'Spikes Inc',
+            role_at_organization: 'engineering',
+        })
+
+        await userEvent.click(screen.getByText('Create organization'))
+
+        expect(await screen.findByText(/There was a problem creating your organization/)).toBeInTheDocument()
+        const href = screen.getByText('Continue with Google').closest('a')?.getAttribute('href') ?? ''
+        expect(href).toContain('/login/google-oauth2/')
+        expect(new URLSearchParams(href.split('?')[1]).get('next')).toEqual('/oauth/authorize?client_id=example')
     })
 
     it('leaves out only the organization name in the short step', () => {

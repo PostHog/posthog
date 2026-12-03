@@ -5,6 +5,7 @@ import { Link } from '@posthog/lemon-ui'
 
 import SignupReferralSource from 'lib/components/SignupReferralSource'
 import SignupRoleSelect from 'lib/components/SignupRoleSelect'
+import { SSOEnforcedLoginButton, SocialLoginButtons } from 'lib/components/SocialLoginButton/SocialLoginButton'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonInput } from 'lib/lemon-ui/LemonInput/LemonInput'
@@ -24,7 +25,7 @@ export const scene: SceneExport = {
 }
 
 export function ConfirmOrganization(): JSX.Element {
-    const { isConfirmOrganizationSubmitting, email, showNewOrgWarning, isShortStep } =
+    const { isConfirmOrganizationSubmitting, email, showNewOrgWarning, isShortStep, submitRecovery } =
         useValues(confirmOrganizationLogic)
     const { setShowNewOrgWarning } = useActions(confirmOrganizationLogic)
 
@@ -61,6 +62,27 @@ export function ConfirmOrganization(): JSX.Element {
         >
             <AuthSceneCard footer={footer} showPendingConnection>
                 <AuthCardTitle title="Create a new organization" sub="Your own corner of PostHog." />
+                {submitRecovery && (
+                    <AuthBanner variant="warning" className="mb-4">
+                        <p className="m-0 mb-3">
+                            {submitRecovery.reason === 'timed_out'
+                                ? 'There was a problem creating your organization. Log in again to finish signing up.'
+                                : 'Your login session expired. Log in again to finish signing up.'}
+                        </p>
+                        {submitRecovery.provider ? (
+                            <SSOEnforcedLoginButton
+                                provider={submitRecovery.provider}
+                                email={email}
+                                actionText="Continue"
+                                type="primary"
+                                // pinned: autocapture selects the recovery click by this
+                                data-attr="social-signup-recovery-continue"
+                            />
+                        ) : (
+                            <SocialLoginButtons />
+                        )}
+                    </AuthBanner>
+                )}
                 <Form
                     logic={confirmOrganizationLogic}
                     formKey="confirmOrganization"

@@ -5,15 +5,17 @@ import {
 
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import { HttpResponse } from 'msw'
 import posthog, { PostHog } from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { useMocks } from '~/mocks/jest'
+import type { MockSignature } from '~/mocks/utils'
 import { initKeaTests } from '~/test/init'
 
-import { confirmOrganizationLogic } from './confirmOrganizationLogic'
+import { type SubmitRecovery, confirmOrganizationLogic } from './confirmOrganizationLogic'
 
 const AI_REFERRING_DOMAIN = 'chatgpt.com'
 
@@ -195,6 +197,63 @@ describe('confirmOrganizationLogic', () => {
                 logic.actions.submitConfirmOrganization()
             }).toDispatchActions(['submitConfirmOrganizationRequest'])
         })
+
+        it.each<[string, MockSignature, string, SubmitRecovery | null]>([
+            ['a gateway timeout', () => [504], 'google-oauth2', { reason: 'timed_out', provider: 'google-oauth2' }],
+            ['no answer at all', () => HttpResponse.error(), 'github', { reason: 'timed_out', provider: 'github' }],
+            [
+                'an expired login session',
+                () => [
+                    400,
+                    {
+                        type: 'validation_error',
+                        code: 'social_session_expired',
+                        detail: 'Your login session expired. Log in again to continue.',
+                        attr: null,
+                    },
+                ],
+                'google-oauth2',
+                { reason: 'session_expired', provider: 'google-oauth2' },
+            ],
+            [
+                'a timeout with an unknown backend',
+                () => [504],
+                'not-a-provider',
+                { reason: 'timed_out', provider: null },
+            ],
+            [
+                'a field error',
+                () => [
+                    400,
+                    {
+                        type: 'validation_error',
+                        code: 'invalid_input',
+                        detail: 'This name is not allowed.',
+                        attr: 'organization_name',
+                    },
+                ],
+                'google-oauth2',
+                null,
+            ],
+        ])(
+            'after %s, offers a fresh login only when retrying the form cannot work',
+            async (_, response, backend, recovery) => {
+                useMocks({ post: { '/api/social_signup/': response } })
+                router.actions.push('/organization/confirm-creation', { email: 'spike@example.com', backend })
+                logic.actions.setConfirmOrganizationValues({
+                    first_name: 'Spike',
+                    organization_name: 'Spikes Inc',
+                    role_at_organization: 'engineering',
+                })
+
+                await expectLogic(logic, () => logic.actions.submitConfirmOrganization()).toFinishAllListeners()
+
+                expect(logic.values.submitRecovery).toEqual(recovery)
+                expect(logic.values.confirmOrganizationManualErrors).toEqual(
+                    recovery ? {} : { organization_name: 'This name is not allowed.' }
+                )
+            }
+        )
     })
 
     describe('short step for a signup with a pending OAuth connection', () => {
