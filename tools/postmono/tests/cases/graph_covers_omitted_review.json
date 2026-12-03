@@ -1,0 +1,32 @@
+{
+    "stage": "review",
+    "diff": ["D\tapps/alpha/old.py"],
+    "evidence": {
+        "graph.json": {
+            "format": 1,
+            "complete": true,
+            "units": {
+                "alpha": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "beta": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "gamma": {
+                    "isolated": true,
+                    "watched": []
+                },
+                "delta": {
+                    "isolated": true,
+                    "watched": ["libs/delta/api.py"]
+                }
+            },
+            "imports": {
+                "alpha": ["delta"],
+                "beta": ["alpha", "gamma"]
+            }
+        }
+    }
+}

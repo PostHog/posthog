@@ -41,9 +41,10 @@ DEFAULT_EVIDENCE: dict[str, Any] = {
 
 
 class CaseRun:
-    def __init__(self, case_path: Path, workdir: Path) -> None:
+    def __init__(self, case_path: Path, workdir: Path, config: Path = MODEL_REPO / "postmono.toml") -> None:
         self.case = json.loads(case_path.read_text())
         self.workdir = workdir
+        self.config = config
         workdir.mkdir(parents=True, exist_ok=True)
         evidence = {**DEFAULT_EVIDENCE, **self.case.get("evidence", {})}
         for name, content in evidence.items():
@@ -65,7 +66,7 @@ class CaseRun:
         facts_file = self.workdir / f"facts-{facts['stage']}-{facts['full_pass']}.json"
         facts_file.write_text(json.dumps(facts))
         out = self.workdir / f"plan-{facts['stage']}-{facts['full_pass']}.json"
-        argv = ["pick", "--root", str(MODEL_REPO), "--evidence-dir", str(self.workdir)]
+        argv = ["pick", "--root", str(MODEL_REPO), "--config", str(self.config), "--evidence-dir", str(self.workdir)]
         argv += ["--diff-file", str(self.workdir / "diff.txt"), "--facts", str(facts_file), "--out", str(out)]
         assert Cli().run(argv) == 0
         raw = out.read_bytes()
@@ -116,6 +117,18 @@ def test_invariants_hold_on_every_stage(case_path: Path, tmp_path: Path) -> None
                     assert later_target["verdict"] in ("run", "skipped"), f"{name} defers {target_id} to {later}"
                     if part is not None and later_target["verdict"] == "run":
                         assert later_target["variants"][part] == {"run": "full"}
+
+
+def test_shared_selector_answers_each_suite_only_for_its_own_variants(tmp_path: Path) -> None:
+    text = (MODEL_REPO / "postmono.toml").read_text()
+    text = text.replace('groups = ["units", "core"]', 'groups = ["units", "core", "edge"]')
+    text = text.replace('groups = ["core"]', 'groups = ["core", "edge"]')
+    config = tmp_path / "postmono.toml"
+    config.write_text(text + '\n[suites.edge]\nvariants = ["wide"]\nsubset_from = "chooser"\n')
+    case = tmp_path / "case.json"
+    case.write_text(json.dumps({"stage": "review", "diff": ["M\tshared/core.py"]}))
+    plan, _ = CaseRun(case, tmp_path / "run", config).pick()
+    assert plan["targets"]["edge"]["variants"] == {"wide": {"run": "full"}}
 
 
 def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:

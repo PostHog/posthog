@@ -94,6 +94,8 @@ With `--root`, it also refuses an `[[inputs]]` row that names a unit with no dir
 ```
 
 A unit the graph does not list counts as non-isolated.
+Every isolated unit needs a `watched` list, and the file needs `covers` and an `imports` table, which may leave out a unit that imports nothing.
+Without them the graph reads as malformed, which widens the plan.
 
 **Selector evidence** (`kind = "selector"`):
 
@@ -117,6 +119,8 @@ A producer writes `disabled` when the selector is switched off for the run, so i
 A missing file reads as `not_run` too, but stays untrusted: the planner runs in full what the subset would have narrowed.
 
 A list field that is not a list of strings makes the whole file unknown, so the plan widens as if it were missing.
+So does a `subset` key that is no variant of a suite whose `subset_from` names this selector.
+A suite counts only the files under its own variants, so a selector that several suites share can leave one of them with an empty selection.
 
 **Reach evidence** (`kind = "reach"`, read only when a changed file matches its `triggers`):
 

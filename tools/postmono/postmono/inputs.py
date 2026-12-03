@@ -177,8 +177,8 @@ class SelectorEvidence:
         # missing file also reads as not_run, but nothing then says the answer is empty, so it stays untrusted.
         return self.status == "ok" or (self.present and self.status == "not_run")
 
-    def files(self) -> list[str]:
-        return sorted({file for files in self.subset.values() for file in files})
+    def files(self, variants: tuple[str, ...]) -> list[str]:
+        return sorted({file for variant in variants for file in self.subset.get(variant, ())})
 
 
 @dataclass(frozen=True)
@@ -249,6 +249,10 @@ class EvidenceFields:
     def _is_strings(self, value: Any) -> bool:
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
+    def require(self, key: str) -> None:
+        if key not in self.data:
+            raise MalformedEvidence(f"{self.where} has no {key}")
+
     def strings(self, key: str) -> list[str]:
         value = self.data.get(key, [])
         if not self._is_strings(value):
@@ -284,7 +288,10 @@ class EvidenceReader:
 
     def read(self, config: Config, changes: ChangeSet) -> EvidenceSet:
         graph = self._graph(config)
-        selectors = {source.name: self._selector(source.file) for source in config.evidence_of_kind("selector")}
+        selectors = {
+            source.name: self._selector(source.file, self._variants_reading(config, source.name))
+            for source in config.evidence_of_kind("selector")
+        }
         reach: dict[str, ReachEvidence] = {}
         for source in config.evidence_of_kind("reach"):
             if any(source.triggers.match(file) for file in changes.files):
@@ -322,19 +329,32 @@ class EvidenceReader:
             units = {
                 unit: EvidenceFields(entry, f"{file} unit {unit}") for unit, entry in fields.table("units").items()
             }
+            isolated = frozenset(unit for unit, entry in units.items() if entry.data.get("isolated") is True)
+            # An empty watched list hides an isolated unit's contract changes, an empty imports table hides every
+            # importer, and empty covers hide deleted unit files, so each narrows the plan. A missing one is unknown,
+            # not empty. A unit that imports nothing may still be left out of the imports table.
+            for unit in isolated:
+                units[unit].require("watched")
+            fields.require("imports")
+            fields.require("covers")
             return GraphEvidence(
                 present=True,
                 complete=complete,
                 reason="" if complete else f"{file} says it is incomplete",
                 covers=GlobSet(fields.strings("covers")),
-                isolated=frozenset(unit for unit, entry in units.items() if entry.data.get("isolated") is True),
+                isolated=isolated,
                 watched={unit: frozenset(entry.strings("watched")) for unit, entry in units.items()},
                 imports={unit: frozenset(imported) for unit, imported in fields.string_lists("imports").items()},
             )
         except MalformedEvidence as error:
             return GraphEvidence(False, False, f"malformed: {error}", GlobSet([]), frozenset(), {}, {})
 
-    def _selector(self, file: str) -> SelectorEvidence:
+    def _variants_reading(self, config: Config, selector: str) -> frozenset[str]:
+        return frozenset(
+            variant for suite in config.suites if suite.subset_from == selector for variant in suite.variants
+        )
+
+    def _selector(self, file: str, variants: frozenset[str]) -> SelectorEvidence:
         data, reason = self._load(file)
         if data is None:
             return SelectorEvidence(False, "not_run", reason, (), False, {}, frozenset())
@@ -348,13 +368,19 @@ class EvidenceReader:
             return SelectorEvidence(True, "disabled", str(data.get("reason", "")), (), False, {}, frozenset())
         try:
             fields = EvidenceFields(data, file)
+            subset = {variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()}
+            # No suite runs the tests listed under a variant it does not configure. Trusting such an answer would let
+            # its files stand in for a cascade while every configured variant defers, so the suite would run nothing.
+            unknown = sorted(set(subset) - variants)
+            if unknown:
+                raise MalformedEvidence(f"{file} subset names {', '.join(unknown)}, which no suite reading it runs")
             return SelectorEvidence(
                 present=True,
                 status=status,
                 reason=str(data.get("reason", "")),
                 full_run=tuple(sorted(fields.strings("full_run"))),
                 sees_cascades=data.get("sees_cascades") is True,
-                subset={variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()},
+                subset=subset,
                 units=frozenset(fields.strings("units")),
             )
         except MalformedEvidence as error:

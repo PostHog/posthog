@@ -5,6 +5,7 @@
         "graph.json": {
             "format": 1,
             "complete": false,
+            "covers": ["**/*.py"],
             "units": {},
             "imports": {}
         }

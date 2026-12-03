@@ -132,7 +132,9 @@ class ObligationBuilder:
         graph = self.evidence.graph
         for change in links.linked_changes(self.changes.files):
             owner = self.inventory.owner_of(change.path)
-            if owner is not None and owner in graph.isolated and change.path not in graph.watched.get(owner, ()):
+            outside_contract = owner in graph.isolated and change.path not in graph.watched.get(owner, ())
+            # Only a usable graph can say a link stays outside an isolated unit's contract.
+            if owner is not None and graph.usable() and outside_contract:
                 # An isolated unit's contract is its watched set. The planner this policy replaced lets a link outside
                 # that set run the unit and no more. A watched link is a contract change, which the placement below
                 # gives it.
@@ -296,7 +298,9 @@ class ObligationBuilder:
         for suite in self.config.suites:
             self.obligations.add(suite.id, "outside_selector", files)
             selector = self._selector(suite.subset_from)
-            if selector is None or not selector.trusted() or selector.files():
+            # A selector shared by several suites can select tests for another suite's variants only, which still
+            # leaves this suite with an empty selection.
+            if selector is None or not selector.trusted() or selector.files(suite.variants):
                 continue
             if self._empty_selection_expected(suite, selector):
                 continue
@@ -324,10 +328,11 @@ class ObligationBuilder:
     def _selected(self) -> None:
         for suite in self.config.suites:
             selector = self._selector(suite.subset_from)
-            if selector is None or not selector.trusted() or not selector.files():
+            if selector is None or not selector.trusted():
                 continue
-            if self.obligations.kinds(suite.id) & set(NARROWABLE_KINDS):
-                self.obligations.add(suite.id, "selected", selector.files())
+            files = selector.files(suite.variants)
+            if files and self.obligations.kinds(suite.id) & set(NARROWABLE_KINDS):
+                self.obligations.add(suite.id, "selected", files)
         selector = self._selector(self.config.units_subset_from)
         if selector is None or not selector.trusted():
             return
