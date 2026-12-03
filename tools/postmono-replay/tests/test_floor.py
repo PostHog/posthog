@@ -66,6 +66,12 @@ def floor_violations(
             "policy and evidence producers (postmono.toml): unit signals does not run",
         ),
         (
+            ["M\ttools/postmono/postmono/planner.py"],
+            {"ready": plan({"surveys": {"verdict": "run"}, "django": FULL_DJANGO})},
+            {},
+            "policy and evidence producers (tools/postmono/postmono/planner.py): unit signals does not run",
+        ),
+        (
             ["M\tproducts/replay_vision/skills/exploring-replay-vision-observations/SKILL.md"],
             {
                 "ready": plan(
@@ -208,6 +214,7 @@ def floor_violations(
         "full-plan-defers",
         "deferral-lands-nowhere",
         "policy-change-runs-a-subset",
+        "planner-change-runs-a-subset",
         "seeded-skill-skips-its-reader",
         "floor-stage-missing-from-the-plans",
         "suite-with-no-variants",
@@ -306,6 +313,7 @@ def test_floor_flags_plans_that_agreement_with_the_old_planner_would_not(
             },
             {},
         ),
+        (["M\ttools/postmono/owners.yaml"], RUNS_NOTHING_UNTIL_MASTER, {}),
     ],
     ids=[
         "runs-everything",
@@ -319,6 +327,7 @@ def test_floor_flags_plans_that_agreement_with_the_old_planner_would_not(
         "vendor-deletion-beside-a-hogli-command-that-starts-no-backend-job",
         "vendor-deletion-beside-hogli-markdown",
         "vendor-test-helper-deletion-beside-an-admitted-file-runs-its-owner",
+        "postmono-owners-file-no-producer-reads",
     ],
 )
 def test_floor_accepts_plans_the_design_allows(diff: list[str], plans: dict[str, Any], options: dict[str, Any]) -> None:
