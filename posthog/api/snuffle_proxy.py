@@ -31,7 +31,7 @@ from rest_framework.request import Request
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api_queries_budget import debit
-from posthog.clickhouse.client.connection import ClickHouseUser, Workload, connection_creds
+from posthog.clickhouse.client.connection import ClickHouseCredentials, ClickHouseUser, Workload, connection_creds
 from posthog.hogql_queries.query_runner import api_queries_budget_enforcement_enabled, get_api_queries_budget_status
 from posthog.permissions import PostHogFeatureFlagPermission
 from posthog.rate_limit import ClickHouseBurstRateThrottle, ClickHouseSustainedRateThrottle
@@ -132,10 +132,18 @@ def _snuffle_auth(ch_user: ClickHouseUser, workload: Workload) -> HTTPBasicAuth 
     if (creds := connection_creds(workload, ch_user)) is not None:
         return HTTPBasicAuth(creds.user, creds.read_password())
     if workload == Workload.METRICS:
-        user, password = settings.SNUFFLE_METRICS_USER, settings.SNUFFLE_METRICS_PASSWORD
+        fallback = ClickHouseCredentials(
+            user=settings.SNUFFLE_METRICS_USER,
+            password=settings.SNUFFLE_METRICS_PASSWORD,
+            password_file=settings.SNUFFLE_METRICS_PASSWORD_FILE,
+        )
     else:
-        user, password = settings.SNUFFLE_APM_USER, settings.SNUFFLE_APM_PASSWORD
-    return HTTPBasicAuth(user, password) if user else None
+        fallback = ClickHouseCredentials(
+            user=settings.SNUFFLE_APM_USER,
+            password=settings.SNUFFLE_APM_PASSWORD,
+            password_file=settings.SNUFFLE_APM_PASSWORD_FILE,
+        )
+    return HTTPBasicAuth(fallback.user, fallback.read_password()) if fallback.user else None
 
 
 def snuffle_request(
