@@ -566,7 +566,12 @@ class TestLookupRows:
                 ScriptedResponse(
                     json={
                         "data": first,
-                        "meta": {"page": {"size": LIST_PAGE_SIZE, "next": f"/v1{path}?page%5Bafter%5D=c2"}},
+                        "meta": {
+                            "page": {
+                                "size": LIST_PAGE_SIZE,
+                                "next": f"/v1{path}?evaluated_at=2026-06-15T12%3A00%3A00Z&page%5Bafter%5D=c2",
+                            }
+                        },
                     }
                 ),
                 ScriptedResponse(json={"data": second, "meta": {"page": {"size": LIST_PAGE_SIZE, "next": None}}}),
@@ -578,16 +583,15 @@ class TestLookupRows:
         assert result.paths == [f"/v1{path}", f"/v1{path}"]
         assert result.params("page[after]") == [None, "c2"]
         assert result.params("sort") == [sort, sort]
+        # Balances keep the budget windows the first page was evaluated in.
+        assert result.params("evaluated_at") == [None, "2026-06-15T12:00:00Z"]
 
 
-def _events_page(*ids: str, next_cursor: str | None = None) -> ScriptedResponse:
+def _events_page(*ids: str, next_cursor: str | None = None, time: str = "2026-06-15T10:00:00.000Z") -> ScriptedResponse:
     next_uri = f"/v1/ai-cost-management/events?page%5Bafter%5D={next_cursor}" if next_cursor else None
     return ScriptedResponse(
         json={
-            "data": [
-                {"id": event_id, "source": "//control-planes/cp-1", "time": "2026-06-15T10:00:00.000Z"}
-                for event_id in ids
-            ],
+            "data": [{"id": event_id, "source": "//control-planes/cp-1", "time": time} for event_id in ids],
             "meta": {"page": {"size": LIST_PAGE_SIZE, "next": next_uri}},
         }
     )
@@ -634,22 +638,51 @@ class TestAiUsageEvents:
         assert result.params("sort") == ["time"] * 3
         assert result.params("page[after]") == [None, "c1", "c2"]
         assert result.saved_states == [
-            KongKonnectResumeConfig(start=expected_start, page_after="c1"),
-            KongKonnectResumeConfig(start=expected_start, page_after="c2"),
+            KongKonnectResumeConfig(start=expected_start, end="2026-06-15T12:00:00Z", page_after="c1"),
+            KongKonnectResumeConfig(start=expected_start, end="2026-06-15T12:00:00Z", page_after="c2"),
         ]
         assert result.response is not None
         assert result.response.sort_mode == "asc"
         assert result.response.primary_keys == ["source", "id"]
 
     @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
-    def test_resume_keeps_saved_start_and_cursor(self) -> None:
-        resume = KongKonnectResumeConfig(start="2026-06-01T00:00:00Z", page_after="c7")
-
-        result = _driver().run("ai_usage_events", [_events_page("e-8")], resume_state=resume)
+    def test_stops_at_events_newer_than_the_run_start(self) -> None:
+        result = _driver().run(
+            "ai_usage_events",
+            [
+                ScriptedResponse(
+                    json={
+                        "data": [
+                            {"id": "e-1", "source": "//principals/p-1", "time": "2026-06-15T11:59:59.999Z"},
+                            {"id": "e-2", "source": "//principals/p-1", "time": "2026-06-15T12:00:00.000Z"},
+                        ],
+                        "meta": {"page": {"next": "/v1/ai-cost-management/events?page%5Bafter%5D=c1"}},
+                    }
+                )
+            ],
+        )
 
         assert result.raised is None
-        assert result.params("filter[time][gte]") == ["2026-06-01T00:00:00Z"]
-        assert result.params("page[after]") == ["c7"]
+        assert [row["id"] for row in result.rows] == ["e-1"]
+        assert len(result.requests) == 1
+        assert result.saved_states == []
+
+    @time_machine.travel("2026-06-15T12:00:00Z", tick=False)
+    def test_resume_keeps_saved_window_and_cursor(self) -> None:
+        resume = KongKonnectResumeConfig(start="2026-06-01T00:00:00Z", end="2026-06-02T00:00:00Z", page_after="c7")
+
+        result = _driver().run(
+            "ai_usage_events",
+            [
+                _events_page("e-8", next_cursor="c8", time="2026-06-01T23:00:00.000Z"),
+                _events_page("e-9", time="2026-06-02T01:00:00.000Z"),
+            ],
+            resume_state=resume,
+        )
+
+        assert result.raised is None
+        assert result.params("filter[time][gte]") == ["2026-06-01T00:00:00Z"] * 2
+        assert result.params("page[after]") == ["c7", "c8"]
         assert [row["id"] for row in result.rows] == ["e-8"]
 
 
