@@ -6,6 +6,7 @@ const SOURCE_NAMES: Record<ImportReport['source'], string> = {
     'grafana-v2': 'Grafana 12',
     newrelic: 'New Relic',
     posthog: 'PostHog',
+    'dashboards-v2': 'PostHog',
 }
 
 const REQUIREMENT_NAMES: Record<keyof ImportRequirements, string> = {
