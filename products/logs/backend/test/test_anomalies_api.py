@@ -9,6 +9,9 @@ from django.test import SimpleTestCase
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.models import OrganizationMembership
+
+from products.access_control.backend.facade.testing import set_member_property_access
 from products.apm.backend.facade.api import BaselineStage, Direction, IssueState, TrafficTier, VerdictType
 from products.logs.backend.anomaly_scan import ScanBucket, ScanBudgetExceeded, ScanIssue, ScanResult, ScanSeries
 from products.logs.backend.presentation.views.anomalies_api import (
@@ -186,17 +189,23 @@ class TestLogsAnomalyScanAPI(APIBaseTest):
         assert issue["state"] == "active"
         assert issue["resolved_at"] is None
 
-    def test_repeat_scan_is_served_from_cache(self):
+    @parameterized.expand([("same_access", False, 1), ("restricted_since", True, 2)])
+    def test_repeat_scan_is_served_from_cache_only_to_members_with_the_same_access(
+        self, _name: str, restricted_on_repeat: bool, scans: int
+    ):
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="admin")
         with patch(
             "products.logs.backend.presentation.views.anomalies_api.run_scan", return_value=_scan_result()
         ) as run:
             first = self.client.post(self.url, self._payload(), format="json")
+            if restricted_on_repeat:
+                self.organization_membership.level = OrganizationMembership.Level.MEMBER
+                self.organization_membership.save()
             second = self.client.post(self.url, self._payload(), format="json")
 
         assert first.status_code == status.HTTP_200_OK
         assert second.status_code == status.HTTP_200_OK
-        run.assert_called_once()
-        assert first.json() == second.json()
+        assert run.call_count == scans
 
     def test_budget_exhaustion_returns_422(self):
         with patch(
@@ -233,6 +242,24 @@ class TestLogsSeriesBandsAPI(APIBaseTest):
         self._ff_patcher = patch("posthoganalytics.feature_enabled", return_value=True)
         self._ff_patcher.start()
         self.addCleanup(self._ff_patcher.stop)
+
+    @parameterized.expand([("same_access", False, 1), ("restricted_since", True, 2)])
+    def test_repeat_request_is_served_from_cache_only_to_members_with_the_same_access(
+        self, _name: str, restricted_on_repeat: bool, fetches: int
+    ):
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="admin")
+        with patch(
+            "products.logs.backend.presentation.views.anomalies_api.run_series_bands", return_value=_bands_result()
+        ) as run:
+            first = self.client.post(self.url, {"serviceName": "svc"}, format="json")
+            if restricted_on_repeat:
+                self.organization_membership.level = OrganizationMembership.Level.MEMBER
+                self.organization_membership.save()
+            second = self.client.post(self.url, {"serviceName": "svc"}, format="json")
+
+        assert first.status_code == status.HTTP_200_OK, first.json()
+        assert second.status_code == status.HTTP_200_OK, second.json()
+        assert run.call_count == fetches
 
     def test_invalid_body_is_rejected_before_querying(self):
         with patch("products.logs.backend.presentation.views.anomalies_api.run_series_bands") as run:
