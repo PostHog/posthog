@@ -294,9 +294,19 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
             ("unknown_id", None),
             ("another_teams_row", "other_team"),
             ("kept_to_the_chosen_kinds", "copy", "failure,revenue"),
+            ("deprecated_names", "copy", "failure,revenue", "watch"),
+            ("new_names_win_over_deprecated", "copy", "failure,revenue", "highlight", "watch_category"),
+            ("new_group_wins_over_deprecated", "copy", None, "highlight", "watch_group"),
         ]
     )
-    def test_filter_by_watch_group(self, _name: str, asked: str | None, categories: str | None = None) -> None:
+    def test_filter_by_highlight_group(
+        self,
+        _name: str,
+        asked: str | None,
+        categories: str | None = None,
+        prefix: str = "highlight",
+        ignored: str | None = None,
+    ) -> None:
         rows = {
             name: self._create_observation(
                 session_id=name, status=ObservationStatus.SUCCEEDED, completed_at=timezone.now()
@@ -325,7 +335,9 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         )
         set_rank(other_row, group=root_id)
         member = {"other_team": str(other_row.id), None: str(uuid.uuid4())}.get(asked) or str(rows[str(asked)].id)
-        query = f"watch_group={member}" + (f"&watch_category={categories}" if categories else "")
+        query = f"{prefix}_group={member}" + (f"&{prefix}_category={categories}" if categories else "")
+        if ignored:
+            query += f"&{ignored}=" + (str(rows["other"].id) if ignored == "watch_group" else "struggle")
         resp = self.client.get(f"{self.observations_url(str(self.scanner.id))}?{query}")
 
         self.assertEqual(resp.status_code, 200)
@@ -521,6 +533,7 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
             ("status=bogus", "status"),
             ("triggered_by=hack", "triggered_by"),
             ("verdict=maybe", "verdict"),
+            ("highlight_category=routine", "highlight_category"),
             ("watch_category=routine", "watch_category"),
             ("min_score=low", "min_score"),
             ("max_score=high", "max_score"),

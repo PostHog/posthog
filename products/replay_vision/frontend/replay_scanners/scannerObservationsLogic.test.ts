@@ -352,16 +352,26 @@ describe('scannerObservationsLogic', () => {
                 { variant: 'control' },
             ],
             [
-                'watch group',
-                (l) => l.actions.setObservationFilters({ watchGroup: 'group-1' }),
-                { watch_group: 'group-1' },
-                { watch_group: 'group-1' },
+                'highlight group',
+                (l) => l.actions.setObservationFilters({ highlightGroup: 'group-1' }),
+                { highlight_group: 'group-1' },
+                { highlight_group: 'group-1' },
             ],
             [
-                'watch category link',
+                'pre-rename highlight group link',
                 () => router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' }),
                 { watch_group: 'group-1', watch_category: 'bug' },
-                { watch_group: 'group-1', watch_category: 'bug' },
+                { highlight_group: 'group-1', highlight_category: 'bug' },
+            ],
+            [
+                'highlight category link',
+                () =>
+                    router.actions.push(urls.replayVision('sid'), {
+                        highlight_group: 'group-1',
+                        highlight_category: 'bug',
+                    }),
+                { highlight_group: 'group-1', highlight_category: 'bug' },
+                { highlight_group: 'group-1', highlight_category: 'bug' },
             ],
             [
                 'sort',
@@ -410,7 +420,10 @@ describe('scannerObservationsLogic', () => {
             ['status', (l: typeof scannedLogic) => l.actions.setObservationFilters({ status: ['failed'] })],
             ['backfill', (l: typeof scannedLogic) => l.actions.setObservationFilters({ backfillId: 'backfill-1' })],
             ['variant', (l: typeof scannedLogic) => l.actions.setObservationFilters({ variant: 'variant-1' })],
-            ['watch group', (l: typeof scannedLogic) => l.actions.setObservationFilters({ watchGroup: 'group-1' })],
+            [
+                'highlight group',
+                (l: typeof scannedLogic) => l.actions.setObservationFilters({ highlightGroup: 'group-1' }),
+            ],
         ])('changing the %s filter resets the page to 1', async (_, applyFilter) => {
             scannedLogic.actions.setObservationsPage(5)
             expect(scannedLogic.values.observationsPage).toBe(5)
@@ -419,13 +432,13 @@ describe('scannerObservationsLogic', () => {
             }).toMatchValues({ observationsPage: 1 })
         })
 
-        it('drops the watch category from the URL along with its watch group', async () => {
-            router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' })
+        it('drops the highlight category from the URL along with its highlight group', async () => {
+            router.actions.push(urls.replayVision('sid'), { highlight_group: 'group-1', highlight_category: 'bug' })
             await expectLogic(scannedLogic, () =>
-                scannedLogic.actions.setObservationFilters({ watchGroup: null })
+                scannedLogic.actions.setObservationFilters({ highlightGroup: null })
             ).toFinishAllListeners()
-            expect(router.values.searchParams.watch_group).toBeUndefined()
-            expect(router.values.searchParams.watch_category).toBeUndefined()
+            expect(router.values.searchParams.highlight_group).toBeUndefined()
+            expect(router.values.searchParams.highlight_category).toBeUndefined()
         })
 
         it('changing sort resets page back to 1', async () => {

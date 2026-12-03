@@ -54375,6 +54375,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -54437,16 +54447,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],
@@ -55740,6 +55740,16 @@
                     "csv": false
                 },
                 {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
+                    "csv": false
+                },
+                {
                     "param": "include_routine",
                     "key": "include_routine",
                     "csv": false
@@ -55803,16 +55813,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -55873,6 +55873,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -55949,16 +55959,6 @@
                     "param": "verdict",
                     "key": "verdict",
                     "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
-                    "csv": false
                 }
             ],
             "body": null,
@@ -56018,6 +56018,16 @@
                 {
                     "param": "group",
                     "key": "group",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_category",
+                    "key": "highlight_category",
+                    "csv": false
+                },
+                {
+                    "param": "highlight_group",
+                    "key": "highlight_group",
                     "csv": false
                 },
                 {
@@ -56083,16 +56093,6 @@
                 {
                     "param": "verdict",
                     "key": "verdict",
-                    "csv": false
-                },
-                {
-                    "param": "watch_category",
-                    "key": "watch_category",
-                    "csv": false
-                },
-                {
-                    "param": "watch_group",
-                    "key": "watch_group",
                     "csv": false
                 }
             ],
