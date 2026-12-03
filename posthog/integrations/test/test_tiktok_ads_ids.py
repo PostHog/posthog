@@ -4,6 +4,7 @@ from typing import Any
 from posthog.test.base import BaseTest
 
 from django.apps import apps
+from django.db import connection
 from django.test import SimpleTestCase
 
 from parameterized import parameterized
@@ -52,6 +53,10 @@ class TestTikTokAdsIdsMigration(BaseTest):
             team=self.team, kind=kind, config=config, sensitive_config=sensitive_config or {"access_token": "x"}
         )
 
+    def _run_migration(self) -> None:
+        with connection.schema_editor() as schema_editor:
+            store_tiktok_ads_ids_as_strings(apps, schema_editor)
+
     def _reload(self, row: Integration) -> Integration:
         return Integration.objects._with_auth(ANY).get(id=row.id)
 
@@ -66,7 +71,7 @@ class TestTikTokAdsIdsMigration(BaseTest):
         with self.assertRaises(LossyNumber):
             snapshot_of(self._reload(tiktok))
 
-        store_tiktok_ads_ids_as_strings(apps, None)
+        self._run_migration()
 
         tiktok_after = self._reload(tiktok)
         assert tiktok_after.config == {
@@ -89,6 +94,6 @@ class TestTikTokAdsIdsMigration(BaseTest):
     def test_pages_past_the_batch_size(self) -> None:
         rows = [self._create("tiktok-ads", {"advertiser_ids": [LARGE_ID + i]}) for i in range(101)]
 
-        store_tiktok_ads_ids_as_strings(apps, None)
+        self._run_migration()
 
         assert [self._reload(row).config["advertiser_ids"] for row in rows] == [[str(LARGE_ID + i)] for i in range(101)]

@@ -36,11 +36,15 @@ def config_with_string_ids(config: Any) -> Any:
 
 def store_tiktok_ads_ids_as_strings(apps, schema_editor) -> None:
     Integration = apps.get_model("posthog", "Integration")
+    # bin/migrate runs on `default_direct`, and only that alias has the migration transaction that
+    # select_for_update needs. The router would send the queries to `default`.
+    db_alias = schema_editor.connection.alias
     last_id = 0
     while True:
         # Page by id. The migration transaction holds the row locks; the table has few rows of this kind.
         rows = list(
-            Integration.objects.select_for_update()
+            Integration.objects.using(db_alias)
+            .select_for_update()
             .filter(kind="tiktok-ads", id__gt=last_id)
             .order_by("id")
             .only("id", "config", "sensitive_config")[:BATCH_SIZE]
@@ -58,7 +62,7 @@ def store_tiktok_ads_ids_as_strings(apps, schema_editor) -> None:
                 changes["sensitive_config"] = sensitive_config
             if changes:
                 # The row_version trigger bumps the version, so the mirror sees the new content.
-                Integration.objects.filter(id=row.id).update(**changes)
+                Integration.objects.using(db_alias).filter(id=row.id).update(**changes)
         last_id = rows[-1].id
 
 
