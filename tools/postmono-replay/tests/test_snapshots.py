@@ -22,15 +22,21 @@ def test_a_packed_graph_comes_back_unchanged(tmp_path: Path) -> None:
     assert [path.name for path in tmp_path.iterdir()] == [f"{reference['snapshot']}.json"]
 
 
-@pytest.mark.parametrize("damage", ["edited", "deleted"])
-def test_a_case_whose_snapshot_changed_or_went_missing_does_not_load(tmp_path: Path, damage: str) -> None:
+@pytest.mark.parametrize("damage", ["edited", "deleted", "watched"])
+def test_a_case_with_a_damaged_snapshot_does_not_load(tmp_path: Path, damage: str) -> None:
     snapshots = GraphSnapshots(tmp_path / "snapshots")
     data = CaseGraph(snapshots).packed(Case(CASES / "isolated_contract_queue.json").data)
     snapshot = tmp_path / "snapshots" / f"{data['graph_evidence']['snapshot']}.json"
+    graph = json.loads(snapshot.read_text())
+    unit = next(iter(graph["units"]))
     if damage == "edited":
-        graph = json.loads(snapshot.read_text())
-        graph["units"][next(iter(graph["units"]))]["isolated"] ^= True
+        graph["units"][unit]["isolated"] ^= True
         snapshot.write_text(json.dumps(graph))
+    elif damage == "watched":
+        graph["units"][unit]["watched"] = ["products/example/backend/facade/api.py"]
+        digest = GraphSnapshots.digest(graph)
+        (tmp_path / "snapshots" / f"{digest}.json").write_text(json.dumps(graph))
+        data["graph_evidence"] = {"snapshot": digest, "watched": {}}
     else:
         snapshot.unlink()
     with pytest.raises(SnapshotError):

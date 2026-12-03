@@ -12,7 +12,8 @@ generated or hand-written case therefore names a snapshot and keeps only its own
 
 A snapshot is the graph file with every watched list empty, stored as `snapshots/<sha256>.json`. The digest is taken
 over the parsed JSON, so a formatter pass over the file does not change it. Loading a case fails when its snapshot is
-missing or no longer matches its digest, so an edited snapshot cannot change what the replay plans.
+missing, no longer matches its digest, or keeps a watched list, so an edited snapshot cannot change what the replay
+plans.
 
 Recorded cases keep their evidence inline. A case written by oracle.py, simulate.py or record.py embeds the graph too;
 pack it before it goes into the repo:
@@ -52,6 +53,10 @@ class GraphSnapshots:
         graph = json.loads(path.read_text())
         if self.digest(graph) != digest:
             raise SnapshotError(f"graph snapshot {path.name} does not match its digest")
+        # expand() puts back only the watched lists a case names, so a list left in the snapshot would reach every case.
+        watched = sorted(unit for unit, entry in graph.get("units", {}).items() if entry.get("watched"))
+        if watched:
+            raise SnapshotError(f"graph snapshot {path.name} has watched paths for {', '.join(watched)}")
         return graph
 
     def expand(self, reference: dict[str, Any]) -> dict[str, Any]:
