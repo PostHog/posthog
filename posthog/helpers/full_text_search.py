@@ -10,10 +10,11 @@ UNSAFE_CHARACTERS = r"[\'&|!<>():]"
 
 
 def integer_id_query(query: str) -> int | None:
-    """The ID a query names when it is a bare integer, with an optional leading `#`, else None."""
-    # Same rule as the ticket-number search (`is_ticket_number_search` in products/conversations), so a
-    # pasted "#1234" or "1234" means the same in both. ASCII only, because str.isdigit() accepts "²",
-    # which int() rejects.
+    """The ID a query names when it is a bare integer with an optional leading `#`, else None.
+
+    The same rule as `is_ticket_number_search` in products/conversations. ASCII only, because
+    str.isdigit() accepts "²", which int() rejects.
+    """
     digits = query.strip().removeprefix("#")
     return int(digits) if digits.isascii() and digits.isdigit() else None
 

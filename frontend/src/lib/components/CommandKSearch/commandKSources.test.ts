@@ -386,8 +386,6 @@ describe('settleRequest', () => {
         })
     })
 
-    // The server puts the row it found by ID first, but only the client can show which row that was. An insight's
-    // ref is a short ID, so an insight whose ref equals the number matched on its name and stays unlabelled.
     test.each([
         ['4821', ['#4821', undefined]],
         ['#4821', ['#4821', undefined]],

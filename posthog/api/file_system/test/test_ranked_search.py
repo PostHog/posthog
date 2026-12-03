@@ -147,7 +147,6 @@ class TestFileSystemRankedSearch(APIBaseTest):
     def test_finds_an_experiment_by_id_before_name_matches(self, _name: str, search: str, expected: list[str]) -> None:
         self._create("Unfiled/Experiments/Checkout redesign", type="experiment", ref="4821")
         self._create("Unfiled/Insights/Revenue 4821", type="insight", ref="abc", days_ago=1)
-        # An insight's ref is not an integer ID, so an insight whose ref happens to equal the number stays hidden.
         self._create("Unfiled/Insights/Pricing", type="insight", ref="4821")
         other_team = Team.objects.create(organization=self.organization, name="Other project")
         FileSystem.objects.create(team=other_team, path="Unfiled/Experiments/Other", type="experiment", ref="4821")

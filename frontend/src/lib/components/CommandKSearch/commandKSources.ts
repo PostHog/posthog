@@ -179,7 +179,6 @@ const fetchRankedResults = async (
         { signal }
     )
     const typeCounts = new Map(response.type_counts.map(({ type, count }) => [type, count]))
-    // The server reads the ID from the words outside filters such as `type:experiment`, so this does too.
     const searchedId = idFromNumberQuery(search.replace(FILTER_TOKEN, ' '))
     return response.results
         .filter(({ entry }) => isFileSystemEntryTypeEnabled(entry, featureFlags))

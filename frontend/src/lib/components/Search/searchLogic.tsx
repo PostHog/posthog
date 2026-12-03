@@ -771,8 +771,6 @@ export const searchLogic = kea<searchLogicType>([
                     return {}
                 }
 
-                // Read from the input rather than the query that fetched these results: the ID label states
-                // that a row's ID equals what is typed, which holds for any results still on screen.
                 const searchedId = idFromNumberQuery(search)
 
                 const categoryItems: Record<string, SearchItem[]> = {}

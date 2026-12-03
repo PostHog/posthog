@@ -24,8 +24,7 @@ FRECENCY_HALF_LIFE_DAYS = 14
 MAX_TOKENS = 8
 MIN_NAME_ORDER_TOKEN_LENGTH = 3
 CANDIDATE_FIELDS = ("id", "path", "type", "ref", "created_at")
-# Types whose `ref` is the object's integer ID, so a number query also finds the entry with that ID. The same
-# types set `match_id` in posthog/api/search.py.
+# Keep in step with `match_id` in posthog/api/search.py and ID_MATCH_TYPES in searchItems.tsx.
 ID_MATCH_TYPES = ("experiment", "feature_flag", "cohort")
 
 EQUAL, STARTS_WITH, WORD_STARTS_WITH, CONTAINS, ACRONYM, NO_MATCH = range(6)
@@ -143,7 +142,6 @@ class RankedSearchResult:
         return RankedSearchResult(
             entries=entries,
             matched_all_words=True,
-            # An ID match is exact, so the palette has no typo notice to show.
             matched_with_typos=False,
             type_counts=dict(Counter(ranked.entry.type for ranked in entries)),
             counts_capped=self.counts_capped,
@@ -221,8 +219,7 @@ class FileSystemRankedSearch:
         ranked = [
             RankedEntry(
                 entry=entry,
-                # Every word matched with no typos, so the palette keeps the name matches beside this entry.
-                # The frecency and created_at positions match `rank_entry`, because the palette reads them.
+                # Same positions as `rank_entry`: the palette reads [0], [1], [7] and [8] to keep and order rows.
                 rank=(
                     -len(self.tokens),
                     0,

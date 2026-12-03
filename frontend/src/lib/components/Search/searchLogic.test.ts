@@ -386,10 +386,6 @@ describe('searchLogic', () => {
         expect(cancelledQueryIds).toEqual([])
     })
 
-    // A row the backend found by its ID can carry a name with no sign of the number, so without the
-    // label a person who pasted an ID cannot tell which row matched. An action has an integer ID too,
-    // but the backend never matches actions on it, so an action whose ID equals the number only
-    // matched on text and must stay unlabelled.
     it.each([
         ['a bare number', '4821', { 'experiment-4821': '#4821' }],
         ['a number with a leading #', '#4821', { 'experiment-4821': '#4821' }],

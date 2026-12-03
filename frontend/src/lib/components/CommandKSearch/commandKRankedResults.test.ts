@@ -70,8 +70,6 @@ describe('buildRankedResults', () => {
             expected: ['Results: Session replay, Recordings funnel'],
         },
         {
-            // The row's name does not hold the number, so without the ID tier it would rank by the server's word
-            // count alone and sort after every row whose name does.
             name: 'a row found by its ID leads the rows whose names hold the number',
             query: '4821',
             results: [

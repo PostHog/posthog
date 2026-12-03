@@ -28,9 +28,7 @@ export interface SearchItem {
     id: string
     name: string
     displayName?: string
-    /** Muted label rendered before the name: a ticket's number, or the ID of a row a number query found by ID. */
     leadingLabel?: string
-    /** The row was found by the ID a number query names, not by its name. */
     idMatch?: boolean
     category: string
     productCategory?: string | null
@@ -135,12 +133,9 @@ export const fileSystemEntryToSearchItem = (
     }
 }
 
-/** The types whose rows a number query also finds by ID: `match_id` in posthog/api/search.py and `ID_MATCH_TYPES` in
- *  posthog/api/file_system/ranked_search.py. */
 export const ID_MATCH_TYPES = new Set(['experiment', 'feature_flag', 'cohort'])
 
-/** Maps one unified search result to a search item. `searchedId` is the ID a number query names, from
- *  `idFromNumberQuery`. */
+/** Maps one unified search result to a search item. */
 export const unifiedSearchResultToSearchItem = (
     result: SearchResponse['results'][number],
     searchedId: string | null = null
@@ -210,8 +205,6 @@ export const unifiedSearchResultToSearchItem = (
             break
     }
 
-    // A row whose ID is the number typed shows that ID before its name. Without it, a person who pasted
-    // an ID cannot tell the match from a row whose name holds the same number.
     const isIdMatch = searchedId !== null && ID_MATCH_TYPES.has(result.type) && result.result_id === searchedId
 
     return {
@@ -271,8 +264,8 @@ const ticketStatus = (ticket: TicketApi): string | null =>
     ticket.status ? capitalizeFirstLetter(ticket.status.replace(/_/g, ' ')) : null
 
 export const ticketToSearchItem = (ticket: TicketApi): SearchItem => {
-    // The number leads either way, as a muted label: it is how support refers to a ticket everywhere else, and
-    // it is what someone who typed a number is looking to confirm. `name` keeps it for matching and sorting.
+    // The number leads either way: it is how support refers to a ticket everywhere else, and
+    // it is what someone who typed a number is looking to confirm.
     const subject = ticketSubject(ticket)
     return {
         id: `ticket-${ticket.id}`,
