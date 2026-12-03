@@ -267,23 +267,26 @@ describe('userLogic', () => {
     })
 
     describe('workflow failure emails', () => {
-        let updateUserSpy: jest.SpyInstance
+        let patched: Record<string, unknown>[]
 
         beforeEach(() => {
-            updateUserSpy = jest.spyOn(userLogic.actions, 'updateUser')
-            useMocks({ patch: { '/api/users/@me/': [200, userWithLightTheme] } })
+            patched = []
+            useMocks({
+                patch: {
+                    '/api/users/@me/': async ({ request }) => {
+                        patched.push((await request.json()) as Record<string, unknown>)
+                        return [200, userWithLightTheme]
+                    },
+                },
+            })
             userLogic.actions.loadUserSuccess({
                 ...MOCK_DEFAULT_USER,
                 notification_settings: {
                     ...MOCK_DEFAULT_USER.notification_settings,
                     messaging_failures_disabled: { '3': true },
+                    realtime_notifications_disabled: { messaging_workflow_failing: { '3': true } },
                 },
             } as any)
-        })
-
-        afterEach(async () => {
-            await expectLogic(userLogic).toFinishAllListeners()
-            updateUserSpy.mockRestore()
         })
 
         it.each([
@@ -294,14 +297,11 @@ describe('userLogic', () => {
                 () => userLogic.actions.updateMessagingFailuresForAllTeams([1, 2], false),
                 { '1': true, '2': true },
             ],
-        ])('%s writes the muted project ids to messaging_failures_disabled', (_, toggle, changed) => {
+        ])('%s sends only the changed failure mutes', async (_, toggle, changed) => {
             toggle()
+            await expectLogic(userLogic).toFinishAllListeners()
 
-            expect(updateUserSpy).toHaveBeenCalledWith({
-                notification_settings: expect.objectContaining({
-                    messaging_failures_disabled: { '3': true, ...changed },
-                }),
-            })
+            expect(patched).toEqual([{ notification_settings: { messaging_failures_disabled: changed } }])
         })
     })
 

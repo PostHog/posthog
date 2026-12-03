@@ -36,12 +36,11 @@ export interface UserDetailsFormType {
 type DigestProjectSettingKey =
     | 'error_tracking_weekly_digest_project_enabled'
     | 'web_analytics_weekly_digest_project_enabled'
-    | 'messaging_failures_disabled'
 
 function updateDigestProjectSetting(
     key: DigestProjectSettingKey,
     teamId: number,
-    value: boolean,
+    enabled: boolean,
     values: { user: UserType | null },
     actions: { updateUser: (user: Partial<UserType>) => void }
 ): void {
@@ -51,7 +50,7 @@ function updateDigestProjectSetting(
     actions.updateUser({
         notification_settings: {
             ...values.user.notification_settings,
-            [key]: { ...values.user.notification_settings[key], [teamId]: value },
+            [key]: { ...values.user.notification_settings[key], [teamId]: enabled },
         },
     })
 }
@@ -59,7 +58,7 @@ function updateDigestProjectSetting(
 function updateDigestProjectSettings(
     key: DigestProjectSettingKey,
     teamIds: number[],
-    value: boolean,
+    enabled: boolean,
     values: { user: UserType | null },
     actions: { updateUser: (user: Partial<UserType>) => void }
 ): void {
@@ -68,7 +67,7 @@ function updateDigestProjectSettings(
     }
     const projectSettings: Record<string, boolean> = { ...values.user.notification_settings[key] }
     teamIds?.forEach((teamId) => {
-        projectSettings[teamId] = value
+        projectSettings[teamId] = enabled
     })
     actions.updateUser({
         notification_settings: { ...values.user.notification_settings, [key]: projectSettings } as NotificationSettings,
@@ -931,10 +930,16 @@ export const userLogic = kea<userLogicType>([
             )
         },
         updateMessagingFailuresForTeam: ({ teamId, enabled }) => {
-            updateDigestProjectSetting('messaging_failures_disabled', teamId, !enabled, values, actions)
+            actions.updateUser({
+                notification_settings: { messaging_failures_disabled: { [teamId]: !enabled } } as NotificationSettings,
+            })
         },
         updateMessagingFailuresForAllTeams: ({ teamIds, enabled }) => {
-            updateDigestProjectSettings('messaging_failures_disabled', teamIds, !enabled, values, actions)
+            actions.updateUser({
+                notification_settings: {
+                    messaging_failures_disabled: Object.fromEntries(teamIds.map((teamId) => [teamId, !enabled])),
+                } as NotificationSettings,
+            })
         },
         updateMemberJoinEmailForOrganization: ({ organizationId, enabled }) => {
             if (!values.user?.notification_settings) {

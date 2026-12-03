@@ -18,7 +18,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { userLogic } from 'scenes/userLogic'
 
-import { AvailableFeature, NotificationSettings, OrganizationBasicType, TeamBasicType } from '~/types'
+import { AvailableFeature, NotificationSettings, OrganizationBasicType } from '~/types'
 
 import { LOCKED_BY_ORGANIZATION, lockedDisabledReason, lockedValueFor } from '../shared/notificationLocks'
 import {
@@ -41,7 +41,7 @@ import { QuillMemberJoinHeading } from './QuillMemberJoinHeading'
 import { QuillNotificationSwitch } from './QuillNotificationSwitch'
 import { QuillOrganizationMemberJoinSelector } from './QuillOrganizationMemberJoinSelector'
 import { QuillPipelineNotificationSelector } from './QuillPipelineNotificationSelector'
-import { QuillProjectDigestSelector } from './QuillProjectDigestSelector'
+import { DigestRow, QuillProjectDigestSelector } from './QuillProjectDigestSelector'
 import { QuillSecurityAlertsSwitch } from './QuillSecurityAlertsSwitch'
 import { QuillUpdateEmailPreferences } from './QuillUpdateEmailPreferences'
 import { QuillWorkflowFailuresHeading } from './QuillWorkflowFailuresHeading'
@@ -113,7 +113,7 @@ function ProjectDigestSelector({
     onToggleTeam: (teamId: number, enabled: boolean) => void
     onToggleAllTeams: (teamIds: number[], enabled: boolean) => void
     hint?: string
-    /** True when the setting keys on the project, so a project's environments get no row of their own. */
+    /** True when the setting keys on the project, so the organization's visible projects are listed, not its environments. */
     projectsOnly?: boolean
 }): JSX.Element {
     const { user, userLoading } = useValues(userLogic)
@@ -121,11 +121,10 @@ function ProjectDigestSelector({
     const [expanded, setExpanded] = useState(true)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
-    const allTeams = currentOrganization?.teams ?? []
-    const teams = projectsOnly ? allTeams.filter((team: TeamBasicType) => team.id === team.project_id) : allTeams
+    const teams: DigestRow[] = (projectsOnly ? currentOrganization?.projects : currentOrganization?.teams) ?? []
     const ownTeamIds = teams
-        .filter((team: TeamBasicType) => lockedValueFor(user?.notification_locks, setting, team.id) === null)
-        .map((team: TeamBasicType) => team.id)
+        .filter((team) => lockedValueFor(user?.notification_locks, setting, team.id) === null)
+        .map((team) => team.id)
 
     const isTeamChecked = (teamId: number, enforced: boolean | null): boolean =>
         enforced !== null ? (inverse ? !enforced : enforced) : !isTeamDisabled(teamId)
@@ -185,7 +184,7 @@ function ProjectDigestSelector({
                             </LemonButton>
                         </div>
 
-                        {teams.map((team: TeamBasicType) => {
+                        {teams.map((team) => {
                             const enforced = lockedValueFor(user?.notification_locks, setting, team.id)
                             return (
                                 <LemonCheckbox

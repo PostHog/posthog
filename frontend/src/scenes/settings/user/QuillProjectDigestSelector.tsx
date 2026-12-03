@@ -4,6 +4,8 @@ import { lockedDisabledReason } from '../shared/notificationLocks'
 import { QuillNotificationCheckbox } from './QuillNotificationCheckbox'
 import { QuillNotificationSelector } from './QuillNotificationSelector'
 
+export type DigestRow = Pick<TeamBasicType, 'id' | 'name'>
+
 export function QuillProjectDigestSelector({
     teams,
     keyPrefix,
@@ -19,7 +21,7 @@ export function QuillProjectDigestSelector({
     onDisableAll,
     bulkDisabledReason,
 }: {
-    teams: TeamBasicType[]
+    teams: DigestRow[]
     keyPrefix: string
     dataAttrPrefix: string
     expanded: boolean
