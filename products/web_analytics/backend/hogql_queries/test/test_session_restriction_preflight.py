@@ -268,6 +268,32 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
             assert 0 < call.kwargs["socket_timeout"] <= 1
             assert 0 < call.kwargs["socket_connect_timeout"] <= 1
 
+    def test_read_releases_its_lock_when_redis_fails_after_it_took_the_lock(self) -> None:
+        client = redis.get_client()
+        count = _Counter(COUNTS)
+
+        class _RedisFailsOnTheSecondRead:
+            def __init__(self) -> None:
+                self.reads = 0
+
+            def get(self, key: str) -> Optional[bytes]:
+                self.reads += 1
+                if self.reads == 2:
+                    raise ConnectionError("redis unavailable")
+                return client.get(key)
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(client, name)
+
+        with patch(
+            "products.web_analytics.backend.hogql_queries.session_restriction_preflight._client",
+            return_value=_RedisFailsOnTheSecondRead(),
+        ):
+            lookup = lookup_session_counts(KEY, count)
+
+        assert (lookup.counts, lookup.cached, count.runs) == (COUNTS, False, 1)
+        assert not client.exists(f"{KEY}:lock")
+
     def test_failed_count_is_not_cached_and_frees_the_key(self) -> None:
         failed = lookup_session_counts(KEY, _Counter(None))
         retry = lookup_session_counts(KEY, _Counter(COUNTS))

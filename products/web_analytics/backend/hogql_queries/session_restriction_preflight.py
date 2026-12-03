@@ -166,6 +166,8 @@ def lookup_session_counts(
 
     Any Redis failure falls back to `count`, so the cache can only remove a preflight, never block a read.
     """
+    lock: Any = None
+    is_leader = False
     try:
         client = _client()
         cached = _decode(client.get(key))
@@ -194,7 +196,13 @@ def lookup_session_counts(
             return CountsLookup(counts=cached, cached=True)
     except Exception:
         logger.exception("web_analytics_session_restriction_counts_cache_read_failed")
-        return CountsLookup(counts=count(), cached=False)
+        try:
+            return CountsLookup(counts=count(), cached=False)
+        finally:
+            # Redis can fail after this read took the lock. A lock left behind would make later reads wait for
+            # a count that nobody stores.
+            if is_leader:
+                _release(lock)
 
     try:
         counts = count()
