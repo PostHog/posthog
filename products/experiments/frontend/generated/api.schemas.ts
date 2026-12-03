@@ -2487,6 +2487,7 @@ export const ExperimentHealthFindingSeverityEnumApi = {
  * * `end_experiment` - End Experiment
  * * `freeze_exposure` - Freeze Exposure
  * * `move_start_date` - Move Start Date
+ * * `show_setup_code` - Show Setup Code
  */
 export type ExperimentHealthFindingActionKindEnumApi =
     (typeof ExperimentHealthFindingActionKindEnumApi)[keyof typeof ExperimentHealthFindingActionKindEnumApi]
@@ -2503,6 +2504,7 @@ export const ExperimentHealthFindingActionKindEnumApi = {
     EndExperiment: 'end_experiment',
     FreezeExposure: 'freeze_exposure',
     MoveStartDate: 'move_start_date',
+    ShowSetupCode: 'show_setup_code',
 } as const
 
 /**

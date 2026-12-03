@@ -120,7 +120,7 @@ export function ScoutExemptionBadge({
 }): JSX.Element | null {
     if (config.scout_role === 'operational') {
         return (
-            <Tooltip title="Part of the self-driving system rather than this project's fleet. It checks whether shipped fixes held, so it keeps running and is never paused for being quiet.">
+            <Tooltip title="Part of the self-driving system rather than this project's fleet, so it keeps running and is never paused for being quiet.">
                 <LemonTag type="muted" size="small">
                     Operational
                 </LemonTag>

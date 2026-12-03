@@ -1566,7 +1566,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     @staticmethod
     def _github_resolution_allowed(origin_product: str, *, has_repository: bool) -> bool:
         # Repo-less tokens are unscoped. Scouts are listed so their read-only token keeps refreshing.
-        if origin_product == Task.OriginProduct.ACCOUNT_AUDIT:
+        if origin_product in (Task.OriginProduct.ACCOUNT_AUDIT, Task.OriginProduct.AUTORESEARCH):
             return False
         return has_repository or origin_product in (
             Task.OriginProduct.USER_CREATED,

@@ -148,8 +148,6 @@ from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeopl
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.database.schema.web_analytics_preaggregated import (
     WebBouncesDimensionalPreAggregatedTable,
-    WebPreAggregatedBouncesTable,
-    WebPreAggregatedStatsTable,
     WebStatsDimensionalPreAggregatedTable,
 )
 from posthog.hogql.database.schema.web_goals_preaggregated import WebGoalsPreaggregatedTable
@@ -443,14 +441,9 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
     "logs": TableNode(name="logs", table=LogsTable()),
     "log_attributes": TableNode(name="log_attributes", table=LogAttributesTable()),
     "logs_kafka_metrics": TableNode(name="logs_kafka_metrics", table=LogsKafkaMetricsTable()),
-    # Web analytics pre-aggregated tables (internal use only)
-    "web_pre_aggregated_stats": TableNode(name="web_pre_aggregated_stats", table=WebPreAggregatedStatsTable()),
-    "web_pre_aggregated_bounces": TableNode(name="web_pre_aggregated_bounces", table=WebPreAggregatedBouncesTable()),
-    # Justified exceptions to the "do not add" rule: the dimensional precompute
-    # tables are the v2 tables' read successors and must live in the root namespace
-    # for the same reason v2 does — the web-analytics query builder qualifies columns
-    # as `table.col` (single-identifier), which only resolves at the root. Namespacing
-    # them under `posthog.` would require reworking that shared builder.
+    # Justified exceptions to the "do not add" rule: the dimensional precompute tables must live in the root
+    # namespace because the web-analytics query builder qualifies columns as `table.col` (single-identifier),
+    # which only resolves at the root. Namespacing them under `posthog.` would require reworking that builder.
     "web_stats_dimensional_preaggregated": TableNode(
         name="web_stats_dimensional_preaggregated", table=WebStatsDimensionalPreAggregatedTable()
     ),
@@ -1124,6 +1117,8 @@ class Database(BaseModel):
         self._tables_awaiting_first_sync = None
         self._serialization_errors: dict[str, str] = {}  # table_key -> error_message
         self.user_access_control: Optional[UserAccessControl] = None
+        self.authorization_user_id: int | None = None
+        self.authorization_team_id: int | None = None
 
     def get_timezone(self) -> str:
         return self._timezone or "UTC"
@@ -1679,6 +1674,8 @@ class Database(BaseModel):
         without querying."""
         if user_access_control is not None:
             self.user_access_control = user_access_control
+            self.authorization_user_id = user_access_control.user.pk
+            self.authorization_team_id = user_access_control.team.pk if user_access_control.team is not None else None
 
         # Record only denials we actually applied, so a database with no "system" node denies nothing.
         removed: set[str] = set()
