@@ -6,6 +6,11 @@ set -uo pipefail
 cd /src
 mkdir -p /var/log/posthog /var/run/posthog
 SERVICES="kafka personhog flags capture plugins ingestion worker web"
+PERSONHOG_LEADER_PROCESSES="etcd personhog-identity personhog-leader personhog-router-leader personhog-writer \
+  personhog-publisher personhog-changelog-relay"
+INGESTION_PROCESSES="ingestion-analytics-processor ingestion-heatmaps-processor ingestion-clientwarnings-processor \
+  ingestion-ai ingestion-analytics-main-consumer ingestion-analytics-historical-consumer \
+  ingestion-analytics-overflow-consumer ingestion-heatmaps-consumer ingestion-clientwarnings-consumer"
 
 load_env() {
   unset DEBUG TEST
@@ -23,6 +28,8 @@ load_env() {
   export GRANIAN_WORKERS="${GRANIAN_WORKERS:-1}" POSTHOG_GRANIAN_PRELOAD=true WEB_CONCURRENCY="${WEB_CONCURRENCY:-1}"
   export FEATURE_FLAGS_SERVICE_URL=http://localhost:3001 CDP_API_URL=http://localhost:6738
   export PERSONHOG_ENABLED=true PERSONHOG_ADDR=localhost:50052
+  # Ingestion writes persons through the PersonHog leader, so every Django process deletes persons through it.
+  export PERSONHOG_WRITE_PATH=leader PERSONHOG_LIFECYCLE_ADDR=localhost:50054
   export CYCLOTRON_NODE_DATABASE_URL=postgres://posthog:posthog@localhost:5432/cyclotron_node
   # The Node services. Redis takes the place of Valkey.
   export CDP_REDIS_HOST=localhost CDP_VALKEY_HOST=localhost CDP_VALKEY_PORT=6379
@@ -54,6 +61,8 @@ wait_for() {
 launch() {
   local name=$1; shift
   running "$name" && return 0
+  # The log keeps the output of earlier runs, so wait_for_log reads from where this run starts.
+  { stat -c %s "/var/log/posthog/$name.log" 2>/dev/null || echo 0; } > "/var/run/posthog/$name.logstart"
   setsid "$@" >> "/var/log/posthog/$name.log" 2>&1 < /dev/null &
   echo $! > "/var/run/posthog/$name.pid"
 }
@@ -74,7 +83,8 @@ start_personhog() {
       RUST_LOG=info rust/target/debug/personhog-replica
   launch personhog env GRPC_ADDRESS=0.0.0.0:50052 REPLICA_URL=http://localhost:50051 BACKEND_TIMEOUT_MS=5000 \
       METRICS_PORT=9101 RUST_LOG=info rust/target/debug/personhog-router
-  wait_for personhog http://localhost:9101/_readiness
+  wait_for personhog http://localhost:9101/_readiness || return 1
+  start_personhog_leader_path && PERSONHOG_READY=1
 }
 start_flags() {
   launch flags env ADDRESS=0.0.0.0:3001 RUST_LOG=info MAXMIND_DB_PATH=/src/share/GeoLite2-City.mmdb \
@@ -98,9 +108,92 @@ start_plugins() {
   launch plugins node nodejs/dist/index.js
   wait_for plugins http://localhost:6738/_health
 }
+wait_for_log() {
+  local name=$1 pattern=$2 start
+  start=$(cat "/var/run/posthog/$name.logstart" 2>/dev/null || echo 0)
+  for _ in $(seq 1 "${3:-90}"); do
+    tail -c "+$((start + 1))" "/var/log/posthog/$name.log" 2>/dev/null | grep -q -- "$pattern" && return 0
+    running "$name" || break
+    sleep 2
+  done
+  echo "$name did not log '$pattern'. See /var/log/posthog/$name.log" >&2
+  tail -n 20 "/var/log/posthog/$name.log" >&2
+  return 1
+}
+# The PersonHog services that persons are written and deleted through, as in docker-compose.hobby.yml.
+start_personhog_leader_path() {
+  local tables=(PERSON_TABLE=posthog_person PERSON_DISTINCT_ID_TABLE=posthog_persondistinctid
+      FF_HASH_KEY_OVERRIDE_TABLE=posthog_featureflaghashkeyoverride LIFECYCLE_OP_TABLE=lifecycle_op
+      LIFECYCLE_OP_PERSON_TABLE=lifecycle_op_person PERSON_PUBLISH_OUTBOX_TABLE=person_publish_outbox)
+  local etcd=(ETCD_ENDPOINTS=http://localhost:2379 ETCD_PREFIX=/personhog/)
+  mkdir -p /var/lib/etcd
+  launch etcd etcd --data-dir /var/lib/etcd --listen-client-urls http://127.0.0.1:2379 \
+      --advertise-client-urls http://127.0.0.1:2379
+  wait_for etcd http://127.0.0.1:2379/health || return 1
+  # One partition matches the personhog_updates topic that start_kafka creates.
+  etcdctl --endpoints=http://127.0.0.1:2379 put /personhog/config/changelog \
+      '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}' \
+      >> /var/log/posthog/etcd.log 2>&1 || return 1
+  launch personhog-identity env "${tables[@]}" "${etcd[@]}" GRPC_ADDRESS=0.0.0.0:50055 \
+      PRIMARY_DATABASE_URL="$DATABASE_URL" ROUTER_URL=http://localhost:50054 LIFECYCLE_OUTBOX_ENABLED=true \
+      METRICS_PORT=9108 RUST_LOG=info rust/target/debug/personhog-identity
+  # The leader advertises the address it binds, so it cannot bind the wildcard.
+  launch personhog-leader env "${etcd[@]}" GRPC_ADDRESS=127.0.0.1:50053 CACHE_MEMORY_CAPACITY=100000 \
+      POD_NAME=127.0.0.1 KAFKA_HOSTS=localhost:9092 FALLBACK_DATABASE_URL="$DATABASE_URL" \
+      FALLBACK_TABLE=posthog_person METRICS_PORT=9102 RUST_LOG=info rust/target/debug/personhog-leader
+  launch personhog-router-leader env "${etcd[@]}" GRPC_ADDRESS=0.0.0.0:50054 REPLICA_URL=http://localhost:50051 \
+      ROUTER_MODE=leader IDENTITY_ENABLED=true IDENTITY_URL=http://localhost:50055 BACKEND_TIMEOUT_MS=5000 \
+      METRICS_PORT=9104 RUST_LOG=info rust/target/debug/personhog-router
+  launch personhog-writer env "${etcd[@]}" DATABASE_URL="$DATABASE_URL" KAFKA_HOSTS=localhost:9092 \
+      KAFKA_CONSUMER_GROUP=personhog-writer PG_TARGET_TABLE=posthog_person FLUSH_INTERVAL_MS=5000 \
+      FLUSH_BUFFER_SIZE=1000 BUFFER_CAPACITY=50000 METRICS_PORT=9103 RUST_LOG=info rust/target/debug/personhog-writer
+  launch personhog-publisher env "${tables[@]}" PRIMARY_DATABASE_URL="$DATABASE_URL" KAFKA_HOSTS=localhost:9092 \
+      PERSON_DISTINCT_ID_TOPIC=clickhouse_person_distinct_id METRICS_PORT=9109 RUST_LOG=info \
+      rust/target/debug/personhog-publisher
+  launch personhog-changelog-relay env "${etcd[@]}" KAFKA_HOSTS=localhost:9092 OUTPUT_KAFKA_HOSTS=localhost:9092 \
+      METRICS_PORT=9111 RUST_LOG=info rust/target/debug/personhog-changelog-relay
+  wait_for personhog-router-leader http://localhost:9104/_readiness || return 1
+  wait_for_log personhog-leader "partition warmed"
+}
+# One Rust consumer per topic feeds one Node processor per pipeline, as in docker-compose.hobby.yml.
+launch_consumer() {
+  local name=$1 topic=$2 group=$3 processor_port=$4 port=$5
+  launch "$name" env KAFKA_HOSTS=localhost:9092 KAFKA_CONSUMER_AUTO_OFFSET_RESET=earliest RUST_LOG=info \
+      INGESTION_CONSUMER_CONSUME_TOPIC="$topic" INGESTION_CONSUMER_GROUP_ID="$group" \
+      WORKER_ADDRESSES="http://127.0.0.1:$processor_port" INGESTION_WORKER_GRPC_PORT_OFFSET=100 BIND_PORT="$port" \
+      CONSUMER_PARTITION_BUDGET_EVENTS=10000 CONSUMER_PARTITION_BUDGET_BYTES=33554432 \
+      CONSUMER_IN_FLIGHT_EVENTS=100000 CONSUMER_IN_FLIGHT_BYTES=67108864 rust/target/debug/ingestion-consumer
+  wait_for "$name" "http://localhost:$port/_readiness"
+}
 start_ingestion() {
-  launch ingestion env PLUGIN_SERVER_MODE=ingestion-v2-combined HTTP_SERVER_PORT=6739 node nodejs/dist/index.js
-  wait_for ingestion http://localhost:6739/_health
+  # A processor that handles a batch before the leader owns its partition exits, and nothing here restarts it.
+  if [ "${PERSONHOG_READY:-}" != 1 ]; then
+    echo "ingestion was not started, because personhog did not start." >&2
+    return 1
+  fi
+  launch ingestion-analytics-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=analytics \
+      HTTP_SERVER_PORT=6739 INGESTION_API_GRPC_PORT=6839 PERSONS_STORE_MODE=personhog \
+      PERSONHOG_ADDR=localhost:50054 PERSONHOG_IDENTITY_ADDR=localhost:50054 node nodejs/dist/index.js
+  launch ingestion-heatmaps-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=heatmaps \
+      HTTP_SERVER_PORT=6747 INGESTION_API_GRPC_PORT=6847 node nodejs/dist/index.js
+  launch ingestion-clientwarnings-processor env PLUGIN_SERVER_MODE=ingestion-api INGESTION_PIPELINE=clientwarnings \
+      HTTP_SERVER_PORT=6748 INGESTION_API_GRPC_PORT=6848 node nodejs/dist/index.js
+  launch ingestion-ai env PLUGIN_SERVER_MODE=ingestion-v2 INGESTION_PIPELINE=ai HTTP_SERVER_PORT=6749 \
+      INGESTION_CONSUMER_CONSUME_TOPIC=events_plugin_ingestion_ai INGESTION_CONSUMER_GROUP_ID=clickhouse-ingestion-ai \
+      node nodejs/dist/index.js
+  wait_for ingestion-analytics-processor http://localhost:6739/_health || return 1
+  wait_for ingestion-heatmaps-processor http://localhost:6747/_health || return 1
+  wait_for ingestion-clientwarnings-processor http://localhost:6748/_health || return 1
+  wait_for ingestion-ai http://localhost:6749/_health || return 1
+  launch_consumer ingestion-analytics-main-consumer events_plugin_ingestion clickhouse-ingestion 6739 3321 \
+      || return 1
+  launch_consumer ingestion-analytics-historical-consumer events_plugin_ingestion_historical \
+      clickhouse-ingestion-historical 6739 3322 || return 1
+  launch_consumer ingestion-analytics-overflow-consumer events_plugin_ingestion_overflow \
+      clickhouse-ingestion-overflow 6739 3323 || return 1
+  launch_consumer ingestion-heatmaps-consumer heatmaps_ingestion heatmaps_ingestion 6747 3324 || return 1
+  launch_consumer ingestion-clientwarnings-consumer ingestion-clientwarnings-main-1 ingestion-clientwarnings-main \
+      6748 3325
 }
 start_worker() {
   launch worker ./bin/docker-worker-celery --with-embedded-scheduler
@@ -121,9 +214,9 @@ start_web() {
 
 migrate() { posthog-test-services start && load_env && ./bin/migrate; }
 start() {
-  local wanted=" personhog web $* "
+  # The PersonHog leader writes its changelog to Kafka, so Kafka always starts.
+  local wanted=" kafka personhog web $* "
   [ "${1:-}" = "--all" ] && wanted=" $SERVICES "
-  case "$wanted" in *" capture "*|*" plugins "*|*" ingestion "*) wanted="$wanted kafka " ;; esac
   for name in $wanted; do
     case " $SERVICES " in *" $name "*) ;; *) echo "unknown service: $name (services: $SERVICES)" >&2; return 2 ;; esac
   done
@@ -140,7 +233,8 @@ start() {
   return "$failed"
 }
 stop() {
-  local names="web worker ingestion plugins capture flags personhog personhog-replica kafka" name pid
+  local names="web worker $INGESTION_PROCESSES plugins capture flags $PERSONHOG_LEADER_PROCESSES personhog \
+      personhog-replica kafka" name pid
   for name in $names; do
     running "$name" && kill -TERM -- "-$(cat "/var/run/posthog/$name.pid")" 2>/dev/null
   done
@@ -150,12 +244,13 @@ stop() {
     pid=$(cat "/var/run/posthog/$name.pid")
     for _ in $(seq 1 30); do kill -0 -- "-$pid" 2>/dev/null || break; sleep 1; done
     kill -KILL -- "-$pid" 2>/dev/null
-    rm -f "/var/run/posthog/$name.pid"
+    rm -f "/var/run/posthog/$name.pid" "/var/run/posthog/$name.logstart"
   done
   return 0
 }
 status() {
-  for name in $SERVICES; do
+  for name in $SERVICES $PERSONHOG_LEADER_PROCESSES $INGESTION_PROCESSES; do
+    [ "$name" = ingestion ] && continue
     if running "$name"; then echo "$name: up"; else echo "$name: down"; fi
   done
 }

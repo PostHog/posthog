@@ -307,6 +307,7 @@ class ExperimentHealthFindingActionKind(LabeledStrEnum):
     END_EXPERIMENT = "end_experiment"
     FREEZE_EXPOSURE = "freeze_exposure"
     MOVE_START_DATE = "move_start_date"
+    SHOW_SETUP_CODE = "show_setup_code"
 
 
 class ExperimentHealthCheckKey(LabeledStrEnum):

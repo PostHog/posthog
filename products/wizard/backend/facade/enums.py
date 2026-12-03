@@ -53,6 +53,7 @@ class WizardRunStage(LabeledStrEnum):
     DISPATCHING = "dispatching", "dispatching"
     PROVISIONING = "provisioning", "provisioning"
     PREPARING_WORKSPACE = "preparing_workspace", "preparing_workspace"
+    SELECTING_APP = "selecting_app", "selecting_app"
     EXECUTING_WIZARD = "executing_wizard", "executing_wizard"
     CREATING_ARTIFACTS = "creating_artifacts", "creating_artifacts"
 
@@ -121,9 +122,9 @@ class WizardAppTraitSource(LabeledStrEnum):
 class WizardAppPickedBy(LabeledStrEnum):
     """Who picked the app a run works in from its selection."""
 
-    # A person, on the wizard's project picker in the terminal.
+    # A person, on the wizard's project picker in the terminal or the app picker in PostHog.
     PERSON = "person", "person"
-    # Whoever started the run, with `--project`.
+    # Whoever started the run, with `--project`. A cloud run never records it.
     CALLER = "caller", "caller"
     # Nobody: the run took the selection's default.
     DEFAULT = "default", "default"

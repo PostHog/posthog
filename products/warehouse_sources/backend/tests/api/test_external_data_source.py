@@ -107,6 +107,7 @@ from products.warehouse_sources.backend.self_managed_access import MIGRATION_MAR
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
+from products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source import ClickHouseSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common import config
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import (
     FieldType,
@@ -16393,6 +16394,27 @@ class TestGetDirectConnectionMetadata(SimpleTestCase):
 
         self.assertEqual(result, {})
         mock_capture.assert_called_once_with(error)
+
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.helpers.capture_exception")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.clickhouse.source.get_clickhouse_connection_metadata",
+        return_value={"database": "analytics", "engine": "clickhouse", "version": "24.8"},
+    )
+    def test_clickhouse_source_returns_live_metadata(self, _mock_fetch, mock_capture):
+        source = ClickHouseSource()
+        config = source.parse_config(
+            {"host": "ch.example.com", "port": 8443, "database": "analytics", "user": "reader", "password": "secret"}
+        )
+
+        result = get_direct_connection_metadata(
+            source_impl=source,
+            source_config=config,
+            team_id=1,
+            fallback={"database": "stale"},
+        )
+
+        self.assertEqual(result, {"database": "analytics", "engine": "clickhouse", "version": "24.8"})
+        mock_capture.assert_not_called()
 
 
 class TestHasPreservedCredentials(SimpleTestCase):
