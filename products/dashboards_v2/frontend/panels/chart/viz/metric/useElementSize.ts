@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 // Which format fits depends on the value's length, which no CSS container query can read.
-export function useElementSize<T extends HTMLElement>(): [React.RefObject<T>, { width: number; height: number }] {
-    const ref = useRef<T>(null)
+// A callback ref, because MetricViz mounts its measured element only once a value arrives.
+export function useElementSize<T extends HTMLElement>(): [
+    (element: T | null) => void,
+    { width: number; height: number },
+] {
+    const [element, setElement] = useState<T | null>(null)
     const [size, setSize] = useState({ width: 0, height: 0 })
     useEffect(() => {
-        const element = ref.current
         if (!element) {
             return
         }
@@ -14,6 +17,6 @@ export function useElementSize<T extends HTMLElement>(): [React.RefObject<T>, { 
         )
         observer.observe(element)
         return () => observer.disconnect()
-    }, [])
-    return [ref, size]
+    }, [element])
+    return [setElement, size]
 }

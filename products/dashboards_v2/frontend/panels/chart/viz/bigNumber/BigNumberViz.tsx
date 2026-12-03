@@ -10,10 +10,10 @@ export function BigNumberViz({ frames, options }: { frames: DataFrame[]; options
     const { current, change } = splitPrevious(frames)
     const latest = latestValue(current.slice(0, 1))
     const [ref, { width, height }] = useElementSize<HTMLDivElement>()
-    // Mirrors the font-size rule in BigNumberViz.css. The full value is kept while its font stays at least 90% of
-    // what a compact value of about five characters would get.
+    // Mirrors the font-size rule in BigNumberViz.css. The full value is kept while its font stays readable:
+    // 48px, or half the height in a shorter tile.
     const fontFor = (chars: number): number => Math.min(0.5 * height, (1.5 * width) / Math.max(chars, 3))
-    const fits = (text: string): boolean => fontFor(text.length) >= 0.9 * fontFor(5)
+    const fits = (text: string): boolean => fontFor(text.length) >= Math.min(0.5 * height, 48)
     const text = latest === null ? '-' : formatMetricValue(latest, options.format, fits)
     return (
         <div className="BigNumberViz" ref={ref}>
