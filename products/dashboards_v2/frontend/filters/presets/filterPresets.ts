@@ -48,7 +48,8 @@ export function presetValues(
     kinds: FilterSpec[],
     canChangeLocked = false
 ): Record<string, unknown> {
-    const values: Record<string, unknown> = {}
+    // No prototype, so a filter id such as `__proto__` is stored as its own entry.
+    const values: Record<string, unknown> = Object.create(null)
     for (const filter of filters) {
         if (filter.locked && !canChangeLocked) {
             continue
