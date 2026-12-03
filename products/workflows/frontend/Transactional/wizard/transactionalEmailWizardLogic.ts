@@ -157,16 +157,16 @@ export interface transactionalEmailWizardLogicMeta {
         senders: (integrations: IntegrationType[] | null) => IntegrationType[]
         testSenderOffered: (
             senders: IntegrationType[],
-            canAdoptSandbox: any,
-            suspensionStatus: any,
+            canAdoptSandbox: boolean,
+            suspensionStatus: EmailSendingSuspensionStatusApi | null,
             currentTeamIdStrict: number | string,
-            currentProjectId: any
+            currentProjectId: number | null
         ) => boolean
-        sendsFromTestSender: (choseTestSender: any, testSenderOffered: any) => boolean
+        sendsFromTestSender: (choseTestSender: boolean, testSenderOffered: boolean) => boolean
         stepErrors: (
             draft: TransactionalEmailDraft,
             senders: IntegrationType[],
-            sendsFromTestSender: any
+            sendsFromTestSender: boolean
         ) => Record<TransactionalEmailWizardStep, string[]>
         currentStepErrors: (
             stepErrors: Record<TransactionalEmailWizardStep, string[]>,
