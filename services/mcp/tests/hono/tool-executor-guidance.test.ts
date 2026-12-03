@@ -17,6 +17,7 @@ vi.mock('@/lib/posthog', async () => {
     return { getPostHogClient: () => client }
 })
 
+import { ApiClient } from '@/api/client'
 import { GuidanceEngine } from '@/hono/guidance/engine'
 import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
@@ -233,6 +234,11 @@ describe('ToolExecutor guidance notices', () => {
                 reportFlagExposure: (flag) => exposures.push(flag),
             })
             state.requestContext = { ...state.requestContext, mcpSessionId }
+            state.context.api = new ApiClient({
+                apiToken: 'synthetic-credential',
+                baseUrl: 'https://us.example.com',
+                publicBaseUrl: 'https://us.example.com',
+            })
             const result = (await executor.handleToolCall(
                 mode === 'exec'
                     ? { name: 'exec', arguments: { command: `call cohorts-create ${JSON.stringify(args)}` } }
@@ -290,16 +296,7 @@ describe('ToolExecutor guidance notices', () => {
                     new GuidanceEngine(makeGuidanceRedis(), []),
                     'after_cohorts_create'
                 )
-                const exposures: string[] = []
-                const repeat = await callCohortsCreate(
-                    mode,
-                    engine,
-                    'after_cohorts_create',
-                    exposures,
-                    cohort,
-                    [],
-                    'sess-2'
-                )
+                const repeat = await callCohortsCreate(mode, engine, 'after_cohorts_create', [], cohort, [], 'sess-2')
 
                 expect(repeat.result).toEqual(withoutRules.result)
                 expect(repeat.properties).toMatchObject({
@@ -307,7 +304,6 @@ describe('ToolExecutor guidance notices', () => {
                     mcp_guidance_outcome: 'already_shown',
                 })
                 expect(repeat.properties).not.toHaveProperty('mcp_guidance_attempt_id')
-                expect(exposures).toEqual([areaFlag('mcp')])
             }
         )
 

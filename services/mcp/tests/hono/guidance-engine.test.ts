@@ -664,6 +664,27 @@ describe('GuidanceEngine', () => {
             ])
         })
 
+        it('shows no hint when the per-user write fails, and offers it in a later conversation', async () => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis, [messagingRule])
+            const inConversation = (conversationId: string): ResolvedState => {
+                const state = messagingState('after_cohorts_create', { carriedContextHandle: true })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: 'https://us.example.com',
+                    publicBaseUrl: 'https://us.example.com',
+                })
+                return { ...state, requestContext: { ...state.requestContext, mcpConversationId: conversationId } }
+            }
+            vi.spyOn(redis, 'set').mockRejectedValueOnce(new Error('Redis is unavailable'))
+
+            const failed = await engine.evaluate(inConversation('conv-1'), cohortsCreate)
+            const later = await engine.evaluate(inConversation('conv-2'), cohortsCreate)
+
+            expect(failed).toBeUndefined()
+            expect(guidanceAnalyticsProperties(later)).toMatchObject({ mcp_guidance_outcome: 'shown' })
+        })
+
         it.each([
             ['a roster without broadcasts-create', [{ name: 'cohorts-create' }], cohortsCreate],
             [
