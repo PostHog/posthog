@@ -1,4 +1,6 @@
 from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
+from typing import TYPE_CHECKING, cast
 
 from posthog.schema import RecordingsQuery
 
@@ -7,7 +9,13 @@ from posthog.models.user import User
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 from products.authorization.backend.facade.contracts import Subject
-from products.session_replay.backend.facade.contracts import BumpStuckCounterInput, RecordingBlock
+from products.session_replay.backend import data_retention
+from products.session_replay.backend.facade.contracts import (
+    BumpStuckCounterInput,
+    RecordingBlock,
+    RecordingsSystemStatus,
+    SavedFilterViews,
+)
 from products.session_replay.backend.logic import recordings
 from products.session_replay.backend.recording_deletion_form import (
     RECENT_RUNS,
@@ -18,12 +26,23 @@ from products.session_replay.backend.recording_deletion_form import (
 from products.session_replay.backend.temporal.rasterize_recording.activities import stuck_counter
 from products.session_replay.backend.temporal.rasterize_recording.render_input import rasterization_input_from_context
 from products.session_replay.backend.temporal.rasterize_recording.storage_keys import content_location_from_s3_uri
+
+if TYPE_CHECKING:
+    from posthog.models.organization import ProductFeature
+
 from products.session_replay.backend.temporal.rasterize_recording.types import (
     compute_params_fingerprint,
     navigation_from_export_context,
 )
 
 __all__ = [
+    "soon_to_expire_sessions_by_team_query",
+    "saved_filter_view_counts",
+    "recordings_viewed_count",
+    "recording_status_month_to_date",
+    "validate_retention_period",
+    "retention_violates_entitlement",
+    "parse_feature_to_entitlement",
     "RECENT_RUNS",
     "bump_stuck_counter",
     "collection_session_ids",
@@ -88,3 +107,46 @@ def saved_filter_recordings_query(team: Team, short_id: str, user: User | None) 
 def collection_session_ids(team: Team, short_id: str, user: User | None, *, limit: int) -> list[str] | None:
     """The newest pinned session ids of a collection, or None when the user can't view it."""
     return recordings.collection_session_ids(team, short_id, user, limit=limit)
+
+
+def validate_retention_period(retention_period: str | None) -> bool:
+    return data_retention.validate_retention_period(retention_period)
+
+
+def parse_feature_to_entitlement(retention_feature: Mapping[str, object] | None) -> str | None:
+    """The longest retention period the organization's plan allows, or None when the plan grants none."""
+    return data_retention.parse_feature_to_entitlement(cast("ProductFeature | None", retention_feature))
+
+
+def retention_violates_entitlement(current_retention: str, highest_retention_entitlement: str) -> bool:
+    return data_retention.retention_violates_entitlement(current_retention, highest_retention_entitlement)
+
+
+def recordings_viewed_count(team_id: int) -> int:
+    return recordings.recordings_viewed_count(team_id)
+
+
+def saved_filter_view_counts(
+    period_start: datetime, period_end: datetime, *, team_id_start: int | None = None, team_id_end: int | None = None
+) -> list[SavedFilterViews]:
+    """Each named saved filter with its views in (period_start, period_end], most viewed first."""
+    return recordings.saved_filter_view_counts(
+        period_start, period_end, team_id_start=team_id_start, team_id_end=team_id_end
+    )
+
+
+def soon_to_expire_sessions_by_team_query() -> str:
+    """ClickHouse SQL counting each team's soon-to-expire sessions; see SessionReplayEvents for its parameters."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    return SessionReplayEvents.count_soon_to_expire_sessions_by_team_query()
+
+
+def recording_status_month_to_date() -> RecordingsSystemStatus:
+    from products.session_replay.backend.system_status_queries import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        get_recording_status_month_to_date,
+    )
+
+    return get_recording_status_month_to_date()

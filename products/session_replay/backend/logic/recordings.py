@@ -1,9 +1,14 @@
 """What other products ask of session replay's recordings and playlists, behind the facade."""
 
 from collections.abc import Collection, Iterable, Mapping
+from datetime import datetime
+
+from django.db.models import Count, IntegerField, OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce
 
 from posthog.schema import RecordingsQuery
 
+from posthog.helpers.session_recording_playlist_templates import DEFAULT_PLAYLIST_NAMES
 from posthog.models.team import Team
 from posthog.models.user import User
 
@@ -12,9 +17,13 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
-from products.session_replay.backend.facade.contracts import RecordingBlock
+from products.session_replay.backend.facade.contracts import RecordingBlock, SavedFilterViews
 from products.session_replay.backend.models.session_recording import SessionRecording
-from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
+from products.session_replay.backend.models.session_recording_event import SessionRecordingViewed
+from products.session_replay.backend.models.session_recording_playlist import (
+    SessionRecordingPlaylist,
+    SessionRecordingPlaylistViewed,
+)
 from products.session_replay.backend.models.session_recording_playlist_item import SessionRecordingPlaylistItem
 
 
@@ -110,3 +119,55 @@ def collection_session_ids(team: Team, short_id: str, user: User | None, *, limi
         .order_by("-created_at")
         .values_list("recording_id", flat=True)[:limit]
     )
+
+
+def recordings_viewed_count(team_id: int) -> int:
+    return SessionRecordingViewed.objects.filter(team_id=team_id).count()
+
+
+def saved_filter_view_counts(
+    period_start: datetime, period_end: datetime, *, team_id_start: int | None, team_id_end: int | None
+) -> list[SavedFilterViews]:
+    # A filtered Count over the reverse relation joins every view a playlist ever had before the
+    # period filter applies. This subquery reads only the period's rows through the
+    # (playlist, viewed_at) index.
+    views_in_period = (
+        SessionRecordingPlaylistViewed.objects.filter(
+            playlist_id=OuterRef("id"), viewed_at__gt=period_start, viewed_at__lte=period_end
+        )
+        .order_by()
+        .values("playlist_id")
+        .annotate(count=Count("id"))
+        .values("count")
+    )
+    playlists = SessionRecordingPlaylist.objects.all()
+    if team_id_start is not None:
+        playlists = playlists.filter(team_id__gte=team_id_start)
+    if team_id_end is not None:
+        playlists = playlists.filter(team_id__lt=team_id_end)
+    rows = (
+        playlists.exclude(
+            (Q(name__isnull=True) | Q(name="Unnamed") | Q(name=""))
+            & (
+                Q(derived_name__isnull=True)
+                | Q(derived_name="(Untitled)")
+                | Q(derived_name="Unnamed")
+                | Q(derived_name="")
+            )
+        )
+        .exclude(deleted=True)
+        .exclude(name__in=DEFAULT_PLAYLIST_NAMES)
+        .exclude(type="collection")
+        .exclude(type__isnull=True)
+        .annotate(
+            view_count=Coalesce(Subquery(views_in_period, output_field=IntegerField()), 0),
+        )
+        .values("team_id", "name", "short_id", "view_count")
+        .order_by("-view_count")
+    )
+    return [
+        SavedFilterViews(
+            team_id=row["team_id"], name=row["name"], short_id=row["short_id"], view_count=row["view_count"]
+        )
+        for row in rows
+    ]

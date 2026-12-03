@@ -53,6 +53,7 @@ from products.session_replay.backend.api.session_recording_api import (
     query_as_params_to_dict,
 )
 from products.session_replay.backend.data_retention import retention_period_in_days
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.models import (
     SessionRecording,
     SessionRecordingPlaylist,
@@ -68,7 +69,6 @@ from products.session_replay.backend.synthetic_playlists import (
 logger = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 
-PLAYLIST_COUNT_REDIS_PREFIX = "@posthog/replay/playlist_filters_match_count/"
 
 # Hard cap on the list endpoint's page size to bound memory/CPU cost of the
 # batched recordings_counts precompute. Chosen well above typical UI pagination

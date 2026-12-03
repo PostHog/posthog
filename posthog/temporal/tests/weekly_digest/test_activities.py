@@ -82,7 +82,7 @@ from products.event_definitions.backend.models.event_definition import EventDefi
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.growth.backend.models import ProductPushCampaign
-from products.session_replay.backend.api.session_recording_playlist_api import PLAYLIST_COUNT_REDIS_PREFIX
+from products.session_replay.backend.facade.contracts import PLAYLIST_COUNT_REDIS_PREFIX
 from products.session_replay.backend.models.session_recording_playlist import SessionRecordingPlaylist
 from products.surveys.backend.models import Survey
 from products.warehouse_sources.backend.facade.models import ExternalDataSource

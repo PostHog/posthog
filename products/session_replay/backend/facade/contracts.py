@@ -285,3 +285,47 @@ class RecordingBlock:
     # recording-api's opaque name for the block, which the player can fetch directly. None for a recording from
     # before encryption.
     ref: str | None = None
+
+
+VALID_RETENTION_PERIODS: list[str] = ["30d", "90d", "1y", "5y"]
+
+PLAYLIST_COUNT_REDIS_PREFIX: str = "@posthog/replay/playlist_filters_match_count/"
+
+# Event columns a session batch query reads by default, and the extra ones session summaries need.
+DEFAULT_EVENT_FIELDS: list[str] = [
+    "event",
+    "timestamp",
+    "elements_chain_href",
+    "elements_chain_texts",
+    "elements_chain_elements",
+    "properties.$window_id",
+    "properties.$current_url",
+    "properties.$event_type",
+]
+EXTRA_SUMMARY_EVENT_FIELDS: list[str] = [
+    "elements_chain_ids",
+    "elements_chain",
+    "properties.$exception_types",
+    "properties.$exception_sources",
+    "properties.$exception_values",
+    "properties.$exception_fingerprint_record",
+    "properties.$exception_functions",
+    "uuid",
+]
+DEFAULT_TOTAL_EVENTS_PER_QUERY: int = 10000
+MAX_TOTAL_EVENTS_PER_QUERY: int = 50000
+
+
+@frozen
+class RecordingsSystemStatus:
+    count: int
+    events: str
+    size: int
+
+
+@frozen
+class SavedFilterViews:
+    team_id: int
+    name: str | None
+    short_id: str
+    view_count: int

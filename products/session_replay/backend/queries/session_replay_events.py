@@ -25,21 +25,11 @@ from products.access_control.backend.property_access_control import (
     strip_restricted_properties,
 )
 from products.event_definitions.backend.models.property_definition import PropertyDefinition
+from products.session_replay.backend.facade.contracts import DEFAULT_EVENT_FIELDS
 from products.session_replay.backend.models.metadata import ONGOING_SESSION_WINDOW_MINUTES, RecordingMetadata
 
 if TYPE_CHECKING:
     from posthog.models import User
-
-DEFAULT_EVENT_FIELDS = [
-    "event",
-    "timestamp",
-    "elements_chain_href",
-    "elements_chain_texts",
-    "elements_chain_elements",
-    "properties.$window_id",
-    "properties.$current_url",
-    "properties.$event_type",
-]
 
 _UUIDV7_SESSION_ID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
