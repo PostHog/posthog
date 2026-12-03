@@ -8,6 +8,25 @@ import api, { getJSONFromSuccessResponse } from 'lib/api'
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH'
 
+function hasBinaryBody(response: Response): boolean {
+    const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+    return (
+        response.ok &&
+        response.status !== 204 &&
+        !!contentType &&
+        contentType !== 'application/json' &&
+        !contentType.endsWith('+json')
+    )
+}
+
+// Generated clients for endpoints that serve files expect a Blob, not parsed JSON.
+async function getBodyFromSuccessfulGet(response: Response, url: string): Promise<any> {
+    if (hasBinaryBody(response)) {
+        return await response.blob()
+    }
+    return await getJSONFromSuccessResponse(response, 'GET', url)
+}
+
 export const apiMutator = async <T>(url: string, options: RequestInit & { method: HttpMethod }): Promise<T> => {
     const { method, body, signal, headers } = options
     // Handle both JSON strings and FormData bodies
@@ -26,7 +45,7 @@ export const apiMutator = async <T>(url: string, options: RequestInit & { method
 
     switch (method) {
         case 'GET':
-            return api.get(url, apiOptions)
+            return await getBodyFromSuccessfulGet(await api.getResponse(url, apiOptions), url)
         case 'POST':
             return api.create(url, data, apiOptions)
         case 'PUT':
