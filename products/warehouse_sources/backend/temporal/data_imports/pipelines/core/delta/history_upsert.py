@@ -72,6 +72,8 @@ CHUNK_TARGET_BYTES = 512 * 1024 * 1024
 # Rows per scanned batch, so one decoded batch of wide rows stays small next to the call budget.
 _SCAN_BATCH_ROWS = 16_384
 _MAX_OPEN_CHUNK_FILES = 256
+# Fine enough that a call over deltalite's source limit can split by key until one key is left.
+_SPLIT_BUCKETS = 4096
 # deltalite's source guard also counts its copies of the key, order and tie-break columns (about twice their
 # size) and a key-map entry plus two row indexes per row.
 _INDEX_BYTES_PER_ROW = 48 + 2 * 4
@@ -246,21 +248,46 @@ async def finalize(
 
     async def _apply(load: Callable[[], pa.Table], footprint: int, chunks: int, *, last: bool) -> None:
         nonlocal calls, staged_rows
-        stats, rows = await _history_upsert(
-            table,
-            handle,
-            history_table,
-            load,
-            footprint,
-            key_columns=key_columns,
-            naming=naming,
-            partition_column=partition_column,
-            commit_metadata=commit_metadata if last else None,
-            chunk=calls,
-            chunks=chunks,
-            order_columns=order,
-            dedupe_column=dedupe_column,
-        )
+        from deltalite import DeltaLiteSourceTooLargeError  # noqa: PLC0415 - see _open_deltalite
+
+        try:
+            stats, rows = await _history_upsert(
+                table,
+                handle,
+                history_table,
+                load,
+                footprint,
+                key_columns=key_columns,
+                naming=naming,
+                partition_column=partition_column,
+                commit_metadata=commit_metadata if last else None,
+                chunk=calls,
+                chunks=chunks,
+                order_columns=order,
+                dedupe_column=dedupe_column,
+            )
+        except DeltaLiteSourceTooLargeError as e:
+            # The table rows a call reads for its keys count against the limit too, which the staged size can't
+            # see. Retrying the same rows fails the same way, so the call splits by key.
+            with tempfile.TemporaryDirectory(prefix="history-split-") as split_directory:
+                halves = await asyncio.to_thread(
+                    _split_by_key,
+                    handle,
+                    history_table.schema(),
+                    load,
+                    key_columns,
+                    narrow_columns,
+                    Path(split_directory),
+                )
+                if halves is None:
+                    raise HistoryChunkTooLargeError(
+                        f"{table.resource_name}: the versions of one key and the history they touch are above "
+                        "deltalite's source limit"
+                    ) from e
+                (first, first_footprint), (second, second_footprint) = halves
+                await _apply(functools.partial(_read_chunk, first), first_footprint, chunks, last=False)
+                await _apply(functools.partial(_read_chunk, second), second_footprint, chunks, last=last)
+            return
         staged_rows += rows
         calls += 1
         for name in _SUMMED_STATS:
@@ -433,6 +460,41 @@ def _spill_chunks(
             if _free_bytes(directory) < free_floor:
                 raise _SpillOutOfDisk()
     return [(paths[bucket], footprints[bucket]) for bucket in buckets if footprints[bucket]]
+
+
+def _split_by_key(
+    handle: Any,
+    history_schema: Any,
+    load: Callable[[], pa.Table],
+    key_columns: Sequence[str],
+    narrow_columns: list[str],
+    directory: Path,
+) -> tuple[tuple[Path, int], tuple[Path, int]] | None:
+    """Write one call's rows into two local files that hold disjoint keys. None when the rows share one key bucket.
+
+    Hashed after the decimal alignment, as `_spill_chunks` does, so two values that become one table key stay
+    together.
+    """
+    data = align_incoming_decimals_to_delta(load(), history_schema).combine_chunks()
+    if data.num_rows == 0:
+        return None
+    ids = pa.concat_arrays(
+        [handle.key_buckets(batch, list(key_columns), _SPLIT_BUCKETS) for batch in data.to_batches()]
+    )
+    counts = np.bincount(ids.to_numpy(zero_copy_only=False), minlength=_SPLIT_BUCKETS)
+    cut = int(np.searchsorted(np.cumsum(counts), data.num_rows / 2)) + 1
+    in_first = pc.less(ids, pa.scalar(cut, type=ids.type))
+    halves = (data.filter(in_first), data.filter(pc.invert(in_first)))
+    if any(half.num_rows == 0 for half in halves):
+        return None
+    written: list[tuple[Path, int]] = []
+    options = pa.ipc.IpcWriteOptions(compression="zstd")
+    for index, half in enumerate(halves):
+        path = directory / f"half-{index}.arrow"
+        with pa.ipc.new_file(str(path), half.schema, options=options) as writer:
+            writer.write_table(half)
+        written.append((path, sum(_footprint(batch, narrow_columns) for batch in half.to_batches())))
+    return written[0], written[1]
 
 
 def _read_chunk(path: Path) -> pa.Table:
