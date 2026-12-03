@@ -456,6 +456,14 @@ class TestIsTransientDeltaLogListingRace:
                 ),
                 True,
             ),
+            # Same race taken to its extreme: the purge removed every commit file in the segment
+            # before the rewrite's own first commit landed, which delta-rs raises as the distinct
+            # TableNotFoundError rather than the plain DeltaError the other two shapes use.
+            (
+                "delta_log_emptied_by_concurrent_reset",
+                deltalake.exceptions.TableNotFoundError("Generic delta kernel error: No files in log segment"),
+                True,
+            ),
             ("unrelated_delta_error", deltalake.exceptions.DeltaError("no protocol found in delta log"), False),
             ("wrong_exception_type", RuntimeError("Expected contiguous commit files, but found gap"), False),
         ]

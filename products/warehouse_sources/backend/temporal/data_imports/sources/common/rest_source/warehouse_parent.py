@@ -20,6 +20,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
     TransientObjectStoreError,
+    is_transient_delta_log_listing_race,
     is_transient_object_store_error,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import VACUUM_RETENTION
@@ -630,11 +631,11 @@ def iter_parent_pages_with_positions(
         outcome = "stopped"
         raise
     except (OSError, deltalake.exceptions.DeltaError) as e:
-        # The table opened fine (resolve_parent_table_ref already succeeded), but a refusal or
-        # blip reading one file's bytes surfaces here instead — same object store, same failure
-        # shapes every Delta read/write path in this package already classifies, just missed on
-        # this one because it opens its own handle and scans fragments directly. Without this, the
-        # raw error crashes the activity with the bucket and object key in the message.
+        # resolve_parent_table_ref already opened this table and pinned this exact version, but a
+        # refusal or blip can still surface here — same object store, same failure shapes every
+        # Delta read/write path in this package already classifies, just missed on this one because
+        # it opens its own handle and scans fragments directly. Without this, the raw error crashes
+        # the activity with the bucket and object key in the message.
         if is_object_store_permission_denied(e):
             logger.warning(
                 "data_imports.fanout_parent_scan_denied",
@@ -651,6 +652,20 @@ def iter_parent_pages_with_positions(
                 exc_info=True,
             )
             raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from e
+        if is_transient_delta_log_listing_race(e):
+            # The re-open above (`DeltaTable(table.uri, version=table.version, ...)`) can lose the
+            # same reset-vs-concurrent-read race `is_transient_delta_log_listing_race` already names
+            # for every other reader of a table mid full-refresh: the parent schema's own sync can
+            # purge and rewrite `_delta_log` between the pin above and this read, leaving the pinned
+            # version's log segment with zero readable commits for the moment before the rewrite's
+            # first commit lands.
+            logger.warning(
+                "data_imports.fanout_parent_scan_transient",
+                schema=schema_name,
+                parent=parent_name,
+                exc_info=True,
+            )
+            raise TransientObjectStoreError(str(e)) from e
         raise
     finally:
         # In a `finally` because a consumer can stop early: a resumable child checkpoints
