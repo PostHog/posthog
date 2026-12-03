@@ -10,6 +10,7 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { TEST_SENDER_SENSITIVE_REASON } from '../Channels/testSenderOffer'
 import { messageTemplateLogic } from './messageTemplateLogic'
 import { messageTemplateTestSendLogic } from './messageTemplateTestSendLogic'
 import { SendTestEmailModal } from './SendTestEmailModal'
@@ -278,43 +279,6 @@ describe('messageTemplateTestSendLogic', () => {
             )
         })
 
-        it('sends nothing when the template is marked sensitive while the test sender is being set up', async () => {
-            let release = (): void => {}
-            const held = new Promise<void>((resolve) => (release = resolve))
-            let statusRequests = 0
-            useMocks({
-                get: {
-                    '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
-                        statusRequests++
-                        await held
-                        return [
-                            200,
-                            {
-                                integration_id: 42,
-                                from_address: 'team-997@test-sender.example.com',
-                                display_name: 'Your team via PostHog',
-                                organization_blocked: false,
-                                adoption_enabled: true,
-                            },
-                        ]
-                    },
-                },
-            })
-            render(
-                <Provider>
-                    <TemplatePageModal />
-                </Provider>
-            )
-
-            fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
-            await waitFor(() => expect(statusRequests).toBe(1))
-            templateLogic.actions.setTemplateValue('sensitive', true)
-            release()
-            await expectLogic(logic).toFinishAllListeners()
-
-            expect(capturedBody).toBeNull()
-        })
-
         it('shows a skipped result when the template turns sensitive while the test sends', async () => {
             let release = (): void => {}
             const held = new Promise<void>((resolve) => (release = resolve))
@@ -366,6 +330,126 @@ describe('messageTemplateTestSendLogic', () => {
                 'aria-disabled',
                 'true'
             )
+        })
+    })
+
+    describe('a saved template with no verified sender', () => {
+        let serverTemplate: Record<string, any>
+        let savedLogic: ReturnType<typeof messageTemplateTestSendLogic.build>
+        let savedTemplateLogic: ReturnType<typeof messageTemplateLogic.build>
+        let releaseSetup = (): void => {}
+        let setupRequests = 0
+
+        const SavedTemplateModal = (): JSX.Element => (
+            <SendTestEmailModal id="saved-1" isOpen={useValues(savedLogic).isModalOpen} />
+        )
+
+        const clickSend = async (): Promise<void> => {
+            render(
+                <Provider>
+                    <SavedTemplateModal />
+                </Provider>
+            )
+            fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
+        }
+
+        beforeEach(async () => {
+            serverTemplate = {
+                id: 'saved-1',
+                name: 'Reset password',
+                sensitive: false,
+                transactional_hog_flow_id: null,
+                updated_at: '2026-01-01T00:00:00Z',
+                content: { templating: 'liquid', email: { subject: 'Reset', text: 'Hi', html: '<p>Hi</p>' } },
+            }
+            const setupHeld = new Promise<void>((resolve) => (releaseSetup = resolve))
+            setupRequests = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/integrations/': { results: [] },
+                    '/api/environments/:team_id/messaging_templates/:id/': () => [200, serverTemplate],
+                    '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
+                        setupRequests++
+                        await setupHeld
+                        return [
+                            200,
+                            {
+                                integration_id: 42,
+                                from_address: 'team-997@test-sender.example.com',
+                                display_name: 'Your team via PostHog',
+                                organization_blocked: false,
+                                adoption_enabled: true,
+                            },
+                        ]
+                    },
+                },
+                // A settings save never answers, so the protect switch stays saving.
+                patch: { '/api/environments/:team_id/messaging_templates/:id/': () => new Promise(() => {}) },
+                post: {
+                    '/api/environments/:team_id/hog_flows/:id/invocations/': async ({
+                        request,
+                    }: {
+                        request: Request
+                    }) => {
+                        capturedBody = await request.json()
+                        return [200, { status: 'success', logs: [], execResult: { status: 'accepted' } }]
+                    },
+                },
+            })
+            integrationsLogic.actions.loadIntegrations()
+            await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
+            savedTemplateLogic = messageTemplateLogic({ id: 'saved-1' })
+            savedTemplateLogic.mount()
+            await expectLogic(savedTemplateLogic).toDispatchActions(['loadTemplateSuccess'])
+            savedLogic = messageTemplateTestSendLogic({ id: 'saved-1' })
+            savedLogic.mount()
+            savedLogic.actions.setModalOpen(true)
+        })
+
+        afterEach(() => {
+            releaseSetup()
+            savedLogic?.unmount()
+            savedTemplateLogic?.unmount()
+        })
+
+        it.each([
+            { kind: 'transactional', transactionalHogFlowId: 'flow-1', category: 'transactional' },
+            { kind: 'marketing', transactionalHogFlowId: null, category: undefined },
+        ])('sends a $kind template test in its message category', async ({ transactionalHogFlowId, category }) => {
+            serverTemplate.transactional_hog_flow_id = transactionalHogFlowId
+            savedTemplateLogic.actions.loadTemplate()
+            await expectLogic(savedTemplateLogic).toDispatchActions(['loadTemplateSuccess'])
+            releaseSetup()
+
+            await clickSend()
+            await waitFor(() => expect(capturedBody).not.toBeNull())
+
+            const testStep = capturedBody.configuration.actions.find(
+                (a: any) => a.id === capturedBody.current_action_id
+            )
+            expect(testStep.type).toEqual('email_sandbox')
+            expect(testStep.config.message_category_type).toEqual(category)
+        })
+
+        it.each([
+            {
+                when: 'the protect switch is still saving',
+                protect: () => savedTemplateLogic.actions.setSensitive(true),
+            },
+            {
+                when: 'another tab already saved it',
+                protect: () => {
+                    serverTemplate.sensitive = true
+                },
+            },
+        ])('sends nothing to the test sender when the template is protected and $when', async ({ protect }) => {
+            await clickSend()
+            await waitFor(() => expect(setupRequests).toBe(1))
+            protect()
+            releaseSetup()
+
+            await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith(TEST_SENDER_SENSITIVE_REASON))
+            expect(capturedBody).toBeNull()
         })
     })
 

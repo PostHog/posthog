@@ -1054,6 +1054,36 @@ describe('emailTemplaterLogic', () => {
             }
         )
 
+        it('keeps the newer canvas when an earlier read of it ends after a later save', async () => {
+            jest.useFakeTimers()
+            const heldExports: (() => void)[] = []
+            logic.actions.setEmailEditorRef({
+                editor: {
+                    ...fakeEditorRef().editor,
+                    exportHtml: (callback: (data: any) => void) => {
+                        const design = editorDesign
+                        heldExports.push(() => callback({ html: '<p>read</p>', design }))
+                    },
+                },
+            } as unknown as EditorRef)
+            const DESIGN_TYPED_LATER = { body: { id: 'typed-later', rows: [{ id: 'r3' }] } }
+            editorDesign = DESIGN_EDITED
+            editorListeners['design:updated']()
+            logic.actions.flushPendingDesignEdit()
+            // The old editor reports a typed edit late, so the second save reads the newer canvas unannounced.
+            editorDesign = DESIGN_TYPED_LATER
+            logic.actions.flushPendingDesignEdit()
+            const [earlierRead, laterRead] = heldExports
+            laterRead()
+            await jest.advanceTimersByTimeAsync(0)
+            earlierRead()
+            await jest.advanceTimersByTimeAsync(0)
+            jest.useRealTimers()
+
+            expect(onChange).toHaveBeenCalledTimes(1)
+            expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ design: DESIGN_TYPED_LATER }))
+        })
+
         it('propagates an edit made immediately after a design load', async () => {
             // The load rebaselines via design:loaded...
             expect(editorListeners['design:loaded']).toBeTruthy()

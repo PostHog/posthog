@@ -1450,6 +1450,11 @@ export const emailTemplaterLogic = kea<emailTemplaterLogicType>([
                     }
                     return
                 }
+                // Two saves can read at once, such as a test send and Save. A read that started before one already
+                // handed over holds an older canvas, and would put the older email back.
+                if (read < session.lastReadHandedOver) {
+                    return
+                }
                 if (cache.designEdits !== editsBeforeExport) {
                     continue
                 }

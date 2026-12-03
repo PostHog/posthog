@@ -11,6 +11,8 @@ import { userLogic } from 'scenes/userLogic'
 
 import { IntegrationType, UserType } from '~/types'
 
+import { messagingTemplatesRetrieve } from 'products/messaging/frontend/generated/api'
+
 import {
     senderFrom,
     senderIntegrationFor,
@@ -33,6 +35,8 @@ import { MessageTemplate } from './types'
 export interface messageTemplateTestSendLogicValues {
     integrations: IntegrationType[] | null // integrationsLogic
     integrationsLoading: boolean // integrationsLogic
+    isSavingSensitive: boolean // messageTemplateLogic
+    isTransactional: boolean // messageTemplateLogic
     template: MessageTemplate // messageTemplateLogic
     currentProjectId: number | null // projectLogic
     canAdoptSandbox: boolean // sandboxSenderLogic
@@ -146,7 +150,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
     connect((props: MessageTemplateLogicProps) => ({
         values: [
             messageTemplateLogic(props),
-            ['template'],
+            ['isSavingSensitive', 'isTransactional', 'template'],
             userLogic,
             ['user'],
             teamLogic,
@@ -174,7 +178,7 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
         senderIntegrationIdOverride: [null as number | null, { setSenderIntegrationId: (_, { id }) => id }],
         sentWithTestSender: [false, { setSentWithTestSender: (_, { sentWithTestSender }) => sentWithTestSender }],
     }),
-    loaders(({ actions, values }) => ({
+    loaders(({ actions, values, props }) => ({
         testSendResult: [
             null as HogflowTestResult | null,
             {
@@ -190,7 +194,20 @@ export const messageTemplateTestSendLogic = kea<messageTemplateTestSendLogicType
                             recipient: recipientEmail,
                             variables: variablesInEmail(template.content.email ?? {}),
                             surface: 'message_template',
-                            blockedReason: () => (values.template.sensitive ? TEST_SENDER_SENSITIVE_REASON : null),
+                            messageCategoryType: values.isTransactional ? 'transactional' : undefined,
+                            blockedReason: async () => {
+                                const sensitiveHere = (): boolean =>
+                                    values.isSavingSensitive || !!values.template.sensitive
+                                if (sensitiveHere()) {
+                                    return TEST_SENDER_SENSITIVE_REASON
+                                }
+                                if (!props.id || props.id === 'new') {
+                                    return null
+                                }
+                                // The form can lag a sensitivity change already saved, here or in another tab.
+                                const saved = await messagingTemplatesRetrieve(String(currentTeamId), props.id)
+                                return saved.sensitive || sensitiveHere() ? TEST_SENDER_SENSITIVE_REASON : null
+                            },
                         })
                     }
 

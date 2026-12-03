@@ -39,7 +39,7 @@ export interface TestSenderEmail {
     variables: string[]
     surface: EmailTestContext['surface']
     messageCategoryType?: 'transactional'
-    blockedReason?: () => string | null
+    blockedReason?: () => string | null | Promise<string | null>
 }
 
 export async function sendFromTestSender({
@@ -57,7 +57,7 @@ export async function sendFromTestSender({
         throw new Error(TEST_SENDER_UNAVAILABLE)
     }
     // Setting up the sender waits on the network, and the email can change meanwhile.
-    const reason = blockedReason?.()
+    const reason = await blockedReason?.()
     if (reason) {
         throw new Error(reason)
     }
