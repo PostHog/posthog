@@ -46,6 +46,7 @@ CREDENTIAL_HEADERS = {
     "X-Short-Key": SHORT_KEY,
     "Authorization": f"Bearer {TOKEN}",
     "Proxy-Authorization": "Basic  pxy-credential",
+    "X-Empty": "",
 }
 ANSWERED = AgentTrial(
     scenario_id=SCENARIO.id,
@@ -75,6 +76,11 @@ class TestRunnerBoundaries(SimpleTestCase):
             ("a_short_credential", f"rejected X-Short-Key {SHORT_KEY}", "rejected X-Short-Key [redacted]"),
             ("a_credential_after_two_spaces", "proxy rejected pxy-credential", "proxy rejected [redacted]"),
             ("a_malformed_url", "upstream http://[oops failed", "upstream [redacted] failed"),
+            (
+                "a_backslashed_path",
+                r"GET https://mcp.example.com\mcp\cap-secret failed",
+                "GET https://mcp.example.com failed",
+            ),
             (
                 "a_public_header_value",
                 "status 2 on a retry from eval runner a",
@@ -121,6 +127,9 @@ class TestRunnerBoundaries(SimpleTestCase):
             ("userinfo", "https://u:p@mcp.example.com/mcp"),
             ("fragment", "https://mcp.example.com/mcp#k"),
             ("not_http", "ftp://mcp.example.com/mcp"),
+            ("a_port_out_of_range", "https://mcp.example.com:99999/mcp"),
+            ("port_zero", "https://mcp.example.com:0/mcp"),
+            ("unparseable", "http://[oops/mcp"),
         ]
     )
     def test_a_url_that_could_carry_credentials_is_rejected(self, _name: str, url: str) -> None:
@@ -339,6 +348,13 @@ class TestToolAllowlist(SimpleTestCase):
                 "see http://mcp.example.com:443",
             ),
             ("a_malformed_url", "see http://[oops", "see [redacted]"),
+            ("the_endpoint_backslashed", r"see https://mcp.example.com\mcp\cap-secret", "see https://mcp.example.com"),
+            (
+                "the_endpoint_in_fullwidth",
+                "see https://\uff4dcp.example.com/mcp/cap-secret",
+                "see https://\uff4dcp.example.com",
+            ),
+            ("a_link_to_port_zero", "see https://mcp.example.com:0/project/2", None),
         ]
     )
     def test_a_credential_a_tool_returns_never_reaches_the_agent(

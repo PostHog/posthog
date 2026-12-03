@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 import anthropic
 from anthropic.types import Message, MessageParam, TextBlockParam, ToolParam
@@ -217,6 +217,7 @@ def _redact(text: str, config: RunConfig) -> str:
         for name, value in config.headers.items()
         if name.lower() not in PUBLIC_HEADERS
         for secret in (value, *value.split(maxsplit=1)[1:])
+        if secret
     }
     # Longest first, so one value cannot break up a longer one that contains it.
     for secret in sorted(quoted, key=len, reverse=True):
@@ -224,7 +225,7 @@ def _redact(text: str, config: RunConfig) -> str:
     return text
 
 
-def _cut_to_origin(url: str, only_on: tuple[str, int | None] | None = None) -> str:
+def _cut_to_origin(url: str, only_on: tuple[bytes, int | None] | None = None) -> str:
     try:
         return server_origin(url) if only_on in (None, _authority(url)) else url
     # Free text can hold a URL the parser rejects, and its path may still be the server's.
@@ -232,10 +233,11 @@ def _cut_to_origin(url: str, only_on: tuple[str, int | None] | None = None) -> s
         return "[redacted]"
 
 
-def _authority(url: str) -> tuple[str, int | None]:
-    parts = urlsplit(url)
-    host = unquote(parts.hostname or "").lower().rstrip(".")
-    return host, parts.port or _DEFAULT_PORTS.get(parts.scheme.lower())
+def _authority(url: str) -> tuple[bytes, int | None]:
+    parts = _split(url)
+    # HTTP clients quote a non-ASCII host in its punycode form.
+    host = unquote(parts.hostname or "").lower().rstrip(".").encode("idna")
+    return host, _DEFAULT_PORTS.get(parts.scheme.lower()) if parts.port is None else parts.port
 
 
 def _describe(error: Exception) -> str:
@@ -324,8 +326,13 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def server_origin(url: str) -> str:
-    parts = urlsplit(url)
+    parts = _split(url)
     return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}"
+
+
+def _split(url: str) -> SplitResult:
+    # Browsers read a backslash after the host as a slash, so it must not hide a path in the host.
+    return urlsplit(url.replace("\\", "/"))
 
 
 def _now_ms() -> int:

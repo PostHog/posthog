@@ -110,8 +110,12 @@ class Command(BaseCommand):
 
 
 def _url(raw: str) -> str:
-    parts = urlsplit(raw)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
+    try:
+        parts = urlsplit(raw)
+        port = parts.port
+    except ValueError as error:
+        raise CommandError("--url must be an http or https URL") from error
+    if parts.scheme not in ("http", "https") or not parts.hostname or port == 0:
         raise CommandError("--url must be an http or https URL")
     if parts.username or parts.password or parts.query or parts.fragment:
         # Credentials travel in a header, which never reaches the report or the logs.
