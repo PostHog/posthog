@@ -597,6 +597,22 @@
                     "minimum": 1,
                     "type": "number"
                 },
+                "brand_names": {
+                    "anyOf": [
+                        {
+                            "items": {
+                                "maxLength": 80,
+                                "type": "string"
+                            },
+                            "maxItems": 20,
+                            "type": "array"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation."
+                },
                 "campaign_field_preferences": {
                     "additionalProperties": {
                         "properties": {
