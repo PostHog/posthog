@@ -178,10 +178,11 @@ class TestResume:
 
 
 _FANOUT_TABLES = [
-    ("customer_invoice_lines", "customer_invoices", "invoice_lines", "customer_invoice_id"),
-    ("customer_invoice_payments", "customer_invoices", "payments", "customer_invoice_id"),
-    ("supplier_invoice_lines", "supplier_invoices", "invoice_lines", "supplier_invoice_id"),
-    ("customer_contacts", "customers", "contacts", "customer_id"),
+    ("customer_invoice_lines", "customer_invoices", "invoice_lines", "customer_invoice_id", "id"),
+    ("customer_invoice_payments", "customer_invoices", "payments", "customer_invoice_id", "id"),
+    ("customer_invoice_installments", "customer_invoices", "installments", "customer_invoice_id", "deadline"),
+    ("supplier_invoice_lines", "supplier_invoices", "invoice_lines", "supplier_invoice_id", "id"),
+    ("customer_contacts", "customers", "contacts", "customer_id", "id"),
 ]
 
 
@@ -192,7 +193,12 @@ def _child_path(parent: str, parent_id: int, child: str) -> str:
 class TestFanOut:
     @parameterized.expand(_FANOUT_TABLES)
     def test_walks_every_parent_and_child_page_and_skips_a_deleted_parent(
-        self, schema_name: str, parent: str, child: str, parent_id_column: str
+        self,
+        schema_name: str,
+        parent: str,
+        child: str,
+        parent_id_column: str,
+        child_sort: str,
     ) -> None:
         result = _run(
             schema_name,
@@ -213,7 +219,9 @@ class TestFanOut:
         parent_requests = [r for r in result.requests if r.path == f"{API_PATH}/{parent}"]
         assert [r.param("cursor") for r in parent_requests] == [None, "p2"]
         assert [r.param("cursor") for r in result.requests if r.path == _child_path(parent, 1, child)] == [None, "c2"]
-        assert {(r.param("sort"), r.param("limit")) for r in result.requests} == {("id", "100")}
+        child_requests = [r for r in result.requests if r.path != f"{API_PATH}/{parent}"]
+        assert {(r.param("sort"), r.param("limit")) for r in parent_requests} == {("id", "100")}
+        assert {(r.param("sort"), r.param("limit")) for r in child_requests} == {(child_sort, "100")}
 
     def test_resume_restarts_the_parent_listing_near_the_saved_page_and_skips_finished_parents(self) -> None:
         parent_pages = [

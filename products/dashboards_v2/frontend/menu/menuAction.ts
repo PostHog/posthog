@@ -1,10 +1,10 @@
 type MenuActionBase = {
     /**
      * Stable, so a panel type's `menuActions` or a host's `tileActions`, `tilePlacementActions` and `dashboardActions` can
-     * find an action by it. Built in for a content tile: `download`, `copy`, `parts`, `background-color`, plus a chart's
-     * `chart-type` and `chart-options`. Built in for a section: `rename`, `download`, `copy`, `auto-layout`, `parts`, `background-color`. Built
+     * find an action by it. Built in for a content tile: `download`, `copy`, `parts`, `background-color`, `color-theme`, plus a chart's
+     * `chart-type` and `chart-options`. Built in for a section: `rename`, `download`, `copy`, `auto-layout`, `parts`, `background-color`, `color-theme`. Built
      * in for where a tile sits: `slideshow`, `move`, `add-to-tab`, `duplicate`, `remove`, and `duplicate` and `remove` for a section. Built in for the
-     * dashboard: `download`, `copy`, `tab-appearance`, `allow-filters`.
+     * dashboard: `download`, `copy`, `tab-appearance`, `color-theme`, `allow-filters`.
      */
     key: string
     label: string
@@ -19,7 +19,8 @@ type MenuActionBase = {
     choice?: boolean
     /**
      * Where the action sits in the menu: `dashboard` for where the tile sits, `view` for looking at it or taking it
-     * elsewhere, and `display` for how it looks. Left out, it sits with the other actions, first. A `destructive` action
+     * elsewhere, `display` for how it looks, `filters` for the filter bar, and `import` for bringing in another
+     * tool's board. Left out, it sits with the other actions, first. A `destructive` action
      * always sits last, on its own.
      */
     group?: MenuGroup
@@ -29,6 +30,13 @@ type MenuActionBase = {
     exclusive?: boolean
     /** Makes a picture of what the tile holds, so a tile's menu disables it while the tile is still loading. */
     needsLoaded?: boolean
+    /**
+     * The color a choice shows. When every choice of a `choice` submenu has one, they show as a row of swatches in the
+     * menu itself. Null shows a crossed-out swatch, for no color.
+     */
+    swatch?: string | null
+    /** Set on a swatch row to end it with a swatch that opens a field for any hex color. */
+    customColor?: { value: string | null; onPick: (hex: string) => void }
     /** Picking it leaves the menu open, for a choice someone may want to compare with the next one. */
     keepOpen?: boolean
 }
@@ -44,6 +52,8 @@ export const MENU_GROUPS = [
     { group: 'dashboard', label: 'Tile' },
     { group: 'view', label: 'View & share' },
     { group: 'display', label: 'Display' },
+    { group: 'filters', label: 'Filters' },
+    { group: 'import', label: 'Import' },
 ] as const
 
 export type MenuGroup = (typeof MENU_GROUPS)[number]['group']

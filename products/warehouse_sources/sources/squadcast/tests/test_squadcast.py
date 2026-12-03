@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import requests
 
+from products.warehouse_sources.sources.sdk import SourceCursorManager
 from products.warehouse_sources.sources.sdk.testing import (
     DriveResult,
     RecordedRequest,
@@ -17,13 +18,16 @@ from products.warehouse_sources.sources.sdk.testing import (
     always,
     scripted_network,
 )
+from products.warehouse_sources.sources.squadcast import squadcast as squadcast_module
 from products.warehouse_sources.sources.squadcast._config import SquadcastSourceConfig
 from products.warehouse_sources.sources.squadcast.settings import SQUADCAST_ENDPOINTS
 from products.warehouse_sources.sources.squadcast.source import SquadcastSource
 from products.warehouse_sources.sources.squadcast.squadcast import (
     FULL_REFRESH_START,
+    INCIDENT_CHILD_LOOKBACK_DAYS,
     PAGE_SIZE,
     SquadcastAuthError,
+    SquadcastIncidentChildrenCursor,
     SquadcastResumeConfig,
     validate_credentials,
 )
@@ -502,9 +506,14 @@ class TestScheduleRotations:
             [{"id": 10, "scheduleID": 1, "team_id": "t1"}, {"id": 11, "scheduleID": 1, "team_id": "t1"}],
             [{"id": 10, "scheduleID": 3, "team_id": "t1"}],
         ]
-        # The cursor staged before each page's rows points at that page, so a resume re-reads
-        # the page instead of skipping its remaining schedules.
-        assert [(s.team_id, s.cursor) for s in result.saved_states] == [("t1", None), ("t1", "cur_2")]
+        # Each schedule's position is staged before its rows, so a resume continues after them.
+        assert [(s.team_id, s.cursor, s.schedule_id) for s in result.saved_states] == [
+            ("t1", None, None),
+            ("t1", None, "1"),
+            ("t1", None, "2"),
+            ("t1", "cur_2", None),
+            ("t1", "cur_2", "3"),
+        ]
         assert result.response is not None
         assert result.response.primary_keys == ["scheduleID", "id"]
 
@@ -521,26 +530,28 @@ class TestScheduleRotations:
         assert result.items == [[{"id": 30, "scheduleID": 3, "team_id": "t1"}]]
 
     @pytest.mark.parametrize(
-        "failing_status,expect_raised",
+        "endpoint,child,failing_status,expect_raised",
         [
-            (404, False),
-            (403, False),
-            (400, True),
+            ("schedule_rotations", "rotations", 404, False),
+            ("schedule_rotations", "rotations", 403, False),
+            ("schedule_rotations", "rotations", 400, True),
         ],
     )
-    def test_rotation_fetch_error_for_one_schedule(self, failing_status: int, expect_raised: bool) -> None:
+    def test_child_fetch_error_for_one_schedule(
+        self, endpoint: str, child: str, failing_status: int, expect_raised: bool
+    ) -> None:
         pages: dict[str | None, dict[str, Any]] = {
             None: {"data": [{"id": 1}, {"id": 2}], "pageInfo": {"hasNext": False}},
         }
-        rotations = {
-            "1": _json({"error": {"code": "x", "message": "boom"}}, status_code=failing_status),
-            "2": _json({"data": [{"id": 20}]}),
+        responses: dict[str, Handler] = {
+            "/v4/schedules": _schedules_handler(pages),
+            f"/v4/schedules/1/{child}": _constant(
+                _json({"error": {"code": "x", "message": "boom"}}, status_code=failing_status)
+            ),
+            f"/v4/schedules/2/{child}": _constant(_json({"data": [{"id": 20}]})),
         }
 
-        result = _run(
-            "schedule_rotations",
-            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=self._endpoint_responses(pages, rotations)),
-        )
+        result = _run(endpoint, _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses))
 
         if expect_raised:
             assert isinstance(result.raised, requests.HTTPError)
@@ -548,6 +559,296 @@ class TestScheduleRotations:
         else:
             assert result.raised is None
             assert result.items == [[{"id": 20, "scheduleID": 2, "team_id": "t1"}]]
+
+
+class TestScheduleOverrides:
+    def test_pages_each_schedule_with_the_required_window(self) -> None:
+        pages: dict[str | None, dict[str, Any]] = {None: {"data": [{"id": 1}], "pageInfo": {"hasNext": False}}}
+
+        def overrides(request: RecordedRequest) -> ScriptedResponse:
+            params = _params(request)
+            assert params["startTime"] == FULL_REFRESH_START.strftime("%Y-%m-%dT%H:%M:%SZ")
+            assert datetime.fromisoformat(params["endTime"].replace("Z", "+00:00")) > datetime.now(UTC)
+            assert params["pageSize"] == str(PAGE_SIZE)
+            if "cursor" not in params:
+                return _json({"data": [{"id": 7, "scheduleID": 1}], "pageInfo": {"hasNext": True, "nextCursor": "o_2"}})
+            assert params["cursor"] == "o_2"
+            return _json({"data": [{"id": 8}], "pageInfo": {"hasNext": False}})
+
+        result = _run(
+            "schedule_overrides",
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={"/v4/schedules": _schedules_handler(pages), "/v4/schedules/1/overrides": overrides},
+            ),
+        )
+
+        assert result.raised is None
+        assert result.items == [
+            [{"id": 7, "scheduleID": 1, "team_id": "t1"}],
+            [{"id": 8, "scheduleID": 1, "team_id": "t1"}],
+        ]
+
+    def test_override_paging_stops_at_the_page_cap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(squadcast_module, "MAX_OVERRIDE_PAGES_PER_SCHEDULE", 2)
+        pages: dict[str | None, dict[str, Any]] = {None: {"data": [{"id": 1}], "pageInfo": {"hasNext": False}}}
+        endless = _json({"data": [{"id": 7}], "pageInfo": {"hasNext": True, "nextCursor": "again"}})
+        logger = MagicMock()
+
+        result = _run(
+            "schedule_overrides",
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={
+                    "/v4/schedules": _schedules_handler(pages),
+                    "/v4/schedules/1/overrides": _constant(endless),
+                },
+            ),
+            logger=logger,
+        )
+
+        assert result.raised is None
+        assert len(_calls_to(result.requests, "/v4/schedules/1/overrides")) == 2
+        assert "truncated" in logger.warning.call_args.args[0]
+
+    @pytest.mark.parametrize(
+        "schedule_id,child_cursor,expected_calls",
+        [
+            ("2", "o_2", [("2", "o_2"), ("3", None)]),
+            ("2", None, [("3", None)]),
+            ("9", None, [("1", None), ("2", None), ("3", None)]),
+        ],
+    )
+    def test_resume_continues_inside_the_schedules_page(
+        self, schedule_id: str, child_cursor: str | None, expected_calls: list[tuple[str, str | None]]
+    ) -> None:
+        pages: dict[str | None, dict[str, Any]] = {
+            "cur_1": {"data": [{"id": 1}, {"id": 2}, {"id": 3}], "pageInfo": {"hasNext": False}}
+        }
+        responses: dict[str, Handler] = {"/v4/schedules": _schedules_handler(pages)}
+        for sid in ("1", "2", "3"):
+            responses[f"/v4/schedules/{sid}/overrides"] = _constant(_json({"data": [{"id": 7}], "pageInfo": {}}))
+
+        result = _run(
+            "schedule_overrides",
+            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses),
+            resume_state=SquadcastResumeConfig(
+                team_id="t1", cursor="cur_1", schedule_id=schedule_id, child_cursor=child_cursor
+            ),
+        )
+
+        assert result.raised is None
+        calls = [
+            (request.path.split("/")[3], _params(request).get("cursor"))
+            for request in result.requests
+            if request.path.endswith("/overrides")
+        ]
+        assert calls == expected_calls
+
+
+def _windowed_export(incidents: list[dict[str, Any]]) -> Handler:
+    def handler(request: RecordedRequest) -> ScriptedResponse:
+        params = _params(request)
+        start, end = (datetime.fromisoformat(params[key].replace("Z", "+00:00")) for key in ("start_time", "end_time"))
+        return _json(
+            {
+                "data": [
+                    incident
+                    for incident in incidents
+                    if "created_at" not in incident
+                    or start <= datetime.fromisoformat(incident["created_at"].replace("Z", "+00:00")) < end
+                ]
+            }
+        )
+
+    return handler
+
+
+def _iso(value: datetime) -> str:
+    return value.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class TestIncidentChildren:
+    @pytest.mark.parametrize(
+        "endpoint,child,child_body,empty_body,expected_filters,expected_row",
+        [
+            (
+                "incident_notes",
+                "warroom",
+                {"data": [{"id": "n_1", "incident_id": "inc_1", "message": "Rolled back the deploy"}]},
+                {"data": []},
+                {"notes": "present"},
+                {"id": "n_1", "incident_id": "inc_1", "message": "Rolled back the deploy"},
+            ),
+            (
+                "incident_additional_responders",
+                "additional-responders",
+                {"data": {"additional_responders": [{"id": "sq_1", "type": "squad", "name": "Database"}]}},
+                {"data": {"additional_responders": []}},
+                {},
+                {"id": "sq_1", "type": "squad", "name": "Database", "incident_id": "inc_1"},
+            ),
+        ],
+    )
+    def test_fans_out_over_all_exported_incidents(
+        self,
+        endpoint: str,
+        child: str,
+        child_body: dict[str, Any],
+        empty_body: dict[str, Any],
+        expected_filters: dict[str, str],
+        expected_row: dict[str, Any],
+    ) -> None:
+        recent = _iso(datetime.now(UTC) - timedelta(days=1))
+        incidents = [
+            {"id": "inc_2", "created_at": recent},
+            {"id": "inc_1", "created_at": "2016-03-01T00:00:00Z"},
+            {"title": "row without an id"},
+        ]
+
+        result = _run(
+            endpoint,
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={
+                    "/v3/incidents/export": _windowed_export(incidents),
+                    f"/v3/incidents/inc_1/{child}": _constant(_json(child_body)),
+                    f"/v3/incidents/inc_2/{child}": _constant(_json(empty_body)),
+                },
+            ),
+        )
+
+        assert result.raised is None
+        assert result.items == [[{**expected_row, "incident_created_at": "2016-03-01T00:00:00Z", "team_id": "t1"}]]
+        export_calls = _calls_to(result.requests, "/v3/incidents/export")
+        first_params = _params(export_calls[0])
+        assert first_params["start_time"] == _iso(FULL_REFRESH_START)
+        assert all(_params(call)["owner_id"] == "t1" for call in export_calls)
+        assert {key: first_params[key] for key in ("notes",) if key in first_params} == expected_filters
+
+    @pytest.mark.parametrize(
+        "stored_days_ago,expected_start_days_ago",
+        [
+            (5, 5 + INCIDENT_CHILD_LOOKBACK_DAYS),
+            # A sync paused for longer than the lookback still reads from its stored cursor.
+            (200, 200 + INCIDENT_CHILD_LOOKBACK_DAYS),
+            (None, None),
+        ],
+    )
+    def test_incremental_run_reads_from_the_stored_cursor_minus_the_lookback(
+        self, stored_days_ago: int | None, expected_start_days_ago: int | None
+    ) -> None:
+        now = datetime.now(UTC)
+        incidents = [
+            {"id": "inc_old", "created_at": _iso(now - timedelta(days=400))},
+            {"id": "inc_new", "created_at": _iso(now - timedelta(days=10))},
+        ]
+        responders = _constant(_json({"data": {"additional_responders": [{"id": "u_1", "type": "user"}]}}))
+        stored = (
+            SquadcastIncidentChildrenCursor(read_until=(now - timedelta(days=stored_days_ago)).isoformat())
+            if stored_days_ago is not None
+            else None
+        )
+        cursor = SourceCursorManager(SquadcastIncidentChildrenCursor, stored, SquadcastSource())
+
+        result = _run(
+            "incident_additional_responders",
+            _standard_handler(
+                teams=[{"id": "t1"}],
+                endpoint_responses={
+                    "/v3/incidents/export": _windowed_export(incidents),
+                    "/v3/incidents/inc_old/additional-responders": responders,
+                    "/v3/incidents/inc_new/additional-responders": responders,
+                },
+            ),
+            should_use_incremental_field=True,
+            # The row watermark plays no part: incidents with no responders leave it behind.
+            db_incremental_field_last_value=datetime(2016, 1, 1, tzinfo=UTC),
+            source_cursor=cursor,
+        )
+
+        assert result.raised is None
+        start = datetime.fromisoformat(
+            _params(_calls_to(result.requests, "/v3/incidents/export")[0])["start_time"].replace("Z", "+00:00")
+        )
+        if expected_start_days_ago is None:
+            assert start == FULL_REFRESH_START
+            assert [row["incident_id"] for batch in result.items for row in batch] == ["inc_old", "inc_new"]
+        else:
+            assert abs(start - (now - timedelta(days=expected_start_days_ago))) < timedelta(minutes=5)
+        # The run stages the end of what it read even when it yields no rows.
+        assert cursor.staged is not None
+        assert datetime.fromisoformat(cursor.staged.read_until) >= now
+
+    def test_resume_reads_incidents_in_creation_order_after_the_staged_incident(self) -> None:
+        window_start = (datetime.now(UTC) - timedelta(days=3)).replace(microsecond=0)
+        first, second, third = (window_start + timedelta(hours=hours) for hours in (1, 2, 3))
+        incidents = [
+            {"id": "inc_3", "created_at": _iso(third)},
+            {"id": "inc_2", "created_at": _iso(second)},
+            {"id": "inc_1", "created_at": _iso(first)},
+            {"id": "inc_0"},
+        ]
+        responses: dict[str, Handler] = {"/v3/incidents/export": _windowed_export(incidents)}
+        for number in range(4):
+            responses[f"/v3/incidents/inc_{number}/warroom"] = _constant(_json({"data": [{"id": f"n_{number}"}]}))
+
+        result = _run(
+            "incident_notes",
+            _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses),
+            resume_state=SquadcastResumeConfig(
+                team_id="t1", cursor=_iso(window_start), incident_created_at=first.isoformat(), incident_id="inc_1"
+            ),
+        )
+
+        assert result.raised is None
+        # inc_0 has no creation time, so it sorts first and the earlier attempt already read it.
+        assert [row["id"] for batch in result.items for row in batch] == ["n_2", "n_3"]
+        assert _params(_calls_to(result.requests, "/v3/incidents/export")[0])["start_time"] == _iso(window_start)
+        # Each incident is staged as read before its rows, so a resume does not append them again.
+        assert [s.incident_id for s in result.saved_states if s.incident_id] == ["inc_2", "inc_3"]
+
+    @pytest.mark.parametrize(
+        "failing_incident,failing_status,expected_notes,expected_calls,expect_raised",
+        [
+            ("inc_1", 404, ["n_2"], 3, False),
+            # A 403 before any child read succeeds skips the team, not one request per incident.
+            ("inc_1", 403, [], 1, False),
+            ("inc_2", 403, ["n_1"], 3, False),
+            ("inc_1", 400, [], 1, True),
+        ],
+    )
+    def test_child_fetch_error(
+        self,
+        failing_incident: str,
+        failing_status: int,
+        expected_notes: list[str],
+        expected_calls: int,
+        expect_raised: bool,
+    ) -> None:
+        recent = datetime.now(UTC) - timedelta(days=1)
+        incidents = [
+            {"id": "inc_1", "created_at": _iso(recent - timedelta(hours=1))},
+            {"id": "inc_2", "created_at": _iso(recent)},
+            {"id": "inc_3", "created_at": _iso(recent + timedelta(minutes=1))},
+        ]
+        responses: dict[str, Handler] = {"/v3/incidents/export": _windowed_export(incidents)}
+        for number, note in ((1, "n_1"), (2, "n_2"), (3, None)):
+            responses[f"/v3/incidents/inc_{number}/warroom"] = _constant(
+                _json({"data": [{"id": note}] if note else []})
+            )
+        responses[f"/v3/incidents/{failing_incident}/warroom"] = _constant(
+            _json({"meta": {"status": failing_status, "error_message": "boom"}}, status_code=failing_status)
+        )
+
+        result = _run("incident_notes", _standard_handler(teams=[{"id": "t1"}], endpoint_responses=responses))
+
+        if expect_raised:
+            assert isinstance(result.raised, requests.HTTPError)
+        else:
+            assert result.raised is None
+        assert [row["id"] for batch in result.items for row in batch] == expected_notes
+        assert len([request for request in result.requests if request.path.endswith("/warroom")]) == expected_calls
 
 
 class TestAuditLogs:

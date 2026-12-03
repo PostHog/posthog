@@ -11,7 +11,8 @@ The other half is `../inference/`, which consumes what this package produces and
 
 - `runner.py`
   The real path. `run_training()` creates the `AutoresearchTrainingRun` (status `RUNNING`) and fires `Task.create_and_run()` with the unlisted `autoresearch.training` profile and no repository, so the run shows up as an internal Task rather than in the normal Tasks list.
-  The brief carries user-authored text, so the sandbox token holds only `TRAINING_MCP_SCOPES` (the `execute-sql` reads, the autoresearch scopes, and `user:read`, which the PostHog MCP server needs to start a session), and an empty connector allowlist keeps the team's shared MCP connectors out of the sandbox.
+  The brief carries user-authored text, so the sandbox token holds only `TRAINING_MCP_SCOPES` (the `execute-sql` reads, the autoresearch scopes, `user:read`, which the PostHog MCP server needs to start a session, and `task:read` with `internal_run:write`, which the agent server needs to write the run's own log and status) plus the internal scopes every internal run gets. Holding `internal_run:write` makes the mint withhold `task:write` and `inbox:write`, so the token cannot write to other tasks or to the inbox. An empty connector allowlist keeps the team's shared MCP connectors out of the sandbox.
+  The profile runs the sandbox on the `CUSTOM` network level with no extra domains, so outbound traffic reaches only the enforced infrastructure hosts (the PostHog API and MCP server, the AI gateway), and it attaches no GitHub integration. The brief tells the agent never to `pip install`, because the `autoresearch_base` image already carries the ML libraries.
   `run_training()` lowers the requested iterations to the project's `max_iterations_per_run` (`../limits.py`), so scheduled and manual runs share one ceiling. The daily run cap is checked by its callers, inside the pipeline row lock.
   The task runs on the model and reasoning effort that `agent_run_config_for()` in `agent_model.py` resolves, and the run records the runtime adapter, model and effort in `agent_runtime_adapter`, `agent_model` and `agent_reasoning_effort`.
   `build_agent_description()` assembles the agent's brief — the target, the horizon, the population, and the contract for the bundle it must author.
@@ -60,6 +61,11 @@ The other half is `../inference/`, which consumes what this package produces and
   `complete_training_run()` reads the bundle and enters the run's `team_scope()` before it opens the transaction, because the `TaskRun` safety net calls it from a worker thread with no request scope, and object-storage calls must not run under the row lock.
   The agent's `report_notebook_short_id` goes into the run summary only if that notebook exists in the run's team. A bad id or a failed check stores an empty value and never fails completion.
   The run and each iteration carry an optional `headline` for the Agent research tab. The write serializers collapse its whitespace and cut it to `HEADLINE_MAX_LENGTH` (60) characters rather than reject it, so a long or missing headline never fails a run.
+  The run also stores the agent's optional verdict on what the pipeline's research should do next: `verdict` (`continue`, `refresh_only`, `wait_for_outcomes` or `needs_attention`), `verdict_reason` and `verdict_next_run_in_days`. The `complete` serializer drops an unknown verdict, cuts the reason to `VERDICT_REASON_MAX_LENGTH` (300) characters, drops an interval below 1 and cuts one above `VERDICT_NEXT_RUN_IN_DAYS_MAX` (365), so a bad verdict never fails a run. A reason or an interval without a valid verdict is not stored. The `TaskRun` safety net completes with no verdict.
+  The verdict is evidence, like an iteration's `status` and `agent_confidence`. Nothing schedules from it yet: the research schedule and the pipeline status do not read it.
+  Completion also stores the backend's own facts in the run summary under `research_evidence`, so a verdict can be checked against data the agent did not write (`evidence.py`).
+  The training-run read serializer returns it as `research_evidence`.
+  A failure to compute it logs `autoresearch_research_evidence_failed` and stores nothing. It runs under a savepoint, so it never fails completion.
   A promoted bundle-backed model is fitted. A bundle-backed challenger is fitted only when it enters the shadow set (see `shadow_set.py`). The fit runs after commit and never changes the completion result.
   A successful challenger fit sets `metrics.model_fitted`, and a failed one only logs. A challenger without `model_fitted` stays out of the shadow set.
   After a champion fit, `check_scorability()` runs the bundle's `features.sql` against today's inference anchors under `BATCH_QUERY`. A passing check records `scorability_elapsed_s` and `scorability_rows_read` in the model metrics and sets `model_fitted`.
@@ -68,6 +74,13 @@ The other half is `../inference/`, which consumes what this package produces and
   A recipe-only champion is not checked.
   A champion whose scheduled scoring runs failed with a repeatable `failure_kind` on the last two prediction dates, with no success after the first of them, is unscorable (`find_unscorable_champion()` in `../inference/failures.py`). Any candidate replaces it whatever the margin, with `promotion_reason` `replaced_unscorable` in the model metrics, and the fit and the scorability check still roll back a candidate that cannot score either. The brief tells the agent the failure kind and the onset date. A rescue run (see `../temporal/AGENTS.md`) also tells the agent to prefer a cheap model that scores over a higher holdout score.
   A champion whose metrics lack `anchor_alignment: "utc_day"` was trained on T0s at any second (see `../dataset/AGENTS.md`), so its holdout score is inflated and is no bar. Any candidate replaces it whatever the margin, with `promotion_reason` `replaced_anchor_change`. Every new model records `anchor_alignment`.
+- `evidence.py`
+  `compute_research_evidence()` runs at completion, after the run is saved as completed, and reads only rows the backend wrote. The only agent input it depends on is which iteration was kept and scored, through the promotion that selection decided. Nothing acts on the record yet.
+  - `research_runs_since_gain`: completed research runs since the last run whose model was promoted with `promotion_reason` `beat_champion`, this run included. A `refreshed` run is not a gain, and nor is a cold start or a replacement. A promotion that rolled back records `champion_promoted: false` on its run and is no gain either. Rescue runs do not count.
+  - `champion_validated_dates`: the prediction dates with a realized result for the champion after this run, read through `latest_validation_runs()` in `../evaluation/history.py` (at most `EVIDENCE_VALIDATION_GROUPS` dates).
+  - `first_outcome_due`: when the champion has no validated date, the date its earliest scored prediction date matures (`matures_at()` in `../evaluation/maturity.py`). A champion that has scored nothing yet scores from the completion date at the earliest.
+  - `consecutive_failed_runs`: the failed research runs in a row just before this run (`trailing_failed_research_runs()` in `schedule.py`). Rescue runs do not count, and a completed run of any kind ends the streak.
+    The record describes the state at completion. A later rollback of the run's champion does not recompute it.
 - `explanation.py`
   The `model_explanation` contract: `top_features` (at most `MAX_TOP_FEATURES`, each a `name`, a non-negative `importance` and a `direction` of `positive` or `negative`), plus an optional `method` and `note`. The `complete` serializer enforces it and sorts the features strongest first, and the brief states it.
   Champions written before the contract stored other shapes (`features` or `feature_importances` lists, a `feature` key, `auc_drop_when_shuffled` or `gain` for the importance, prose directions such as `higher -> less likely`). The rows are not backfilled. `normalize_model_explanation()` maps them on read in the facade and drops entries it cannot read, so the API always returns the typed shape.
@@ -101,7 +114,7 @@ The agent proposes, the backend disposes.
 3. When it is satisfied it uploads the bundle and calls complete.
 4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin against the run's baseline (or the champion's stored score when the run has none), and writes the `AutoresearchModel`.
 
-The agent's `status` on an iteration and its confidence are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses.
+The agent's `status` on an iteration, its confidence and its run `verdict` are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses, and the research schedule is derived from the run history, not from the verdict.
 
 Two things routinely surprise people:
 

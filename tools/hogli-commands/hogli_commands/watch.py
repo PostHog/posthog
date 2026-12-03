@@ -1,7 +1,8 @@
 """`hogli watch`: one background process for dev-environment housekeeping.
 
 Flox activation and the pytest harness start it. A lock file keeps one copy per machine. It runs
-the daily worktree cleanup, and it stops the local ClickHouse after a stretch with no use. It exits
+the daily worktree cleanup and the main checkout refresh, and it stops the local ClickHouse
+after a stretch with no use. It exits
 when no job has anything left to watch, so it is not a permanent daemon.
 """
 
@@ -19,8 +20,10 @@ from typing import IO
 
 import click
 import requests
+from hogli.manifest import REPO_ROOT
 
 from .doctor import _STOP_GRACE_SECONDS, _compose_project_name
+from .main_checkout import MainCheckoutRefresh, refresh_enabled
 from .worktrees import _UNATTENDED_LOCK
 
 LOCK_PATH = Path.home() / ".config" / "posthog" / "watch.lock"
@@ -272,6 +275,7 @@ def run_watcher() -> None:
     if lock is None:
         return
     cleanup = WorktreeCleanup()
+    main_refresh = MainCheckoutRefresh(REPO_ROOT)
     clickhouse = ComposeService("clickhouse")
     idle_minutes = clickhouse_idle_minutes()
     if not docker_is_local():
@@ -284,6 +288,8 @@ def run_watcher() -> None:
         while True:
             if cleanup.is_due():
                 cleanup.run()
+            if main_refresh.is_due():
+                main_refresh.run(_log)
             if idle_minutes == 0:
                 _log("nothing left to watch, exiting")
                 return
@@ -343,6 +349,11 @@ def _print_status() -> None:
     click.echo(f"ClickHouse idle stop: {f'after {minutes} min' if minutes else 'off'}")
     cleanup = WorktreeCleanup()
     click.echo(f"Worktree cleanup: {'due' if cleanup.is_due() else 'ran in the last 24 h or turned off'}")
+    main_refresh = MainCheckoutRefresh(REPO_ROOT)
+    refresh_state = (
+        "turned off" if not refresh_enabled() else ("due" if main_refresh.is_due() else "ran in the last 20 min")
+    )
+    click.echo(f"Main checkout refresh: {refresh_state}")
     if not watch_enabled():
         click.echo("POSTHOG_WATCH=0 or CI is set, so nothing starts the watcher.")
     click.echo(f"Log: {LOG_PATH}")

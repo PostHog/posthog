@@ -78,6 +78,11 @@ const KEYWORDS = [
     { id: '00000000-0000-4000-8000-0000000000b1', keyword: 'file sharing', created_at: '2026-11-12T00:00:00Z' },
     { id: '00000000-0000-4000-8000-0000000000b2', keyword: 'cloud storage', created_at: '2026-11-12T00:00:00Z' },
     { id: '00000000-0000-4000-8000-0000000000b3', keyword: 'large files', created_at: '2026-11-12T00:00:00Z' },
+    {
+        id: '00000000-0000-4000-8000-0000000000b4',
+        keyword: 'secure file sharing for small accounting firms that send tax documents to clients every year',
+        created_at: '2026-11-12T00:00:00Z',
+    },
 ]
 
 // The count reads 0 until the context loads, so a snapshot waits for a real number.

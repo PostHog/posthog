@@ -262,6 +262,108 @@ const inboxMySettingsUpdate = (): ToolBase<
     ),
 })
 
+const InboxProjectSettingsGetSchema = () => z.object({})
+
+const inboxProjectSettingsGet = (): ToolBase<
+    ReturnType<typeof InboxProjectSettingsGetSchema>,
+    Schemas.SignalTeamConfig
+> => ({
+    name: 'inbox-project-settings-get',
+    schema: InboxProjectSettingsGetSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof InboxProjectSettingsGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SignalTeamConfig>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/config/`,
+        })
+        return result
+    },
+})
+
+const InboxProjectSettingsUpdateSchema = () => {
+    const SignalsConfigCreateBody = orvalSchemas.SignalsConfigCreateBody()
+    return SignalsConfigCreateBody.omit({
+        scout_custom_image_id: true,
+        research_custom_image_id: true,
+        implementation_custom_image_id: true,
+    })
+}
+
+const inboxProjectSettingsUpdate = (): ToolBase<
+    ReturnType<typeof InboxProjectSettingsUpdateSchema>,
+    Schemas.SignalTeamConfig
+> => ({
+    name: 'inbox-project-settings-update',
+    schema: InboxProjectSettingsUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxProjectSettingsUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.autostart_enabled !== undefined) {
+            body['autostart_enabled'] = params.autostart_enabled
+        }
+        if (params.default_autostart_priority !== undefined) {
+            body['default_autostart_priority'] = params.default_autostart_priority
+        }
+        if (params.default_slack_notification_channel !== undefined) {
+            body['default_slack_notification_channel'] = params.default_slack_notification_channel
+        }
+        if (params.default_slack_notification_min_priority !== undefined) {
+            body['default_slack_notification_min_priority'] = params.default_slack_notification_min_priority
+        }
+        if (params.default_slack_notification_integration !== undefined) {
+            body['default_slack_notification_integration'] = params.default_slack_notification_integration
+        }
+        if (params.autostart_base_branches !== undefined) {
+            body['autostart_base_branches'] = params.autostart_base_branches
+        }
+        if (params.scout_instructions !== undefined) {
+            body['scout_instructions'] = params.scout_instructions
+        }
+        if (params.research_instructions !== undefined) {
+            body['research_instructions'] = params.research_instructions
+        }
+        if (params.implementation_instructions !== undefined) {
+            body['implementation_instructions'] = params.implementation_instructions
+        }
+        if (params.issue_tracking_integration !== undefined) {
+            body['issue_tracking_integration'] = params.issue_tracking_integration
+        }
+        if (params.issue_tracking_config !== undefined) {
+            body['issue_tracking_config'] = params.issue_tracking_config
+        }
+        if (params.max_reports_per_day !== undefined) {
+            body['max_reports_per_day'] = params.max_reports_per_day
+        }
+        if (params.default_open_pull_request_ready !== undefined) {
+            body['default_open_pull_request_ready'] = params.default_open_pull_request_ready
+        }
+        if (params.github_issue_writeback_enabled !== undefined) {
+            body['github_issue_writeback_enabled'] = params.github_issue_writeback_enabled
+        }
+        if (params.pull_request_label_enabled !== undefined) {
+            body['pull_request_label_enabled'] = params.pull_request_label_enabled
+        }
+        if (params.pull_request_label !== undefined) {
+            body['pull_request_label'] = params.pull_request_label
+        }
+        if (params.implementation_repositories !== undefined) {
+            body['implementation_repositories'] = params.implementation_repositories
+        }
+        if (params.anomaly_scoring_enabled !== undefined) {
+            body['anomaly_scoring_enabled'] = params.anomaly_scoring_enabled
+        }
+        if (params.auto_close_inactive_reports_after_days !== undefined) {
+            body['auto_close_inactive_reports_after_days'] = params.auto_close_inactive_reports_after_days
+        }
+        const result = await context.api.request<Schemas.SignalTeamConfig>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/config/`,
+            body,
+        })
+        return result
+    },
+})
+
 const InboxRankingOutcomesListSchema = () => z.object({})
 
 const inboxRankingOutcomesList = (): ToolBase<
@@ -1699,6 +1801,7 @@ const InboxSteeringInstructionsUpdateSchema = () => {
         pull_request_label: true,
         implementation_repositories: true,
         anomaly_scoring_enabled: true,
+        auto_close_inactive_reports_after_days: true,
     })
 }
 
@@ -1935,6 +2038,7 @@ const scoutConfigList = (): ToolBase<
                           'description',
                           'scout_origin',
                           'scout_role',
+                          'run_billing',
                           'enabled',
                           'status',
                           'pause_reason',
@@ -1956,6 +2060,7 @@ const scoutConfigList = (): ToolBase<
                               'description',
                               'scout_origin',
                               'scout_role',
+                              'run_billing',
                               'enabled',
                               'status',
                               'pause_reason',
@@ -2007,7 +2112,10 @@ const ScoutConfigRetrieveSchema = () => {
     return SignalsScoutConfigRetrieveParams.omit({ project_id: true })
 }
 
-const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSchema>, Schemas.SignalScoutConfig> => ({
+const scoutConfigRetrieve = (): ToolBase<
+    ReturnType<typeof ScoutConfigRetrieveSchema>,
+    WithPostHogUrl<Schemas.SignalScoutConfig>
+> => ({
     name: 'scout-config-retrieve',
     schema: ScoutConfigRetrieveSchema(),
     handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutConfigRetrieveSchema>>) => {
@@ -2016,7 +2124,7 @@ const scoutConfigRetrieve = (): ToolBase<ReturnType<typeof ScoutConfigRetrieveSc
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
         })
-        return result
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -2047,7 +2155,19 @@ const scoutConfigSync = (): ToolBase<
 const ScoutConfigUpdateSchema = () => {
     const SignalsScoutConfigUpdateBody = orvalSchemas.SignalsScoutConfigUpdateBody()
     const SignalsScoutConfigUpdateParams = orvalSchemas.SignalsScoutConfigUpdateParams()
-    return SignalsScoutConfigUpdateParams.omit({ project_id: true }).extend(SignalsScoutConfigUpdateBody.shape)
+    return SignalsScoutConfigUpdateParams.omit({ project_id: true })
+        .extend(SignalsScoutConfigUpdateBody.shape)
+        .extend({
+            spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
+                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+            ),
+            spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
+                'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'
+            ),
+            lifecycle_locked: SignalsScoutConfigUpdateBody.shape['lifecycle_locked'].describe(
+                "Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic pause."
+            ),
+        })
 }
 
 const scoutConfigUpdate = (): ToolBase<
@@ -2110,6 +2230,12 @@ const scoutConfigUpdate = (): ToolBase<
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
         }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
+        }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
         }
@@ -2133,7 +2259,7 @@ const scoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -3310,6 +3436,53 @@ const scoutSendMessage = (): ToolBase<ReturnType<typeof ScoutSendMessageSchema>,
     },
 })
 
+const ScoutSlackChannelCreateSchema = () => {
+    const SignalsSlackChannelScoutsCreateBody = orvalSchemas.SignalsSlackChannelScoutsCreateBody()
+    return SignalsSlackChannelScoutsCreateBody
+}
+
+const scoutSlackChannelCreate = (): ToolBase<
+    ReturnType<typeof ScoutSlackChannelCreateSchema>,
+    Schemas.SlackChannelScoutCreateResponse
+> => ({
+    name: 'scout-slack-channel-create',
+    schema: ScoutSlackChannelCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSlackChannelCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.display_name !== undefined) {
+            body['display_name'] = params.display_name
+        }
+        if (params.source_id !== undefined) {
+            body['source_id'] = params.source_id
+        }
+        if (params.channel_ids !== undefined) {
+            body['channel_ids'] = params.channel_ids
+        }
+        if (params.goal !== undefined) {
+            body['goal'] = params.goal
+        }
+        if (params.steer !== undefined) {
+            body['steer'] = params.steer
+        }
+        if (params.instructions !== undefined) {
+            body['instructions'] = params.instructions
+        }
+        if (params.description !== undefined) {
+            body['description'] = params.description
+        }
+        if (params.run_cron_schedule !== undefined) {
+            body['run_cron_schedule'] = params.run_cron_schedule
+        }
+        const result = await context.api.request<Schemas.SlackChannelScoutCreateResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/slack_channel_scouts/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ScoutTrialArchiveSchema = () => {
     const SignalsScoutConfigTrialComparisonArchiveBody = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveBody()
     const SignalsScoutConfigTrialComparisonArchiveParams = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveParams()
@@ -3623,7 +3796,7 @@ const SelfDrivingStatusGetSchema = () => z.object({})
 
 const selfDrivingStatusGet = (): ToolBase<
     ReturnType<typeof SelfDrivingStatusGetSchema>,
-    Schemas.InboxOnboardingState
+    WithAgentNote<Schemas.InboxOnboardingState>
 > => ({
     name: 'self-driving-status-get',
     schema: SelfDrivingStatusGetSchema(),
@@ -3639,7 +3812,10 @@ const selfDrivingStatusGet = (): ToolBase<
             'jobs',
             'first_report',
         ]) as typeof result
-        return filtered
+        return withAgentNote(
+            filtered,
+            "When completed_at is null, Self-driving is not active in this project. Tell the user in your answer and link them to this project's /inbox/activate page."
+        )
     },
 })
 
@@ -3806,7 +3982,19 @@ const signalsScoutConfigSync = (): ToolBase<
 const SignalsScoutConfigUpdateSchema = () => {
     const SignalsScoutConfigUpdateBody = orvalSchemas.SignalsScoutConfigUpdateBody()
     const SignalsScoutConfigUpdateParams = orvalSchemas.SignalsScoutConfigUpdateParams()
-    return SignalsScoutConfigUpdateParams.omit({ project_id: true }).extend(SignalsScoutConfigUpdateBody.shape)
+    return SignalsScoutConfigUpdateParams.omit({ project_id: true })
+        .extend(SignalsScoutConfigUpdateBody.shape)
+        .extend({
+            spend_limit_usd: SignalsScoutConfigUpdateBody.shape['spend_limit_usd'].describe(
+                'Most this scout may spend per window, in USD. Null means no limit. One run can go over it.'
+            ),
+            spend_limit_window: SignalsScoutConfigUpdateBody.shape['spend_limit_window'].describe(
+                'Rolling window for `spend_limit_usd`. Set both fields, or set both to null.'
+            ),
+            lifecycle_locked: SignalsScoutConfigUpdateBody.shape['lifecycle_locked'].describe(
+                "Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume, delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic pause."
+            ),
+        })
 }
 
 const signalsScoutConfigUpdate = (): ToolBase<
@@ -3869,6 +4057,12 @@ const signalsScoutConfigUpdate = (): ToolBase<
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
         }
+        if (params.spend_limit_usd !== undefined) {
+            body['spend_limit_usd'] = params.spend_limit_usd
+        }
+        if (params.spend_limit_window !== undefined) {
+            body['spend_limit_window'] = params.spend_limit_window
+        }
         if (params.precheck_query !== undefined) {
             body['precheck_query'] = params.precheck_query
         }
@@ -3892,7 +4086,7 @@ const signalsScoutConfigUpdate = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/configs/${encodeURIComponent(String(params.id))}/`,
             body,
         })
-        return await withPostHogUrl(context, result, `/inbox/${result.id}`)
+        return await withPostHogUrl(context, result, `/inbox/scouts/${result.skill_name}`)
     },
 })
 
@@ -4430,6 +4624,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'inbox-monitor-pr': inboxMonitorPr,
     'inbox-my-settings-get': inboxMySettingsGet,
     'inbox-my-settings-update': inboxMySettingsUpdate,
+    'inbox-project-settings-get': inboxProjectSettingsGet,
+    'inbox-project-settings-update': inboxProjectSettingsUpdate,
     'inbox-ranking-outcomes-list': inboxRankingOutcomesList,
     'inbox-report-actions-list': inboxReportActionsList,
     'inbox-report-actions-run': inboxReportActionsRun,
@@ -4513,6 +4709,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'scout-scratchpad-remember': scoutScratchpadRemember,
     'scout-scratchpad-search': scoutScratchpadSearch,
     'scout-send-message': scoutSendMessage,
+    'scout-slack-channel-create': scoutSlackChannelCreate,
     'scout-trial-archive': scoutTrialArchive,
     'scout-trial-create': scoutTrialCreate,
     'scout-trial-get': scoutTrialGet,

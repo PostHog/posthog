@@ -1,7 +1,16 @@
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, incremental_field
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    incremental_field,
+)
+
+# Maximum the entity list endpoints accept; anything higher is rejected with "per-page parameter
+# must be between 1 and 200".
+PAGE_SIZE = 200
 
 
 @dataclass(frozen=True)
@@ -11,7 +20,7 @@ class OpenAlexEndpointConfig:
     path: str
     # Every OpenAlex entity is keyed by its canonical OpenAlex URL, e.g.
     # `https://openalex.org/W3038568908`. Unique across the whole entity type.
-    primary_key: str = "id"
+    primary_keys: tuple[str, ...] = ("id",)
     # Date OpenAlex first indexed the record. Stable (unlike `updated_date`, which moves on
     # every metadata revision), so it is safe to partition on.
     partition_key: Optional[str] = "created_date"
@@ -24,6 +33,15 @@ class OpenAlexEndpointConfig:
     # Rows carry large nested structures (abstracts, reference lists), so batch them tighter
     # than the pipeline default to keep the source-to-Arrow conversion off the memory ceiling.
     large_rows: bool = False
+    page_size: int = PAGE_SIZE
+    # Set for endpoints nested under a parent resource (e.g. /collections/{id}/members).
+    fanout: Optional[DependentEndpointConfig] = None
+    # Read by the shared fan-out helper. No fan-out endpoint has a server-side time filter.
+    incremental_fields: list[Any] = field(default_factory=list)
+    default_incremental_field: Optional[str] = None
+    # OpenAlex serves these routes only to a personal API key, and they can hold the key owner's
+    # private lists, so the table is off by default and its access is checked per table.
+    needs_personal_key: bool = False
 
 
 OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
@@ -73,6 +91,38 @@ OPENALEX_ENDPOINTS: dict[str, OpenAlexEndpointConfig] = {
         path="/locations",
         partition_key=None,
         filter_config_field="locations_filter",
+    ),
+    # The public collections OpenAlex keeps (country groups and the like), plus the key owner's own.
+    # The list takes no date filter, so it is a full refresh.
+    "collections": OpenAlexEndpointConfig(
+        name="collections",
+        path="/collections",
+        # The collections list caps `per_page` at 100.
+        page_size=100,
+        needs_personal_key=True,
+    ),
+    # Member rows carry only the member `id` and `added_at`. A member id is unique only inside
+    # its collection, so the key includes the collection.
+    "collection_members": OpenAlexEndpointConfig(
+        name="collection_members",
+        path="/collections/{collection_id}/members",
+        primary_keys=("collection_id", "id"),
+        partition_key="added_at",
+        page_size=1000,
+        needs_personal_key=True,
+        fanout=DependentEndpointConfig(
+            parent_name="collections",
+            resolve_param="collection_id",
+            # The parent `id` is a URL. The short `col_…` form keeps the member path one segment.
+            resolve_field="short_id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "collection_id"},
+            parent_params={"cursor": "*"},
+            child_params={"cursor": "*"},
+            # A collection deleted or made private after the parent page listed it answers 404
+            # (`collection_not_found`). Skip it instead of failing the whole table.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
     ),
 }
 

@@ -3,8 +3,10 @@ import json
 import pytest
 from unittest.mock import MagicMock, patch
 
-from django.test import SimpleTestCase
+from django.core.cache import caches
+from django.test import SimpleTestCase, override_settings
 
+import httpx
 from parameterized import parameterized
 from posthoganalytics.types import FeatureFlagResult
 
@@ -17,11 +19,14 @@ from products.slack_app.backend import feature_flags
 from products.slack_app.backend.logic import message_sentiment
 from products.slack_app.backend.logic.message_sentiment import (
     DEFAULT_FRUSTRATION_GIF_URLS,
+    FRUSTRATION_GIF_CACHE_ALIAS,
     UNHAPPY_REACTION,
     Sentiment,
     SentimentResponseRequest,
     SentimentResult,
     SentimentVerdict,
+    _frustration_gif_cooldown_cache_key,
+    classify_sentiment,
     respond_to_sentiment,
 )
 
@@ -75,6 +80,31 @@ class TestSentimentVerdict(SimpleTestCase):
         assert SentimentVerdict(choice=choice, confidence=confidence, probabilities=probabilities).sentiment == expected
 
 
+class TestClassifySentiment(SimpleTestCase):
+    def test_a_clearly_positive_message_reads_happy(self):
+        def gateway(request: httpx.Request, **_kwargs) -> httpx.Response:
+            offered = json.loads(request.content)["questions"]["sentiment"]["criteria"]
+            # The server picks "happy" by name. The parser refuses a pick that is not an offered option, so a
+            # rename of the criteria keys away from the Sentiment values makes this fail.
+            probabilities = dict.fromkeys(offered, 0.02) | {"happy": 0.92}
+            answer = {"type": "choice", "choice": "happy", "confidence": 0.92, "probabilities": probabilities}
+            return httpx.Response(200, json={"model": "m", "answers": {"sentiment": answer}})
+
+        with (
+            override_settings(AI_GATEWAY_URL="https://ai-gateway.example.com/v1", AI_GATEWAY_API_KEY="phs_test"),
+            patch.object(httpx.Client, "send", side_effect=gateway),
+        ):
+            verdict = classify_sentiment(
+                "this is brilliant, exactly the breakdown I needed. thank you!",
+                team_id=1,
+                distinct_id=None,
+                trace_id=None,
+            )
+
+        assert verdict is not None
+        assert verdict.sentiment == Sentiment.HAPPY
+
+
 def _model(choice: str) -> MagicMock:
     client = MagicMock()
     client.decide.return_value = SystemOneResult(
@@ -104,12 +134,20 @@ class TestRespondToSentiment:
         self.integration = Integration.objects.create(
             team=team, kind="slack", integration_id="T_SENTIMENT", sensitive_config={"access_token": "xoxb-test"}
         )
+        cooldown_cache = caches[FRUSTRATION_GIF_CACHE_ALIAS]
+        cooldown_key = _frustration_gif_cooldown_cache_key(
+            integration_id=self.integration.integration_id, slack_user_id="U_READER", distinct_id=None
+        )
+        cooldown_cache.delete(cooldown_key)
         with (
             patch.object(message_sentiment, "SlackIntegration") as slack,
             patch.object(message_sentiment, "capture_slack_event") as self.capture,
         ):
             self.slack_client = slack.return_value.client
-            yield
+            try:
+                yield
+            finally:
+                cooldown_cache.delete(cooldown_key)
 
     def _respond(
         self,
@@ -180,6 +218,26 @@ class TestRespondToSentiment:
 
         image = self.slack_client.chat_postEphemeral.call_args.kwargs["blocks"][0]["image_url"]
         assert image in DEFAULT_FRUSTRATION_GIF_URLS
+
+    def test_frustrated_gif_is_sent_once_per_person_during_the_cooldown(self):
+        gif_flag = _gif_flag(["https://res.cloudinary.com/dmukukwp6/image/upload/calm.gif"])
+
+        self._respond(gif_flag, "frustrated")
+        self._respond(gif_flag, "frustrated")
+
+        self.slack_client.chat_postEphemeral.assert_called_once()
+        assert self._events().count("slack app frustration gif shown") == 1
+
+    def test_a_cooldown_cleanup_failure_does_not_discard_the_sentiment(self):
+        with (
+            patch.object(message_sentiment, "post_slack_ephemeral", side_effect=RuntimeError("Slack unavailable")),
+            patch.object(caches[FRUSTRATION_GIF_CACHE_ALIAS], "delete", side_effect=RuntimeError("Redis unavailable")),
+        ):
+            result = self._respond(
+                _gif_flag(["https://res.cloudinary.com/dmukukwp6/image/upload/calm.gif"]), "frustrated"
+            )
+
+        assert result == SentimentResult(sentiment=Sentiment.FRUSTRATED)
 
     def test_a_failed_model_call_is_a_calm_verdict_not_a_missing_one(self):
         # None would make the interview checks call the failing model a second time.

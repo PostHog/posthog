@@ -64,7 +64,7 @@ class TogglSource(ResumableSource[TogglSourceConfig, TogglResumeConfig]):
             category=DataWarehouseSourceCategory.PRODUCTIVITY,
             label="Toggl Track",
             keywords=["toggl", "time tracking"],
-            releaseStatus=ReleaseStatus.BETA,
+            releaseStatus=ReleaseStatus.GA,
             caption="""Enter your Toggl Track API token to sync your workspaces, projects and time entries into the PostHog Data warehouse.
 
 Find the token at the bottom of your [Toggl Track profile settings](https://track.toggl.com/profile).

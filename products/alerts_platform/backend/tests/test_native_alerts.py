@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -204,7 +205,10 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
                 )
             assert PlatformAlertConfiguration.objects.get(id=copy.id).snooze_until == (None if mirrored else until)
 
-    def test_admission_refuses_a_create_past_the_cap_and_sees_an_edit_that_turns_the_alert_on(self) -> None:
+    @parameterized.expand([("fixed_cap", False), ("cap_by_team", True)])
+    def test_admission_refuses_a_create_past_the_cap_and_sees_an_edit_that_turns_the_alert_on(
+        self, _name: str, cap_by_team: bool
+    ) -> None:
         admitted: list[tuple[bool, bool, int | None]] = []
 
         def admit(
@@ -217,7 +221,8 @@ class TestNativeAlerts(ClickhouseTestMixin, APIBaseTest):
             admitted.append((current is None, edit.enabled, check_interval_minutes))
 
         assert self.spec.native is not None
-        capped = replace(self.spec, admit=admit, native=replace(self.spec.native, max_per_team=1))
+        cap: int | Callable[[int], int] = (lambda team_id: {self.team.id: 1}.get(team_id, 0)) if cap_by_team else 1
+        capped = replace(self.spec, admit=admit, native=replace(self.spec.native, max_per_team=cap))
         with patch(_SOURCE_CONFIGS, return_value=capped):
             configuration_id = self._create()
             with pytest.raises(PlatformAlertCreateRefused):

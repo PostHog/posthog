@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.metronome.settings import (
     METRONOME_BASE_URL,
     METRONOME_ENDPOINTS,
     USAGE_HISTORY,
+    BodyFanoutConfig,
     MetronomeEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -39,6 +40,7 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     rest_api_resource,
     submit_with_context,
     validate_via_probe,
@@ -102,6 +104,9 @@ class MetronomeResumeConfig:
     # finishes, so the checkpoint stays the size of one customer page however large the account is.
     parent_cursor: str | None = None
     completed_customers: tuple[str, ...] = ()
+    # Customer fan-outs. The state `build_dependent_resource` checkpoints: where the customer list
+    # had reached, the customers already finished, and the child cursor of the one in progress.
+    fanout_state: dict[str, Any] | None = None
 
 
 class MetronomeCursorPaginator(JSONResponseCursorPaginator):
@@ -117,9 +122,12 @@ class MetronomeCursorPaginator(JSONResponseCursorPaginator):
     """
 
     def __init__(
-        self, first_page_only_params: tuple[str, ...] = (), param_location: Literal["query", "json"] = "query"
+        self,
+        first_page_only_params: tuple[str, ...] = (),
+        param_location: Literal["query", "json"] = "query",
+        cursor_param: str = CURSOR_PARAM,
     ) -> None:
-        super().__init__(cursor_path=CURSOR_PATH, cursor_param=CURSOR_PARAM, param_location=param_location)
+        super().__init__(cursor_path=CURSOR_PATH, cursor_param=cursor_param, param_location=param_location)
         self._first_page_only_params = first_page_only_params
 
     def _drop_first_page_only_params(self, request: Request) -> None:
@@ -148,7 +156,11 @@ def _paginator_for(config: MetronomeEndpointConfig) -> BasePaginator:
     if not config.paginated:
         return SinglePagePaginator()
     first_page_only: tuple[str, ...] = (config.incremental_start_param,) if config.incremental_start_param else ()
-    return MetronomeCursorPaginator(first_page_only_params=first_page_only, param_location=config.page_param_location)
+    return MetronomeCursorPaginator(
+        first_page_only_params=first_page_only,
+        param_location=config.page_param_location,
+        cursor_param=config.cursor_param,
+    )
 
 
 def _format_rfc3339(value: Any) -> str:
@@ -259,6 +271,7 @@ class MetronomeWalkStart:
     paginator_state: dict[str, Any] | None = None
     parent_cursor: str | None = None
     completed_customers: tuple[str, ...] = ()
+    fanout_state: dict[str, Any] | None = None
 
 
 def _walk_start(
@@ -282,11 +295,14 @@ def _walk_start(
     paginator_state: dict[str, Any] | None = None
     parent_cursor: str | None = None
     completed_customers: tuple[str, ...] = ()
+    fanout_state: dict[str, Any] | None = None
+
+    windowed = config.window_size is not None or config.query_window_history is not None
 
     if resume_config is not None and resumable_source_manager is not None:
         # A checkpoint written before the cutoff was stored carries none. Restart the walk rather
         # than replay its stale cursor against a freshly computed window.
-        if config.window_size is not None and resume_config.ending_before is None:
+        if windowed and resume_config.ending_before is None:
             # The pipeline reads the resume key itself after this returns, so skipping the stale
             # cursor here is not enough. A lingering key makes it treat the restarted walk as a
             # resume and append onto the partial `replace` table. Drop the key so the restart is a
@@ -297,6 +313,7 @@ def _walk_start(
                 paginator_state = {"cursor": resume_config.next_page}
             parent_cursor = resume_config.parent_cursor
             completed_customers = tuple(resume_config.completed_customers or ())
+            fanout_state = resume_config.fanout_state
             ending_before = resume_config.ending_before
             starting_on = resume_config.starting_on
 
@@ -309,6 +326,9 @@ def _walk_start(
             starting_on = _clamp_window_start(
                 _resolve_window_start(config, db_incremental_field_last_value, usage_history), ending_before
             )
+    elif config.query_window_history is not None and ending_before is None:
+        window = _query_window(config.query_window_history, db_incremental_field_last_value)
+        starting_on, ending_before = window["starting_on"], window["ending_before"]
 
     return MetronomeWalkStart(
         starting_on=starting_on,
@@ -316,6 +336,7 @@ def _walk_start(
         paginator_state=paginator_state,
         parent_cursor=parent_cursor,
         completed_customers=completed_customers,
+        fanout_state=fanout_state,
     )
 
 
@@ -769,17 +790,54 @@ def _body_fanout_pages(client: RESTClient, config: MetronomeEndpointConfig) -> I
             parent_values = {param: parent_row.get(field) for param, field in fanout.body_params.items()}
             if not all(parent_values.values()):
                 continue
-            for page in client.paginate(
-                config.path,
-                method=config.method,
-                params=_list_params(config),
-                json={**_list_body(config), **parent_values},
-                data_selector=DATA_SELECTOR,
-                data_selector_required=True,
-                paginator=_paginator_for(config),
-            ):
-                if page:
-                    yield [_shape_fanout_row(config, row, parent_values) for row in page]
+            for walk in _child_walks(fanout, parent_row, parent_values):
+                row_values = {**walk.body, **walk.copied}
+                for page in client.paginate(
+                    config.path,
+                    method=config.method,
+                    params=_list_params(config),
+                    json={**_list_body(config), **walk.body},
+                    data_selector=config.data_selector,
+                    data_selector_required=config.data_selector_required,
+                    paginator=_paginator_for(config),
+                ):
+                    if page:
+                        yield [_shape_fanout_row(config, row, row_values) for row in page]
+                # Many children return no rows, and each page above is yielded as it arrives, so
+                # nothing is held here. This lets a shutting-down worker hand the walk off.
+                reach_safe_point()
+
+
+@frozen
+class _ChildWalk:
+    body: dict[str, Any]
+    copied: dict[str, Any]
+
+
+def _child_walks(
+    fanout: BodyFanoutConfig, parent_row: dict[str, Any], parent_values: dict[str, Any]
+) -> Iterator[_ChildWalk]:
+    """Each child walk under one parent row.
+
+    Without `parent_items` there is one walk per parent row. With it there is one walk per item of
+    the parent's list that passes the filter and carries every body param.
+    """
+    items_config = fanout.parent_items
+    if items_config is None:
+        yield _ChildWalk(body=parent_values, copied={})
+        return
+    for item in parent_row.get(items_config.field) or ():
+        if not isinstance(item, dict):
+            continue
+        if items_config.only_if is not None:
+            field, allowed = items_config.only_if
+            if item.get(field) not in allowed:
+                continue
+        item_values = {param: item.get(field) for param, field in items_config.body_params.items()}
+        if not all(item_values.values()):
+            continue
+        copied = {name: item[name] for name in items_config.copy_fields if item.get(name) is not None}
+        yield _ChildWalk(body={**parent_values, **item_values}, copied=copied)
 
 
 def _make_source_response(
@@ -824,13 +882,24 @@ def metronome_source(
         client = _rest_client(api_key)
         return _make_source_response(endpoint_config, lambda: _body_fanout_pages(client, endpoint_config))
 
+    walk = _walk_start(endpoint_config, resumable_source_manager, db_incremental_field_last_value, usage_history)
+
     if endpoint_config.fanout:
         parent_config = METRONOME_ENDPOINTS[endpoint_config.fanout.parent_name]
         child_params = dict(endpoint_config.extra_params)
-        if endpoint_config.query_window_history is not None:
-            child_params.update(_query_window(endpoint_config.query_window_history, db_incremental_field_last_value))
-        # Dependent resources don't support resume in the rest_source framework, so the manager is
-        # intentionally not threaded into this path.
+        if walk.starting_on is not None and walk.ending_before is not None:
+            child_params.update(starting_on=walk.starting_on, ending_before=walk.ending_before)
+
+        def save_fanout_state(state: Optional[dict[str, Any]]) -> None:
+            # The pinned window rides along, so a resumed attempt replays the window it started with.
+            if resumable_source_manager is None or not state:
+                return
+            resumable_source_manager.save_state(
+                MetronomeResumeConfig(
+                    fanout_state=state, starting_on=walk.starting_on, ending_before=walk.ending_before
+                )
+            )
+
         dependent_resource = cast(
             Iterable[Any],
             build_dependent_resource(
@@ -857,11 +926,15 @@ def metronome_source(
                     "data_selector": DATA_SELECTOR,
                     "data_selector_required": True,
                 },
+                # A walk over every customer runs for hours on a large account, longer than a worker
+                # lives between restarts. The checkpoint holds the customer list's page and the child
+                # cursor, so a resumed attempt continues where the last one stopped.
+                resume_hook=save_fanout_state if resumable_source_manager is not None else None,
+                initial_paginator_state=walk.fanout_state,
+                resume_parent_pagination=True,
             ),
         )
         return _make_source_response(endpoint_config, lambda: dependent_resource)
-
-    walk = _walk_start(endpoint_config, resumable_source_manager, db_incremental_field_last_value, usage_history)
 
     # A usage walk pages per customer and billable metric, so one sequential pass is one request
     # per page for the whole account. Partition it by customer and run several walks at once.
@@ -948,7 +1021,7 @@ def metronome_source(
     # already taken a yielded item by the time the cursor past it is offered. chunk_size=1 turns
     # that into a durability rule: one yielded item is one flush, so a page reaches Delta before its
     # cursor is checkpointed, and a mid-sync worker shutdown resumes at the page it stopped on
-    # rather than past it. The fan-out tables above don't resume, so they keep the default.
+    # rather than past it.
     return _make_source_response(endpoint_config, lambda: resource, chunk_size=1)
 
 

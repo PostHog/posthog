@@ -113,7 +113,7 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
 
 
 @pytest.mark.parametrize(
-    "endpoint,result_key,operation,item,expected_key,limit",
+    "endpoint,result_key,operation,item,expected_key,limit,token_key",
     [
         (
             "resources",
@@ -121,7 +121,8 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "SelectResourceConfig",
             '{"accountId":"111111111111","awsRegion":"eu-west-1","resourceType":"AWS::EC2::Instance","resourceId":"i-example","configuration":{"state":{"name":"running"}},"configurationItemCaptureTime":"2025-01-01T00:00:00Z"}',
             "resource_id",
-            100,
+            {"Limit": 100},
+            "NextToken",
         ),
         (
             "config_rules",
@@ -129,7 +130,8 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "DescribeConfigRules",
             {"ConfigRuleArn": "arn:example:rule"},
             "config_rule_arn",
-            None,
+            {},
+            "NextToken",
         ),
         (
             "rule_compliance",
@@ -137,7 +139,8 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "DescribeComplianceByConfigRule",
             {"ConfigRuleName": "example-rule", "Compliance": {"ComplianceType": "NON_COMPLIANT"}},
             "config_rule_name",
-            None,
+            {},
+            "NextToken",
         ),
         (
             "conformance_packs",
@@ -145,7 +148,8 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "DescribeConformancePacks",
             {"ConformancePackArn": "arn:example:pack", "LastUpdateRequestedTime": 1735689600},
             "conformance_pack_arn",
-            20,
+            {"Limit": 20},
+            "NextToken",
         ),
         (
             "conformance_pack_compliance_scores",
@@ -153,16 +157,48 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "ListConformancePackComplianceScores",
             {"ConformancePackName": "example-pack", "Score": "87.5", "LastUpdatedTime": 1735689600},
             "conformance_pack_name",
-            20,
+            {"Limit": 20},
+            "NextToken",
+        ),
+        (
+            "organization_config_rules",
+            "OrganizationConfigRules",
+            "DescribeOrganizationConfigRules",
+            {
+                "OrganizationConfigRuleName": "example-org-rule",
+                "OrganizationConfigRuleArn": "arn:example:organization-rule",
+                "OrganizationManagedRuleMetadata": {"RuleIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
+                "ExcludedAccounts": ["222222222222"],
+                "LastUpdateTime": 1735689600,
+            },
+            "organization_config_rule_arn",
+            {"Limit": 100},
+            "NextToken",
+        ),
+        (
+            "discovered_resource_counts",
+            "resourceCounts",
+            "GetDiscoveredResourceCounts",
+            {"resourceType": "AWS::EC2::Instance", "count": 25},
+            "resource_type",
+            {"limit": 100},
+            "nextToken",
         ),
     ],
 )
 def test_full_refresh_paginates_through_empty_and_terminal_pages(
-    session: MagicMock, endpoint: str, result_key: str, operation: str, item: Any, expected_key: str, limit: int | None
+    session: MagicMock,
+    endpoint: str,
+    result_key: str,
+    operation: str,
+    item: Any,
+    expected_key: str,
+    limit: dict[str, int],
+    token_key: str,
 ) -> None:
     session.post.side_effect = [
-        make_response({result_key: [item], "NextToken": "second"}),
-        make_response({result_key: [], "NextToken": "third"}),
+        make_response({result_key: [item], token_key: "second"}),
+        make_response({result_key: [], token_key: "third"}),
         make_response({result_key: [item]}),
     ]
     manager = make_manager()
@@ -182,18 +218,21 @@ def test_full_refresh_paginates_through_empty_and_terminal_pages(
         assert batches[0][0]["last_updated_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
     if endpoint == "rule_compliance":
         assert batches[0][0]["compliance"] == {"ComplianceType": "NON_COMPLIANT"}
+    if endpoint == "organization_config_rules":
+        assert batches[0][0]["last_update_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
+        assert batches[0][0]["organization_managed_rule_metadata"] == {"RuleIdentifier": "S3_BUCKET_VERSIONING_ENABLED"}
+    if endpoint == "discovered_resource_counts":
+        assert batches[0][0] == {"resource_type": "AWS::EC2::Instance", "count": 25, "region": "eu-west-1"}
     for call, token in zip(session.post.call_args_list, [None, "second", "third"], strict=True):
         payload = json.loads(call.kwargs["data"])
-        expected: dict[str, Any] = {}
-        if limit is not None:
-            expected["Limit"] = limit
+        expected: dict[str, Any] = dict(limit)
         if endpoint == "resources":
             expected["Expression"] = (
                 "SELECT accountId, awsRegion, arn, resourceId, resourceType, resourceName, "
                 "configuration, configurationItemCaptureTime, resourceCreationTime, tags"
             )
         if token:
-            expected["NextToken"] = token
+            expected[token_key] = token
         assert payload == expected
         assert call.kwargs["headers"]["X-Amz-Target"] == f"StarlingDoveService.{operation}"
     assert [call.args[0] for call in manager.save_state.call_args_list] == [
@@ -204,6 +243,39 @@ def test_full_refresh_paginates_through_empty_and_terminal_pages(
     assert manager.safe_point.call_count == 3
     manager.clear_state.assert_called_once()
     session.close.assert_called_once()
+
+
+def test_rule_evaluation_status_times_become_utc_datetimes() -> None:
+    result = SourceDriver(AwsConfigSource(), make_config()).run(
+        "rule_evaluation_statuses",
+        [
+            ScriptedResponse(
+                json={
+                    "ConfigRulesEvaluationStatus": [
+                        {
+                            "ConfigRuleName": "example-rule",
+                            "ConfigRuleArn": "arn:example:rule",
+                            "LastSuccessfulEvaluationTime": 1735689600,
+                            "LastFailedEvaluationTime": 1735689600.5,
+                            "LastErrorCode": "AccessDenied",
+                        }
+                    ]
+                }
+            )
+        ],
+    )
+
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "config_rule_name": "example-rule",
+            "config_rule_arn": "arn:example:rule",
+            "last_successful_evaluation_time": dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            "last_failed_evaluation_time": dt.datetime(2025, 1, 1, 0, 0, 0, 500000, tzinfo=dt.UTC),
+            "last_error_code": "AccessDenied",
+            "region": "eu-west-1",
+        }
+    ]
 
 
 FAN_OUT_CASES = [
@@ -279,6 +351,19 @@ FAN_OUT_CASES = [
             "LastUpdatedTime": 1735689600,
         },
     ),
+    (
+        "remediation_exceptions",
+        ("DescribeConfigRules", "ConfigRules", "ConfigRuleName", None),
+        ("DescribeRemediationExceptions", "RemediationExceptions"),
+        {"Limit": 100},
+        lambda parent, index: {
+            "ConfigRuleName": parent,
+            "ResourceType": "AWS::EC2::SecurityGroup",
+            "ResourceId": f"bucket-{index}",
+            "Message": "Example exception",
+            "ExpirationTime": 1735689600,
+        },
+    ),
 ]
 
 
@@ -313,6 +398,8 @@ def test_fan_out_walks_every_parent_and_child_page(
     if endpoint == "remediation_execution_statuses":
         assert rows[0]["invocation_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
         assert "resource_key" not in rows[0]
+    if endpoint == "remediation_exceptions":
+        assert rows[0]["expiration_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
     parent_params = {} if parent_limit is None else {"Limit": parent_limit}
     expected_requests = [
         (parent_operation, parent_params),
@@ -334,6 +421,70 @@ def test_fan_out_walks_every_parent_and_child_page(
     ]
     assert manager.safe_point.call_count == 4
     manager.clear_state.assert_called_once()
+
+
+def remediation_configuration(rule: str) -> dict[str, Any]:
+    return {
+        "ConfigRuleName": rule,
+        "TargetType": "SSM_DOCUMENT",
+        "TargetId": "AWS-EnableS3BucketEncryption",
+        "Parameters": {"BucketName": {"ResourceValue": {"Value": "RESOURCE_ID"}}},
+        "Automatic": True,
+    }
+
+
+def test_batched_fan_out_sends_up_to_25_parents_per_request() -> None:
+    first_page = [f"rule-{index:02d}" for index in range(27)]
+    result = SourceDriver(AwsConfigSource(), make_config()).run(
+        "remediation_configurations",
+        [
+            ScriptedResponse(
+                json={"ConfigRules": [{"ConfigRuleName": rule} for rule in first_page], "NextToken": "parent-2"}
+            ),
+            ScriptedResponse(json={"RemediationConfigurations": [remediation_configuration("rule-03")]}),
+            ScriptedResponse(json={"RemediationConfigurations": []}),
+            ScriptedResponse(json={"ConfigRules": [{"ConfigRuleName": "rule-27"}]}),
+            ScriptedResponse(json={"RemediationConfigurations": [remediation_configuration("rule-27")]}),
+        ],
+    )
+
+    assert result.raised is None
+    # The rule name comes from each configuration, not from the first rule of the batch.
+    assert [(row["config_rule_name"], row["region"]) for row in result.rows] == [
+        ("rule-03", "eu-west-1"),
+        ("rule-27", "eu-west-1"),
+    ]
+    assert result.rows[0]["parameters"] == {"BucketName": {"ResourceValue": {"Value": "RESOURCE_ID"}}}
+    assert [(request.headers["x-amz-target"].split(".")[1], request.json()) for request in result.requests] == [
+        ("DescribeConfigRules", {}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": first_page[:25]}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": first_page[25:]}),
+        ("DescribeConfigRules", {"NextToken": "parent-2"}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": ["rule-27"]}),
+    ]
+    assert result.committed_states == [
+        AwsConfigResumeConfig(parent_key="rule-25"),
+        AwsConfigResumeConfig(parent_next_token="parent-2"),
+        AwsConfigResumeConfig(complete=True),
+    ]
+    assert result.final_state is None
+
+
+def test_batched_fan_out_resumes_at_saved_batch() -> None:
+    rules = [f"rule-{index:02d}" for index in range(27)]
+    result = SourceDriver(AwsConfigSource(), make_config()).run(
+        "remediation_configurations",
+        [
+            ScriptedResponse(json={"ConfigRules": [{"ConfigRuleName": rule} for rule in rules]}),
+            ScriptedResponse(json={"RemediationConfigurations": [remediation_configuration("rule-26")]}),
+        ],
+        resume_state=AwsConfigResumeConfig(parent_key="rule-25"),
+    )
+
+    assert result.raised is None
+    assert [request.json() for request in result.requests[1:]] == [{"ConfigRuleNames": ["rule-25", "rule-26"]}]
+    assert [row["config_rule_name"] for row in result.rows] == ["rule-26"]
+    assert result.final_state is None
 
 
 def test_fan_out_resumes_at_saved_parent(session: MagicMock) -> None:
@@ -641,22 +792,28 @@ def test_access_denied_only_blocks_selected_table(session: MagicMock, schema_nam
 
 
 @pytest.mark.parametrize(
-    "code,message",
+    "code,message,schema,operation",
     [
-        ("UnrecognizedClientException", "Check the access key ID"),
-        ("InvalidSignatureException", "Check the secret access key"),
-        ("ExpiredTokenException", "expired"),
-        ("OptInRequired", "Enable AWS Config"),
-        ("SubscriptionRequiredException", "Enable AWS Config"),
-        ("InternalError", "try again"),
+        ("UnrecognizedClientException", "Check the access key ID", None, "DescribeConfigRules"),
+        ("InvalidSignatureException", "Check the secret access key", None, "DescribeConfigRules"),
+        ("ExpiredTokenException", "expired", None, "DescribeConfigRules"),
+        ("OptInRequired", "Enable AWS Config", None, "DescribeConfigRules"),
+        ("SubscriptionRequiredException", "Enable AWS Config", None, "DescribeConfigRules"),
+        ("InternalError", "try again", None, "DescribeConfigRules"),
+        (
+            "OrganizationAccessDeniedException",
+            "management account",
+            "organization_config_rules",
+            "DescribeOrganizationConfigRules",
+        ),
     ],
 )
-def test_credential_errors_are_actionable(code: str, message: str) -> None:
+def test_credential_errors_are_actionable(code: str, message: str, schema: str | None, operation: str) -> None:
     with scripted_network([ScriptedResponse(status=400, json={"__type": code, "message": "Vendor error"})]) as network:
-        valid, reason = validate_credentials(make_config(), CREDENTIALS, "2014-11-12")
+        valid, reason = validate_credentials(make_config(), CREDENTIALS, "2014-11-12", schema)
     assert not valid
     assert message in (reason or "")
-    assert len(network.requests_log) == 1
+    assert [request.headers["x-amz-target"] for request in network.requests_log] == [f"StarlingDoveService.{operation}"]
 
 
 @pytest.mark.parametrize(
@@ -690,6 +847,11 @@ def test_credential_errors_are_actionable(code: str, message: str) -> None:
             [("DescribeConfigRules", None), ("DescribeRemediationExecutionStatus", 1)],
         ),
         ("resource_evaluations", [{}], [("ListResourceEvaluations", 1)]),
+        (
+            "remediation_configurations",
+            [{"ConfigRules": [{"ConfigRuleName": "example-rule"}]}, {}],
+            [("DescribeConfigRules", None), ("DescribeRemediationConfigurations", None)],
+        ),
     ],
 )
 def test_credential_probe_reads_parent_then_one_child(
@@ -703,7 +865,12 @@ def test_credential_probe_reads_parent_then_one_child(
         for request in network.requests_log
     ] == expected
     if len(expected) == 2:
-        assert set(network.requests_log[1].json()) & {"ConfigRuleName", "ConfigurationAggregatorName", "resourceId"}
+        assert set(network.requests_log[1].json()) & {
+            "ConfigRuleName",
+            "ConfigRuleNames",
+            "ConfigurationAggregatorName",
+            "resourceId",
+        }
 
 
 def test_fan_out_access_denied_names_child_permission() -> None:

@@ -6,22 +6,38 @@ describe('Experiment exposure query schema', () => {
     // getExposures round-trips the stored exposure_criteria through this hand-written schema,
     // and Zod 4 z.object strips unknown keys on parse, so a criteria field missing from the
     // schema silently degrades the query the backend receives.
-    it('keeps every stored exposure_criteria field through a parse round-trip', () => {
-        const exposureCriteria = {
-            filterTestAccounts: true,
-            exposure_config: {
-                kind: 'ExperimentEventExposureConfig',
-                event: '$feature_flag_called',
-                properties: [],
+    it.each([
+        {
+            name: 'event exposure with an activation',
+            exposureCriteria: {
+                filterTestAccounts: true,
+                exposure_config: {
+                    kind: 'ExperimentEventExposureConfig',
+                    event: '$feature_flag_called',
+                    properties: [],
+                },
+                activation_config: {
+                    kind: 'ExperimentEventExposureConfig',
+                    event: 'activated',
+                    properties: [],
+                },
+                multiple_variant_handling: 'exclude',
             },
-            activation_config: {
-                kind: 'ExperimentEventExposureConfig',
-                event: 'activated',
-                properties: [],
+        },
+        {
+            name: 'warehouse-native exposure',
+            exposureCriteria: {
+                filterTestAccounts: false,
+                exposure_config: {
+                    kind: 'ExperimentWarehouseNativeExposureConfig',
+                    connection_id: '00000000-0000-4000-8000-000000000001',
+                    query: 'SELECT account_id AS entity_id, arm AS variant, seen_at AS timestamp FROM example.assignments',
+                    unit: { unit_type: 'account', id_namespace: 'example_account_id' },
+                },
+                multiple_variant_handling: 'first_seen',
             },
-            multiple_variant_handling: 'exclude',
-        }
-
+        },
+    ])('keeps every stored exposure_criteria field through a parse round-trip: $name', ({ exposureCriteria }) => {
         const parsed = ExperimentExposureQuerySchema.parse({
             kind: 'ExperimentExposureQuery',
             experiment_id: 1,

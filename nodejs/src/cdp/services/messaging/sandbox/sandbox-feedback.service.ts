@@ -203,15 +203,13 @@ export class SandboxFeedbackService {
         const strict = { throwOnFailure: true }
         switch (record.eventType) {
             case 'Delivery': {
-                const delivered = sentToRecipients(
-                    record,
-                    asRecipients(record.delivery.recipients ?? record.mail.destination)
-                )
+                const reported = record.delivery.recipients
+                const delivered = sentToRecipients(record, asRecipients(reported ?? record.mail.destination))
                 if (delivered.length === 0) {
                     count('not_sent_to')
                     return null
                 }
-                if (!isTest) {
+                if (!isTest && reported) {
                     await this.suppression.recordDeliveries(
                         teamId,
                         delivered.map((r) => r.emailAddress),

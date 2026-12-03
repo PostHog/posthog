@@ -23,7 +23,7 @@ import { StateOpener, v2JobToInvocation } from '../cyclotron-v2/job-codec'
 import type { InvocationResultsService } from '../invocation-results.service'
 import { TeamWorkflowsConfigService } from '../managers/team-workflows-config.service'
 import { AttachmentUploads, MessageBodySizing, SendRefusal } from '../messaging/attachment-uploads'
-import { EMAIL_QUEUE_PRIORITY } from '../messaging/email-priority'
+import { EMAIL_QUEUE_PRIORITY, EmailQueuePriorityClass } from '../messaging/email-priority'
 import {
     EmailSkipReason,
     EmailStatusService,
@@ -54,6 +54,7 @@ const ACCEPTED_SEND_FINGERPRINT_MARKER = 'accepted_send'
 const SCHEDULED_AT_FINGERPRINT_MARKER = 'scheduled_at'
 const MAX_SCHEDULE_AHEAD_MS = 30 * 24 * 60 * 60 * 1000
 const NO_ATTACHMENTS = { attachment_count: 0, attachment_bytes: 0 }
+const PRIORITY_CLASS: EmailQueuePriorityClass = 'fast'
 const RUN_SCOPE = 'transactional-email'
 export const FINGERPRINT_PURPOSE = 'transactional_email_idempotency_fingerprint'
 const ASYNC_REFUSAL_BUDGET_MS = 1_000
@@ -80,7 +81,8 @@ const claimFor = (
         ? { runId: transactionalEmailRunId(teamId, idempotencyKey), fingerprint: fingerprint.current }
         : undefined
 
-type TransactionalEmailFingerprint = { current: string; alsoMatches: string[] }
+// `published` holds only sealed-key signatures: the unkeyed hash and shared-key signatures must never leave this process.
+type TransactionalEmailFingerprint = { current: string; alsoMatches: string[]; published?: string[] }
 
 const claimedBySameRequest = (fingerprint: TransactionalEmailFingerprint, claimed: string | undefined): boolean =>
     claimed !== undefined && fingerprint.alsoMatches.includes(claimed)
@@ -98,7 +100,8 @@ const transactionalEmailFingerprint = (
     hogFlowId: string,
     { to, distinct_id, variables }: TransactionalEmailRequest,
     send: AcceptedSend | undefined,
-    scheduledAt: Date | null
+    scheduledAt: Date | null,
+    sealedSigner?: EncryptedFields
 ): TransactionalEmailFingerprint => {
     const request: unknown[] = [hogFlowId, to, distinct_id, variables]
     const schedule: unknown[] = scheduledAt ? [SCHEDULED_AT_FINGERPRINT_MARKER, scheduledAt.toISOString()] : []
@@ -106,12 +109,17 @@ const transactionalEmailFingerprint = (
         ? [
               ...request,
               ACCEPTED_SEND_FINGERPRINT_MARKER,
-              { ...send, from: senderTheCallerChose(send.from), category: send.category?.id },
+              { ...send, from: senderTheCallerChose(send.from) },
               ...schedule,
           ]
         : [...request, ...schedule]
     const fingerprints = fingerprintsOf(encryptedFields, shape)
-    return { current: fingerprints[0], alsoMatches: fingerprints }
+    const unkeyed = fingerprints[fingerprints.length - 1]
+    return {
+        current: fingerprints[0],
+        alsoMatches: fingerprints,
+        published: sealedSigner?.signatures(FINGERPRINT_PURPOSE, unkeyed),
+    }
 }
 
 const warnTelemetryFlushFailed = (error: unknown, invocationId: string): void => {
@@ -183,6 +191,8 @@ const recipientOf = (job: CyclotronJobInvocation): string | undefined => {
 export type TransactionalSendsDeps = {
     siteUrl: string
     encryptedFields: EncryptedFields
+    // Signs with the sealed state keys only. Unset, a published claim carries no other fingerprints.
+    sealedFingerprintSigner?: EncryptedFields
     runIntake: RunIntake
     emailStatus: EmailStatusService
     teamWorkflowsConfig: TeamWorkflowsConfigService
@@ -327,14 +337,19 @@ export class TransactionalSends {
             hogFlow.id,
             request,
             send,
-            requestedAt
+            requestedAt,
+            this.deps.sealedFingerprintSigner
         )
         const claim = claimFor(team.id, idempotencyKey, fingerprint)
         if (claim) {
             invocation.id = claim.runId
         }
         const run: Run = claim
-            ? { kind: 'transactional-email', invocation, claim: { fingerprint: claim.fingerprint } }
+            ? {
+                  kind: 'transactional-email',
+                  invocation,
+                  claim: { fingerprint: claim.fingerprint, alsoMatches: fingerprint.published },
+              }
             : { kind: 'transactional-email', invocation }
         if (sender.kind === 'refused') {
             return { outcome: sender.refusal }
@@ -440,7 +455,8 @@ export class TransactionalSends {
                 hogFlow.id,
                 request,
                 request.send,
-                null
+                null,
+                this.deps.sealedFingerprintSigner
             )
             invocation.id = transactionalEmailRunId(team.id, request.idempotency_key)
             return { invocation, fingerprint }
@@ -480,7 +496,13 @@ export class TransactionalSends {
             }
             invocation.state.statusAt = statusAt
             const reply: QueuedReply = { replayFields: NO_ATTACHMENTS, senderKind }
-            return [{ kind: 'transactional-email', invocation, claim: { fingerprint: fingerprint.current, reply } }]
+            return [
+                {
+                    kind: 'transactional-email',
+                    invocation,
+                    claim: { fingerprint: fingerprint.current, alsoMatches: fingerprint.published, reply },
+                },
+            ]
         })
         const produced = await this.deps.runIntake.produceAllBy(toPublish, publishBy)
         if (produced === 'deadline_exceeded') {
@@ -633,7 +655,7 @@ export class TransactionalSends {
         // Straight to the email queue: the flow's only step is the email, so a hop through the
         // workflow queue would only add latency to a password reset or a verification code.
         invocation.queue = 'email'
-        invocation.queuePriority = EMAIL_QUEUE_PRIORITY[send?.category?.type === 'marketing' ? 'bulk' : 'fast']
+        invocation.queuePriority = EMAIL_QUEUE_PRIORITY[PRIORITY_CLASS]
         return invocation
     }
 

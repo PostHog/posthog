@@ -29,6 +29,12 @@ inputs:
     github-token:
         description: 'GitHub token for authentication'
         required: true
+    ci-report-token:
+        description: 'GitHub token that posts the CI report section; empty skips the section'
+        required: false
+        # Post as github-actions[bot] or tests-posthog[bot], never with inputs.github-token. The report
+        # engine adopts only their comments, so any other identity creates duplicate reports.
+        default: ${{ github.token }}
     extra-files:
         description: 'Additional file paths to include in the commit (space-separated)'
         required: false
@@ -126,10 +132,10 @@ runs:
               echo "::endgroup::"
 
         - name: Post skipped snapshot update to CI report
-          if: steps.verify.outputs.branch-advanced == 'true'
+          if: steps.verify.outputs.branch-advanced == 'true' && inputs.ci-report-token != ''
           shell: bash
           env:
-              GITHUB_TOKEN: ${{ github.token }}
+              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
               TESTED_SHA: ${{ inputs.commit-sha }}
               CURRENT_SHA: ${{ steps.verify.outputs.current-sha }}
               WORKFLOW_TYPE: ${{ inputs.workflow-type }}
@@ -181,14 +187,10 @@ runs:
               GITHUB_TOKEN: ${{ inputs.github-token }}
 
         - name: Post snapshot section to CI report comment
-          if: steps.commit.outputs.committed == 'true'
+          if: steps.commit.outputs.committed == 'true' && inputs.ci-report-token != ''
           shell: bash
           env:
-              # Deliberately the workflow token, NOT inputs.github-token (an app token):
-              # the report engine only recognizes comments authored by github-actions[bot],
-              # so a section posted under an app identity would be invisible to its own
-              # verify pass and spawn duplicate report comments.
-              GITHUB_TOKEN: ${{ github.token }}
+              GITHUB_TOKEN: ${{ inputs.ci-report-token }}
               SNAPSHOT_SHA: ${{ steps.ghcommit.outputs.commit-hash }}
               COMMIT_SHA: ${{ inputs.commit-sha }}
               WORKFLOW_TYPE: ${{ inputs.workflow-type }}

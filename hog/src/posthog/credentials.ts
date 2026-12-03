@@ -175,6 +175,17 @@ export function loginQuery(
 // pick a stored login for that host, and otherwise only stops the command when the key belongs to
 // another host.
 export async function resolveCredentials(runtime: Runtime, options: CredentialOptions): Promise<Credentials> {
+    return renewCredentials(runtime, await findCredentials(runtime, options))
+}
+
+export async function renewCredentials(runtime: Runtime, credentials: Credentials): Promise<Credentials> {
+    return credentials.source === 'store'
+        ? { ...credentials, key: await credentials.key.fresh(runtime, credentials.storage) }
+        : credentials
+}
+
+// The credentials as stored, before a stored login renews its key. Enough to tell which login it is.
+export async function findCredentials(runtime: Runtime, options: CredentialOptions): Promise<Credentials> {
     const checkConfigHost = (host: Host): void => {
         const { configHost } = options
         if (options.host === undefined && configHost !== undefined && hostKey(configHost) !== hostKey(host)) {
@@ -257,11 +268,16 @@ export async function resolveCredentials(runtime: Runtime, options: CredentialOp
                 )
             }
 
-            const storage = loginStorage(runtime, login)
-            const key = await login.key.fresh(runtime, storage)
             const { store } = login
 
-            return { key, source: 'store', store: store.kind, path: store.path, storage, choice }
+            return {
+                key: login.key,
+                source: 'store',
+                store: store.kind,
+                path: store.path,
+                storage: loginStorage(runtime, login),
+                choice,
+            }
         }
 
         if (!record && choice.host !== null && choice.projectId !== null && settings.logins.length > 0) {
