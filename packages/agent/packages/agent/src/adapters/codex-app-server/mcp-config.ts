@@ -1,4 +1,5 @@
 import type { McpServer } from "@agentclientprotocol/sdk";
+import { LOCAL_TOOLS_MCP_NAME } from "@posthog/harness/extensions/local-tools";
 import {
   isPostHogExecDescriptor,
   POSTHOG_GATED_EXEC_TOOLS,
@@ -109,10 +110,13 @@ export function toCodexMcpServers(
     });
     const policy: CodexMcpServerPolicyConfig = {
       // Under a tool-only run's "never" approval policy codex denies any call
-      // needing approval before the adapter sees it; the token's scopes bound
-      // what these tools can do instead.
+      // needing approval before the adapter sees it. Only PostHog's own servers
+      // are approved up front, bounded by the run token's scopes; every other
+      // server's calls stay denied.
       ...(options?.toolOnly
-        ? { default_tools_approval_mode: "approve" as const }
+        ? isPosthog || server.name === LOCAL_TOOLS_MCP_NAME
+          ? { default_tools_approval_mode: "approve" as const }
+          : {}
         : options?.gatePosthogExec && isPosthog
           ? {
               tools: Object.fromEntries(

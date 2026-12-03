@@ -349,6 +349,9 @@ def register_task_profile(profile: TaskProfile) -> None:
         raise TaskProfileError(f"Task profile {profile.key!r} hides more than {MAX_MCP_EXCLUDE_TOOLS} MCP tools")
     if profile.resume_snapshot_ttl_days < 1:
         raise TaskProfileError(f"Task profile {profile.key!r} must keep resume snapshots for at least one day")
+    # A tool-only run pre-approves PostHog MCP calls, so the token's scopes are what bound them.
+    if profile.agent_policy.tool_only and profile.mcp_scopes == "full":
+        raise TaskProfileError(f"Task profile {profile.key!r} is tool-only and cannot take the full MCP scopes")
     existing = _profiles.get(profile.key)
     if existing is not None and existing != profile:
         raise TaskProfileError(f"Task profile {profile.key!r} is already registered with different values")

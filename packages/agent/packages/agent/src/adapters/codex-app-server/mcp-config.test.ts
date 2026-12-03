@@ -96,10 +96,12 @@ describe("toCodexMcpServers", () => {
   });
 
   // Codex denies a call needing approval under approval_policy "never" before
-  // the adapter sees it, so a tool-only run must approve MCP tools up front.
-  it("approves every server's tools in a tool-only run, overriding the exec gate", () => {
+  // the adapter sees it, so a tool-only run approves PostHog's own servers up
+  // front and leaves every other server's calls to that denial.
+  it("approves only PostHog's own servers in a tool-only run", () => {
     const servers = [
       { type: "http", name: "posthog_cloud", url: "https://mcp.example/mcp" },
+      { type: "stdio", name: "posthog-code-tools", command: "node", args: [] },
       { type: "http", name: "other", url: "https://other.example/mcp" },
     ] as unknown as McpServer[];
 
@@ -110,10 +112,12 @@ describe("toCodexMcpServers", () => {
         url: "https://mcp.example/mcp",
         default_tools_approval_mode: "approve",
       },
-      other: {
-        url: "https://other.example/mcp",
+      "posthog-code-tools": {
+        command: "node",
+        args: [],
         default_tools_approval_mode: "approve",
       },
+      other: { url: "https://other.example/mcp" },
     });
   });
 
