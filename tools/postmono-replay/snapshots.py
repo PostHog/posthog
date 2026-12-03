@@ -17,7 +17,7 @@ missing or no longer matches its digest, so an edited snapshot cannot change wha
 Recorded cases keep their evidence inline. A case written by oracle.py, simulate.py or record.py embeds the graph too;
 pack it before it goes into the repo:
 
-    uv run --no-project tools/postmono-replay/snapshots.py pack tools/postmono-replay/cases/generated/new_case.json
+    uv run --no-project tools/postmono-replay/snapshots.py pack tools/postmono-replay/cases/oracle/new_case.json
 """
 
 import sys

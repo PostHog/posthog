@@ -33,7 +33,8 @@ it did not, `generated` cases from running turbo-discover.js on a generated diff
 are written by hand from reading turbo-discover.js. Only `original` cases come from real CI runs; `generated` cases
 compare every stage and both full-pass values, and `simulated` ones show rule coverage only.
 
-The repo keeps the generated and hand-written cases, with their shared graph evidence in snapshots (snapshots.py).
+The repo keeps the generated cases in cases/oracle/ and the hand-written ones in cases/, with their shared graph
+evidence in snapshots (snapshots.py).
 The recorded CI runs (`original` and `rebuilt`) are kept outside the repo, so the full gate names both directories:
 
     uv run --no-project tools/postmono-replay/replay.py --config postmono.toml \

@@ -77,7 +77,7 @@ from oracle import (
 from record import GRAPH_SCRIPT, run
 from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
 
-DEFAULT_FAILURES = Path(__file__).resolve().parent / "cases" / "generated"
+DEFAULT_FAILURES = Path(__file__).resolve().parent / "cases" / "oracle"
 SIM_NAME = "postmono_sim_added"
 REPO_PACKAGES = ("products.", "posthog.", "ee.", "common.")
 PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
