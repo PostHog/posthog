@@ -1556,6 +1556,7 @@ class TestPrinter(BaseTest):
         [
             ("anyLast(DISTINCT properties)",),
             ("anyIf(properties, rand() % 2 = 0)",),
+            ("argMax(properties, timestamp AS picked_at)",),
             ("any(properties) FILTER (WHERE NULL)",),
             ("argMax(properties, NULL)",),
         ]

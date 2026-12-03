@@ -252,7 +252,10 @@ class _CarriedDocument:
     printed: bool = False
 
 
-class _NondeterministicCallFinder(TraversingVisitor):
+class _UnrepeatableExprFinder(TraversingVisitor):
+    """Finds what cannot print twice in one query: a call that returns a new value each time it runs, and a
+    user-written alias, which would be defined twice."""
+
     def __init__(self) -> None:
         super().__init__()
         self.found = False
@@ -261,6 +264,11 @@ class _NondeterministicCallFinder(TraversingVisitor):
         if is_nondeterministic_function(node.name):
             self.found = True
         super().visit_call(node)
+
+    def visit_alias(self, node: ast.Alias) -> None:
+        if not node.hidden:
+            self.found = True
+        super().visit_alias(node)
 
 
 def _group_type_index_of_blob(column_name: str) -> int | None:
@@ -874,7 +882,7 @@ class ClickHousePrinter(BasePrinter):
         if any(isinstance(expr, ast.Constant) and expr.value is None for expr in other_exprs):
             return None
         # The aggregation prints twice, and each copy of a nondeterministic call would pick its own row.
-        finder = _NondeterministicCallFinder()
+        finder = _UnrepeatableExprFinder()
         for expr in other_exprs:
             finder.visit(expr)
         if finder.found:
