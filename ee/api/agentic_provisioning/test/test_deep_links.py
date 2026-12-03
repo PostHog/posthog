@@ -149,9 +149,10 @@ class TestAgenticLogin(ProvisioningTestBase):
         )
         return token
 
-    def test_valid_token_logs_in_and_redirects_to_project(self):
+    @parameterized.expand([("without_slash", "/agentic/login"), ("with_slash", "/agentic/login/")])
+    def test_valid_token_logs_in_and_redirects_to_project(self, _name: str, login_path: str) -> None:
         token = self._create_deep_link_token()
-        res = self.client.get(f"/agentic/login?token={token}")
+        res = self.client.get(f"{login_path}?token={token}")
         assert res.status_code == 302
         assert res["Location"] == f"/project/{self.team.id}"
 
