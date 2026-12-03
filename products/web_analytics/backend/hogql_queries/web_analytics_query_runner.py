@@ -138,6 +138,10 @@ SESSION_RESTRICTION_FEATURE_FLAG_KEY = "web-analytics-session-restriction"
 SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE = 2_000_000
 SESSION_RESTRICTION_MAX_MATCHING_SHARE = 0.5
 
+# A cached count can be an hour old, and the matching sessions of a range that includes today grow in that
+# time. A cached count this close to the cap declines, so only a fresh count is held to the exact cap.
+SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE = 0.8
+
 # Turns on the sessionFilterGlobalJoin modifier for a team. A modifier set on the query itself wins.
 SESSION_FILTER_GLOBAL_JOIN_FEATURE_FLAG_KEY = "web-analytics-session-filter-global-join"
 
@@ -177,12 +181,17 @@ def _expr_reads_session_field(expr: ast.Expr) -> bool:
     return found
 
 
-def session_restriction_pays(matching_sessions: Optional[int], sessions_in_range: Optional[int]) -> bool:
+def session_restriction_pays(
+    matching_sessions: Optional[int], sessions_in_range: Optional[int], *, cached: bool = False
+) -> bool:
     if matching_sessions is None or not sessions_in_range:
         return False
+    max_matching_sessions = SESSION_ID_SET_MAX_MATCHING_SESSIONS * (
+        SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE if cached else 1
+    )
     return (
         sessions_in_range >= SESSION_RESTRICTION_MIN_SESSIONS_IN_RANGE
-        and matching_sessions <= SESSION_ID_SET_MAX_MATCHING_SESSIONS
+        and matching_sessions <= max_matching_sessions
         and matching_sessions <= SESSION_RESTRICTION_MAX_MATCHING_SHARE * sessions_in_range
     )
 
@@ -618,7 +627,7 @@ WHERE and(
             web_analytics_session_restriction_sessions_in_range=lookup.counts.in_range,
             web_analytics_session_restriction_preflight_cached=lookup.cached,
         )
-        return session_restriction_pays(lookup.counts.matching, lookup.counts.in_range)
+        return session_restriction_pays(lookup.counts.matching, lookup.counts.in_range, cached=lookup.cached)
 
     def _count_restriction_sessions(self) -> Optional[SessionCounts]:
         v3 = self.modifiers.sessionTableVersion == SessionTableVersion.V3

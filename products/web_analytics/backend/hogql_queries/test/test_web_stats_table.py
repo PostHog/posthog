@@ -3314,6 +3314,24 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         assert cached_sessions_per_day(self.team.pk, "raw_sessions") is None
         assert cached_sessions_per_day(self.team.pk, "raw_sessions_v3") is None
 
+    def test_session_restriction_holds_cached_counts_to_the_lower_cap(self):
+        self._create_channel_sessions()
+        self._create_server_only_sessions(10)
+
+        reads = []
+        # A share of zero puts every cached count over the lower cap, and leaves the cap of a fresh count alone.
+        with patch(
+            "products.web_analytics.backend.hogql_queries.web_analytics_query_runner.SESSION_RESTRICTION_CACHED_COUNT_CAP_SHARE",
+            0,
+        ):
+            for _ in range(2):
+                runner, _results = self._run_restriction_preflight(includeBounceRate=False)
+                reads.append(
+                    (get_query_tags().web_analytics_session_restriction_preflight_cached, runner.restrict_sessions)
+                )
+
+        assert reads == [(False, True), (True, False)]
+
     def test_session_restriction_declines_a_range_that_ends_before_it_starts(self):
         self._create_channel_sessions()
         query = WebStatsTableQuery(

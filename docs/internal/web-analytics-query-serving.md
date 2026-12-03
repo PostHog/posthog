@@ -75,6 +75,7 @@ Once the flag is on, the `web_analytics_sessions_restricted` query tag is `true`
 Whenever the preflight decides from counts, the read also carries its counts (`web_analytics_session_restriction_matching_sessions`, `web_analytics_session_restriction_sessions_in_range`) and its wall time (`web_analytics_session_restriction_preflight_ms`), so query_log can relate the speed-up to the share of sessions matched.
 The counts are cached in Redis for an hour per team, exact range bounds, compared range, event filters and sessions table.
 Reads that start together with the same key share one preflight: the first one counts and the others wait for its result.
+A read served from cached counts declines when they put the matching sessions over 80% of the 10M cap, because the range can have grown since the count.
 A read that waits 15 seconds without a result declines and carries `web_analytics_session_restriction_preflight_skipped: "count_in_flight"`.
 A read served that way carries `web_analytics_session_restriction_preflight_cached: true`.
 Each count of a range that ends within a day of now also stores the team's sessions per day for a day.
