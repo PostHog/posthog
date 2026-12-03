@@ -47,7 +47,7 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
-// An HTTP fake of the key endpoint for the default project. Like the API, it refuses a blank or taken label and scopes
+// An HTTP fake of the key endpoint for the default project. Like the API, it refuses a blank, long or taken label and scopes
 // outside the project secret key allowlist, and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
 const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> = Promise.resolve()): void => {
     const keysPath = `/api/projects/${MOCK_DEFAULT_TEAM.project_id}/project_secret_api_keys`
@@ -62,7 +62,7 @@ const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> 
             [keysPath]: async ({ request }) => {
                 const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
                 const allowed: readonly string[] = PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
-                if (!label?.trim() || keys.some((key) => key.label === label)) {
+                if (!label?.trim() || label.length > 40 || keys.some((key) => key.label === label)) {
                     return [400, { attr: 'label', detail: 'Invalid label.' }]
                 }
                 if (scopes.length === 0 || !scopes.every((scope) => allowed.includes(scope))) {
@@ -228,7 +228,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: true,
         },
         {
@@ -238,7 +238,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -248,7 +248,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Member,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -258,7 +258,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: MAX_PROJECT_API_KEYS_PER_PROJECT,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -268,7 +268,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: urls.settings('project'),
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -278,7 +278,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: true,
         },
         {
@@ -288,7 +288,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -298,7 +298,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: false,
+            environment: 'primary',
             expectsDialog: false,
         },
         {
@@ -308,16 +308,29 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
-            inChildEnvironment: true,
+            environment: 'legacy child',
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is in a legacy child environment after a team reload',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            // A team reload there fetches the parent project, so the team in kea is the parent's.
+            environment: 'legacy child after a team reload',
             expectsDialog: false,
         },
     ])(
         '$description from a ?preset= link',
-        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, inChildEnvironment, expectsDialog }) => {
+        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, environment, expectsDialog }) => {
             logic.unmount()
+            const environmentId = MOCK_DEFAULT_TEAM.id + (environment === 'primary' ? 0 : 1)
+            window.POSTHOG_APP_CONTEXT!.current_team = { ...MOCK_DEFAULT_TEAM, id: environmentId }
             teamLogic.actions.loadCurrentTeamSuccess({
                 ...MOCK_DEFAULT_TEAM,
-                project_id: MOCK_DEFAULT_TEAM.id + (inChildEnvironment ? 1 : 0),
+                id: environment === 'legacy child after a team reload' ? MOCK_DEFAULT_TEAM.id : environmentId,
                 effective_membership_level: level,
             })
             let releaseKeys = (): void => {}

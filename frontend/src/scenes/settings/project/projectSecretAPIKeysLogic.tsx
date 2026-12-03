@@ -21,6 +21,7 @@ import {
     ProjectSecretAPIKeyScopePreset,
     scopeMatchesSearch,
 } from 'lib/scopes'
+import { getCurrentTeamIdOrNone } from 'lib/utils/getAppContext'
 import { pathFromWindowToRoutes } from 'lib/utils/kea-router'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
@@ -286,8 +287,9 @@ function canOpenPresetIn(team: TeamType | TeamPublicType | null): boolean {
     return (
         isAuthenticatedTeam(team) &&
         (team.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin &&
-        // Key requests go to the project's ID, so a legacy child environment would get its parent's key.
-        team.id === team.project_id
+        // Key requests go to the project's ID, so a legacy child environment would get its parent's key. The page's
+        // own environment comes from the app context, because a team reload there returns the parent project.
+        getCurrentTeamIdOrNone() === team.project_id
     )
 }
 
