@@ -356,9 +356,12 @@ class TestGenerate:
         with patch(f"{_MODULE}.time.monotonic", side_effect=[0.0, failure_seconds]):
             if expected_calls == 1:
                 with pytest.raises(DraftError):
-                    _generate(user_content="goal", team_id=1, distinct_id="u")
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
             else:
-                assert _generate(user_content="goal", team_id=1, distinct_id="u").name == "Billing give-up"
+                assert (
+                    _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False).name
+                    == "Billing give-up"
+                )
 
         assert generate.call_count == expected_calls
 
@@ -367,7 +370,7 @@ class TestGenerate:
         generate = self._mock_client(mock_client_cls, [RuntimeError("blip"), RuntimeError("blip")])
 
         with pytest.raises(DraftError):
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_count == 2
 
@@ -376,17 +379,35 @@ class TestGenerate:
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u")
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert generate.call_args.kwargs["config"].max_output_tokens == _MAX_OUTPUT_TOKENS
         assert generate.call_args.kwargs["config"].thinking_config is None
+
+    @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
+    def test_the_scope_flag_picks_which_prompt_the_model_sees(self, mock_client_cls):
+        # With a scope carrying the experiment, the prompt must stop telling the model to answer
+        # with the retired type. `_answer_format` would rewrite it to a summarizer, discarding the
+        # scale or vocabulary a scored or classified goal asked for.
+        response = MagicMock(text=_draft().model_dump_json())
+        generate = self._mock_client(mock_client_cls, [response, response])
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=True)
+        scoped = generate.call_args.kwargs["config"].system_instruction
+
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
+        legacy = generate.call_args.kwargs["config"].system_instruction
+
+        assert "Pick it whenever you set filter_experiment" in legacy
+        assert "Pick it whenever you set filter_experiment" not in scoped
+        assert "does not change which type you pick" in scoped
 
     @patch("products.replay_vision.backend.scanner_draft.gemini_text_models")
     def test_a_thinking_budget_reaches_the_model_config(self, mock_client_cls):
         response = MagicMock(text=_draft().model_dump_json())
         generate = self._mock_client(mock_client_cls, [response])
 
-        _generate(user_content="goal", team_id=1, distinct_id="u", thinking_budget=512)
+        _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False, thinking_budget=512)
 
         assert generate.call_args.kwargs["config"].thinking_config.thinking_budget == 512
 
@@ -401,7 +422,7 @@ class TestGenerate:
         self._mock_client(mock_client_cls, [truncated])
 
         with pytest.raises(DraftError) as caught:
-            _generate(user_content="goal", team_id=1, distinct_id="u")
+            _generate(user_content="goal", team_id=1, distinct_id="u", scope_enabled=False)
 
         assert caught.value.reason == "output_truncated"
 
