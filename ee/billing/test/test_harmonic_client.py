@@ -230,7 +230,7 @@ async def test_strict_sends_the_query_the_client_was_built_with(
     _name: str, kwargs: dict[str, Any], expected_query: str, fetches_socials: bool
 ) -> None:
     with override_settings(HARMONIC_API_KEY="test-key"):
-        client = AsyncHarmonicClient(**kwargs)
+        client = AsyncHarmonicClient(priority=Priority.BATCH, **kwargs)
     client.session = MagicMock()
     mock_request = AsyncMock(side_effect=[_found({"name": "Example Corp"})])
     with patch(HARMONIC_REQUEST, new=mock_request):
@@ -239,6 +239,11 @@ async def test_strict_sends_the_query_the_client_was_built_with(
     sent_query = mock_request.call_args.kwargs["json"]["query"]
     assert sent_query == expected_query
     assert ("socials" in sent_query) is fetches_socials
+
+
+def test_client_requires_an_explicit_lane() -> None:
+    with override_settings(HARMONIC_API_KEY="test-key"), pytest.raises(TypeError, match="priority"):
+        AsyncHarmonicClient()  # type: ignore[call-arg]
 
 
 @pytest.mark.asyncio

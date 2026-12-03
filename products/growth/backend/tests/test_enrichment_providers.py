@@ -1,6 +1,8 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from posthog.egress.limiter.policies import Priority
+
 from products.growth.backend.enrichment.providers import EnrichmentProvider, HarmonicEnrichmentProvider, ProviderLookup
 
 from ee.billing.salesforce_enrichment.harmonic_client import HarmonicCompanyLookup
@@ -24,7 +26,7 @@ async def test_enrich_by_domain_transforms_response_and_keeps_raw_payload():
     company = {"companyType": "STARTUP", "funding": {"fundingStage": "SEED"}}
     cm, client = _fake_harmonic_client(company, enrichment_urn="urn:harmonic:enrichment:abc")
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.company_type == "STARTUP"
@@ -39,7 +41,7 @@ async def test_enrich_by_domain_transforms_response_and_keeps_raw_payload():
 async def test_enrich_by_domain_returns_no_fields_and_no_payload_when_company_not_found():
     cm, _ = _fake_harmonic_client(None, enrichment_urn="urn:harmonic:enrichment:xyz")
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("unknown.example")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("unknown.example")
 
     assert lookup.fields is None
     assert lookup.raw_payload is None
@@ -58,7 +60,7 @@ async def test_enrich_by_domain_prefers_subsidiary_of_over_acquired_by():
     parent = {"name": "Salesforce", "website": {"domain": "salesforce.com"}}
     cm, client = _fake_harmonic_client(company, parent_company=parent)
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.parent_company == "Salesforce"
@@ -75,7 +77,7 @@ async def test_enrich_by_domain_falls_back_to_acquired_by_when_no_subsidiary_of(
     parent = {"name": "Salesforce", "website": {"domain": "salesforce.com"}}
     cm, client = _fake_harmonic_client(company, parent_company=parent)
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.parent_company == "Salesforce"
@@ -87,7 +89,7 @@ async def test_enrich_by_domain_tolerates_missing_related_companies():
     company = {"companyType": "STARTUP"}
     cm, client = _fake_harmonic_client(company)
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.parent_company is None
@@ -114,7 +116,7 @@ async def test_enrich_by_domain_tolerates_failed_parent_resolution(client_kwargs
         patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm),
         patch("products.growth.backend.enrichment.providers.capture_exception") as mock_capture,
     ):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.company_type == "STARTUP"
@@ -131,7 +133,7 @@ async def test_enrich_by_domain_skips_parent_resolution_for_empty_urn():
     }
     cm, client = _fake_harmonic_client(company)
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        lookup = await HarmonicEnrichmentProvider().enrich_by_domain("posthog.com")
+        lookup = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrich_by_domain("posthog.com")
 
     assert lookup.fields is not None
     assert lookup.fields.parent_company is None
@@ -152,7 +154,9 @@ def _fake_status_client(statuses):
 async def test_enrichment_status_for_returns_the_status_string():
     cm, client = _fake_status_client({"urn:harmonic:enrichment:abc": {"status": "COMPLETE"}})
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        status = await HarmonicEnrichmentProvider().enrichment_status_for("urn:harmonic:enrichment:abc")
+        status = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrichment_status_for(
+            "urn:harmonic:enrichment:abc"
+        )
 
     assert status == "COMPLETE"
     client.get_enrichment_status.assert_awaited_once_with(["urn:harmonic:enrichment:abc"])
@@ -162,7 +166,9 @@ async def test_enrichment_status_for_returns_the_status_string():
 async def test_enrichment_status_for_returns_none_when_urn_is_absent_from_the_response():
     cm, _ = _fake_status_client({})
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        status = await HarmonicEnrichmentProvider().enrichment_status_for("urn:harmonic:enrichment:abc")
+        status = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrichment_status_for(
+            "urn:harmonic:enrichment:abc"
+        )
 
     assert status is None
 
@@ -175,12 +181,13 @@ async def test_enrichment_statuses_for_returns_a_dict_keyed_by_urn():
             "urn:harmonic:enrichment:b": {"status": "QUEUED"},
         }
     )
-    with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        statuses = await HarmonicEnrichmentProvider().enrichment_statuses_for(
+    with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm) as client_cls:
+        statuses = await HarmonicEnrichmentProvider(priority=Priority.BATCH).enrichment_statuses_for(
             ["urn:harmonic:enrichment:a", "urn:harmonic:enrichment:b"]
         )
 
     assert statuses == {"urn:harmonic:enrichment:a": "COMPLETE", "urn:harmonic:enrichment:b": "QUEUED"}
+    assert client_cls.call_args.kwargs["priority"] is Priority.BATCH
     client.get_enrichment_status.assert_awaited_once_with(["urn:harmonic:enrichment:a", "urn:harmonic:enrichment:b"])
 
 
@@ -194,7 +201,7 @@ async def test_enrichment_statuses_for_omits_urns_missing_or_malformed_in_the_re
         }
     )
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        statuses = await HarmonicEnrichmentProvider().enrichment_statuses_for(
+        statuses = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrichment_statuses_for(
             ["urn:harmonic:enrichment:a", "urn:harmonic:enrichment:b", "urn:harmonic:enrichment:c"]
         )
 
@@ -205,7 +212,7 @@ async def test_enrichment_statuses_for_omits_urns_missing_or_malformed_in_the_re
 async def test_enrichment_statuses_for_returns_empty_dict_for_no_urns_without_calling_the_client():
     cm, client = _fake_status_client({})
     with patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm):
-        statuses = await HarmonicEnrichmentProvider().enrichment_statuses_for([])
+        statuses = await HarmonicEnrichmentProvider(priority=Priority.CRITICAL).enrichment_statuses_for([])
 
     assert statuses == {}
     client.get_enrichment_status.assert_not_called()

@@ -203,6 +203,8 @@ async def reenrich_organization_activity(inputs: ReenrichOrgInputs) -> dict[str,
 
     from asgiref.sync import sync_to_async  # noqa: PLC0415
 
+    from posthog.egress.limiter.policies import Priority  # noqa: PLC0415
+
     from products.growth.backend.enrichment import gates  # noqa: PLC0415
     from products.growth.backend.enrichment.context import EnrichmentContext, EnrichmentPhase  # noqa: PLC0415
     from products.growth.backend.enrichment.core import enrich_organization  # noqa: PLC0415
@@ -268,7 +270,9 @@ async def reenrich_organization_activity(inputs: ReenrichOrgInputs) -> dict[str,
             distinct_id=inputs.distinct_id,
             role_at_organization=inputs.role_at_organization,
         )
-        outcome = await enrich_organization(ctx=ctx, provider=HarmonicEnrichmentProvider(), pha_client=pha_client)
+        # CRITICAL like signup enrichment: the same lookup under the same short activity timeout.
+        provider = HarmonicEnrichmentProvider(priority=Priority.CRITICAL)
+        outcome = await enrich_organization(ctx=ctx, provider=provider, pha_client=pha_client)
         matched = outcome.provider_fields is not None
         status = outcome.fit.status if outcome.fit else None
         pha_client.capture(

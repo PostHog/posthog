@@ -10,6 +10,7 @@ import dataclasses
 from typing import Any, Optional
 
 from posthog.dataclasses import frozen
+from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 
 from products.growth.backend.enrichment.fields import EnrichmentFields
@@ -77,10 +78,16 @@ def _parent_company_urn(company: dict[str, Any]) -> Optional[str]:
 
 
 class HarmonicEnrichmentProvider(EnrichmentProvider):
+    """`priority` is the egress lane for every Harmonic call this provider makes. A BATCH caller must
+    let `HarmonicEgressBudgetExhausted` reach a retry, because a shed call never asked Harmonic."""
+
     name = "harmonic"
 
+    def __init__(self, *, priority: Priority) -> None:
+        self.priority = priority
+
     async def enrich_by_domain(self, domain: str) -> ProviderLookup:
-        async with AsyncHarmonicClient(source="growth_enrichment_provider") as client:
+        async with AsyncHarmonicClient(priority=self.priority, source="growth_enrichment_provider") as client:
             lookup = await client.enrich_company_by_domain_strict(domain)
             company = lookup.company
             fields = transform_harmonic_company(company)
@@ -91,7 +98,7 @@ class HarmonicEnrichmentProvider(EnrichmentProvider):
     async def enrichment_statuses_for(self, urns: list[str]) -> dict[str, str]:
         if not urns:
             return {}
-        async with AsyncHarmonicClient(source="growth_enrichment_provider") as client:
+        async with AsyncHarmonicClient(priority=self.priority, source="growth_enrichment_provider") as client:
             statuses = await client.get_enrichment_status(urns)
         return {
             urn: entry["status"]
