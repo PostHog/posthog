@@ -21,7 +21,6 @@ from urllib3.connection import HTTPConnection
 
 _PATCHED_MARKER = "_posthog_flags_proxy_after_tunnel"
 
-# `http.client` raises this prefix for a non-200 reply to `CONNECT`. Callers match the status in it.
 _TUNNEL_STATUS_PREFIX = "Tunnel connection failed:"
 
 

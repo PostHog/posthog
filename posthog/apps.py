@@ -61,8 +61,6 @@ class PostHogConfig(AppConfig):
         import posthog.integrations.mirror.signal_handlers  # noqa: F401, PLC0415
         import posthog.caching.organization_serializer_cache  # noqa: F401, PLC0415
         import posthog.models.activity_logging.signal_handlers  # noqa: F401, PLC0415
-
-        # Keeps egress-proxy failures classifiable by message under urllib3 2, in every process.
         from posthog import proxy_tunnel_errors  # noqa: PLC0415
 
         proxy_tunnel_errors.install()

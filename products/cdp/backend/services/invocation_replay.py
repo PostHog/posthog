@@ -835,7 +835,6 @@ def release_replay_claim(fingerprint: str, *, actor: str) -> bool:
 def _never_reached_cdp(error: Exception) -> bool:
     # A request that never opened a connection queued nothing. Any other error,
     # for example a read timeout, can come after the CDP API queued the rerun.
-    # A proxy error comes before the tunnel opens, so the request never left the proxy.
     if isinstance(error, (ConnectTimeout, ProxyError)):
         return True
     if isinstance(error, RequestsConnectionError) and error.args:
