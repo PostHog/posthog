@@ -57,6 +57,7 @@ from products.feature_flags.backend.api.feature_flag import (
     _describe_runtime,
     _runtime,
     _runtime_supports_dependency,
+    reject_unreadable_scheduled_change,
 )
 from products.feature_flags.backend.dependency_formats import parse_flag_reference
 from products.feature_flags.backend.encrypted_flag_payloads import (
@@ -1801,6 +1802,14 @@ class OrganizationFeatureFlagView(
                 schedule_dependency_warnings.extend(schedule_warnings)
                 schedule_dependency_warnings.append(
                     "Skipped scheduled change because one or more flag dependencies could not be safely remapped."
+                )
+                continue
+
+            try:
+                reject_unreadable_scheduled_change(target_flag, updated_payload, user)
+            except DRFValidationError:
+                schedule_dependency_warnings.append(
+                    "Skipped a scheduled change because its release conditions use properties you don't have access to."
                 )
                 continue
 
