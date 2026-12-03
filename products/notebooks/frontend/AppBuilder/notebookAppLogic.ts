@@ -393,132 +393,139 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
         updateCellOutput: (nodeId: string, markdown: string) => ({ nodeId, markdown }),
         openSource: (nodeId: string) => ({ nodeId }),
     }),
-    loaders(({ props, values, actions }) => ({
-        releaseReview: [
-            null as NotebookAppReleaseReviewApi | null,
-            {
-                checkRelease: async (layout: NotebookAppLayoutApi, breakpoint) => {
-                    const result = await notebooksAppPreviewCreate(
-                        String(ApiConfig.getCurrentTeamId()),
-                        props.shortId,
-                        normalizeAppLayout(layout)
-                    )
-                    breakpoint()
-                    return result
+    loaders(({ props, values, actions }) => {
+        const saveTemplate = async (
+            build: (markdown: string, layout: NotebookAppLayoutApi) => ReturnType<typeof buildLaunchReview>
+        ): Promise<NotebookApi> => {
+            const source = notebookLogic({ shortId: props.shortId })
+            const { notebook, notebookLoading, localContent, markdownEditorNodeId, markdownEditorValue } = source.values
+            if (!notebook || !values.canEditNotebook || values.isTemplate) {
+                throw new Error('This notebook is read-only.')
+            }
+            if (notebookLoading || localContent !== null) {
+                throw new Error('Wait for the notebook to finish saving, then try again.')
+            }
+            const review = build(markdownEditorValue, values.layout)
+            const saved = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
+                version: notebook.version,
+                content: buildMarkdownNotebookContent(review.markdown, markdownEditorNodeId),
+                app_revision: values.savedNotebook?.app_revision ?? 0,
+                app_draft: normalizeAppLayout(review.layout),
+            })
+            actions.loadAppSuccess(saved)
+            actions.selectTab(review.tabId)
+            source.actions.loadNotebook()
+            return saved
+        }
+        return {
+            releaseReview: [
+                null as NotebookAppReleaseReviewApi | null,
+                {
+                    checkRelease: async (layout: NotebookAppLayoutApi, breakpoint) => {
+                        const result = await notebooksAppPreviewCreate(
+                            String(ApiConfig.getCurrentTeamId()),
+                            props.shortId,
+                            normalizeAppLayout(layout)
+                        )
+                        breakpoint()
+                        return result
+                    },
                 },
-            },
-        ],
-        savedNotebook: [
-            null as NotebookApi | null,
-            {
-                loadApp: async () => {
-                    const layoutBeforeLoad = values.layout
-                    const result = await getOrCreateAppDraft(
-                        String(ApiConfig.getCurrentTeamId()),
-                        props.shortId,
-                        values.canEditNotebook && !values.isTemplate
-                    )
-                    if (values.layout !== layoutBeforeLoad) {
-                        throw new Error('The app changed while loading. Save your changes or reload the saved draft.')
-                    }
-                    return result
+            ],
+            savedNotebook: [
+                null as NotebookApi | null,
+                {
+                    loadApp: async () => {
+                        const layoutBeforeLoad = values.layout
+                        const result = await getOrCreateAppDraft(
+                            String(ApiConfig.getCurrentTeamId()),
+                            props.shortId,
+                            values.canEditNotebook && !values.isTemplate
+                        )
+                        if (values.layout !== layoutBeforeLoad) {
+                            throw new Error(
+                                'The app changed while loading. Save your changes or reload the saved draft.'
+                            )
+                        }
+                        return result
+                    },
+                    createLaunchReview: async (sources: LaunchReviewSources) => {
+                        const saved = await saveTemplate((markdown, layout) =>
+                            buildLaunchReview(markdown, layout, sources)
+                        )
+                        posthog.capture('notebook app launch review created', { short_id: props.shortId })
+                        lemonToast.success('Launch review draft saved')
+                        return saved
+                    },
+                    createAnalysisTemplate: async (sources: AnalysisTemplateOptions) => {
+                        const saved = await saveTemplate((markdown, layout) =>
+                            buildAnalysisTemplate(markdown, layout, sources)
+                        )
+                        posthog.capture('notebook app template created', {
+                            short_id: props.shortId,
+                            template: sources.kind,
+                        })
+                        lemonToast.success('Analysis template saved to draft')
+                        return saved
+                    },
+                    saveApp: async (publish: boolean = false) => {
+                        if (!values.canEditNotebook || values.isTemplate) {
+                            throw new Error('This notebook is read-only.')
+                        }
+                        const source = notebookLogic({ shortId: props.shortId })
+                        if (source.values.notebookLoading || source.values.localContent !== null) {
+                            throw new Error('Wait for the notebook to finish saving, then try again.')
+                        }
+                        const layout = normalizeAppLayout(values.layout)
+                        const result = await notebooksPartialUpdate(
+                            String(ApiConfig.getCurrentTeamId()),
+                            props.shortId,
+                            {
+                                app_revision: values.savedNotebook?.app_revision ?? 0,
+                                app_draft: layout,
+                                ...(publish ? { app_published: layout } : {}),
+                            }
+                        )
+                        posthog.capture(publish ? 'notebook app published' : 'notebook app saved', {
+                            short_id: props.shortId,
+                            component_count: values.layout.blocks.length,
+                            tab_count: values.layout.tabs.length,
+                        })
+                        lemonToast.success(publish ? 'App layout published' : 'App draft saved')
+                        return result
+                    },
+                    restoreRelease: async () => {
+                        const result = await notebooksPartialUpdate(
+                            String(ApiConfig.getCurrentTeamId()),
+                            props.shortId,
+                            {
+                                app_revision: values.savedNotebook?.app_revision,
+                                restore_previous_app_release: true,
+                            }
+                        )
+                        posthog.capture('notebook app release restored', {
+                            short_id: props.shortId,
+                            revision: result.app_revision,
+                        })
+                        lemonToast.success('Previous release restored')
+                        return result
+                    },
+                    unpublishApp: async () => {
+                        const result = await notebooksPartialUpdate(
+                            String(ApiConfig.getCurrentTeamId()),
+                            props.shortId,
+                            {
+                                app_revision: values.savedNotebook?.app_revision ?? 0,
+                                app_published: null,
+                            }
+                        )
+                        posthog.capture('notebook app unpublished', { short_id: props.shortId })
+                        return result
+                    },
                 },
-                createLaunchReview: async (sources: LaunchReviewSources) => {
-                    const source = notebookLogic({ shortId: props.shortId })
-                    const { notebook, notebookLoading, localContent, markdownEditorNodeId, markdownEditorValue } =
-                        source.values
-                    if (!notebook || !values.canEditNotebook || values.isTemplate) {
-                        throw new Error('This notebook is read-only.')
-                    }
-                    if (notebookLoading || localContent !== null) {
-                        throw new Error('Wait for the notebook to finish saving, then try again.')
-                    }
-                    const review = buildLaunchReview(markdownEditorValue, values.layout, sources)
-                    const saved = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
-                        version: notebook.version,
-                        content: buildMarkdownNotebookContent(review.markdown, markdownEditorNodeId),
-                        app_revision: values.savedNotebook?.app_revision ?? 0,
-                        app_draft: normalizeAppLayout(review.layout),
-                    })
-                    actions.loadAppSuccess(saved)
-                    actions.selectTab(review.tabId)
-                    source.actions.loadNotebook()
-                    posthog.capture('notebook app launch review created', { short_id: props.shortId })
-                    lemonToast.success('Launch review draft saved')
-                    return saved
-                },
-                createAnalysisTemplate: async (sources: AnalysisTemplateOptions) => {
-                    const source = notebookLogic({ shortId: props.shortId })
-                    const { notebook, notebookLoading, localContent, markdownEditorNodeId, markdownEditorValue } =
-                        source.values
-                    if (!notebook || !values.canEditNotebook || values.isTemplate) {
-                        throw new Error('This notebook is read-only.')
-                    }
-                    if (notebookLoading || localContent !== null) {
-                        throw new Error('Wait for the notebook to finish saving, then try again.')
-                    }
-                    const review = buildAnalysisTemplate(markdownEditorValue, values.layout, sources)
-                    const saved = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
-                        version: notebook.version,
-                        content: buildMarkdownNotebookContent(review.markdown, markdownEditorNodeId),
-                        app_revision: values.savedNotebook?.app_revision ?? 0,
-                        app_draft: normalizeAppLayout(review.layout),
-                    })
-                    actions.loadAppSuccess(saved)
-                    actions.selectTab(review.tabId)
-                    source.actions.loadNotebook()
-                    posthog.capture('notebook app template created', {
-                        short_id: props.shortId,
-                        template: sources.kind,
-                    })
-                    lemonToast.success('Analysis template saved to draft')
-                    return saved
-                },
-                saveApp: async (publish: boolean = false) => {
-                    if (!values.canEditNotebook || values.isTemplate) {
-                        throw new Error('This notebook is read-only.')
-                    }
-                    const source = notebookLogic({ shortId: props.shortId })
-                    if (source.values.notebookLoading || source.values.localContent !== null) {
-                        throw new Error('Wait for the notebook to finish saving, then try again.')
-                    }
-                    const layout = normalizeAppLayout(values.layout)
-                    const result = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
-                        app_revision: values.savedNotebook?.app_revision ?? 0,
-                        app_draft: layout,
-                        ...(publish ? { app_published: layout } : {}),
-                    })
-                    posthog.capture(publish ? 'notebook app published' : 'notebook app saved', {
-                        short_id: props.shortId,
-                        component_count: values.layout.blocks.length,
-                        tab_count: values.layout.tabs.length,
-                    })
-                    lemonToast.success(publish ? 'App layout published' : 'App draft saved')
-                    return result
-                },
-                restoreRelease: async () => {
-                    const result = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
-                        app_revision: values.savedNotebook?.app_revision,
-                        restore_previous_app_release: true,
-                    })
-                    posthog.capture('notebook app release restored', {
-                        short_id: props.shortId,
-                        revision: result.app_revision,
-                    })
-                    lemonToast.success('Previous release restored')
-                    return result
-                },
-                unpublishApp: async () => {
-                    const result = await notebooksPartialUpdate(String(ApiConfig.getCurrentTeamId()), props.shortId, {
-                        app_revision: values.savedNotebook?.app_revision ?? 0,
-                        app_published: null,
-                    })
-                    posthog.capture('notebook app unpublished', { short_id: props.shortId })
-                    return result
-                },
-            },
-        ],
-    })),
+            ],
+        }
+    }),
     reducers({
         agentUpdatePending: [
             false,
