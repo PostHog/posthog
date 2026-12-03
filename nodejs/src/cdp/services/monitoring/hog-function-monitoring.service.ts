@@ -222,11 +222,18 @@ export class HogFunctionMonitoringService {
             this.internalLogsProducer?.skipLooping(source, sourcedLogEntries)
             return
         }
-        // A team reads its own log_entries in full, including what its functions print. The copy for the
-        // internal logs product lands in PostHog's own project, so only that copy is scrubbed.
-        this.internalLogsProducer?.enqueue(
+        const producer = this.internalLogsProducer
+        if (!producer) {
+            return
+        }
+        // A team reads its own log_entries in full, including what its functions print. The copy for the logs
+        // product is scrubbed, as every Node service log is. Only entries of a team the producer accepts are
+        // scrubbed, because the producer drops the rest.
+        producer.enqueue(
             source,
-            sourcedLogEntries.map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) }))
+            sourcedLogEntries
+                .filter((logEntry) => producer.accepts(logEntry.team_id))
+                .map((logEntry) => ({ ...logEntry, message: scrubLogText(logEntry.message) }))
         )
     }
 

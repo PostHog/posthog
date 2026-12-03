@@ -23,6 +23,7 @@ describe('log scrubbing', () => {
         ['letters without a scheme', 'abcdefghij'.repeat(10_000)],
         ['hyphen-joined words', 'a-'.repeat(50_000)],
         ['a credential name then spaces without a separator', `token${' '.repeat(50_000)}x`],
+        ['a megabyte of dotted words, each a possible name start', 'a.'.repeat(500_000)],
     ])('scrubLogText stays linear on %s', (_name, text) => {
         const started = performance.now()
         const scrubbed = scrubLogText(text)

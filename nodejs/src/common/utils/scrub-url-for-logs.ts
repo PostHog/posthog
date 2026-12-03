@@ -12,10 +12,18 @@ const CREDENTIAL_SUFFIX = /[_.-](?:secret|token|password|passwd|signature|creden
 
 const VALUE = /[^\s&#"'<>\\,;]+/y
 const SECOND_WORD = /[ \t]+([^\s&#"'<>\\,;]+)/y
-const USER_INFO = /\b([A-Za-z][A-Za-z0-9+.-]{0,31}:\\?\/\\?\/)(?:\\[^\s/?#]|[^\s/?#"\\])*@/g
-const ASSIGNMENT =
-    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/gi
-const ASSIGNMENT_AT = new RegExp(ASSIGNMENT.source, 'iy')
+// Each run pattern starts only where no run character comes before it, and takes the whole run at once. A pattern
+// that could start at every `.` or `-` inside a run would read up to 49 characters from each of them, so a crafted
+// `a.a.a.` URL would cost 49 reads per character.
+const SCHEME_RUN = /(?<![A-Za-z0-9+.-])(?=([A-Za-z0-9+.-]+))\1:\\?\/\\?\//g
+const USER_INFO = /(?:\\[^\s/?#]|[^\s/?#"\\])*@/y
+const NAME_RUN = /(?<![\w.-])(?=((?:[\w.-]|%(?!3D)[0-9A-F]{2})+))\1/gi
+const SEPARATOR = /\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+const ASSIGNMENT_AT =
+    /(?:%3F|%26|%23|\b)([A-Za-z](?:[\w.-]|%[0-9A-F]{2}){0,48}?)\s*(?:\\?["']\s*)?(?:[:=]|%3D)\s*(?:\\?["']\s*)?((?:bearer|basic|token|digest)\s+)?/iy
+const NAME_PREFIX = /^%(?:3F|26|23)$/i
+const MAX_SCHEME_LENGTH = 32
+const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const AMBIGUOUS_ASSIGNMENT = /([?&#;]|%3F|%26|%23)(code|key|sig|auth|appid)(=|%3D)[^\s&#"'<>\\,;]+/gi
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
@@ -28,6 +36,58 @@ const decodeOnce = (text: string): string =>
 export const isCredentialName = (name: string): boolean => {
     const decoded = decodeOnce(name).toLowerCase()
     return EXPLICIT_NAMES.has(decoded) || CREDENTIAL_SUFFIX.test(decoded)
+}
+
+const LONGEST_EXPLICIT_NAME = Math.max(...Array.from(EXPLICIT_NAMES, (name) => name.length))
+const isWordChar = (char: string | undefined): boolean => char !== undefined && /\w/.test(char)
+
+const removeUserInfo = (text: string): string => {
+    let output = ''
+    let last = 0
+    SCHEME_RUN.lastIndex = 0
+    for (let run = SCHEME_RUN.exec(text); run; run = SCHEME_RUN.exec(text)) {
+        const schemeEnd = SCHEME_RUN.lastIndex
+        const runEnd = run.index + run[1].length
+        let hasScheme = false
+        for (let start = Math.max(run.index, runEnd - MAX_SCHEME_LENGTH); start < runEnd && !hasScheme; start++) {
+            hasScheme = /[A-Za-z]/.test(text[start]) && !isWordChar(text[start - 1])
+        }
+        USER_INFO.lastIndex = schemeEnd
+        if (hasScheme && USER_INFO.test(text)) {
+            output += text.slice(last, schemeEnd)
+            last = SCHEME_RUN.lastIndex = USER_INFO.lastIndex
+        }
+    }
+    return output + text.slice(last)
+}
+
+/**
+ * Returns where the credential name that ends at `runEnd` starts, or -1. A name starts with a letter after a word
+ * boundary or after an escaped `?`, `&` or `#`, and holds at most 49 units, an escape counting as one. The leftmost
+ * credential name wins. A later name is a suffix of the leftmost one, so it can only differ from it by being an
+ * explicit name, which decodes to one character per unit.
+ */
+const credentialNameStart = (text: string, runStart: number, runEnd: number): number => {
+    const units: number[] = []
+    for (let index = runStart; index < runEnd; index += text[index] === '%' ? 3 : 1) {
+        units.push(index)
+    }
+    let checkedFirst = false
+    for (let unit = Math.max(0, units.length - MAX_NAME_UNITS); unit < units.length; unit++) {
+        const start = units[unit]
+        const previous = unit > 0 ? text.slice(units[unit - 1], start) : ''
+        const startsName =
+            /[A-Za-z]/.test(text[start]) &&
+            (unit === 0 || previous === '.' || previous === '-' || NAME_PREFIX.test(previous))
+        if (!startsName || (checkedFirst && units.length - unit > LONGEST_EXPLICIT_NAME)) {
+            continue
+        }
+        checkedFirst = true
+        if (isCredentialName(text.slice(start, runEnd))) {
+            return start
+        }
+    }
+    return -1
 }
 
 const looksLikeToken = (token: string): boolean => {
@@ -49,19 +109,26 @@ const secondWordEnd = (text: string, from: number): number => {
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
-    ASSIGNMENT.lastIndex = 0
-    for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
-        const end = match.index + match[0].length
-        VALUE.lastIndex = end
-        if (!isCredentialName(match[1]) || !VALUE.test(text)) {
-            ASSIGNMENT.lastIndex = match.index + 1
+    NAME_RUN.lastIndex = 0
+    for (let run = NAME_RUN.exec(text); run; run = NAME_RUN.exec(text)) {
+        const runEnd = NAME_RUN.lastIndex
+        SEPARATOR.lastIndex = runEnd
+        const separator = SEPARATOR.exec(text)
+        if (!separator) {
             continue
         }
-        const isAuthorization = decodeOnce(match[1]).toLowerCase() === 'authorization'
-        const keepsScheme = !match[2] || isAuthorization
-        const valueEnd = isAuthorization && !match[2] ? secondWordEnd(text, VALUE.lastIndex) : VALUE.lastIndex
-        output += text.slice(last, keepsScheme ? end : end - match[2].length) + REDACTED
-        last = ASSIGNMENT.lastIndex = valueEnd
+        const end = SEPARATOR.lastIndex
+        VALUE.lastIndex = end
+        const start = VALUE.test(text) ? credentialNameStart(text, run.index, runEnd) : -1
+        if (start < 0) {
+            continue
+        }
+        const scheme = separator[1]
+        const isAuthorization = decodeOnce(text.slice(start, runEnd)).toLowerCase() === 'authorization'
+        const keepsScheme = !scheme || isAuthorization
+        const valueEnd = isAuthorization && !scheme ? secondWordEnd(text, VALUE.lastIndex) : VALUE.lastIndex
+        output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
+        last = NAME_RUN.lastIndex = valueEnd
     }
     return output + text.slice(last)
 }
@@ -73,7 +140,7 @@ export const scrubLogText = (text: string): string => {
     // V8 keeps one regex backtrack entry per character of a match, so a run of several million key characters throws
     // RangeError. The whole text is redacted then, because a logger must not throw and must not write it unscrubbed.
     try {
-        return redactAssignments(text.replace(USER_INFO, '$1'))
+        return redactAssignments(removeUserInfo(text))
             .replace(AMBIGUOUS_ASSIGNMENT, `$1$2$3${REDACTED}`)
             .replace(BEARER, (match, scheme: string, token: string) =>
                 looksLikeToken(token) ? scheme + REDACTED : match
