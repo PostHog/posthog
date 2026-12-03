@@ -7,6 +7,8 @@ from unittest import mock
 
 from django.core.management import call_command
 
+from parameterized import parameterized
+
 from products.data_modeling.backend.logic.node_suspension import (
     is_node_suspended,
     mark_node_suspended,
@@ -21,6 +23,7 @@ from products.data_modeling.backend.models.data_modeling_job import (
 )
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.node import Node
+from products.endpoints.backend.models import Endpoint, EndpointVersion
 
 CUSTOMER_ERROR = "Code: 47. DB::Exception: Unknown expression identifier 'foo'"
 ABORT_ERROR = "Preempted: a new DAG run started before this job completed"
@@ -70,6 +73,24 @@ class TestClearUnearnedNodeSuspensions(BaseTest):
         assert not is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE)
         # without the watermark the same old failures re-suspend it on the next run
         assert suspension_reset_at(node, DataModelingJobEngine.CLICKHOUSE) is not None
+
+    @parameterized.expand([("orphaned", False), ("linked", True)])
+    def test_leaves_an_endpoint_saved_query_suspended_unless_a_version_points_at_it(self, _name, linked):
+        node = self._suspended_node(errors=[CUSTOMER_ERROR, ABORT_ERROR, CUSTOMER_ERROR])
+        saved_query = node.saved_query
+        assert saved_query is not None
+        saved_query.origin = DataWarehouseSavedQuery.Origin.ENDPOINT
+        saved_query.save()
+        if linked:
+            endpoint = Endpoint.objects.create(team=self.team, name=f"ep_{uuid4().hex[:8]}")
+            EndpointVersion.objects.create(
+                endpoint=endpoint, version=1, query={"kind": "HogQLQuery", "query": "SELECT 1"}, saved_query=saved_query
+            )
+
+        call_command("clear_unearned_node_suspensions", "--apply", stdout=StringIO())
+
+        node.refresh_from_db()
+        assert is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE) is not linked
 
     def test_keeps_a_marker_five_genuine_failures_still_earn(self):
         node = self._suspended_node(errors=[CUSTOMER_ERROR] * 5)
