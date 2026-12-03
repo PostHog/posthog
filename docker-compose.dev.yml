@@ -217,8 +217,6 @@ services:
             CDP_VALKEY_PORT: 6390
             # Encryption keys default is only set when NODE_ENV=dev, but the image uses production
             ENCRYPTION_SALT_KEYS: '00beef0000beef0000beef0000beef00'
-            # Workflow A/B test steps ask the Rust feature-flags container for each person's arm.
-            FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
             # PersonHog is required for CDP — point at the local gRPC router
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'

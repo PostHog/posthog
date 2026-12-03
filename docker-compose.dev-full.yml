@@ -224,7 +224,6 @@ services:
             # Every CDP process dual-writes to Valkey and refuses to start without a host.
             - CDP_VALKEY_HOST=valkey
             - CDP_VALKEY_PORT=6379
-            - FEATURE_FLAGS_SERVICE_URL=http://feature-flags:3001
         depends_on:
             - db
             - redis7
