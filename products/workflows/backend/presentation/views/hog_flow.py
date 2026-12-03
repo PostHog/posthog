@@ -37,7 +37,6 @@ from rest_framework.serializers import BaseSerializer
 
 from posthog.schema import ProductKey
 
-from posthog.hogql import ast
 from posthog.hogql.compiler.bytecode import create_bytecode
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.parser import parse_expr
@@ -1500,36 +1499,6 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
-def _always_true(expr: ast.Expr) -> bool:
-    if isinstance(expr, ast.Constant):
-        # The property compiler writes a dropped filter as the constant 1.
-        return isinstance(expr.value, (bool, int)) and bool(expr.value)
-    if isinstance(expr, ast.Or):
-        return any(_always_true(part) for part in expr.exprs)
-    if isinstance(expr, ast.And):
-        return all(_always_true(part) for part in expr.exprs)
-    return False
-
-
-def _refuse_a_vague_ab_test_goal(goal: dict[str, Any], context: dict[str, Any]) -> None:
-    """Compile a copy of a strictly saved A/B goal, and refuse one that is malformed or counts every event."""
-    compiled = deepcopy(goal)
-    _compile_conversion(compiled, context, strict=True)
-    if not (compiled["events"] or compiled.get("filters")):
-        raise serializers.ValidationError(
-            {"config": {"goal": "A conversion metric needs a goal with an event or a property."}}
-        )
-    team = context["get_team"]()
-    # The goal converts when any of its parts matches, so one part that matches everything makes it match-all.
-    parts = [entry["filters"] for entry in compiled["events"]]
-    if compiled.get("filters"):
-        parts.append({"properties": compiled["filters"]})
-    if any(_always_true(compile_filters_expr(part, team)) for part in parts):
-        raise serializers.ValidationError(
-            {"config": {"goal": "This goal matches every event. Pick an event or action, or a property to match on."}}
-        )
-
-
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
     """Compile a conversion goal's filters in place, replacing any bytecode the client sent."""
     filters = conversion.get("filters")
@@ -2565,14 +2534,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                     if isinstance(entry.get("filters"), dict):
                         entry["filters"].pop("bytecode", None)
                         entry["filters"].pop("bytecode_contract", None)
-            # The web builder saves a goal mid-edit, so only a strict save must be complete and specific.
+            # The web builder saves a goal mid-edit, and publish checks what the goal matches.
             if strict:
                 refuse_empty_conversion_goal(data["config"])
-                if (
-                    data["config"].get("goal") is not None
-                    and data["config"].get("metric") == HogFlowABTestMetric.CONVERSION
-                ):
-                    _refuse_a_vague_ab_test_goal(data["config"]["goal"], self.context)
             return data
 
         trigger_is_function = False

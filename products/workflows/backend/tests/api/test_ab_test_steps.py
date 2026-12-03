@@ -10,13 +10,6 @@ from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 STEP_ID = "ab_1"
-SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
-ALL_EVENTS_PAID = {
-    "id": None,
-    "type": "events",
-    "properties": [{"key": "plan", "value": "paid", "operator": "exact", "type": "event"}],
-}
-PAID_PERSON = {"key": "plan", "value": "paid", "operator": "exact", "type": "person"}
 
 
 def _flag(enabled: bool):
@@ -118,78 +111,8 @@ class TestABTestSteps(APIBaseTest):
             assert response.status_code == 400
             assert error in str(response.json())
 
-    @parameterized.expand(
-        [
-            ("an_event", {"events": [{"filters": {"events": [SIGNED_UP]}}]}, None),
-            ("all_events_with_a_property", {"events": [{"filters": {"events": [ALL_EVENTS_PAID]}}]}, None),
-            ("a_person_property", {"filters": [PAID_PERSON]}, None),
-            ("no_events_key", {}, "needs a goal"),
-            ("events_not_a_list", {"events": [{"filters": {"events": 1}}]}, "Expected a list"),
-            ("a_string_selector", {"events": [{"filters": {"events": ["signed_up"]}}]}, "Expected a dictionary"),
-            ("filters_empty_list", {"events": [{"filters": []}]}, "needs a goal"),
-            ("only_an_empty_selector", {"events": [{"filters": {"events": [{}]}}]}, "matches every event"),
-            (
-                "a_selector_with_no_type",
-                {"events": [{"filters": {"events": [{"id": "signed_up"}]}}]},
-                "matches every event",
-            ),
-            (
-                "an_event_or_an_empty_selector",
-                {"events": [{"filters": {"events": [SIGNED_UP, {}]}}]},
-                "matches every event",
-            ),
-            (
-                "all_events_with_an_empty_property",
-                {"events": [{"filters": {"events": [{**ALL_EVENTS_PAID, "properties": [{}]}]}}]},
-                "matches every event",
-            ),
-            (
-                "person_updates",
-                {"events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP]}}]},
-                "matches every event",
-            ),
-        ]
-    )
-    def test_a_draft_keeps_the_goal_as_authored_and_a_strict_save_refuses_a_vague_one(
-        self, _name: str, goal: dict, strict_error: str | None
-    ):
-        graph = _with(lambda g, c: c.update(metric="conversion", goal=goal))
-        with _flag(True):
-            draft = self.client.post(
-                f"/api/projects/{self.team.id}/hog_flows",
-                {"name": "A/B flow", "status": "draft", **graph},
-                format="json",
-            )
-            strict = self._create(graph)
-
-        assert draft.status_code == 201, draft.json()
-        stored = HogFlow.objects.get(id=draft.json()["id"]).actions[1]["config"]["goal"]
-        assert stored.get("events") == goal.get("events")
-        if strict_error is None:
-            assert strict.status_code == 201, strict.json()
-        else:
-            assert strict.status_code == 400, strict.json()
-            assert strict_error in str(strict.json())
-
-    def test_a_strict_resend_of_a_saved_goal_saves_again(self):
-        goal = {
-            "events": [
-                {"filters": {"source": "person-updates", "events": [SIGNED_UP], "properties": [PAID_PERSON]}},
-                {"filters": {"events": [SIGNED_UP], "bytecode": ["_H", 1, 32, "client"]}},
-            ]
-        }
-        with _flag(True):
-            created = self._create(_with(lambda g, c: c.update(metric="conversion", goal=goal)))
-            stored = HogFlow.objects.get(id=created.json()["id"])
-            resent = self._create({"actions": stored.actions, "edges": stored.edges})
-
-        assert created.status_code == 201, created.json()
-        assert resent.status_code == 201, resent.json()
-        stored_goal = HogFlow.objects.get(id=resent.json()["id"]).actions[1]["config"]["goal"]
-        assert stored_goal["events"] == [goal["events"][0], {"filters": {"events": [SIGNED_UP]}}]
-
     def test_a_clicks_test_ignores_a_leftover_goal(self):
-        graph = _with(lambda g, c: c.update(goal={"events": [{"filters": {"events": [{}]}}]}))
+        graph = _with(lambda g, c: c.update(goal={"filters": [{"key": "plan"}], "window": "0d"}))
         with _flag(True):
             response = self._create(graph)
 
