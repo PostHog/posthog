@@ -13350,6 +13350,10 @@ export namespace Schemas {
          */
         status?: HogFlowStateEnum | undefined;
         /**
+         * True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false.
+         */
+        archived_as_sent: boolean;
+        /**
          * Mixin for serializers to add user access control fields
          */
         origin_product?: (HogFlowOriginProductEnum | NullEnum) | undefined;
@@ -13467,6 +13471,10 @@ export namespace Schemas {
         tags: Array<string>;
         version: number;
         status: HogFlowStateEnum & unknown;
+        /**
+         * True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false.
+         */
+        archived_as_sent: boolean;
         origin_product: HogFlowOriginProductEnum | NullEnum;
         /**
          * What the workflow is: the surface that owns it (loop, broadcast, transactional email or push), else messaging when a live step sends email, SMS or push, else automation.
@@ -13549,6 +13557,10 @@ export namespace Schemas {
          * Mixin for serializers to add user access control fields
          */
         status?: HogFlowStateEnum | undefined;
+        /**
+         * True when the system archived this broadcast because its send finished. It reads as sent, not archived. Any status a person sets, such as archived or draft, sets it back to false.
+         */
+        archived_as_sent: boolean;
         /**
          * Product surface that owns this workflow. This value cannot change after creation.
          *
@@ -17212,6 +17224,7 @@ export namespace Schemas {
         tags: Array<string>;
         version: number;
         status: HogFlowStateEnum;
+        archived_as_sent: boolean;
         origin_product: HogFlowOriginProductEnum | NullEnum;
         kind: WorkflowKindEnum & unknown;
         channels: Array<MessageChannelEnum>;
