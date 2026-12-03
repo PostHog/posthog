@@ -1056,8 +1056,8 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     body = create_pull_request.call_args.kwargs["body"]
     assert create_pull_request.call_args.kwargs["draft"] is expected_draft
     assert body.startswith(f'<img src="{HERO_IMAGE_URL}"')
-    assert "3. Approve and merge when ready." in body
-    assert f"it closes after {STALE_AFTER.days} days." in body
+    assert "3. Approve and merge." in body
+    assert f"it closes itself after {STALE_AFTER.days} days without an approval." in body
     assert LINK_BACK_START in body
     assert COMMIT_URL in body
     flaggable = (

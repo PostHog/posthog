@@ -141,12 +141,12 @@ def introduction(request: DocsRequest) -> list[str]:
     requester = f" for {request.requested_by}" if request.requested_by else ""
     return [
         f'<img src="{HERO_IMAGE_URL}" alt="Your code shipped" width="600">',
-        "## 🦔 Your code shipped. The docs got the memo.",
+        "## 🦔 Don't forget about me!",
         f"Knowledge Writer read the merged code linked below and drafted this docs update{requester}. "
         "Your mission, should you choose to accept it:",
-        "1. Check the technical accuracy.\n2. Tweak anything that needs tweaking.\n3. Approve and merge when ready.",
-        "Knowledge Writer never merges anything itself. "
-        f"If nobody approves this pull request, it closes after {STALE_AFTER.days} days.",
+        "1. Check that the docs match what the code does.\n2. Fix anything it got wrong.\n3. Approve and merge.",
+        "Knowledge Writer never merges its own pull requests, so nothing ships until someone merges this one, "
+        f"and it closes itself after {STALE_AFTER.days} days without an approval.",
         "*Docs don't ship themselves. Well... actually.* ✨",
     ]
 
