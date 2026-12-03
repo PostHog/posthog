@@ -49,7 +49,7 @@ class Command(BaseCommand):
         if options["batch_size"] < 1:
             raise CommandError("--batch-size must be at least 1")
         live_run = options["live_run"]
-        if live_run and settings.ENCRYPTION_SALT_KEYS[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY and not settings.DEBUG:
+        if live_run and settings.ENCRYPTION_SALT_KEYS[0] == settings.DEFAULT_ENCRYPTION_SALT_KEY:
             raise CommandError(
                 "The primary ENCRYPTION_SALT_KEYS entry is the public default key; set a private one first"
             )

@@ -15,7 +15,7 @@ from parameterized import parameterized
 from posthog.models.integration import Integration
 from posthog.settings.access import DEFAULT_ENCRYPTION_SALT_KEY
 
-from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
+from products.warehouse_sources.backend.facade.hogql import DataWarehouseCredential
 
 PRIMARY_KEY = "n" * 32
 OLD_KEY = "o" * 32
@@ -119,7 +119,7 @@ class TestReencryptEncryptedFields(BaseTest):
         ]
     )
     def test_refuses_a_run_that_would_mislead_or_downgrade(self, _name, keys, args, message):
-        with override_settings(ENCRYPTION_SALT_KEYS=keys, DEBUG=False):
+        with override_settings(ENCRYPTION_SALT_KEYS=keys):
             with self.assertRaisesMessage(CommandError, message):
                 self._run(*args)
 
