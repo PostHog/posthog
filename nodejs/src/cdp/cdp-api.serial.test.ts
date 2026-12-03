@@ -1,7 +1,7 @@
 // Serial: resets shared Postgres and relies on the reset-created default team.
 import { createInMemoryJobQueue, createMockJobQueue } from '../../tests/helpers/mocks/job-queue.mock'
 import { kafkaRecordsOn, mockProducer, mockProducerObserver } from '../../tests/helpers/mocks/producer.mock'
-import { mockFetch } from '../../tests/helpers/mocks/request.mock'
+import { mockFetch, mockInternalFetch } from '../../tests/helpers/mocks/request.mock'
 
 import { KafkaProducerObserver } from '~/tests/helpers/mocks/producer.spy'
 
@@ -105,6 +105,10 @@ import { SuppressionLookupError } from './services/messaging/email-suppression.s
 import { UTM_VALUE_LIMIT_CHARS } from './services/messaging/helpers/utm'
 import { InFlightRegistry } from './services/messaging/in-flight-registry'
 import { MESSAGE_MAX_BYTES, estimateMessageBytes } from './services/messaging/message-estimate'
+import { sandboxEventsCapturedInMemory } from './services/messaging/sandbox/_tests/captured-analytics'
+import { useSandboxWorld } from './services/messaging/sandbox/_tests/sandbox-world'
+import { SandboxEmailEvents } from './services/messaging/sandbox/sandbox-email-events'
+import { sandboxEmailTestRouter } from './services/messaging/sandbox/sandbox-email-test-route'
 import {
     HOG_FLOW_VERSION_APP_SOURCE,
     versionedAppSourceId,
@@ -1628,6 +1632,98 @@ describe('CDP API', () => {
                 detail: 'The recipient is empty, so no Slack message was sent.',
                 slack_user_id: null,
             })
+        })
+    })
+
+    describe('with the test sender worker configured', () => {
+        const world = useSandboxWorld()
+        const workerSecret = 'cdp-api-sandbox-test-secret'
+        const workerJwt = new ScopedServiceJwt(PosthogJwtAudience.WORKFLOWS_SANDBOX_EMAIL_TEST, workerSecret)
+        const { internalFetch } = jest.requireActual<typeof import('~/common/utils/request')>('~/common/utils/request')
+        let defaultInternalFetch: ReturnType<typeof mockInternalFetch.getMockImplementation>
+        let events: SandboxEmailEvents
+        let sandboxApi: CdpApi
+        let sandboxApp: express.Application
+        let sandboxServer: Server
+        let workerServer: Server
+
+        beforeAll(() => {
+            events = sandboxEventsCapturedInMemory(world.postgres)
+            defaultInternalFetch = mockInternalFetch.getMockImplementation()
+        })
+
+        beforeEach(async () => {
+            const workerApp = setupExpressApp()
+            workerApp.use(sandboxEmailTestRouter({ jwt: workerJwt, service: world.service(), events, sesBucket: null }))
+            const workerPort = await new Promise<number>((resolve) => {
+                workerServer = workerApp.listen(0, (...listened: unknown[]) => resolve(Number(listened[0])))
+            })
+            sandboxApi = new CdpApi(
+                {
+                    ...hub,
+                    WORKFLOWS_SANDBOX_SENDER_ENABLED: true,
+                    WORKFLOWS_SANDBOX_EMAIL_TEST_URL: `http://127.0.0.1:${workerPort}`,
+                    WORKFLOWS_SANDBOX_EMAIL_TEST_JWT_SECRET: workerSecret,
+                },
+                cdpDeps,
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            sandboxApp = setupExpressApp()
+            sandboxApp.use('/', sandboxApi.router())
+            sandboxServer = sandboxApp.listen(0, () => {})
+            mockInternalFetch.mockImplementation(internalFetch)
+        })
+
+        afterEach(async () => {
+            mockInternalFetch.mockImplementation(defaultInternalFetch!)
+            sandboxServer.close()
+            workerServer.close()
+            await sandboxApi.stop()
+        })
+
+        it('delivers a test of an unsaved workflow through the test sender as workflow new', async () => {
+            const member = `member-${world.team.id}@example.com`
+            await world.addMember(member)
+
+            const res = await supertest(sandboxApp)
+                .post(`/api/projects/${world.team.id}/hog_flows/new/invocations`)
+                .send({
+                    globals,
+                    mock_async_functions: false,
+                    current_action_id: 'email_node',
+                    configuration: {
+                        name: 'Unsaved flow with a test sender email',
+                        actions: [
+                            {
+                                id: 'trigger_node',
+                                name: 'Trigger',
+                                type: 'trigger',
+                                config: { type: 'event', filters: {} },
+                            },
+                            {
+                                id: 'email_node',
+                                name: 'Email',
+                                type: 'email_sandbox',
+                                config: {
+                                    inputs: {
+                                        email: {
+                                            templating: 'liquid',
+                                            value: { to: { email: member }, subject: 'Hi', text: 'Hello' },
+                                        },
+                                    },
+                                },
+                            },
+                            { id: 'exit_node', name: 'Exit', type: 'exit', config: {} },
+                        ],
+                        edges: [
+                            { from: 'trigger_node', to: 'email_node', type: 'continue' },
+                            { from: 'email_node', to: 'exit_node', type: 'continue' },
+                        ],
+                    },
+                })
+
+            expect(res.body).toMatchObject({ status: 'success', errors: [] })
+            expect(world.ses.delivered.map((email) => email.tags.ph_sbx_flow)).toEqual(['new'])
         })
     })
 
