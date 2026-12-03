@@ -198,7 +198,7 @@ It exits 1 when a check fails; warnings don't fail it. `--json` prints the same 
 
 ```text
 $ hogli tasks:doctor
-Local Tasks on Modal
+Tasks
   ✓ provider          MODAL_DOCKER (from .env)
   ✓ shadowing         none
   ✓ modal             accepted (…1a2b)
