@@ -22,19 +22,15 @@ export interface syncMoreNoticeLogicActions {
         errorObject?: any
     }
     loadHasSourcesSuccess: (
-        hasSources: boolean | null,
+        hasSources: boolean,
         payload?: any
     ) => {
-        hasSources: boolean | null
+        hasSources: boolean
         payload?: any
     }
 }
 
-export type syncMoreNoticeLogicType = MakeLogicType<
-    syncMoreNoticeLogicValues,
-    syncMoreNoticeLogicActions,
-    Record<string, any>
->
+export type syncMoreNoticeLogicType = MakeLogicType<syncMoreNoticeLogicValues, syncMoreNoticeLogicActions>
 
 const SOURCES_PAGE_SIZE = 100
 

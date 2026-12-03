@@ -154,7 +154,6 @@ export interface warehouseUsageLogicValues {
     currentTeamId: number | null // teamLogic
     consoleState: WarehouseConsoleState // warehouseConsoleLogic
     breakdownRows: BreakdownRow[]
-    teamNames: Record<number, string>
     budgetDraft: string | null
     budgetInput: string
     budgetPercent: number | null
@@ -182,6 +181,7 @@ export interface warehouseUsageLogicValues {
               }
           }
     storageMeter: UsageMeter | null
+    teamNames: Record<number, string>
     usage: UsageSummaryApi | null
     usageFailed: boolean
     usageLoading: boolean
