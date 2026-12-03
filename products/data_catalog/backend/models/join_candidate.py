@@ -61,6 +61,12 @@ class JoinCandidate(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, U
     drop_reason = models.CharField(
         max_length=32, blank=True, default="", db_default="", help_text="Why the probe dropped the candidate."
     )
+    probe_count = models.PositiveSmallIntegerField(
+        default=0, db_default=0, help_text="How many times the probe checked the candidate against the synced data."
+    )
+    last_probed_at = models.DateTimeField(
+        null=True, blank=True, help_text="When the probe last checked the candidate. Null until the first check."
+    )
     proposal = models.ForeignKey(
         "data_catalog.RelationshipProposal",
         on_delete=models.SET_NULL,

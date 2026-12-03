@@ -6,10 +6,13 @@ from products.warehouse_sources.backend.logic.catalog_hints import (
     DescriptionHint,
     HintsRefused,
     SourceTable,
+    SyncedSourceTable,
     TooManyHints,
     candidate_table_names,
     listed_source_tables,
     save_description_hints,
+    synced_source_tables,
+    synced_table_names,
 )
 
 __all__ = [
@@ -18,8 +21,11 @@ __all__ = [
     "DescriptionHint",
     "HintsRefused",
     "SourceTable",
+    "SyncedSourceTable",
     "TooManyHints",
     "candidate_table_names",
     "listed_source_tables",
     "save_description_hints",
+    "synced_source_tables",
+    "synced_table_names",
 ]

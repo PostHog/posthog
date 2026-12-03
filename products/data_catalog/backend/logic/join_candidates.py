@@ -258,6 +258,6 @@ def save_join_candidates(
             update_fields=["origin", "updated_at"],
         )
         stored.filter(fingerprint__in=list(rows), status=JoinCandidateStatus.DROPPED).update(
-            status=JoinCandidateStatus.PENDING, drop_reason=""
+            status=JoinCandidateStatus.PENDING, drop_reason="", probe_count=0, last_probed_at=None
         )
     return len(rows)

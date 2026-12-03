@@ -150,6 +150,7 @@ def capture_relationship_event(
             "source_table": proposal.source_table_name,
             "joining_table": proposal.joining_table_name,
             "has_evidence": bool(proposal.evidence),
+            "origin": proposal.evidence.get("origin") if isinstance(proposal.evidence, dict) else None,
             **(extra or {}),
         },
         team=team,
