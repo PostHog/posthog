@@ -88,6 +88,7 @@ export type IntegrationConnectSurface =
     | 'missing_scopes_reconnect'
     | 'warehouse_source_reconnect'
     | 'onboarding_wizard'
+    | 'oauth_setup_step'
     | 'inbox_welcome'
     | 'inbox_report'
     | 'inbox_triage'
