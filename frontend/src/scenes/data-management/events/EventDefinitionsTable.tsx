@@ -136,8 +136,8 @@ export function EventDefinitionsTable(): JSX.Element {
                                 ],
                             },
                         }}
-                        size="xsmall"
-                        type="tertiary"
+                        size="small"
+                        type="secondary"
                         data-attr="event-definitions-table-view-recordings"
                     />
                 )
