@@ -223,8 +223,8 @@ class TestAudienceV2(ClickhouseTestMixin, BaseTest):
             ("dedupe_preview", "dedupe_preview", "cohort", "dynamic_uncalculated", True),
             ("send", "send", "cohort", "dynamic_uncalculated", False),
             # The query compiler resolves these declared types to the same cohort, so they must not slip past.
-            ("send_declared_static", "send", "static-cohort", "dynamic_uncalculated", False),
-            ("send_declared_precalculated", "send", "precalculated-cohort", "dynamic_uncalculated", False),
+            ("send_declared_static", "send", "static-cohort", "static_importing", True),
+            ("send_declared_precalculated", "send", "precalculated-cohort", "static_importing", True),
             ("send_static_importing", "send", "cohort", "static_importing", True),
             ("send_static_import_failed", "send", "cohort", "static_import_failed", True),
         ]

@@ -30,6 +30,8 @@ _FREE = {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"
 _BETA_FLAG = {"key": "beta", "type": "flag", "value": "true", "operator": "exact"}
 _NOT_CALCULATED = "Can't send to this audience until every cohort in it has calculated who's in it"
 _NEGATED_GROUPS = [{"type": "AND", "values": [_SUBSCRIBED, {**_FREE, "negation": True}]}]
+# The cohort expansion only reads stored members of a cohort calculated after this moment.
+_PRECALCULATED_SINCE = datetime(2021, 6, 7, 15, tzinfo=UTC)
 
 
 def _uuid(index: int) -> str:
@@ -161,9 +163,9 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
             ("deleted", _NEGATED_GROUPS, {"deleted": True}),
             ("in_another_environment", _NEGATED_GROUPS, {"other_environment": True}),
             (
-                "flag_condition_beside_a_negated_one",
-                [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
-                {"snapshot_rejection": "Feature flags can't be used"},
+                "last_calculated_at_the_precalculated_cutoff",
+                _NEGATED_GROUPS,
+                {"last_calculation": _PRECALCULATED_SINCE},
             ),
         ]
     )
@@ -180,6 +182,7 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
                 "properties": {"type": "OR", "values": cohort_groups},
                 **({"filterTestAccounts": True} if options.get("filter_test_accounts") else {}),
             },
+            last_calculation=options.get("last_calculation"),
         )
         if options.get("deleted"):
             cohort.deleted = True
@@ -187,7 +190,25 @@ class TestBatchAudience(ClickhouseTestMixin, BaseTest):
         reference_type = options.get("reference_type", "cohort")
         filters = {"properties": [{"key": "id", "type": reference_type, "value": cohort.pk, "operator": "in"}]}
 
-        with self.assertRaisesMessage(ValidationError, options.get("snapshot_rejection", _NOT_CALCULATED)):
+        with self.assertRaisesMessage(ValidationError, _NOT_CALCULATED):
+            get_batch_audience_person_ids_snapshot(
+                self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
+            )
+
+    def test_a_flag_condition_in_an_uncalculated_cohort_is_refused_before_the_readiness_check(self):
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Beta",
+            filters={
+                "properties": {
+                    "type": "OR",
+                    "values": [{"type": "AND", "values": [{**_FREE, "negation": True}, _BETA_FLAG]}],
+                }
+            },
+        )
+        filters = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk, "operator": "in"}]}
+
+        with self.assertRaisesMessage(ValidationError, "Feature flags can't be used"):
             get_batch_audience_person_ids_snapshot(
                 self.team, filters, dedupe_key=None, limit=10, settings=bounded_memory_settings()
             )
