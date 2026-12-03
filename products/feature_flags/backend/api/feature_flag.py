@@ -87,6 +87,7 @@ from posthog.models.person.point_in_time_properties import (
     get_person_and_distinct_ids_for_identifier,
 )
 from posthog.models.property import Property
+from posthog.models.tag import tagify_filter
 from posthog.permissions import get_authenticator_scopes, is_service_auth
 from posthog.ph_client import feature_enabled_or_false
 from posthog.rate_limit import (
@@ -560,16 +561,16 @@ def _validate_behavioral_cohort_for_feature_flag(
             return
         if cohort.cohort_type != CohortType.REALTIME:
             raise serializers.ValidationError(
-                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a realtime cohort, so feature flags can't target it. Open the cohort's page to see why it isn't realtime.",
+                detail=f"Cohort '{cohort.name}' has an event-based condition{condition_clause} and isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
                 code=BEHAVIOURAL_COHORT_FOUND_ERROR_CODE,
             )
         if not cohort.realtime_enabled:
             raise serializers.ValidationError(
-                detail=f"Realtime is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn realtime on, or to see why it can't be turned on.",
+                detail=f"Real-time is off for cohort '{cohort.name}', so feature flags can't target it. Open the cohort's page to turn real-time on, or to see why it can't be turned on.",
                 code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
             )
         raise serializers.ValidationError(
-            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as realtime.",
+            detail=f"Cohort '{cohort.name}' isn't ready for feature flags yet. Preparing a cohort usually takes under 30 minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows as real-time.",
             code=REALTIME_COHORT_NOT_READY_ERROR_CODE,
         )
 
@@ -605,6 +606,20 @@ def flag_version_conflict_message(sent_version: int, current_version: int) -> st
         f"This feature flag has changed since version {sent_version}; it is now at version {current_version}. "
         "Nothing was written. Read the flag again and decide the change against its current definition."
     )
+
+
+def flag_edit_conflict_message(last_modified_by: User | None, editor: Any) -> str:
+    next_step = "Load the latest version and save again."
+    if last_modified_by is None:
+        return f"This feature flag changed since you started editing it. {next_step}"
+    # One account also writes through other tabs, PostHog AI, the API, and linked experiments and
+    # surveys, so its own email read back to it does not say where the newer change came from.
+    if last_modified_by.pk == getattr(editor, "pk", None):
+        return (
+            "Your account changed this feature flag since you started editing it, from another tab, "
+            f"PostHog AI, the API, or a linked experiment or survey. {next_step}"
+        )
+    return f"{last_modified_by.email} changed this feature flag since you started editing it. {next_step}"
 
 
 def find_dependent_flags(flag_to_check: FeatureFlag) -> list[FeatureFlag]:
@@ -3018,9 +3033,7 @@ class FeatureFlagSerializer(
                         original_flag,
                     )
                     if len(conflicting_changes) > 0:
-                        raise Conflict(
-                            f"The feature flag was updated by {locked_instance.last_modified_by.email if locked_instance.last_modified_by else 'another user'} since you started editing it. Please refresh and try again."
-                        )
+                        raise Conflict(flag_edit_conflict_message(locked_instance.last_modified_by, request.user))
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
                 if not self._v2_write:
@@ -3543,7 +3556,7 @@ class EvaluationReasonSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Carries the extra signal when the "
-            "reason code is coarse, for example a non-match decided by a behavioral or realtime cohort "
+            "reason code is coarse, for example a non-match decided by a behavioral or real-time cohort "
             "whose membership is not fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -3744,7 +3757,7 @@ class FeatureFlagTestEvaluationResponseSerializer(serializers.Serializer):
         allow_null=True,
         help_text=(
             "Human-readable explanation of the evaluation result. Set when the reason code is coarse, "
-            "for example a non-match decided by a behavioral or realtime cohort whose membership is not "
+            "for example a non-match decided by a behavioral or real-time cohort whose membership is not "
             "fully evaluated here, which can disagree with the cohort's member list."
         ),
     )
@@ -5859,7 +5872,7 @@ class FeatureFlagViewSet(
                     # Handle both list and JSON string
                     tags = value if isinstance(value, list) else json.loads(value) if isinstance(value, str) else []
                     if tags:
-                        queryset = queryset.filter(tagged_items__tag__name__in=tags).distinct()
+                        queryset = queryset.filter(tagged_items__tag__name__in=tagify_filter(tags)).distinct()
                 except (json.JSONDecodeError, TypeError):
                     pass
             elif key == "excluded_tags":
@@ -5872,7 +5885,8 @@ class FeatureFlagViewSet(
                         # Exclude by ID subquery so a flag carrying both an excluded and a
                         # non-excluded tag is still reliably filtered out.
                         flags_with_excluded_tags = FeatureFlag.objects.filter(
-                            team__project_id=self.project_id, tagged_items__tag__name__in=excluded_tags
+                            team__project_id=self.project_id,
+                            tagged_items__tag__name__in=tagify_filter(excluded_tags),
                         ).values("pk")
                         queryset = queryset.exclude(pk__in=flags_with_excluded_tags)
                 except (json.JSONDecodeError, TypeError):

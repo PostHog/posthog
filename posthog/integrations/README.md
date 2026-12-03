@@ -280,12 +280,22 @@ Use the backfill for a kind with more missing rows.
 
 A repair enqueues `mirror_integration_row` with origin `repair`.
 A retried repair keeps origin `repair`; only a write becomes `retry`.
-An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile for each kind that a payload of the rollout flag names, 30 seconds apart.
+An hourly Celery beat task (`reconcile_enrolled_integration_kinds`) runs a count-only reconcile of each kind that a payload of the rollout flag names, one kind after the other, in one task.
+A payload with every kind (`*`) adds only the kinds that have Django rows.
 Without loaded flag definitions, it takes the kinds that at least one team with a Django row of that kind dual writes.
-It removes the pushed counts of the kinds it no longer reconciles.
 To repair, run `python manage.py reconcile_integrations_with_service --kind <kind> --repair [--force]`.
 The command only enqueues the Celery task, because toolbox pods cannot sign service requests.
-Each run pushes `integrations_mirror_reconcile_rows{kind, category}` to the Pushgateway, and repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
+The hourly run makes one push to the one Pushgateway group `integrations_mirror_reconcile`, with:
+
+- `integrations_mirror_reconcile_category_rows{category}`: the rows of the run by category, summed over its kinds.
+- `integrations_mirror_reconcile_rows{kind, category}`: confirmed mismatches by kind, only the non-zero counts.
+- `integrations_mirror_reconcile_kinds{outcome}`: the kinds that the run `reconciled`, and the kinds that `failed` and so have no counts.
+
+The push replaces the counts of the previous run, so a mismatch that is gone loses its series.
+All kinds of a run share one budget of candidates for the confirm pass.
+The command does not push: its counts are in the `integrations_reconcile_finished` log line.
+Keep the pushed series bounded. Do not push a group or a series per kind: the gateway does work for every series it holds on each push, and too many slowed every client of the gateway.
+Repairs count in `integrations_mirror_reconcile_repairs_total{kind, category}`.
 
 ## Roll out and roll back the mirror
 

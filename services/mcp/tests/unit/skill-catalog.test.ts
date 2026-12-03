@@ -639,5 +639,23 @@ describe('SkillCatalog and exec learn', () => {
 
             await expect(learn.execute('posthog:funnels')).resolves.toContain('Build a conversion funnel.')
         })
+
+        it('reports a posthog skill the catalog lacks, but not a found skill, a missing file, or a project skill', async () => {
+            const misses: string[] = []
+            const learn = new ExecLearnCatalog(
+                [],
+                { posthog: makeCatalog(), project: makeProjectSkills() },
+                undefined,
+                (miss) => misses.push(miss)
+            )
+
+            await expect(learn.execute('posthog:hidden-skill')).rejects.toThrow('Unknown skill: "hidden-skill"')
+            await expect(learn.execute('posthog:hidden-skill SKILL.md --lines 1:2')).rejects.toThrow('Unknown skill')
+            await expect(learn.execute('project:not-in-store')).resolves.toBe('project skill')
+            await learn.execute('posthog:funnels')
+            await expect(learn.execute('posthog:funnels missing.md')).rejects.toThrow('missing.md')
+
+            expect(misses).toEqual(['hidden-skill', 'hidden-skill'])
+        })
     })
 })

@@ -25,12 +25,10 @@ import { type TileCustomization, findPanel } from '../../panels/core/panelSpec'
 import { PanelView } from '../../panels/core/PanelView'
 import { TileBackgroundContext } from '../../panels/core/tileBackground'
 import { type TileWarning, TileWarningContext } from '../../panels/core/tileWarning'
-import { DESCRIPTION_IMAGE_ONLY_CLASS, DescriptionIcon } from './DescriptionIcon'
+import { DescriptionIcon } from './DescriptionIcon'
 import { TileActions } from './TileActions'
 import { showsBorder, tileBackgroundColor, tileBackgroundStyle } from './tileAppearance'
-import { hasPart, isPartShown, showsPart } from './tileParts'
-
-export const INTERACTIVE_ONLY_CLASS = 'dash-ContentTile--interactive-only'
+import { DESCRIPTION_IMAGE_ONLY_CLASS, INTERACTIVE_ONLY_CLASS, hasPart, isPartShown, showsPart } from './tileParts'
 
 const NO_ACTIONS: MenuAction[] = []
 
@@ -64,22 +62,17 @@ function WarningIcon({ warning }: { warning: TileWarning }): JSX.Element {
         <Popover>
             <PopoverTrigger
                 openOnHover
-                render={
-                    <button type="button" className="inline-flex shrink-0 text-danger" aria-label={warning.title} />
-                }
+                render={<button type="button" className="dash-ContentTile__warning-icon" aria-label={warning.title} />}
             >
                 <IconWarning />
             </PopoverTrigger>
-            <PopoverContent
-                align="start"
-                className="flex max-h-[min(24rem,var(--available-height))] w-80 flex-col gap-2 overflow-y-auto p-3 text-xs"
-            >
-                <span className="font-medium">{warning.title}</span>
-                <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            <PopoverContent align="start" className="dash-ContentTile__warning gap-2">
+                <span className="dash-ContentTile__warning-title">{warning.title}</span>
+                <ul className="dash-ContentTile__warning-list">
                     {warning.items.map(({ label, detail }) => (
                         <li key={label}>
-                            <span className="font-medium">{label}</span>
-                            <span className="text-muted-foreground">{`: ${detail}`}</span>
+                            <span className="dash-ContentTile__warning-title">{label}</span>
+                            <span className="dash-ContentTile__warning-detail">{`: ${detail}`}</span>
                         </li>
                     ))}
                 </ul>
@@ -167,8 +160,8 @@ export function ContentTile({
                             }
                         }}
                     >
-                        <CardTitle className="flex items-center gap-1 min-w-0">
-                            <span className="TileGrid__text truncate">{panel.title}</span>
+                        <CardTitle className="dash-ContentTile__title">
+                            <span className="dash-ContentTile__title-text TileGrid__text">{panel.title}</span>
                             {description && descriptionMode === 'icon' && <DescriptionIcon description={description} />}
                             {warning && <WarningIcon warning={warning} />}
                         </CardTitle>
@@ -195,7 +188,7 @@ export function ContentTile({
                     </CardHeader>
                 )}
                 {!showHeader && hasMenu && <TileActions menu className="dash-ContentTile__float-toolbar" />}
-                <CardContent className="flex flex-col flex-1 min-h-0 overflow-hidden">
+                <CardContent className="dash-ContentTile__body">
                     <TileBackgroundContext.Provider value={setBackgroundFromPanel}>
                         {/* A tile without a title bar has nowhere to put the icon, so its panel shows the warning. */}
                         <TileWarningContext.Provider value={showHeader ? setWarning : null}>
@@ -205,7 +198,7 @@ export function ContentTile({
                 </CardContent>
                 {showFooter && (
                     // The grid's drag cancel selector lists this class, so a tile dragged by its body never starts a drag here.
-                    <CardFooter className="dash-ContentTile__footer flex shrink-0 items-center gap-2 min-w-0 text-xs text-secondary">
+                    <CardFooter className="dash-ContentTile__footer">
                         {Footer && (
                             <ErrorBoundary resetKey={panel} tag={PANEL_ERROR_TAG} fallback={null}>
                                 <Footer panel={panel} />

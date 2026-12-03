@@ -16,6 +16,8 @@ const PAGE: TraceListApi = {
             name: 'rag-query',
             createdAt: '2026-09-01T11:43:00Z',
             toolsCalled: ['search_docs', 'read_file'],
+            isSlow: true,
+            totals: { ...makeTraceListItem({}).totals, latencyMs: 12400 },
         }),
         makeTraceListItem({
             id: 'trace-2',
@@ -33,8 +35,9 @@ const PAGE: TraceListApi = {
             review: { review: null, queue: { id: 'queue-1', name: 'Billing answers', itemId: 'item-1' } },
         }),
     ],
-    counts: { total: 3, errors: 1, feedback: 0 },
+    counts: { total: 3, errors: 1, feedback: 0, slow: 1, needsReview: 2 },
     nextCursor: 'cursor-2',
+    slowAfterMs: 10000,
 }
 
 const LIST_MOCK = { '/api/projects/:team_id/ai_observability/traces/': PAGE }

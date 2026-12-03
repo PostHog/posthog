@@ -8,9 +8,8 @@ from zoneinfo import ZoneInfo
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Case, Exists, IntegerField, OuterRef, Q, QuerySet, Value, When
-from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Cast
+from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.db.models.fields.json import KeyTextTransform
 from django.http.response import HttpResponseBase
 from django.utils.timezone import now
 
@@ -18,6 +17,7 @@ import requests
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import (
     OpenApiParameter,
     OpenApiResponse,
@@ -63,6 +63,8 @@ from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
+from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES, current_ranks
+from products.replay_vision.backend.highlight_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.replay_vision.backend.models.replay_observation import (
     IN_FLIGHT_STATUSES,
     ObservationStatus,
@@ -70,7 +72,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
     annotate_output_number,
     hydrate_for_serialization,
-    jsonb_typeof,
+    snapshot_version,
 )
 from products.replay_vision.backend.models.replay_observation_feed_dismissal import (
     FeedDismissalReason,
@@ -111,8 +113,6 @@ from products.replay_vision.backend.search import (
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
-from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES, current_ranks
-from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
 from products.signals.backend.facade.api import get_reports_for_signal_source_slice
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.facade.profiles import get_task_profile
@@ -701,17 +701,7 @@ class _ObservationOrderByFilter(OrderByFilter):
                 annotate_output_number(qs, "confidence", "_order_confidence"), "_order_confidence", descending
             )
         if key == "scanner_version":
-            version_jsonb = KeyTransform("scanner_version", "scanner_snapshot")
-            version_text = KeyTextTransform("scanner_version", "scanner_snapshot")
-            qs = qs.annotate(
-                _version_type=jsonb_typeof(version_jsonb),
-                _order_version=Case(
-                    When(_version_type="number", then=Cast(version_text, IntegerField())),
-                    default=Value(None),
-                    output_field=IntegerField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_version", descending)
+            return self._order_nulls_last(qs.annotate(_order_version=snapshot_version()), "_order_version", descending)
         qs = qs.annotate(
             _order_verdict=KeyTextTransform("verdict", KeyTextTransform("model_output", "scanner_result")),
         )
@@ -723,6 +713,10 @@ class _TeamAwareFilterBackend(DjangoFilterBackend):
 
     def get_filterset_kwargs(self, request: Request, queryset: QuerySet, view: Any) -> dict[str, Any]:
         return {**super().get_filterset_kwargs(request, queryset, view), "team": getattr(view, "team", None)}
+
+
+# Old filter names, each mapped to the name that replaced it. When a request sends both, the new name wins.
+_DEPRECATED_FILTER_NAMES = {"watch_group": "highlight_group", "watch_category": "highlight_category"}
 
 
 class ReplayObservationFilter(django_filters.FilterSet):
@@ -782,19 +776,27 @@ class ReplayObservationFilter(django_filters.FilterSet):
         lookup_expr="icontains",
         help_text="Filter to observations whose person email contains this value (case-insensitive).",
     )
-    watch_group = django_filters.UUIDFilter(
-        method="_filter_watch_group",
+    highlight_group = django_filters.UUIDFilter(
+        method="_filter_highlight_group",
         help_text=(
             "Only observations the highlight feed groups with this observation as near duplicates, including itself. "
             "Pair it with the feed's `date_from` to list the sessions a feed card counts."
         ),
     )
-    watch_category = django_filters.CharFilter(
-        method="_filter_watch_category",
+    highlight_category = django_filters.CharFilter(
+        method="_filter_highlight_category",
         help_text=(
-            "Only observations the watch feed ranks under any of these kinds (comma-separated: "
-            "failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`."
+            "Only observations the highlight feed ranks under any of these kinds (comma-separated: "
+            "failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`."
         ),
+    )
+    watch_group = django_filters.UUIDFilter(
+        method="_filter_highlight_group",
+        help_text="Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.",
+    )
+    watch_category = django_filters.CharFilter(
+        method="_filter_highlight_category",
+        help_text="Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.",
     )
     theme = django_filters.UUIDFilter(
         method="_filter_theme",
@@ -853,6 +855,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
     def __init__(self, *args: Any, team: Team | None = None, **kwargs: Any) -> None:
         self._team = team
         super().__init__(*args, **kwargs)
+        # Dropping the superseded filter skips its validation too, so a bad old value next to a good new one passes.
+        for deprecated, replacement in _DEPRECATED_FILTER_NAMES.items():
+            if self.data.get(replacement):
+                del self.filters[deprecated]
 
     @property
     def _timezone_info(self) -> ZoneInfo:
@@ -875,6 +881,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
                 OpenApiParameter.QUERY,
                 required=False,
                 description=str(field.extra.get("help_text", "")),
+                deprecated=name in _DEPRECATED_FILTER_NAMES,
             )
             for name, field in cls.declared_filters.items()
             if name != "order_by"
@@ -955,7 +962,7 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # Read by `_filter_group`; on its own it narrows nothing.
         return queryset
 
-    def _filter_watch_group(
+    def _filter_highlight_group(
         self, queryset: QuerySet[ReplayObservation], _name: str, value: uuid.UUID
     ) -> QuerySet[ReplayObservation]:
         if self._team is None:
@@ -972,10 +979,10 @@ class ReplayObservationFilter(django_filters.FilterSet):
         )
         return queryset.filter(id__in=members.values("observation_id"))
 
-    def _filter_watch_category(
-        self, queryset: QuerySet[ReplayObservation], _name: str, value: str
+    def _filter_highlight_category(
+        self, queryset: QuerySet[ReplayObservation], name: str, value: str
     ) -> QuerySet[ReplayObservation]:
-        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), "watch_category")
+        categories = validate_csv_choices(value, frozenset(ISSUE_CATEGORIES), name)
         if not categories:
             return queryset
         if self._team is None:
@@ -997,6 +1004,20 @@ class ReplayObservationFilter(django_filters.FilterSet):
         # `->>` reads a missing key and a JSON null alike as SQL NULL, so both count as unattributed.
         return queryset.alias(_variant=KeyTextTransform("experiment_variant", "scanner_result")).filter(q)
 
+
+# The list endpoint's filters are discovered from the filterset, which has no way to flag one as deprecated.
+_DEPRECATED_LIST_PARAMETERS = [
+    OpenApiParameter(
+        name,
+        OpenApiTypes.UUID if isinstance(field, django_filters.UUIDFilter) else str,
+        OpenApiParameter.QUERY,
+        required=False,
+        description=str(field.extra.get("help_text", "")),
+        deprecated=True,
+    )
+    for name, field in ReplayObservationFilter.declared_filters.items()
+    if name in _DEPRECATED_FILTER_NAMES
+]
 
 # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
 # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
@@ -1070,7 +1091,7 @@ def _observation_task_content(observation: ReplayObservation, scanner: ReplaySca
 
 
 @extend_schema_view(
-    list=extend_schema(parameters=[_ORDER_BY_PARAMETER]),
+    list=extend_schema(parameters=[_ORDER_BY_PARAMETER, *_DEPRECATED_LIST_PARAMETERS]),
     retrieve=extend_schema(
         parameters=[*ReplayObservationFilter.schema_parameters(), _ORDER_BY_PARAMETER],
         description=(
@@ -1670,7 +1691,9 @@ def _csv_values(raw: str | None) -> list[str] | None:
                 OpenApiParameter.QUERY,
                 required=True,
                 description="Session recording id to return observations for.",
-            )
+            ),
+            # This list runs no filterset, so it drops the deprecated filters the base list declares.
+            *[OpenApiParameter(name, exclude=True) for name in _DEPRECATED_FILTER_NAMES],
         ]
     ),
 )

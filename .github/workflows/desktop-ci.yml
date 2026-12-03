@@ -40,8 +40,8 @@ jobs:
         outputs:
             build: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.build == 'true' }}
             quality: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.quality_code == 'true' || steps.filter.outputs.quality == 'true' }}
-            typecheck: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.typecheck == 'true' }}
-            test: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.test == 'true' }}
+            typecheck: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.canvas_builder == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.typecheck == 'true' }}
+            test: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.canvas_builder == 'true' || steps.filter.outputs.code == 'true' || steps.filter.outputs.test == 'true' }}
             test_e2e: ${{ steps.filter.outputs.agent == 'true' || steps.filter.outputs.packages == 'true' || steps.filter.outputs.test == 'true' }}
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
@@ -100,6 +100,9 @@ jobs:
                         - "!products/desktop/.env.example"
                       agent:
                         - "packages/agent/**"
+                      # Desktop typecheck and canvas tests import the artifact runtime and read the SDK from here.
+                      canvas_builder:
+                        - "products/canvas/packages/canvas_builder/**"
                       packages:
                         - "products/desktop/packages/**"
                       build:

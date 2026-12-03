@@ -32,7 +32,6 @@ const PANELS = [createChartPanel({ runQuery: runMyQuery }), markdownPanel]
 const MY_DASHBOARD = {
   version: 2,
   title: 'Service health',
-  time: { from: 'now-24h', to: 'now' },
   tabs: [
     {
       id: 'overview',
@@ -123,21 +122,27 @@ To save, write `dashboard` wherever your product keeps it. `dashboard/saved/save
 
 ## Filters and the time range
 
-`useDashboardFilters` gives one controller for the filter bar and the time range picker. Pass `types`, `time`, or both.
-The picked range is a filter value under `TIME_FILTER_ID`, so a host that keeps filters in the URL keeps the range with them.
-With no range picked or saved, each query runs on its own saved range.
+`useFiltersController(kinds)` gives one controller for the filter bar and the time range picker.
+The time range is a kind of filter too: pass `createTimeFilter({ timezone })` in `kinds`, or use `analyticsFilterKinds({ timezone })` for PostHog's event queries, which includes it.
+The document's `filters` list says which of those kinds this dashboard has, and `showFilterBar: true` shows them to viewers. A `{ type: 'time' }` entry shows the picker, and its `config.default` is the range charts run on until a viewer picks one.
+[filters.md](filters.md) covers the filter kinds, breakdowns, and how your runner applies them.
 
 ```tsx
-const filters = useDashboardFilters({ types: MY_FILTER_TYPES, time: { timezone } })
-return <DashboardView dashboard={dashboard} panels={PANELS} filters={filters} surface="my-product" />
+const KINDS = [createTimeFilter({ timezone: 'UTC' }), ...MY_FILTER_KINDS]
+
+const filters = useFiltersController(KINDS)
+return <DashboardView dashboard={dashboard} panels={PANELS} filters={filters} timezone="UTC" surface="my-product" />
 ```
 
-A chart can override what applies to it alone, in its `config`:
+Pass the project's `timezone` to `DashboardView` too, so chart axes read in it even without a time filter.
 
-- `timeOverride` replaces the time range around it, and the picker no longer changes it.
-- `filterOverrides: { values }` adds its own filters to the dashboard's, and `replace: true` uses only its own.
-- `ignoredFilterTypes` drops kinds of filter last, after the overrides. `'time'` there keeps the chart on its own saved range.
-- `click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
+```ts
+filters: [{ id: 'time', type: 'time', config: { default: { from: 'now-24h', to: 'now' } } }]
+```
+
+A chart can override the filters and time range around it. [filters.md](filters.md) covers how, in "Per-chart overrides".
+
+A chart's `config.click` sets what a click on a pie slice or bar list row does: `menu` lists every action from `createChartPanel({ clickActions })`, an action's key runs that one, `none` turns clicks off, and left out it follows `createChartPanel({ defaultClick })`. A Shift, ⌘ or Ctrl click always opens every action as a menu. A query whose rows don't name their property, such as SQL, sets `clickProperty` to the property each label is a value of.
 
 With no `filters`, `refresh` or `history`, the dashboard shows no filter bar, picker, refresh button or undo.
 With no `onEdit`, it is read-only. With no `onActiveTabChange`, it keeps the shown tab itself.

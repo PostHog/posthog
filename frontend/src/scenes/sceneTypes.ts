@@ -105,6 +105,7 @@ export enum Scene {
     IngestionWarnings = 'IngestionWarnings',
     IdentityProviderConfig = 'IdentityProviderConfig',
     OAuthApplication = 'OAuthApplication',
+    ServiceAccount = 'ServiceAccount',
     InviteSignup = 'InviteSignup',
     BusinessKnowledge = 'BusinessKnowledge',
     BusinessKnowledgeLibraries = 'BusinessKnowledgeLibraries',
