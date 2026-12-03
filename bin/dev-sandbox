@@ -83,16 +83,14 @@ unrenderable_path() { # $1 = path
 }
 
 # Global git config files: the three the base profile names, and every file they
-# pull in by [include] / [includeIf]. Sandboxed git fails on one it cannot read, and
-# git outside the sandbox runs what they set (core.fsmonitor, core.hooksPath), so
-# sandboxed code must not change them. Seatbelt matches physical paths, so a literal
-# on the file is not enough: replacing any directory or symlink on the way to it
-# with a symlink moves the file out from under the literal. walk_path records every
-# entry the kernel passes on the way, and the render write-denies all of them. A
-# missing entry is recorded too, because a literal deny also blocks its creation.
-gitcfg_targets=() # read-allowed: each config file and the symlinks on the way to it
-gitcfg_chain=()   # write-denied: every entry on the way to each config file
-_gitcfg_seen=$'\x1f' _gitcfg_read_seen=$'\x1f'
+# include. Git outside the sandbox runs what they set (core.fsmonitor, core.hooksPath),
+# so sandboxed code must not change them. Seatbelt matches physical paths, so every
+# entry on the way to each file is write-denied, a missing one too. Sandboxed git
+# reads none of the included files (see flatten_gitcfg).
+gitcfg_targets=()     # read-allowed: the top-level config files and the symlinks to them
+gitcfg_chain=()       # write-denied: every entry on the way to each config file
+gitcfg_unprotected="" # config files that cannot be protected, one per line
+_gitcfg_chain_seen=$'\x1f' _gitcfg_targets_seen=$'\x1f'
 
 # Resolves $1 one entry at a time, as the kernel does, into _walk_nodes. Sets
 # _walk_final to the physical path when the whole path exists. Returns 1 when an
@@ -131,11 +129,10 @@ walk_path() { # $1 = absolute path
     _walk_final="$cur"
 }
 
-# Records the write-denies for $1 and returns 0 when git can read it here: it
-# exists and every entry on the way renders. Only then are its own includes
-# followed, and only then is it read-allowed (when $2 is 1), so the read-allows
-# never come from a file left unprotected.
-protect_gitcfg() { # $1 = path as git opens it, $2 = 1 if git in the sandbox can open it
+
+# Write-denies every entry on the way to $1. Returns 0 when $1 is a file, so its
+# includes are read next. With $2 = 1 it is read-allowed too (top-level files only).
+protect_gitcfg() { # $1 = path as git opens it, $2 = 1 to read-allow
     local node status=0
     walk_path "$1" || status=$?
     for node in ${_walk_nodes[@]+"${_walk_nodes[@]}"}; do
@@ -143,139 +140,88 @@ protect_gitcfg() { # $1 = path as git opens it, $2 = 1 if git in the sandbox can
             status=2
             continue
         fi
-        case "$_gitcfg_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
-        _gitcfg_seen+="$node"$'\x1f'
+        case "$_gitcfg_chain_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
+        _gitcfg_chain_seen+="$node"$'\x1f'
         gitcfg_chain+=("$node")
     done
     if [[ $status -eq 2 ]]; then
-        echo "⚠️  dev sandbox: cannot protect git config $1 (path unrenderable or a symlink loop), so git cannot read it here" >&2
+        gitcfg_unprotected+="$1 (path unrenderable or a symlink loop)"$'\n'
+        return 1
     fi
     [[ $status -eq 0 && -f "$_walk_final" ]] || return 1
     [[ "$2" == 1 ]] || return 0
     # Following a symlink needs a read of the symlink itself.
     for node in ${_walk_symlinks[@]+"${_walk_symlinks[@]}"} "$_walk_final"; do
-        case "$_gitcfg_read_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
-        _gitcfg_read_seen+="$node"$'\x1f'
+        case "$_gitcfg_targets_seen" in *$'\x1f'"$node"$'\x1f'*) continue ;; esac
+        _gitcfg_targets_seen+="$node"$'\x1f'
         gitcfg_targets+=("$node")
     done
 }
 
-# Sandboxed git can only open a repo it can read. Under $HOME, that is a repo below
-# $project, $mainrepo or a $HOME subpath in the base profile's (allow file-read*)
-# rule. Subpaths in other rules are skipped: they are denied, so no repo there can be
-# opened. The list is read when the first includeIf needs it, because most configs
-# have none.
-gitcfg_roots=()
-load_gitcfg_roots() {
-    local root
-    gitcfg_roots=("$project" "$mainrepo")
-    while IFS= read -r root; do
-        gitcfg_roots+=("$HOME$root")
-    done < <(awk '
-        /^\(/ { in_read_allow = ($0 ~ /^\(allow file-read\*/) }
-        in_read_allow && match($0, /\(subpath \(string-append \(param "HOME"\) "[^"]*"\)\)/) {
-            root = substr($0, RSTART, RLENGTH)
-            sub(/^[^"]*"HOME"\) "/, "", root)
-            sub(/"\)\)$/, "", root)
-            print root
-        }' "$base_profile")
+# Writes the include paths in config file $1 to $gitcfg_includes, NUL-separated. Git
+# runs from / with the system and global config off, so neither the current repo nor
+# a broken global config hides an include. Fails unless git exits 0.
+list_gitcfg_includes() { # $1 = config file
+    local entry raw="$gitcfg_includes.raw"
+    (cd / && exec env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT \
+        GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        /usr/bin/git config --file "$1" --null --list) >"$raw" 2>/dev/null || return 1
+    : >"$gitcfg_includes"
+    while IFS= read -r -d '' entry; do
+        [[ "$entry" == *$'\n'* ]] || continue
+        case "${entry%%$'\n'*}" in
+            include.path | includeif.*.path) printf '%s\0' "${entry#*$'\n'}" >>"$gitcfg_includes" ;;
+        esac
+    done <"$raw"
 }
 
-# Returns 1 when git inside the sandbox can never meet the includeIf condition $1,
-# so the file it names needs no read-allow. A gitdir: or worktree: pattern matches
-# the path of the repo that git runs in, so a pattern that starts with a path under
-# $HOME can only match below that path. When no root is on that path or below it,
-# the condition cannot be true here. The fixed part of the pattern ends at its first
-# wildcard. Matching ignores case, so that a mistake can only allow too much. Other
-# conditions (onbranch:, hasconfig:, hostname:, relative patterns) cannot be
-# decided in advance, so they return 0.
-includeif_can_match() ( # $1 = condition, as in includeIf.<condition>.path
-    local pat fixed root
-    case "$1" in
-        gitdir:* | gitdir/i:* | worktree:* | worktree/i:*) pat="${1#*:}" ;;
-        *) return 0 ;;
-    esac
-    case "$pat" in
-        \~/*) pat="$HOME/${pat#\~/}" ;;
-        /*) ;;
-        *) return 0 ;;
-    esac
-    fixed="${pat%%[*?[\\]*}"
-    shopt -s nocasematch
-    [[ "$fixed" == "$HOME/"* ]] || return 0
-    for root in "${gitcfg_roots[@]}"; do
-        [[ "$root/" == "$fixed"* || "$fixed" == "$root/"* ]] && return 0
-    done
-    return 1
-)
-
-# Includes are followed to git's depth limit of 10. Every included file is
-# write-denied, because git outside the sandbox can meet any condition. A file is
-# read-allowed only when git inside the sandbox can open it: its includeIf
-# condition can match here, and so can the condition of each file that includes it.
-# Queue entries are that flag ("1" or "0") followed by the path.
-# Git only runs on a file that mentions an include, so it never triggers the CLT
-# prompt. It runs from / with the system and global config files switched off,
-# because otherwise it reads the repo around the current directory and the global
-# config first, and a broken one makes it exit 128 before it reads --file. The last
-# record carries git's exit status, so that a failure is reported, not taken as
-# "no includes".
+# Includes are followed to git's depth limit of 10, whatever their includeIf
+# condition: git outside the sandbox can meet any of them.
 gitcfg_queue=()
 for _cfg in "$HOME/.gitconfig" "$HOME/.gitconfig.local" "$HOME/.config/git/config"; do
-    protect_gitcfg "$_cfg" 1 && gitcfg_queue+=("1$_cfg")
+    protect_gitcfg "$_cfg" 1 && gitcfg_queue+=("$_cfg")
 done
-gitcfg_seen=$'\x1f'
+gitcfg_includes="$(mktemp "$tmpdir/posthog-dev-sandbox-includes.XXXXXX")" || gitcfg_includes=""
+gitcfg_visited=$'\x1f'
 gitcfg_depth=0
 while [[ ${#gitcfg_queue[@]} -gt 0 && $gitcfg_depth -lt 10 ]]; do
     gitcfg_next=()
-    for _q in "${gitcfg_queue[@]}"; do
-        _readable="${_q:0:1}" _cfg="${_q:1}"
+    for _cfg in "${gitcfg_queue[@]}"; do
         /usr/bin/grep -qi 'include' "$_cfg" 2>/dev/null || continue
-        _status=""
-        while IFS= read -r -d '' _entry; do
-            _key="${_entry%%$'\n'*}" _inc="${_entry#*$'\n'}" # --null prints "key\nvalue\0"
-            if [[ "$_key" == status ]]; then
-                _status="$_inc"
-                continue
-            fi
-            _inc_readable="$_readable"
-            if [[ "$_key" == includeif.* ]]; then
-                _cond="${_key#includeif.}"
-                [[ ${#gitcfg_roots[@]} -gt 0 ]] || load_gitcfg_roots
-                includeif_can_match "${_cond%.path}" || _inc_readable=0
-            fi
+        if [[ -z "$gitcfg_includes" ]] || ! list_gitcfg_includes "$_cfg"; then
+            gitcfg_unprotected+="$_cfg (git cannot read it)"$'\n'
+            continue
+        fi
+        while IFS= read -r -d '' _inc; do
             case "$_inc" in
                 \~/*) _inc="$HOME/${_inc#\~/}" ;;
-                \~*) # ~user/: rare, and the walk needs an absolute path
-                    echo "⚠️  dev sandbox: cannot protect git config $_inc, so git cannot read it here" >&2
-                    continue ;;
+                \~*)
+                    gitcfg_unprotected+="$_inc (~user paths are not supported)"$'\n'
+                    continue
+                    ;;
                 /*) ;;
                 *) _inc="${_cfg%/*}/$_inc" ;; # relative to the including file, as git does
             esac
-            protect_gitcfg "$_inc" "$_inc_readable" || continue
-            # Git resolves a relative include against the directory of the path it
-            # opened, not of the physical file. So one file reached through two
-            # directories has two sets of includes, and the key holds both parts.
-            _visit="$_inc_readable${_inc%/*}"$'\x1e'"$_walk_final"
-            case "$gitcfg_seen" in *$'\x1f'"$_visit"$'\x1f'*) continue ;; esac
-            gitcfg_seen+="$_visit"$'\x1f'
-            gitcfg_next+=("$_inc_readable$_inc")
-        done < <(
-            _rc=0
-            cd /
-            unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT
-            GIT_CEILING_DIRECTORIES=/ GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-                /usr/bin/git config --file "$_cfg" --null --get-regexp '^include(if\..+)?\.path$' 2>/dev/null || _rc=$?
-            printf 'status\n%s\0' "$_rc"
-        )
-        case "$_status" in
-            0 | 1) ;; # 1: the file has no include entries
-            *) echo "⚠️  dev sandbox: cannot read the includes in git config $_cfg (git exit status ${_status:-unknown}), so the files it includes stay writable and git cannot read them here" >&2 ;;
-        esac
+            protect_gitcfg "$_inc" 0 || continue
+            # Git resolves a relative include against the directory it opened the file
+            # through, so a file reached through two directories is read once for each.
+            _visit="${_inc%/*}"$'\x1e'"$_walk_final"
+            case "$gitcfg_visited" in *$'\x1f'"$_visit"$'\x1f'*) continue ;; esac
+            gitcfg_visited+="$_visit"$'\x1f'
+            gitcfg_next+=("$_inc")
+        done <"$gitcfg_includes"
     done
     gitcfg_queue=(${gitcfg_next[@]+"${gitcfg_next[@]}"})
     gitcfg_depth=$((gitcfg_depth + 1))
 done
+[[ -z "$gitcfg_includes" ]] || rm -f "$gitcfg_includes" "$gitcfg_includes.raw"
+
+# Fail closed: sandboxed code could make an unprotected config run commands outside
+# the sandbox the next time git reads it.
+if [[ -n "$gitcfg_unprotected" ]]; then
+    printf '❌ dev sandbox: cannot protect these git config files, so it will not run:\n%sFix them, or set POSTHOG_DEV_SANDBOX=0 in .env.local to run without the sandbox.\n' "$gitcfg_unprotected" >&2
+    exit 1
+fi
 
 # The profile write-denies the repo's own git config by PROJECT/MAINREPO literal,
 # which reaches neither a worktree's real gitdir (it lives under the MAIN repo, at
