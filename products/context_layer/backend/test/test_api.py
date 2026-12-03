@@ -881,6 +881,18 @@ class TestContextLayerAPI(APIBaseTest):
         assert response.status_code == 400, response.content
         assert not DreamDraftPage.objects.filter(organization_id=self.organization.id).exists()
 
+    @parameterized.expand([("page_count", "MAX_FILE_COUNT", 1), ("total_bytes", "MAX_TOTAL_BYTES", 100)])
+    def test_dream_cannot_stage_past_the_wiki_size_limits(self, _flag, _name: str, limit: str, value: int) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
+        self._stage(token, "areas/first.md", _page("First"), head)
+
+        with patch(f"products.context_layer.backend.repo_lint.{limit}", value):
+            response = self._stage(token, "areas/second.md", _page("Second"), head)
+
+        assert response.status_code == 400, response.content
+
     def test_dream_publish_lands_nothing_when_the_draft_breaks_the_wiki_structure(self, _flag) -> None:
         head = self._enable()
         _, token = self._dream_run()

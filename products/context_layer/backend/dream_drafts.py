@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from pathlib import Path
 
+from django.db.models import Count, Func, IntegerField, Sum
 from django.utils import timezone
 
 from products.context_layer.backend import pages, repo_lint, store
@@ -58,6 +59,24 @@ def _assert_may_stage(organization_id: uuid.UUID | str, path: str, *, deleting: 
         )
 
 
+class _OctetLength(Func):
+    function = "octet_length"
+    output_field = IntegerField()
+
+
+def _assert_draft_fits(organization_id: uuid.UUID | str, task_id: uuid.UUID, path: str, content: str | None) -> None:
+    """Bound the draft by the wiki's own limits, so a runaway dream cannot grow it before publish refuses it."""
+    others = DreamDraftPage.objects.filter(organization_id=organization_id, task_id=task_id).exclude(path=path)
+    totals = others.aggregate(pages=Count("id"), size=Sum(_OctetLength("content")))
+    if totals["pages"] + 1 > repo_lint.MAX_FILE_COUNT:
+        raise pages.InvalidPagePathError(f"a dream can stage at most {repo_lint.MAX_FILE_COUNT} pages")
+    size = (totals["size"] or 0) + len((content or "").encode("utf-8"))
+    if size > repo_lint.MAX_TOTAL_BYTES:
+        raise pages.InvalidPagePathError(
+            f"the staged pages exceed the {repo_lint.MAX_TOTAL_BYTES // 1_000_000} MB wiki size limit"
+        )
+
+
 def stage_page(
     organization_id: uuid.UUID | str, task_id: uuid.UUID, *, path: str, content: str | None, base_head: str
 ) -> None:
@@ -66,6 +85,7 @@ def stage_page(
     _assert_may_stage(organization_id, path, deleting=content is None)
     if content is not None and len(content.encode("utf-8")) > pages.PAGE_MAX_BYTES:
         raise pages.InvalidPagePathError(f"page content exceeds the {pages.PAGE_MAX_BYTES // 1_000_000} MB limit")
+    _assert_draft_fits(organization_id, task_id, path, content)
     # The first base head stays: the landing compares it with the current head to catch a newer edit.
     staged, created = DreamDraftPage.objects.get_or_create(
         organization_id=organization_id,
