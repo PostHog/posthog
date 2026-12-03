@@ -5321,9 +5321,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         flag.refresh_from_db()
         self.assertEqual(flag.version, 7)
 
-    @parameterized.expand(
-        [("disable",), ("archive",), ("delete",), ("delete_archived",), ("rename_archived",), ("restore_archived",)]
-    )
+    @parameterized.expand([("disable",), ("archive",), ("delete",), ("delete_archived",), ("rename_archived",)])
     def test_restrictive_writes_succeed_with_stored_deleted_cohort(self, action: str) -> None:
         archived = action.endswith("_archived")
         flag = FeatureFlag.objects.create(
@@ -5333,13 +5331,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters=self._cohort_condition_filters(self._unusable_cohort_id("deleted")),
             active=not archived,
             archived=archived,
-            deleted=action == "restore_archived",
         )
         url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
         if action.startswith("delete"):
             response = self.client.patch(url, {"deleted": True}, format="json")
-        elif action == "restore_archived":
-            response = self.client.patch(url, {"deleted": False}, format="json")
         elif action == "rename_archived":
             response = self.client.patch(url, {"name": "Renamed"}, format="json")
         else:
@@ -5374,12 +5369,13 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         ]
         self.organization.save()
         # A cohort's creator keeps access, so another member creates the targeted cohort.
+        owner_email = "cohort-owner@example.com"
         cohort = Cohort.objects.create(
             team=self.team,
             name="Private cohort",
             deleted=deleted,
             groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
-            created_by=self._create_user("cohort-owner@example.com"),
+            created_by=User.objects.filter(email=owner_email).first() or self._create_user(owner_email),
         )
         if hidden:
             create_access_control(
@@ -5395,12 +5391,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         [
             ("create", "create", True, 400),
             ("add_group", "add_group", True, 400),
-            ("edit_cohort_group", "edit_cohort_group", True, 400),
-            ("edit_cohort_group_rollout", "edit_cohort_group_rollout", True, 400),
-            ("restore", "restore", True, 400),
-            ("restore_resending_filters", "restore_resending_filters", True, 400),
-            ("restore_uppercase_false", "restore_uppercase_false", True, 400),
-            ("restore_uppercase_false_resending_filters", "restore_uppercase_false_resending_filters", True, 400),
+            ("negate", "negate", True, 400),
+            ("retarget_to_hidden", "retarget_to_hidden", True, 400),
             ("rename", "rename", True, 200),
             ("resend_filters_from_get", "resend_filters_from_get", True, 200),
             ("resend_legacy_filters_from_get", "resend_legacy_filters_from_get", True, 200),
@@ -5412,43 +5404,34 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 200,
             ),
             ("resend_without_display_keys", "resend_without_display_keys", True, 200),
-            ("resend_legacy_repairing_other_group", "resend_legacy_repairing_other_group", True, 400),
-            ("restore_archived", "restore_archived", True, 400),
-            ("edit_other_group", "edit_other_group", True, 400),
-            ("remove_other_group", "remove_other_group", True, 400),
-            ("reorder_groups", "reorder_groups", True, 400),
-            ("add_variants", "add_variants", True, 400),
-            ("enable", "enable", True, 400),
-            ("enable_resending_filters", "enable_resending_filters", True, 400),
-            ("enable_uppercase_true_resending_filters", "enable_uppercase_true_resending_filters", True, 400),
-            ("change_bucketing", "change_bucketing", True, 400),
-            ("change_bucketing_resending_filters", "change_bucketing_resending_filters", True, 400),
-            ("change_key", "change_key", True, 400),
-            ("change_key_resending_filters", "change_key_resending_filters", True, 400),
-            ("toggle_continuity", "toggle_continuity", True, 400),
-            ("toggle_continuity_resending_filters", "toggle_continuity_resending_filters", True, 400),
-            ("restore_form_encoded", "restore_form_encoded", True, 400),
-            ("enable_form_encoded", "enable_form_encoded", True, 400),
-            ("restore_form_encoded_put_omitting_deleted", "restore_form_encoded_put", True, 400),
-            ("edit_payloads", "edit_payloads", True, 200),
-            ("edit_variant_labels", "edit_variant_labels", True, 200),
-            ("send_default_bucketing", "send_default_bucketing", True, 200),
-            ("send_default_bucketing_resending_filters", "send_default_bucketing_resending_filters", True, 200),
-            ("disable_resending_filters", "disable_resending_filters", True, 200),
-            ("viewable_edit_other_group", "edit_other_group", False, 200),
-            ("viewable_enable", "enable", False, 200),
+            ("add_condition_to_every_group", "add_condition_to_every_group", True, 200),
+            ("edit_cohort_group", "edit_cohort_group", True, 200),
+            ("edit_cohort_group_rollout", "edit_cohort_group_rollout", True, 200),
+            ("edit_other_group", "edit_other_group", True, 200),
+            ("remove_other_group", "remove_other_group", True, 200),
+            ("reorder_groups", "reorder_groups", True, 200),
+            ("add_variants", "add_variants", True, 200),
+            ("retarget_to_viewable", "retarget_to_viewable", True, 200),
+            ("enable", "enable", True, 200),
+            ("restore", "restore", True, 200),
+            ("change_key", "change_key", True, 200),
             ("viewable_create", "create", False, 201),
-            ("viewable_edit_cohort_group", "edit_cohort_group", False, 200),
-            ("viewable_restore", "restore", False, 200),
+            ("viewable_add_group", "add_group", False, 200),
         ]
     )
-    def test_targeting_a_cohort_requires_view_access(
+    def test_adding_a_reference_to_a_cohort_requires_view_access(
         self, _name: str, save: str, hidden: bool, expected_status: int, filters_rules_enforced: bool = True
     ) -> None:
         cohort = self._cohort_of_another_member(hidden=hidden)
+        viewable = Cohort.objects.create(
+            team=self.team,
+            name="Viewable cohort",
+            groups=[{"properties": [{"key": "email", "value": "y@example.com", "type": "person"}]}],
+            created_by=self.user,
+        )
         cohort_condition = {"key": "id", "type": "cohort", "value": cohort.pk}
         email_condition = {"key": "email", "type": "person", "value": "@example.com", "operator": "icontains"}
-        cohort_group = {"properties": [cohort_condition, email_condition], "rollout_percentage": 100}
+        cohort_group: dict[str, Any] = {"properties": [cohort_condition, email_condition], "rollout_percentage": 100}
         if save.startswith("resend_legacy"):
             # Validation turns the "min" alias into "gte" and can drop the unknown key, so the resent group
             # differs from the stored one.
@@ -5460,15 +5443,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "properties": [{**cohort_condition, "label": "Customers"}, email_condition],
                 "sort_key": "group-a",
             }
-        other_group = {
-            "properties": [email_condition],
-            "rollout_percentage": 101 if save == "resend_legacy_repairing_other_group" else 50,
-        }
+        other_group: dict[str, Any] = {"properties": [email_condition], "rollout_percentage": 50}
         stored_filters: dict[str, Any] = {"groups": [cohort_group, other_group]}
-        if save == "edit_variant_labels":
-            stored_filters["multivariate"] = {
-                "variants": [{"key": "test", "name": "Test", "description": "Old", "rollout_percentage": 100}]
-            }
         encrypted = save == "resend_legacy_filters_with_encrypted_payloads"
         if encrypted:
             stored_filters["payloads"] = {"true": "not-a-valid-fernet-token"}
@@ -5480,46 +5456,51 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             filters=stored_filters,
             has_encrypted_payloads=encrypted,
             is_remote_configuration=encrypted,
-            deleted=save.startswith("restore"),
-            archived=save == "restore_archived",
-            active=save != "restore_archived" and not save.startswith("enable"),
+            deleted=save == "restore",
+            active=save != "enable",
         )
-        if save.startswith("send_default_bucketing"):
-            # Legacy rows store null, which the evaluator reads as distinct_id and no continuity.
-            FeatureFlag.objects.filter(pk=flag.pk).update(bucketing_identifier=None, ensure_experience_continuity=None)
         flag_url = f"{url}{flag.id}/"
 
-        field_changes: dict[str, dict[str, Any]] = {
-            "enable": {"active": True},
-            "enable_uppercase_true": {"active": "TRUE"},
-            "disable": {"active": False},
-            "change_bucketing": {"bucketing_identifier": "device_id"},
-            "change_key": {"key": "renamed-cohort-flag"},
-            "toggle_continuity": {"ensure_experience_continuity": True},
-            "send_default_bucketing": {"bucketing_identifier": "distinct_id", "ensure_experience_continuity": False},
-            "edit_payloads": {},
-            "edit_variant_labels": {},
-        }
+        def with_cohort_condition(condition: dict[str, Any]) -> dict[str, Any]:
+            return {"groups": [{**cohort_group, "properties": [condition, email_condition]}, other_group]}
+
         if save == "create":
             response = self.client.post(url, {"key": "new-flag", "filters": {"groups": [cohort_group]}}, format="json")
         elif save == "add_group":
             whole_cohort = {"properties": [cohort_condition], "rollout_percentage": 100}
             filters = {"groups": [cohort_group, other_group, whole_cohort]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "negate":
+            filters = with_cohort_condition({**cohort_condition, "operator": "not_in"})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "retarget_to_hidden":
+            other_hidden = self._cohort_of_another_member()
+            filters = with_cohort_condition({**cohort_condition, "value": other_hidden.pk})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+            # The error names the cohort that the save adds.
+            cohort = other_hidden
+        elif save == "retarget_to_viewable":
+            filters = with_cohort_condition({**cohort_condition, "value": viewable.pk})
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
+        elif save == "add_condition_to_every_group":
+            # An experiment freeze adds a condition on its snapshot cohort to every group.
+            snapshot_condition = {"key": "id", "type": "cohort", "value": viewable.pk}
+            filters = {
+                "groups": [
+                    {**group, "properties": [*group["properties"], snapshot_condition]}
+                    for group in (cohort_group, other_group)
+                ]
+            }
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "edit_cohort_group":
             filters = {"groups": [{**cohort_group, "properties": [cohort_condition]}, other_group]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "edit_cohort_group_rollout":
-            filters = {"groups": [{**cohort_group, "rollout_percentage": 50}, other_group]}
+            filters = {"groups": [{**cohort_group, "rollout_percentage": 10}, other_group]}
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
-        elif save in ("restore", "restore_archived", "restore_uppercase_false"):
-            deleted = "FALSE" if save == "restore_uppercase_false" else False
-            response = self.client.patch(flag_url, {"deleted": deleted}, format="json")
-        elif save in ("restore_resending_filters", "restore_uppercase_false_resending_filters"):
-            deleted = "FALSE" if save.startswith("restore_uppercase") else False
-            response = self.client.patch(flag_url, {"deleted": deleted, "filters": flag.filters}, format="json")
-        elif save == "rename":
-            response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
+        elif save == "edit_other_group":
+            filters = {"groups": [cohort_group, {**other_group, "rollout_percentage": 75}]}
+            response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "remove_other_group":
             response = self.client.patch(flag_url, {"filters": {"groups": [cohort_group]}}, format="json")
         elif save == "reorder_groups":
@@ -5531,45 +5512,27 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 "multivariate": {"variants": [{"key": "test", "rollout_percentage": 100}]},
             }
             response = self.client.patch(flag_url, {"filters": variant_filters}, format="json")
-        elif save in ("restore_form_encoded", "enable_form_encoded"):
-            field = "deleted=false" if save.startswith("restore") else "active=true"
-            response = self.client.patch(
-                flag_url, data=f"{field}&filters=ignored", content_type="application/x-www-form-urlencoded"
-            )
-        elif save == "restore_form_encoded_put":
-            # A form-encoded PUT that omits `deleted` parses it as false, which restores the flag.
-            response = self.client.put(
-                flag_url,
-                data="key=cohort-flag&active=true&filters.super_groups=x",
-                content_type="application/x-www-form-urlencoded",
-            )
-        elif (base_save := save.removesuffix("_resending_filters")) in field_changes:
-            data: dict[str, Any] = dict(field_changes[base_save])
-            if base_save != save or base_save.startswith("edit_"):
-                data["filters"] = self.client.get(flag_url).json()["filters"]
-            if save == "edit_payloads":
-                data["filters"]["payloads"] = {"true": '{"a": 1}'}
-            elif save == "edit_variant_labels":
-                data["filters"]["multivariate"]["variants"][0].update(name="Renamed", description="New")
-            response = self.client.patch(flag_url, data, format="json")
-        elif save.startswith("resend"):
+        elif save == "enable":
+            response = self.client.patch(flag_url, {"active": True}, format="json")
+        elif save == "restore":
+            response = self.client.patch(flag_url, {"deleted": False}, format="json")
+        elif save == "change_key":
+            response = self.client.patch(flag_url, {"key": "renamed-cohort-flag"}, format="json")
+        elif save == "rename":
+            response = self.client.patch(flag_url, {"name": "Renamed"}, format="json")
+        else:
             filters = self.client.get(flag_url).json()["filters"]
             if save == "resend_without_display_keys":
                 for group in filters["groups"]:
                     group.pop("sort_key", None)
                     for prop in group["properties"]:
                         prop.pop("label", None)
-            if save == "resend_legacy_repairing_other_group":
-                filters["groups"][1]["rollout_percentage"] = 50
             with override_settings(
                 FEATURE_FLAG_FILTERS_ENFORCED_RULES=settings.FEATURE_FLAG_FILTERS_ENFORCED_RULES
                 if filters_rules_enforced
                 else set()
             ):
                 response = self.client.patch(flag_url, {"name": "Renamed", "filters": filters}, format="json")
-        else:
-            filters = {"groups": [cohort_group, {**other_group, "rollout_percentage": 75}]}
-            response = self.client.patch(flag_url, {"filters": filters}, format="json")
 
         self.assertEqual(response.status_code, expected_status, response.content)
         if expected_status == 400:
@@ -5585,88 +5548,38 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
-            ("enable_raced_by_disable", "enable", True, 400),
-            ("resend_raced_by_group_edit", "resend", True, 400),
-            ("restore_raced_by_delete", "restore", True, 400),
-            ("echoed_enable_raced_by_disable", "echoed_enable", True, 200),
-            ("enable_whose_stale_filters_are_dropped", "dropped_filters", True, 400),
-            ("viewable_enable_raced_by_disable", "enable", False, 200),
+            ("reference_removed_concurrently", True, {"groups": []}, 400),
+            ("unrelated_concurrent_edit", True, None, 200),
+            ("viewable_reference_removed_concurrently", False, {"groups": []}, 200),
         ]
     )
-    def test_cohort_view_check_decides_on_the_locked_flag(
-        self, _name: str, race: str, hidden: bool, expected_status: int
+    def test_cohort_reference_check_decides_on_the_locked_flag(
+        self, _name: str, hidden: bool, concurrent_filters: dict[str, Any] | None, expected_status: int
     ) -> None:
         cohort = self._cohort_of_another_member(hidden=hidden)
         cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}], "rollout_percentage": 100}
         flag = FeatureFlag.objects.create(
-            team=self.team,
-            created_by=self.user,
-            key="raced-flag",
-            name="Original",
-            filters={"groups": [cohort_group]},
-            active=race != "dropped_filters",
+            team=self.team, created_by=self.user, key="raced-flag", filters={"groups": [cohort_group]}
         )
         flag_url = f"/api/projects/{self.team.id}/feature_flags/{flag.id}/"
-        # Each request is allowed against the flag it validates on. A concurrent writer then changes the
-        # flag before the update takes the row lock.
-        races: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
-            "enable": ({"active": True}, {"active": False}),
-            "resend": (
-                {"filters": self.client.get(flag_url).json()["filters"]},
-                {"filters": {"groups": [{**cohort_group, "rollout_percentage": 10}]}},
-            ),
-            "restore": ({"deleted": False}, {"deleted": True}),
-            # The UI echoes fields it did not change, and the version check drops them from a stale write.
-            "echoed_enable": (
-                {"name": "Renamed", "active": True, "version": flag.version, "original_flag": {"active": True}},
-                {"active": False, "version": (flag.version or 0) + 1},
-            ),
-            # The version check drops the filters, which match `original_flag`, so only the enable is written.
-            "dropped_filters": (
-                {
-                    "active": True,
-                    "filters": {"groups": []},
-                    "version": flag.version,
-                    "original_flag": {"filters": {"groups": []}},
-                },
-                {"version": (flag.version or 0) + 1},
-            ),
-        }
-        request_data, concurrent_change = races[race]
+        resent_filters = self.client.get(flag_url).json()["filters"]
+        concurrent_change = {"filters": concurrent_filters} if concurrent_filters is not None else {"name": "Other"}
         validate = FeatureFlagSerializer.validate
 
+        # The resend keeps the stored reference when it validates. A concurrent writer then changes the
+        # flag before the update takes the row lock.
         def validate_then_race(serializer: FeatureFlagSerializer, attrs: dict[str, Any]) -> dict[str, Any]:
             attrs = validate(serializer, attrs)
-            FeatureFlag.objects_including_soft_deleted.filter(pk=flag.pk).update(**concurrent_change)
+            FeatureFlag.objects.filter(pk=flag.pk).update(**concurrent_change)
             return attrs
 
         with patch.object(FeatureFlagSerializer, "validate", validate_then_race):
-            response = self.client.patch(flag_url, request_data, format="json")
+            response = self.client.patch(flag_url, {"filters": resent_filters}, format="json")
 
         assert response.status_code == expected_status, response.json()
         if expected_status == 400:
             assert response.json()["code"] == "cohort_access_denied"
             assert cohort.name not in response.json()["detail"]
-        if race == "echoed_enable":
-            flag.refresh_from_db()
-            assert (flag.name, flag.active) == ("Renamed", False)
-
-    @parameterized.expand([("list", []), ("object", {})])
-    def test_restore_with_an_invalid_deleted_value_is_a_field_error(self, _name: str, deleted: Any) -> None:
-        cohort = self._cohort_of_another_member()
-        filters = {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": cohort.pk}]}]}
-        flag = FeatureFlag.objects.create(
-            team=self.team, created_by=self.user, key="cohort-flag", filters=filters, deleted=True
-        )
-
-        response = self.client.patch(
-            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
-            {"deleted": deleted, "filters": filters},
-            format="json",
-        )
-
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
-        self.assertEqual(response.json()["attr"], "deleted")
 
     @parameterized.expand([("unchanged_group",), ("dependency",)])
     def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:

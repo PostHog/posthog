@@ -235,12 +235,12 @@ def validate_flag_restorable(flag_id: int, *, team_id: int, user: User | None = 
 
     A restored flag with such a condition fails every evaluation that reaches it. ``update_flag`` runs this
     check on a restore. A caller that restores a flag another way must run it first. A
-    hard-deleted id or another team's flag has nothing to check. When ``user`` is given, also raise
-    when a release condition targets a cohort that the user can't view.
+    hard-deleted id or another team's flag has nothing to check. The error names a cohort only when
+    ``user`` can view it, or when no ``user`` is given.
     """
     flag = FeatureFlag.objects_including_soft_deleted.filter(pk=flag_id, team_id=team_id).first()
     if flag is not None:
-        _validate_stored_cohort_references(flag, ServiceRequest(user), require_view=True)
+        _validate_stored_cohort_references(flag, ServiceRequest(user))
 
 
 def clear_feature_enrollment(flag_id: int, *, team: Team) -> None:

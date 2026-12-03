@@ -7,6 +7,7 @@ import math
 import logging
 import builtins
 import functools
+import collections
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import asdict
@@ -34,7 +35,6 @@ from drf_spectacular.utils import (
 from prometheus_client import Counter
 from rest_framework import exceptions, request, serializers, status, viewsets
 from rest_framework.exceptions import ErrorDetail
-from rest_framework.fields import empty
 from rest_framework.generics import get_object_or_404
 from rest_framework.permissions import BasePermission
 from rest_framework.response import Response
@@ -139,7 +139,6 @@ from products.feature_flags.backend.api.filters_schema import (
     PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY,
     FeatureFlagFiltersSerializer,
     FinitePercentageField,
-    FlagConditionGroupSerializer,
 )
 from products.feature_flags.backend.api.remote_config_shadow import shadow_compare_remote_config
 from products.feature_flags.backend.dependency_formats import DependencyConfigFormatError, validate_dependency_formats
@@ -169,10 +168,6 @@ from products.feature_flags.backend.facade.config import (
     require_v1_config,
 )
 from products.feature_flags.backend.facade.config_validation import ConfigValidationError, ValidationLimits
-from products.feature_flags.backend.facade.edits import (
-    normalized_bucketing_identifier,
-    normalized_experience_continuity,
-)
 from products.feature_flags.backend.facade.enums import VERSION_RESTORE_JOB_TYPE
 from products.feature_flags.backend.facade.references import InvalidIds, references
 from products.feature_flags.backend.filters_validation import collect_cross_field_violations, flatten_structural_errors
@@ -1343,102 +1338,39 @@ def _condition_cohort_id(value: Any) -> int | None:
     return None
 
 
-# Keys that only label a condition group or a property. The flag API adds the cohort keys to its
-# responses, and some clients drop `sort_key` or `label` when they save. Any other key counts, so a
-# key the evaluator starts to read makes a group count as changed.
-_LABEL_GROUP_KEYS = frozenset({"sort_key", "description"})
-_LABEL_PROPERTY_KEYS = frozenset({"label", "cohort_name", "cohort_deleted", "cohort_missing", "group_key_names"})
+def _hidden_cohort_references(filters: Mapping[str, Any], hidden_ids: Iterable[int]) -> collections.Counter:
+    """Count the cohort conditions in `filters` that target a cohort in `hidden_ids`.
 
-
-def _without_labels(value: Any, label_keys: frozenset[str]) -> Any:
-    if not isinstance(value, dict):
-        return value
-    return {key: item for key, item in value.items() if key not in label_keys and item is not None}
-
-
-def _condition_group_key(group: Any, flag_aggregation: Any) -> str:
-    """Return a key that is equal for two condition groups that differ only in label keys and null values.
-
-    A group without `aggregation_group_type_index` aggregates by `flag_aggregation`, and an explicit
-    null aggregates by person, so the key carries the aggregation that the evaluator resolves.
+    Two conditions count as one reference when they target the same cohort with the same operator,
+    negation, and aggregation. The evaluator reads an absent operator as `in`.
     """
-    if isinstance(group, dict):
-        group = {**group, "aggregation_group_type_index": group.get("aggregation_group_type_index", flag_aggregation)}
-    group = _without_labels(group, _LABEL_GROUP_KEYS)
-    if isinstance(group, dict) and isinstance(group.get("properties"), list):
-        properties = [_without_labels(prop, _LABEL_PROPERTY_KEYS) for prop in group["properties"]]
-        for prop in properties:
-            if isinstance(prop, dict) and prop.get("type") == "cohort":
-                prop["value"] = _condition_cohort_id(prop.get("value"))
-        group["properties"] = properties
-    return json.dumps(group, sort_keys=True, default=str)
+    hidden_ids = set(hidden_ids)
+    groups = filters.get("groups") or []
+    flag_aggregation = filters.get("aggregation_group_type_index")
+    references: collections.Counter = collections.Counter()
+    for located in _iter_flag_filter_properties(groups):
+        prop = located.prop
+        cohort_id = _condition_cohort_id(prop.get("value"))
+        if prop.get("type") != "cohort" or cohort_id not in hidden_ids:
+            continue
+        aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
+        references[(cohort_id, prop.get("operator") or "in", bool(prop.get("negation")), aggregation)] += 1
+    return references
 
 
-# The evaluator hashes the flag key into every rollout and variant bucket. A new key moves people between buckets.
-_BUCKETING_FIELDS: dict[str, Callable[[Any], Any]] = {
-    "key": lambda key: key,
-    "bucketing_identifier": normalized_bucketing_identifier,
-    "ensure_experience_continuity": normalized_experience_continuity,
-}
-_MATCHING_INPUT_FIELDS = ("deleted", "active", *_BUCKETING_FIELDS)
-
-_NON_MATCHING_FILTER_KEYS = frozenset({"groups", "payloads"})
-_LABEL_VARIANT_KEYS = frozenset({"name", "description"})
+def _added_hidden_cohort(
+    filters: Mapping[str, Any], stored_filters: Mapping[str, Any], hidden_ids: Iterable[int]
+) -> int | None:
+    """Return a cohort in `hidden_ids` that `filters` references more often than `stored_filters` does."""
+    added = _hidden_cohort_references(filters, hidden_ids) - _hidden_cohort_references(stored_filters, hidden_ids)
+    return next(iter(added))[0] if added else None
 
 
-def _changes_matching_inputs(instance: FeatureFlag, values: Mapping[str, Any]) -> bool:
-    """Return whether writing `values` restores, enables, or rebuckets the flag, which changes who it matches."""
-    if instance.deleted and values.get("deleted") is False:
-        return True
-    if not instance.active and values.get("active") is True:
-        return True
-    return any(
-        field in values and normalize(values[field]) != normalize(getattr(instance, field))
-        for field, normalize in _BUCKETING_FIELDS.items()
+def _cohort_access_denied(cohort_id: int) -> serializers.ValidationError:
+    return serializers.ValidationError(
+        detail=f"You don't have access to cohort with id {cohort_id}. Choose another cohort or remove this condition.",
+        code="cohort_access_denied",
     )
-
-
-def _cohort_guard_inputs(flag: FeatureFlag) -> tuple[Any, ...]:
-    return (
-        flag.active,
-        flag.deleted,
-        flag.archived,
-        flag.key,
-        flag.bucketing_identifier,
-        flag.ensure_experience_continuity,
-        copy.deepcopy(flag.filters),
-    )
-
-
-def _filters_matching_key(filters: Mapping[str, Any]) -> str:
-    """Return a key that is equal for two filters whose top-level keys, other than groups and payloads, match.
-
-    A null value counts as absent, because the evaluator reads an absent top-level key as null.
-    """
-    matching = _without_labels(filters, _NON_MATCHING_FILTER_KEYS)
-    multivariate = matching.get("multivariate")
-    if isinstance(multivariate, dict) and isinstance(multivariate.get("variants"), list):
-        variants = [_without_labels(variant, _LABEL_VARIANT_KEYS) for variant in multivariate["variants"]]
-        matching["multivariate"] = {**multivariate, "variants": variants}
-    return json.dumps(matching, sort_keys=True, default=str)
-
-
-def _distribute_condition_aggregation(filters: dict[str, Any]) -> list[dict[str, Any]]:
-    """Give each condition group an explicit aggregation, then derive the flag-level aggregation from the groups.
-
-    A group without `aggregation_group_type_index` takes the flag-level value, and None means person
-    aggregation. The flag-level value becomes the aggregation that every group shares, or None when the
-    groups differ, because the evaluator reads each group's own aggregation. Return the groups that are dicts.
-    """
-    well_formed_groups = [group for group in filters.get("groups") or [] if isinstance(group, dict)]
-    flag_level_aggregation = filters.get("aggregation_group_type_index")
-    for group in well_formed_groups:
-        group["aggregation_group_type_index"] = flag_filters.condition_aggregation(group, flag_level_aggregation)
-    group_aggregations = [group["aggregation_group_type_index"] for group in well_formed_groups]
-    if group_aggregations:
-        shared = all(aggregation == group_aggregations[0] for aggregation in group_aggregations)
-        filters["aggregation_group_type_index"] = group_aggregations[0] if shared else None
-    return well_formed_groups
 
 
 def _load_condition_cohort_objects(values: Iterable[Any], project_id: int) -> dict[int, Cohort]:
@@ -1465,22 +1397,12 @@ def _viewable_cohort_ids(cohorts: Iterable[Cohort], request: Any) -> set[int]:
     return {cohort.pk for cohort, ok in zip(cohorts, viewable, strict=True) if ok}
 
 
-def _validate_cohort_reference(
-    cohort_id: Any,
-    cohorts_by_id: Mapping[int, Cohort],
-    viewable_ids: set[int],
-    *,
-    require_view: bool,
-    allow_deleted: bool = False,
-) -> Cohort:
+def _validate_cohort_reference(cohort_id: Any, cohorts_by_id: Mapping[int, Cohort], viewable_ids: set[int]) -> Cohort:
     """Return the cohort a release condition targets, or raise if the flag cannot evaluate it.
 
     The flag evaluator loads only non-deleted cohorts. A request that reaches a condition on a
     deleted cohort therefore fails the whole flag. The lookup includes deleted cohorts so that the
     error can name the cohort. The error names a cohort only when the user can view it.
-
-    A flag lists the people its conditions match, for example when it fills a static cohort. With
-    `require_view`, a cohort that the user can't view is refused.
     """
     parsed_id = _condition_cohort_id(cohort_id)
     cohort = cohorts_by_id.get(parsed_id) if parsed_id is not None else None
@@ -1489,15 +1411,11 @@ def _validate_cohort_reference(
             detail=f"Cohort with id {cohort_id} does not exist",
             code="cohort_does_not_exist",
         )
-    viewable = cohort.pk in viewable_ids
-    if require_view and not viewable:
-        raise serializers.ValidationError(
-            detail=f"You don't have access to cohort with id {cohort.pk}. Choose another cohort or remove this condition.",
-            code="cohort_access_denied",
-        )
-    if cohort.deleted and not allow_deleted:
+    if cohort.deleted:
         label = (
-            f"Cohort '{cohort.name}' (ID {cohort.pk})" if cohort.name and viewable else f"Cohort with id {cohort.pk}"
+            f"Cohort '{cohort.name}' (ID {cohort.pk})"
+            if cohort.name and cohort.pk in viewable_ids
+            else f"Cohort with id {cohort.pk}"
         )
         raise serializers.ValidationError(
             detail=f"{label} has been deleted. Restore the cohort, choose another cohort, or remove this condition.",
@@ -1513,13 +1431,10 @@ def _cohort_properties(groups: Any) -> Iterator[dict[str, Any]]:
             yield located.prop
 
 
-def validate_stored_cohort_references(
-    flag: FeatureFlag, request: Any = None, *, require_view: bool = False, allow_deleted: bool = False
-) -> None:
+def validate_stored_cohort_references(flag: FeatureFlag, request: Any = None) -> None:
     """Raise if a stored release condition targets a cohort the flag cannot evaluate.
 
-    With `require_view`, also raise if the request's user can't view a cohort that a condition targets.
-    With `allow_deleted`, a deleted cohort passes, because the flag stays archived and is not evaluated.
+    The error names a cohort only when the request's user can view it.
     """
     # Only config version 1 can reference a cohort.
     if detect_config_format(flag.filters).kind != "v1":
@@ -1530,9 +1445,7 @@ def validate_stored_cohort_references(
     cohorts_by_id = _load_condition_cohort_objects(values, flag.team.project_id)
     viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), request)
     for value in values:
-        _validate_cohort_reference(
-            value, cohorts_by_id, viewable_ids, require_view=require_view, allow_deleted=allow_deleted
-        )
+        _validate_cohort_reference(value, cohorts_by_id, viewable_ids)
 
 
 class FeatureFlagCreateRequestSchemaSerializer(serializers.Serializer):
@@ -1941,42 +1854,32 @@ class FeatureFlagSerializer(
         # Fallback to database query if annotation is not available
         return teams_gating_replay_on_flag(feature_flag, key=feature_flag.key).exists()
 
-    def _validate_stored_references(self, attrs: Mapping[str, JsonValue], instance: FeatureFlag | None) -> None:
-        """Check stored references when a write that omits filters turns the flag on, brings it back, or rebuckets it.
+    def _validate_reactivated_references(self, attrs: Mapping[str, JsonValue]) -> None:
+        """Check stored references when a write turns the flag on or brings it back.
 
         Turning the flag on, including restoring a flag that comes back active, checks its flag
         dependencies and cohorts. Restoring a disabled flag or unarchiving a flag checks its cohorts.
-        Turning the flag on, restoring a deleted flag, or changing its bucketing also requires that the
-        user can view each cohort it targets.
         Empty filters retain stored targeting and bypass the reference checks in _validate_filters_inner,
         so treat them as omitted.
         """
         # A v2 document cannot be walked as v1; enabling one validates the stored document
         # strictly under the lock instead, and that validator admits no flag or cohort reference.
-        if instance is None or self._v2_write:
+        if self.instance is None or self.initial_data.get("filters") or self._v2_write:
             return
 
-        enabling = attrs.get("active") is True and not instance.active
+        enabling = attrs.get("active") is True and not self.instance.active
         # The cohort delete guard skips deleted and archived flags. Once a flag is neither, a writer
         # that skips this serializer can enable it. Survey resume is one such writer.
-        returning = (instance.deleted or instance.archived) and not (
-            attrs.get("deleted", instance.deleted) or attrs.get("archived", instance.archived)
+        returning = (self.instance.deleted or self.instance.archived) and not (
+            attrs.get("deleted", self.instance.deleted) or attrs.get("archived", self.instance.archived)
         )
-        restoring = instance.deleted and attrs.get("deleted") is False
-        reviving = enabling or returning or restoring
-        changes_matching = _changes_matching_inputs(instance, attrs)
-        if not (reviving or changes_matching):
+        if not (enabling or returning):
             return
 
         try:
-            if reviving and attrs.get("active", instance.active):
-                self._validate_dependency_formats(instance.filters or {}, traverse=True)
-            validate_stored_cohort_references(
-                instance,
-                self.context.get("request"),
-                require_view=changes_matching,
-                allow_deleted=not (enabling or returning),
-            )
+            if attrs.get("active", self.instance.active):
+                self._validate_dependency_formats(self.instance.filters or {}, traverse=True)
+            validate_stored_cohort_references(self.instance, self.context.get("request"))
         except serializers.ValidationError as exc:
             raise serializers.ValidationError({"filters": exc.detail}) from exc
 
@@ -2006,11 +1909,7 @@ class FeatureFlagSerializer(
         self._validate_device_bucketing_with_persist_auth(attrs)
         self._validate_encrypted_payloads_require_remote_config(attrs)
         self._validate_archived_flags_are_disabled(attrs)
-        if self.instance is not None and not self._v2_write:
-            self._guard_inputs = _cohort_guard_inputs(self.instance)
-            self._guarded_attrs = dict(attrs)
-        if not self._checked_filter_references:
-            self._validate_stored_references(attrs, self.instance)
+        self._validate_reactivated_references(attrs)
         self._validate_flag_limits()
 
         # Materialize the remote-config 100% rollout default here, before the approval gate runs in
@@ -2264,14 +2163,9 @@ class FeatureFlagSerializer(
                 code="unsupported_config_version",
             )
 
-    # A form-encoded request parses any `filters` value as empty, and _validate_filters_inner then returns
-    # without the cohort checks. _validate_stored_references runs those checks unless this flag is set.
-    _checked_filter_references = False
-    # The cohort checks decide on the flag loaded before update() locks its row. These hold what
-    # update() needs to decide again when another writer changed the flag in between.
-    _guard_inputs: tuple[Any, ...] | None = None
-    _guarded_attrs: dict[str, Any] | None = None
-    _hidden_cohort_exemption: tuple[list[_FlagFilterProperty], Mapping[str, Any]] | None = None
+    # The cohorts this write references that the user can't view. update() checks them again against the
+    # locked row, because another writer can remove a stored reference after validation.
+    _hidden_cohort_ids: frozenset[int] = frozenset()
 
     @functools.cached_property
     def _v2_write(self) -> bool:
@@ -2556,7 +2450,6 @@ class FeatureFlagSerializer(
                 # update() restores ciphertext for this sentinel without encrypting it again.
                 stored["payloads"] = dict.fromkeys(stored["payloads"], REDACTED_PAYLOAD_VALUE)
             return stored
-        self._checked_filter_references = True
 
         # `filters` arrives as the raw request dict, so the structural tier runs once below,
         # on the merged state.
@@ -2699,7 +2592,25 @@ class FeatureFlagSerializer(
         # a stored-violating flag in log-only mode must not slip a dependency cycle past them
         # or persist an unnormalized aggregation index. The dict filter keeps them tolerant of
         # the malformed groups the serde guard lets through.
-        well_formed_groups = _distribute_condition_aggregation(merged)
+        well_formed_groups = [condition for condition in merged["groups"] if isinstance(condition, dict)]
+
+        # Normalize: distribute the flag-level aggregation_group_type_index to each
+        # condition set that doesn't already have one, so every condition set
+        # explicitly carries its aggregation mode (including None for person-aggregated).
+        flag_level_aggregation = merged.get("aggregation_group_type_index")
+        for condition in well_formed_groups:
+            if "aggregation_group_type_index" not in condition:
+                condition["aggregation_group_type_index"] = flag_level_aggregation
+
+        # Derive the flag-level field from condition sets for backward compatibility.
+        # If all condition sets share the same aggregation, use that; when mixed,
+        # set to None since the evaluation engine reads per-condition aggregation.
+        condition_aggregations = [c.get("aggregation_group_type_index") for c in well_formed_groups]
+        if condition_aggregations:
+            if all(a == condition_aggregations[0] for a in condition_aggregations):
+                merged["aggregation_group_type_index"] = condition_aggregations[0]
+            else:
+                merged["aggregation_group_type_index"] = None
 
         # Check Early Access Feature constraint: no condition set can use group
         # aggregation if the flag is linked to an Early Access Feature.
@@ -2773,9 +2684,7 @@ class FeatureFlagSerializer(
             if located.prop.get("type") == "cohort":
                 cohort_conditions.append(located)
 
-        for initial_cohort in self._validate_condition_cohorts(
-            cohort_conditions, merged, stored_filters, self.instance
-        ):
+        for initial_cohort in self._validate_condition_cohorts(cohort_conditions, merged, stored_filters):
             # Static cohorts (including one-time snapshots) hold a
             # materialised person list.  The populating criteria may
             # still be stored on the record, but they are inert – the
@@ -2817,126 +2726,39 @@ class FeatureFlagSerializer(
 
         return merged
 
-    def _requested(self, field_name: str) -> Any:
-        """Return the request's value for a field as the field parses it, or `empty` when it is omitted or invalid.
-
-        The value includes the default a form-encoded request gets for an omitted field. The field itself
-        reports an invalid value.
-        """
-        if not isinstance(self.initial_data, Mapping):
-            return empty
-        field = self.fields[field_name]
-        value = field.get_value(self.initial_data)
-        if value is empty:
-            return empty
-        try:
-            return field.run_validation(value)
-        except serializers.ValidationError:
-            return empty
-
-    def _requests_matching_change(self, instance: FeatureFlag) -> bool:
-        requested = {field: value for field in _MATCHING_INPUT_FIELDS if (value := self._requested(field)) is not empty}
-        return _changes_matching_inputs(instance, requested)
-
-    def _decide_cohort_access_on_locked_flag(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
-        """Repeat the cohort checks for `write` against the locked row when they may have decided on other inputs.
-
-        That happens when another writer changed the flag after validation, or when the version check dropped the
-        validated filters, so that the write keeps the stored targeting.
-        """
-        if self._guard_inputs is None:
+    def _recheck_hidden_cohort_references(self, locked: FeatureFlag, write: Mapping[str, Any]) -> None:
+        """Raise if the written filters add a reference to a hidden cohort that the locked row lacks."""
+        if not self._hidden_cohort_ids or "filters" not in write:
             return
-        filters_dropped = self._checked_filter_references and "filters" not in write
-        if not filters_dropped and _cohort_guard_inputs(locked) == self._guard_inputs:
-            return
-        if "filters" in write and self._checked_filter_references:
-            if self._hidden_cohort_exemption is None:
-                return
-            cohort_conditions, merged = self._hidden_cohort_exemption
-            try:
-                self._validate_condition_cohorts(cohort_conditions, merged, locked.filters or {}, locked)
-            except serializers.ValidationError as exc:
-                raise serializers.ValidationError({"filters": exc.detail}) from exc
-        else:
-            attrs = {field: value for field, value in (self._guarded_attrs or {}).items() if field in write}
-            self._validate_stored_references(attrs, locked)
-
-    def _keeps_stored_matching(self, merged: Mapping[str, Any], stored_filters: Mapping[str, Any]) -> bool:
-        """Return whether `merged` matches the same people as the stored filters, with the same variants.
-
-        Incoming filters reach the comparison normalized. A flag saved before a normalization rule stores
-        the older form, so each stored part matches in its stored form or in a normalized form. The stored
-        filters are normalized whole, without groups, and one group at a time, because an invalid part
-        fails the normalization of everything it is validated with.
-        """
-        stored_groups = stored_filters.get("groups") or []
-        merged_groups = merged.get("groups") or []
-        if len(merged_groups) != len(stored_groups):
-            return False
-        context = {
-            FLAG_ID_CONTEXT_KEY: getattr(self.instance, "id", None),
-            PRESERVE_UNKNOWN_KEYS_CONTEXT_KEY: not _all_filters_rules_are_enforced(),
-        }
-        stored_forms: list[Mapping[str, Any]] = [stored_filters]
-        for data in (
-            flag_filters.without_payloads(stored_filters),
-            {key: value for key, value in stored_filters.items() if key not in _NON_MATCHING_FILTER_KEYS},
-        ):
-            structural = FeatureFlagFiltersSerializer(data=copy.deepcopy(data), context=context)
-            if structural.is_valid():
-                stored_forms.append(structural.validated_data)
-        stored_keys = {_filters_matching_key(form) for form in stored_forms}
-        for form in stored_forms:
-            # Every write distributes the aggregation before this comparison. The group keys already resolve
-            # each group's aggregation, so only the top-level key needs the distributed form.
-            groups = [dict(group) for group in form.get("groups") or [] if isinstance(group, dict)]
-            distributed = {**form, "groups": groups}
-            _distribute_condition_aggregation(distributed)
-            stored_keys.add(_filters_matching_key(distributed))
-        if _filters_matching_key(merged) not in stored_keys:
-            return False
-
-        stored_group_keys: list[set[str]] = [set() for _ in stored_groups]
-        for form in stored_forms:
-            form_groups = form.get("groups") or []
-            if len(form_groups) == len(stored_groups):
-                for keys, group in zip(stored_group_keys, form_groups):
-                    keys.add(_condition_group_key(group, form.get("aggregation_group_type_index")))
-        stored_aggregation = stored_filters.get("aggregation_group_type_index")
-        for keys, group in zip(stored_group_keys, stored_groups):
-            structural_group = FlagConditionGroupSerializer(data=copy.deepcopy(group), context=context)
-            if structural_group.is_valid():
-                keys.add(_condition_group_key(structural_group.validated_data, stored_aggregation))
-        merged_aggregation = merged.get("aggregation_group_type_index")
-        return all(
-            _condition_group_key(group, merged_aggregation) in keys
-            for group, keys in zip(merged_groups, stored_group_keys)
-        )
+        cohort_id = _added_hidden_cohort(write["filters"] or {}, locked.filters or {}, self._hidden_cohort_ids)
+        if cohort_id is not None:
+            raise serializers.ValidationError({"filters": _cohort_access_denied(cohort_id).detail})
 
     def _validate_condition_cohorts(
         self,
         cohort_conditions: list[_FlagFilterProperty],
         merged: Mapping[str, Any],
         stored_filters: Mapping[str, Any],
-        instance: FeatureFlag | None,
     ) -> list[Cohort]:
-        """Return the cohort each cohort condition targets, or raise if a condition can't be saved."""
+        """Return the cohort each cohort condition targets, or raise if a condition can't be saved.
+
+        A write may keep the stored references to a cohort the user can't view, but it may not add one.
+        Changing the operator, the negation, or the aggregation of a reference counts as adding one.
+        """
         if not cohort_conditions:
             return []
         cohorts_by_id = _load_condition_cohort_objects(
             [located.prop.get("value") for located in cohort_conditions], self.context["project_id"]
         )
         viewable_ids = _viewable_cohort_ids(cohorts_by_id.values(), self.context.get("request"))
-        exempt = bool(
-            cohorts_by_id.keys() - viewable_ids
-            and instance is not None
-            and not self._requests_matching_change(instance)
-            and self._keeps_stored_matching(merged, stored_filters)
-        )
-        if exempt:
-            self._hidden_cohort_exemption = (cohort_conditions, copy.deepcopy(merged))
+        hidden_ids = frozenset(cohorts_by_id.keys() - viewable_ids)
+        if hidden_ids:
+            added = _added_hidden_cohort(merged, stored_filters, hidden_ids)
+            if added is not None:
+                raise _cohort_access_denied(added)
+            self._hidden_cohort_ids = hidden_ids
         return [
-            _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids, require_view=not exempt)
+            _validate_cohort_reference(located.prop.get("value"), cohorts_by_id, viewable_ids)
             for located in cohort_conditions
         ]
 
@@ -3328,7 +3150,7 @@ class FeatureFlagSerializer(
 
                 if not self._v2_write:
                     # Runs after the version check, which drops the stale fields this write leaves unchanged.
-                    self._decide_cohort_access_on_locked_flag(locked_instance, validated_data)
+                    self._recheck_hidden_cohort_references(locked_instance, validated_data)
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
                     if rollback_change is not None:

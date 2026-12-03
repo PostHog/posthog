@@ -4836,38 +4836,6 @@ class TestExperimentService(APIBaseTest):
         assert experiment.feature_flag.filters == original_filters
         assert experiment.is_exposure_frozen is False
 
-    def test_freeze_exposure_checks_cohort_access_before_the_exposure_scan(self):
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        hidden = Cohort.objects.create(
-            team=self.team,
-            name="Hidden",
-            groups=[{"properties": [{"key": "email", "value": "x@example.com", "type": "person"}]}],
-            created_by=self._create_user("cohort-owner@example.com"),
-        )
-        AccessControl.objects.create(
-            team=self.team,
-            resource="cohort",
-            resource_id=str(hidden.pk),
-            access_level="none",
-            organization_member=self.organization_membership,
-        )
-        experiment = self._create_running_experiment(name="Freeze Hidden", feature_flag_key="freeze-hidden-flag")
-        flag = experiment.feature_flag
-        cohort_group = {"properties": [{"key": "id", "type": "cohort", "value": hidden.pk}], "rollout_percentage": 100}
-        flag.filters = {**flag.filters, "groups": [cohort_group]}
-        flag.save()
-        experiment.refresh_from_db()
-
-        with patch.object(ExperimentService, "_fetch_exposed_person_uuids") as exposure_scan:
-            with self.assertRaises(ValidationError) as ctx:
-                self._service().freeze_exposure(experiment, request=self._make_request())
-
-        assert "access to cohort" in str(ctx.exception)
-        exposure_scan.assert_not_called()
-
     @parameterized.expand(
         [
             # 4 of 100 unresolvable: within the deletion-noise tolerance, the freeze proceeds.
