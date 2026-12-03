@@ -756,11 +756,13 @@ class PropertySwapper(CloningVisitor):
         toTimeZone() changes how an instant is displayed, not the instant, so both sort the rows in the same order.
         With the stored column as the key, ClickHouse can skip data for `ORDER BY timestamp LIMIT n`, which it does
         not do through the wrapper.
-        A GROUP BY or DISTINCT query keeps the wrapper, because ClickHouse accepts only an ORDER BY key that is a
-        grouped expression, and the GROUP BY key is the wrapped column. A WITH FILL key keeps the wrapper, because
-        WITH FILL adds rows with values of the key expression, and those must match the selected expression.
+        A grouped or DISTINCT query keeps the wrapper, because ClickHouse accepts only an ORDER BY key that is a
+        grouped expression, and the grouped expression is the wrapped column. A WITH FILL key keeps the wrapper,
+        because WITH FILL adds rows with values of the key expression, and those must match the selected expression.
         """
-        if not self.setTimeZones or query.group_by or query.distinct or node.with_fill is not None:
+        from posthog.hogql.transforms.grouped_clauses import is_grouped  # noqa: PLC0415
+
+        if not self.setTimeZones or is_grouped(query) or query.distinct or node.with_fill is not None:
             return node
 
         expr = node.expr

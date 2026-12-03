@@ -2909,6 +2909,11 @@ class TestPrinter(BaseTest):
                 "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) ASC WITH FILL",
             ),
             (
+                "group_by_all",
+                "SELECT timestamp AS ts, count() FROM events GROUP BY ALL ORDER BY timestamp DESC",
+                "ORDER BY toTimeZone(events.timestamp, %(hogql_val_1)s) DESC",
+            ),
+            (
                 "other_table",
                 "SELECT key FROM groups ORDER BY created_at DESC",
                 "ORDER BY groups.created_at DESC",
