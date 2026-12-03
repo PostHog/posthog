@@ -30,10 +30,6 @@ EXIT_TIMEOUT = 2
 
 HINTS = (
     (
-        "isn't included in the free plan",
-        "Org on the free plan: see hogli tasks:doctor",
-    ),
-    (
         "AI gateway isn't configured",
         "hogli tasks:setup, then restart the stack",
     ),
