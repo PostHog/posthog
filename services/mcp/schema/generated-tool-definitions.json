@@ -17070,7 +17070,7 @@
         "feature_flag": "context-layer"
     },
     "task-context-wiki-dream-publish": {
-        "description": "Publish every page this dream staged as one dream commit with the run summary. Nothing lands if any page breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409; re-read it, stage it again, and publish again). The draft is kept until a publish succeeds.",
+        "description": "Publish every page this dream staged as one dream commit with the run summary. Nothing lands if any page breaks the wiki structure (400, with the errors to fix) or changed after the dream read it (409). A 409 drops the dream's staged edits to the pages it names: re-read them, stage the edits on the new version, and publish again. The rest of the draft is kept until a publish succeeds.",
         "category": "Context wiki",
         "feature": "context_layer",
         "summary": "Publish a dream's context wiki draft",
