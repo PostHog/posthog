@@ -639,8 +639,11 @@ class RedshiftClient(PostgreSQLClient):
 
 
 def _redact(message: str, secrets: list[str]) -> str:
-    for secret in secrets:
-        message = message.replace(secret, "***")
+    # The query holds each secret as an SQL literal, which doubles any single quote. Longer values go first,
+    # so that a secret that contains another secret is not broken up before it is matched.
+    variants = {variant for secret in secrets for variant in (secret, secret.replace("'", "''"))}
+    for variant in sorted(variants, key=len, reverse=True):
+        message = message.replace(variant, "***")
     return message
 
 

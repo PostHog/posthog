@@ -539,10 +539,16 @@ async def test_copy_keeps_aws_keys_out_of_traces(redshift_config, setup_postgres
         assert session_token not in exported
 
 
-async def test_copy_redacts_aws_keys_echoed_in_error_message(redshift_config, setup_postgres_test_db):
-    key_id = "AKIAFAKEKEYID"
-    secret = "fake-secret-access-key-for-error-test"
-    session_token = "fake-session-token-for-error-test"
+@pytest.mark.parametrize(
+    "key_id,secret,session_token,echoed_secret",
+    [
+        ("AKIAFAKEKEYID", "fake-secret-for-error-test", "fake-token-for-error-test", "fake-secret-for-error-test"),
+        ("AKIAFAKEKEYID", "AKIAFAKEKEYID'secret", "fake-token-for-error-test", "AKIAFAKEKEYID''secret"),
+    ],
+)
+async def test_copy_redacts_aws_keys_echoed_in_error_message(
+    redshift_config, setup_postgres_test_db, key_id, secret, session_token, echoed_secret
+):
     client = RedshiftClient(
         user=redshift_config["user"],
         password=redshift_config["password"],
@@ -551,7 +557,7 @@ async def test_copy_redacts_aws_keys_echoed_in_error_message(redshift_config, se
         database=redshift_config["database"],
         ssl_mode="prefer",
     )
-    echoed = psycopg.errors.InternalError_(f"S3 error, context: {key_id} {secret} {session_token}")
+    echoed = psycopg.errors.InternalError_(f"S3 error, context: {key_id} {echoed_secret} {session_token}")
     async with client.connect():
         with (
             mock.patch.object(psycopg.AsyncCursor, "execute", side_effect=echoed),
