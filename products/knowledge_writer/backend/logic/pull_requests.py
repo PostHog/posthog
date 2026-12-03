@@ -80,6 +80,7 @@ from .server_commit import (
     branch_holds_commit,
     build_commit,
     publish_ref,
+    update_ref,
 )
 from .writer_change import (
     WriterChange,
@@ -386,11 +387,17 @@ class JoinedPullRequest:
 
 
 @frozen
+class JoinedSourceLink:
+    joined_body: str
+    added_text: str
+    replaced_text: str
+
+
+@frozen
 class JoinedEdits:
     pull_request_number: int
     pull_request_node_id: str
-    unlinked_body: str
-    is_newly_linked: bool
+    source_link: JoinedSourceLink | None
     is_newly_draft: bool
 
 
@@ -1023,23 +1030,25 @@ def publish_joined_commit(
         return "joined_pull_request_closed"
     if pull_request_approval_times(github, writer.docs_repository, joined.number):
         return "joined_pull_request_approved"
-    unlinked_body = str(listed.get("body") or "")
     pull_request_node_id = str(listed.get("node_id") or "")
-    is_newly_linked = link_joined_source(github, writer.docs_repository, joined.number, unlinked_body, draft, flags)
+    source_link = joined_source_link(str(listed.get("body") or ""), source_urls_of(draft.requests), flags)
+    if source_link is not None:
+        link_joined_source(github, writer.docs_repository, joined.number, source_link)
     must_become_draft = not flags.is_ready_for_review and not listed.get("draft")
     if must_become_draft and not set_pull_request_draft(github, pull_request_node_id, is_draft=True):
-        if is_newly_linked:
-            unlink_joined_source(github, writer.docs_repository, joined.number, unlinked_body)
+        if source_link is not None:
+            unlink_joined_source(github, writer.docs_repository, joined.number, source_link)
         raise WriterPullRequestFailed("knowledge writer could not turn a joined pull request into a draft")
     edits = JoinedEdits(
         pull_request_number=joined.number,
         pull_request_node_id=pull_request_node_id,
-        unlinked_body=unlinked_body,
-        is_newly_linked=is_newly_linked,
+        source_link=source_link,
         is_newly_draft=must_become_draft,
     )
     try:
-        is_published = publish_ref(github, writer.docs_repository, joined.head_branch, commit, is_existing_branch=True)
+        is_published = update_ref(
+            github, writer.docs_repository, listed["base"]["repo"]["node_id"], joined.head_branch, commit
+        )
     except (DocsCommitFailed, *GITHUB_READ_ERRORS):
         if not branch_holds_commit(github, writer.docs_repository, joined.head_branch, commit):
             undo_joined_edits(github, writer.docs_repository, edits)
@@ -1051,8 +1060,8 @@ def publish_joined_commit(
 
 
 def undo_joined_edits(github: GitHubIntegration, docs_repository: str, edits: JoinedEdits) -> None:
-    if edits.is_newly_linked:
-        unlink_joined_source(github, docs_repository, edits.pull_request_number, edits.unlinked_body)
+    if edits.source_link is not None:
+        unlink_joined_source(github, docs_repository, edits.pull_request_number, edits.source_link)
     if edits.is_newly_draft:
         set_pull_request_draft(github, edits.pull_request_node_id, is_draft=False)
 
@@ -1061,22 +1070,20 @@ def link_joined_source(
     github: GitHubIntegration,
     docs_repository: str,
     pull_request_number: int,
-    body: str,
-    draft: DraftAttempt,
-    flags: DraftFlags,
-) -> bool:
-    joined_body = joined_pull_request_body(body, source_urls_of(draft.requests), flags)
-    if joined_body == body:
-        return False
-    updated = github.update_pull_request_body(docs_repository, pull_request_number, joined_body)
+    source_link: JoinedSourceLink,
+) -> None:
+    updated = github.update_pull_request_body(docs_repository, pull_request_number, source_link.joined_body)
     if not updated.get("success"):
         raise WriterPullRequestFailed(f"knowledge writer could not link a joined source: {updated.get('status_code')}")
-    return True
 
 
 def unlink_joined_source(
-    github: GitHubIntegration, docs_repository: str, pull_request_number: int, unlinked_body: str
+    github: GitHubIntegration, docs_repository: str, pull_request_number: int, source_link: JoinedSourceLink
 ) -> None:
+    unlinked_body = unlinked_pull_request_body(github, docs_repository, pull_request_number, source_link)
+    if unlinked_body is None:
+        logger.warning("knowledge_writer_joined_source_link_kept", pull_request_number=pull_request_number)
+        return
     restored = github.update_pull_request_body(docs_repository, pull_request_number, unlinked_body)
     if not restored.get("success"):
         logger.warning(
@@ -1084,6 +1091,19 @@ def unlink_joined_source(
             pull_request_number=pull_request_number,
             status_code=restored.get("status_code"),
         )
+
+
+def unlinked_pull_request_body(
+    github: GitHubIntegration, docs_repository: str, pull_request_number: int, source_link: JoinedSourceLink
+) -> str | None:
+    try:
+        listed = read_pull_request(github, docs_repository, pull_request_number)
+    except (WriterPullRequestFailed, *GITHUB_READ_ERRORS):
+        return None
+    current_body = str(listed.get("body") or "").replace("\r\n", "\n")
+    if current_body.count(source_link.added_text) != 1:
+        return None
+    return current_body.replace(source_link.added_text, source_link.replaced_text)
 
 
 def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str, *, is_draft: bool) -> bool:
@@ -1102,16 +1122,23 @@ def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str,
     return changed.get("isDraft") is is_draft
 
 
-def joined_pull_request_body(body: str, source_urls: list[str], flags: DraftFlags) -> str:
+def joined_source_link(body: str, source_urls: list[str], flags: DraftFlags) -> JoinedSourceLink | None:
     link_back = LINK_BACK_PATTERN.search(body)
     linked_urls = linked_source_urls(link_back)
     new_urls = [source_url for source_url in source_urls if source_url not in linked_urls]
     if not new_urls:
-        return body
+        return None
     sections = [*joined_flag_sections(new_urls, flags), link_back_block([*linked_urls, *new_urls])]
+    added_text = "\n\n".join(sections)
     if link_back is None:
-        return "\n\n".join([body.rstrip(), *sections])
-    return "\n\n".join([body[: link_back.start()].rstrip(), *sections]) + body[link_back.end() :]
+        return JoinedSourceLink(
+            joined_body=f"{body.rstrip()}\n\n{added_text}", added_text=f"\n\n{added_text}", replaced_text=""
+        )
+    return JoinedSourceLink(
+        joined_body=f"{body[: link_back.start()].rstrip()}\n\n{added_text}{body[link_back.end() :]}",
+        added_text=added_text,
+        replaced_text=link_back.group(0),
+    )
 
 
 def linked_source_urls(link_back: re.Match[str] | None) -> list[str]:

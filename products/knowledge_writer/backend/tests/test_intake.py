@@ -190,6 +190,7 @@ STRUCTURED_NEW_PAGE_PATCH = "\n".join(
 COMMIT_URL = f"https://github.com/PostHog/posthog/commit/{'a' * 40}"
 OPENED_PULL_REQUEST_NUMBER = 9
 OPENED_PULL_REQUEST_NODE_ID = "PR_kwDOtest9"
+DOCS_REPOSITORY_NODE_ID = "R_kgDOtest"
 WRITER_HEAD_BRANCH = "knowledge-writer/0123456789ab"
 OPENED_PULL_REQUEST_URL = f"https://github.com/PostHog/posthog.com/pull/{OPENED_PULL_REQUEST_NUMBER}"
 OPENED = {"success": True, "pr_url": OPENED_PULL_REQUEST_URL, "pr_number": OPENED_PULL_REQUEST_NUMBER}
@@ -330,7 +331,7 @@ class DocsGitHub:
         self.is_draft = False
         self.is_draft_change_refused = False
         self.updated_refs: list[dict] = []
-        self.updated_bodies: list[str] = []
+        self.body_edit = ""
         self.closed_pull_request_count = 0
         self.published_page_paths = published_page_paths
         self.lookup_error = lookup_error
@@ -374,22 +375,13 @@ class DocsGitHub:
                 text="Reviews may only be requested from collaborators.",
                 json=MagicMock(return_value={"requested_reviewers": requested}),
             )
-        if method == "PATCH" and "/git/refs/heads/" in path and self.moved_branch_tip is not None:
-            self.branch_tip = self.moved_branch_tip
-            return MagicMock(status_code=422, text="Update is not a fast forward")
-        if method == "PATCH" and "/git/refs/heads/" in path and self.ref_update_status_code != 200:
-            return MagicMock(status_code=self.ref_update_status_code, text="unavailable")
-        if method == "PATCH" and "/git/refs/heads/" in path:
-            self.updated_refs.append(kwargs["json_body"])
-            self.branch_tip = kwargs["json_body"]["sha"]
-            return MagicMock(status_code=200)
         if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}") and self.body_status_code != 200:
             return MagicMock(status_code=self.body_status_code, text="unavailable")
         if method == "PATCH" and path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}"):
             if kwargs["json_body"] == {"state": "closed"}:
                 self.closed_pull_request_count += 1
                 return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
-            self.updated_bodies.append(kwargs["json_body"]["body"])
+            self.opened_pull_request["body"] = kwargs["json_body"]["body"]
             return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}/reviews"):
             return _replied(
@@ -449,12 +441,9 @@ class DocsGitHub:
                     "state": self.pull_request_state,
                     "closed_at": self.pull_request_closed_at,
                     "merged_at": self.pull_request_merged_at,
-                    "base": {"ref": PERSON_HEAD_BRANCH},
+                    "base": {"ref": PERSON_HEAD_BRANCH, "repo": {"node_id": DOCS_REPOSITORY_NODE_ID}},
                     "draft": self.is_draft,
-                    "body": next(
-                        (listed["body"] for listed in self.listed if listed["number"] == OPENED_PULL_REQUEST_NUMBER),
-                        "",
-                    ),
+                    "body": self.opened_pull_request["body"],
                     "requested_reviewers": self.requested_logins_payload(),
                 }
             )
@@ -490,6 +479,13 @@ class DocsGitHub:
             "parents": [{"sha": parent} for parent in created["parents"]],
         }
 
+    @property
+    def opened_pull_request(self) -> dict:
+        return next(
+            (listed for listed in self.listed if listed["number"] == OPENED_PULL_REQUEST_NUMBER),
+            {"body": ""},
+        )
+
     def requested_logins_payload(self) -> list[dict]:
         return [{"login": login} for login in self.requested_reviewers]
 
@@ -502,6 +498,9 @@ class DocsGitHub:
         )
         if draft_mutation is not None:
             return self.change_draft_state(draft_mutation, variables["pullRequest"])
+        if "updateRefs" in query:
+            [ref_update] = variables["refUpdates"]
+            return self.update_branch(ref_update, variables["repositoryId"])
         if "pullRequests" in query:
             return self.open_pull_requests_page()
         if "defaultBranchRef" in query:
@@ -520,6 +519,18 @@ class DocsGitHub:
             if path in self.graphql_failing_paths
         ]
         return _replied({"data": {"repository": objects}, **({"errors": errors} if errors else {})})
+
+    def update_branch(self, ref_update: dict, repository_node_id: str) -> MagicMock:
+        self.opened_pull_request["body"] += self.body_edit
+        self.branch_tip = self.moved_branch_tip or self.branch_tip
+        if self.ref_update_status_code != 200:
+            return MagicMock(status_code=self.ref_update_status_code, text="unavailable")
+        is_tip_expected = ref_update.get("beforeOid", self.branch_tip) == self.branch_tip
+        if repository_node_id != DOCS_REPOSITORY_NODE_ID or not is_tip_expected:
+            return _replied({"data": {"updateRefs": None}, "errors": [{"message": "Ref cannot be updated."}]})
+        self.updated_refs.append(ref_update)
+        self.branch_tip = ref_update["afterOid"]
+        return _replied({"data": {"updateRefs": {"clientMutationId": None}}})
 
     def change_draft_state(self, mutation_name: str, pull_request_node_id: str) -> MagicMock:
         if self.is_draft_change_refused or pull_request_node_id != OPENED_PULL_REQUEST_NODE_ID:
@@ -1786,6 +1797,12 @@ EARLIER_SOURCE_URL = f"https://github.com/PostHog/posthog/commit/{'d' * 40}"
             id="undoes_its_link_and_draft_when_the_branch_moved",
         ),
         pytest.param(
+            {"moved_branch_tip": BASE_SHA, "body_edit": "\n\nA reviewer's note."},
+            "refused",
+            "branch_moved",
+            id="undoes_only_its_own_body_edit_when_a_person_rewound_the_branch_and_edited_the_body",
+        ),
+        pytest.param(
             {"ref_update_status_code": 502},
             "failed",
             "publish_failed",
@@ -1821,6 +1838,7 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
     assert started.status == "started"
     assert started.task_id is not None
     assert tasks_facade.read_task_state_entry(started.task_id, team.id, BASE_SHA_STATE_KEY) == JOINED_HEAD_SHA
+    docs_github.branch_tip = JOINED_HEAD_SHA
     for attribute_name, value in github_state_at_publish.items():
         setattr(docs_github, attribute_name, value)
     with patch(CREATE_PULL_REQUEST), patch(CAPTURE_DRAFT) as scoped_capture:
@@ -1829,8 +1847,15 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
     is_joined = expected_outcome == "joined"
     assert docs_github.created_branches == []
     assert docs_github.commits[0]["parents"] == [JOINED_HEAD_SHA]
-    assert docs_github.updated_refs == ([{"sha": docs_github.commit_shas[0], "force": False}] if is_joined else [])
-    final_body = (docs_github.updated_bodies or [earlier_body])[-1]
+    expected_ref_update = {
+        "name": f"refs/heads/{WRITER_HEAD_BRANCH}",
+        "beforeOid": JOINED_HEAD_SHA,
+        "afterOid": docs_github.commit_shas[0],
+        "force": False,
+    }
+    assert docs_github.updated_refs == ([expected_ref_update] if is_joined else [])
+    final_body = docs_github.opened_pull_request["body"]
+    assert is_joined or final_body == earlier_body + docs_github.body_edit
     final_linked_section = final_body.split(LINK_BACK_START, 1)[1]
     assert (
         EARLIER_SOURCE_URL in final_linked_section,
