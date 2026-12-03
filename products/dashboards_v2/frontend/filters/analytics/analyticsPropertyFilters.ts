@@ -1,6 +1,12 @@
 import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
-import { type EventPropertyFilter, type PersonPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
+import {
+    type CohortPropertyFilter,
+    type EventPropertyFilter,
+    type PersonPropertyFilter,
+    PropertyFilterType,
+    PropertyOperator,
+} from '~/types'
 
 import {
     BREAKDOWN_FILTER_TYPE,
@@ -24,7 +30,7 @@ function isSelectFilter(filter: AppliedFilter): filter is AppliedFilter<SelectFi
     return filter.type === SELECT_FILTER_TYPE && Array.isArray(filter.value)
 }
 
-export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter
+export type AnalyticsPropertyFilter = EventPropertyFilter | PersonPropertyFilter | CohortPropertyFilter
 
 /**
  * The applied filters an analytics query understands, as property filters to add to its `properties`. A query runner
@@ -35,6 +41,14 @@ export function analyticsPropertyFilters(filters: AppliedFilter[]): AnalyticsPro
     return filters.flatMap((filter): AnalyticsPropertyFilter[] => {
         if (isPropertyFilter(filter)) {
             const { key, source } = filter.config
+            if (source === 'cohort') {
+                return filter.value.map(({ operator }) => ({
+                    type: PropertyFilterType.Cohort,
+                    key: 'id',
+                    value: Number(key),
+                    operator,
+                }))
+            }
             return filter.value.map(({ operator, value }) => {
                 const condition = { key, operator, value: value ?? operator }
                 return source === 'person'
