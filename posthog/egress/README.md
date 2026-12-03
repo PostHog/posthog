@@ -164,7 +164,9 @@ Response handling, such as what to do on a 403 or 429, stays with the caller.
 
 Two semgrep rules in `.semgrep/rules/devex/` fail CI on a raw call that bypasses a domain: `github-api-calls-go-through-egress` (a `requests` call that names `api.github.com`) and `slack-api-calls-go-through-egress` (a `requests` call that names `slack.com/api`, or a bare `WebClient`).
 A `-wide` twin of each rule catches the other shapes: a URL bound to a variable or constant, `requests.Session`, `httpx`, `aiohttp`, `urllib.request`, and an aliased Slack SDK client.
-No rule covers the other domains, another language, or a caller under `tools/`.
+A new domain ships the same pair for its host in `.semgrep/rules/devex/<domain>-api-calls-go-through-egress.yaml`, with `posthog/egress/**`, tests and `products/warehouse_sources/**` excluded, because warehouse sources keep their own clients.
+When raw calls to the host already exist, the rule starts at `WARNING`, which blocks only new findings, and moves to `ERROR` once those calls go through the domain.
+No rule covers a domain shipped without one, another language, or a caller under `tools/`.
 
 ## The one identity rule
 
@@ -203,5 +205,6 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
+8. **Add the semgrep rule pair for the host**, copied from the Slack rules, so a raw call to the vendor fails CI and its message names the domain helper (see [Transport](#transport)).
 
 Keep the subpackage free of `posthog.models` imports, and remember the limiter is non-blocking: the caller owns the back-off.

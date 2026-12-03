@@ -83,6 +83,7 @@ Copy their layout, not their `EgressMetrics(...)`.
 - **Keep the domain at the wire.** A domain holds admission, recording, the SDK hook if any, and typed calls for the endpoints its callers use. Credential storage and refresh, authorization checks, and turning a response into product data stay with their owner. For example, rendering a Notion page as Markdown stays in the product, and `LinearIntegration` keeps its workspace permission checks.
 - **The limiter never blocks.** The caller catches `<Domain>EgressBudgetExhausted` and backs off, defers, or degrades. A caller that folds exceptions into "not found" must catch it first.
 - **A caller that walks pages paces** with `pace_seconds` and `admission_interval_seconds` instead of getting denied.
+- **Ship a semgrep rule pair for the host.** Copy the Slack rules, name the domain helper in the message, and exclude `posthog/egress/**`, tests and the warehouse sources. Use `WARNING` while raw calls to the host still exist.
 
 ## Change an existing domain
 
