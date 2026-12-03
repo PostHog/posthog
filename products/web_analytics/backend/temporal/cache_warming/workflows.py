@@ -10,8 +10,11 @@ from posthog.temporal.common.base import PostHogWorkflow
 
 with workflow.unsafe.imports_passed_through():
     from products.web_analytics.backend.temporal.cache_warming.activities import (
+        INVALID_INPUTS_ERROR,
         delete_run_queries_activity,
+        invalid_inputs_reason,
         publish_volume_floor_activity,
+        run_key_for,
         select_warmable_queries_activity,
         warm_shard_activity,
     )
@@ -36,25 +39,30 @@ class WebAnalyticsCacheWarmingWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: CacheWarmingInputs) -> CacheWarmingResult:
-        run_key = workflow.info().run_id
-        if not inputs.dry_run:
+        invalid = invalid_inputs_reason(inputs)
+        if invalid is not None:
+            raise ApplicationError(invalid, type=INVALID_INPUTS_ERROR, non_retryable=True)
+        run_key = run_key_for(workflow.now(), workflow.info().run_id)
+        scoped = bool(inputs.team_ids) or inputs.limit > 0
+        if not inputs.dry_run and not scoped:
             await workflow.execute_activity(
                 publish_volume_floor_activity,
                 start_to_close_timeout=timedelta(minutes=10),
                 heartbeat_timeout=timedelta(minutes=2),
                 retry_policy=SHORT_ACTIVITY_RETRY,
             )
-        selection = await workflow.execute_activity(
-            select_warmable_queries_activity,
-            SelectionInputs(run_key=run_key, request=inputs),
-            start_to_close_timeout=timedelta(minutes=20),
-            heartbeat_timeout=timedelta(minutes=2),
-            retry_policy=SHORT_ACTIVITY_RETRY,
-        )
-        if inputs.dry_run:
-            return CacheWarmingResult(shape_count=selection.shape_count, team_count=selection.team_count, outcomes={})
-
         try:
+            selection = await workflow.execute_activity(
+                select_warmable_queries_activity,
+                SelectionInputs(run_key=run_key, request=inputs),
+                start_to_close_timeout=timedelta(minutes=20),
+                heartbeat_timeout=timedelta(minutes=2),
+                retry_policy=SHORT_ACTIVITY_RETRY,
+            )
+            if inputs.dry_run:
+                return CacheWarmingResult(
+                    shape_count=selection.shape_count, team_count=selection.team_count, outcomes={}
+                )
             results = await asyncio.gather(
                 *(
                     workflow.execute_activity(
@@ -76,7 +84,7 @@ class WebAnalyticsCacheWarmingWorkflow(PostHogWorkflow):
         finally:
             await workflow.execute_activity(
                 delete_run_queries_activity,
-                selection,
+                run_key,
                 start_to_close_timeout=timedelta(minutes=2),
                 retry_policy=SHORT_ACTIVITY_RETRY,
             )

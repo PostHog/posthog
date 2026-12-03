@@ -2,7 +2,7 @@ import gzip
 import json
 import uuid
 import logging
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from posthog.test.base import BaseTest
@@ -18,6 +18,7 @@ from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.models import Team
 from posthog.models.instance_setting import override_instance_config
+from posthog.storage.object_storage import ObjectStorageError
 from posthog.temporal.common.registration import validate_registration
 
 from products.web_analytics.backend.facade.temporal import TEMPORAL
@@ -37,19 +38,26 @@ UNSUPPORTED_DEMAND = json.dumps({"lane": "demand", "outcome": "unsupported"}, so
 
 
 class _FakeObjectStorage:
-    def __init__(self) -> None:
+    def __init__(self, undeletable: frozenset[str] = frozenset()) -> None:
         self.store: dict[str, bytes] = {}
+        self.undeletable = undeletable
 
     def write(self, key: str, content: bytes) -> None:
         self.store[key] = content
 
-    def read_bytes(self, key: str, missing_ok: bool = False) -> bytes | None:
+    def read_bytes(self, key: str, *, missing_ok: bool = False) -> bytes | None:
+        if key not in self.store and not missing_ok:
+            raise ObjectStorageError(f"no such key {key}")
         return self.store.get(key)
+
+    def iter_keys(self, prefix: str) -> list[str]:
+        return [key for key in self.store if key.startswith(prefix)]
 
     def delete_objects(self, keys: list[str]) -> list[str]:
         for key in keys:
-            self.store.pop(key, None)
-        return []
+            if key not in self.undeletable:
+                self.store.pop(key, None)
+        return [key for key in keys if key in self.undeletable]
 
 
 def _shape(team_id: int, n: int) -> dict:
@@ -64,9 +72,10 @@ def _shape(team_id: int, n: int) -> dict:
 
 
 class _FakeActivities:
-    def __init__(self, shard_count: int, failing_shard: int | None) -> None:
+    def __init__(self, shard_count: int, failing_shard: int | None, select_fails: bool) -> None:
         self.shard_count = shard_count
         self.failing_shard = failing_shard
+        self.select_fails = select_fails
         self.calls: list[str] = []
         self.shards: list[int] = []
 
@@ -78,6 +87,8 @@ class _FakeActivities:
         @activity.defn(name="web-analytics-cache-warming-select")
         async def select(inputs: SelectionInputs) -> SelectionResult:
             self.calls.append("select")
+            if self.select_fails:
+                raise ApplicationError("selection broke", non_retryable=True)
             shard_count = 0 if inputs.request.dry_run else self.shard_count
             return SelectionResult(run_key=inputs.run_key, shard_count=shard_count, shape_count=12, team_count=4)
 
@@ -94,38 +105,69 @@ class _FakeActivities:
             )
 
         @activity.defn(name="web-analytics-cache-warming-cleanup")
-        async def cleanup(selection: SelectionResult) -> None:
+        async def cleanup(run_key: str) -> None:
             self.calls.append("cleanup")
 
         return [floor, select, shard, cleanup]
 
 
+WARMED_EVERY_SHARD = CacheWarmingResult(
+    shape_count=12, team_count=4, outcomes={"queries_warmed": 8, "queries_failed": 4}
+)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "dry_run,failing_shard,expected_calls,expected_shards,expected_result",
+    "inputs,failing_shard,select_fails,expected_calls,expected_shards,expected_result",
     [
-        (
-            False,
+        pytest.param(
+            CacheWarmingInputs(),
             None,
+            False,
             ["floor", "select", "cleanup"],
             [0, 1, 2, 3],
-            CacheWarmingResult(shape_count=12, team_count=4, outcomes={"queries_warmed": 8, "queries_failed": 4}),
+            WARMED_EVERY_SHARD,
+            id="full",
         ),
-        (False, 1, ["floor", "select", "cleanup"], [0, 1, 2, 3], None),
-        (True, None, ["select"], [], CacheWarmingResult(shape_count=12, team_count=4, outcomes={})),
+        pytest.param(
+            CacheWarmingInputs(), 1, False, ["floor", "select", "cleanup"], [0, 1, 2, 3], None, id="shard_fails"
+        ),
+        pytest.param(
+            CacheWarmingInputs(team_ids=[2]),
+            None,
+            False,
+            ["select", "cleanup"],
+            [0, 1, 2, 3],
+            WARMED_EVERY_SHARD,
+            id="scoped_skips_floor",
+        ),
+        pytest.param(
+            CacheWarmingInputs(dry_run=True),
+            None,
+            False,
+            ["select", "cleanup"],
+            [],
+            CacheWarmingResult(shape_count=12, team_count=4, outcomes={}),
+            id="dry_run",
+        ),
+        pytest.param(CacheWarmingInputs(), None, True, ["floor", "select", "cleanup"], [], None, id="selection_fails"),
+        pytest.param(CacheWarmingInputs(limit=-1), None, False, [], [], None, id="negative_limit"),
+        pytest.param(CacheWarmingInputs(mode="bogus"), None, False, [], [], None, id="bad_mode"),  # type: ignore[arg-type]
+        pytest.param(CacheWarmingInputs(release_window_seconds=99999), None, False, [], [], None, id="window_too_wide"),
     ],
 )
 async def test_workflow_runs_every_shard_and_cleans_up(
     caplog: pytest.LogCaptureFixture,
-    dry_run: bool,
+    inputs: CacheWarmingInputs,
     failing_shard: int | None,
+    select_fails: bool,
     expected_calls: list[str],
     expected_shards: list[int],
     expected_result: CacheWarmingResult | None,
 ) -> None:
     caplog.set_level(logging.INFO, logger="temporalio.workflow")
     caplog.set_level(logging.INFO, logger="temporalio.activity")
-    fakes = _FakeActivities(shard_count=4, failing_shard=failing_shard)
+    fakes = _FakeActivities(shard_count=4, failing_shard=failing_shard, select_fails=select_fails)
     task_queue = str(uuid.uuid4())
     async with await WorkflowEnvironment.start_time_skipping() as env:
         async with Worker(
@@ -137,7 +179,7 @@ async def test_workflow_runs_every_shard_and_cleans_up(
         ):
             run = env.client.execute_workflow(
                 WebAnalyticsCacheWarmingWorkflow.run,
-                CacheWarmingInputs(dry_run=dry_run),
+                inputs,
                 id=str(uuid.uuid4()),
                 task_queue=task_queue,
                 execution_timeout=timedelta(minutes=1),
@@ -149,6 +191,32 @@ async def test_workflow_runs_every_shard_and_cleans_up(
                 assert await run == expected_result
     assert fakes.calls == expected_calls
     assert sorted(fakes.shards) == expected_shards
+
+
+def test_cleanup_deletes_its_own_run_and_expired_runs_and_raises_on_kept_files() -> None:
+    now = datetime(2026, 12, 2, 12, tzinfo=UTC)
+    own = activities.run_key_for(now, "own")
+    expired = activities.run_key_for(now - timedelta(hours=8), "expired")
+    running = activities.run_key_for(now - timedelta(hours=2), "running")
+    storage = _FakeObjectStorage()
+    with patch.object(activities, "object_storage", storage):
+        for run_key in (own, expired, running):
+            activities.write_run_queries(run_key, [_shape(2, 0)], shard_count=2)
+        activities.delete_run_queries(own, now)
+    assert sorted(storage.store) == [activities.run_queries_key(running, index) for index in range(2)]
+
+    storage = _FakeObjectStorage(undeletable=frozenset({activities.run_queries_key(own, 0)}))
+    with patch.object(activities, "object_storage", storage):
+        activities.write_run_queries(own, [_shape(2, 0)], shard_count=2)
+        with pytest.raises(RuntimeError):
+            activities.delete_run_queries(own, now)
+
+
+def test_missing_shard_fails_without_retrying() -> None:
+    with patch.object(activities, "object_storage", _FakeObjectStorage()):
+        with pytest.raises(ApplicationError) as raised:
+            activities.read_run_queries("run", 0)
+    assert raised.value.non_retryable
 
 
 @pytest.mark.asyncio
@@ -229,13 +297,6 @@ class TestCacheWarmingActivities(BaseTest):
         self.assertEqual(result.shard_count, 0)
         for shard_index in range(3):
             self.assertNotIn(activities.run_queries_key("run", shard_index), self.storage.store)
-
-    @parameterized.expand([("bad_mode", {"mode": "bogus"}), ("window_too_wide", {"release_window_seconds": 99999})])
-    def test_invalid_manual_inputs_fail_without_retrying(self, _name: str, overrides: dict) -> None:
-        with self.assertRaises(ApplicationError) as raised:
-            self._select(**overrides)
-
-        self.assertTrue(raised.exception.non_retryable)
 
     def test_each_shard_warms_only_its_own_teams_and_reports_counter_increases(self) -> None:
         shapes = [

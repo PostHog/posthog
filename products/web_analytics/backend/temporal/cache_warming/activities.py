@@ -5,7 +5,8 @@ import logging
 import dataclasses
 import multiprocessing
 from concurrent.futures import ProcessPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from typing import get_args
 
 import django
 
@@ -20,10 +21,13 @@ from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.utils import asyncify
 
 from products.web_analytics.backend.temporal.cache_warming.types import (
+    EXECUTION_TIMEOUT,
+    CacheWarmingInputs,
     SelectionInputs,
     SelectionResult,
     ShardInputs,
     ShardResult,
+    WarmingMode,
 )
 from products.web_analytics.backend.warming import demand_selection, volume_floor, warm_pass
 
@@ -33,9 +37,26 @@ PASS_LOG = logging.getLogger(warm_pass.__name__)
 INVALID_INPUTS_ERROR = "InvalidWarmingInputs"
 PASS_DEADLINE_ERROR = "WarmingPassDeadlineExceeded"
 
+RUN_QUERIES_PREFIX = "web_analytics/warming_runs"
+RUN_HOUR_FORMAT = "%Y%m%d%H"
+
+
+def run_key_for(started_at: datetime, run_id: str) -> str:
+    return f"{started_at.astimezone(UTC):{RUN_HOUR_FORMAT}}/{run_id}"
+
 
 def run_queries_key(run_key: str, shard_index: int) -> str:
-    return f"web_analytics/warming_runs/{run_key}/{shard_index}.json.gz"
+    return f"{RUN_QUERIES_PREFIX}/{run_key}/{shard_index}.json.gz"
+
+
+def invalid_inputs_reason(inputs: CacheWarmingInputs) -> str | None:
+    if inputs.mode not in get_args(WarmingMode):
+        return f"mode must be one of {', '.join(get_args(WarmingMode))}"
+    if inputs.limit < 0:
+        return "limit must be 0 (no limit) or positive"
+    if not 0 <= inputs.release_window_seconds <= warm_pass.WARMING_RELEASE_WINDOW_SECONDS:
+        return f"release_window_seconds must be between 0 and {warm_pass.WARMING_RELEASE_WINDOW_SECONDS}"
+    return None
 
 
 def write_run_queries(run_key: str, queries: list[dict], shard_count: int) -> None:
@@ -47,7 +68,7 @@ def write_run_queries(run_key: str, queries: list[dict], shard_count: int) -> No
 
 
 def read_run_queries(run_key: str, shard_index: int) -> list[dict]:
-    raw = object_storage.read_bytes(run_queries_key(run_key, shard_index))
+    raw = object_storage.read_bytes(run_queries_key(run_key, shard_index), missing_ok=True)
     if raw is None:
         raise ApplicationError(f"Warming run {run_key} has no stored shard {shard_index}", non_retryable=True)
     return json.loads(gzip.decompress(raw))
@@ -83,20 +104,11 @@ def publish_volume_floor_activity() -> None:
 @asyncify
 def select_warmable_queries_activity(inputs: SelectionInputs) -> SelectionResult:
     request = inputs.request
-    if not 0 <= request.release_window_seconds <= warm_pass.WARMING_RELEASE_WINDOW_SECONDS:
-        raise ApplicationError(
-            f"release_window_seconds must be between 0 and {warm_pass.WARMING_RELEASE_WINDOW_SECONDS}",
-            type=INVALID_INPUTS_ERROR,
-            non_retryable=True,
-        )
     with HeartbeaterSync(logger=LOGGER):
         selection = demand_selection.select_warmable_queries(PASS_LOG)
-        try:
-            queries = warm_pass.scope_queries(
-                selection.queries, mode=request.mode, team_ids=request.team_ids, limit=request.limit
-            )
-        except ValueError as error:
-            raise ApplicationError(str(error), type=INVALID_INPUTS_ERROR, non_retryable=True) from error
+        queries = warm_pass.scope_queries(
+            selection.queries, mode=request.mode, team_ids=request.team_ids, limit=request.limit
+        )
         LOGGER.info("web_analytics_warming_selection", **dataclasses.asdict(selection.summary))
         if request.dry_run:
             shard_count = 0
@@ -156,9 +168,30 @@ async def warm_shard_activity(inputs: ShardInputs) -> ShardResult:
     return result
 
 
+def _is_expired_run_key(key: str, cutoff: datetime) -> bool:
+    hour = key.removeprefix(f"{RUN_QUERIES_PREFIX}/").split("/", 1)[0]
+    try:
+        return datetime.strptime(hour, RUN_HOUR_FORMAT).replace(tzinfo=UTC) < cutoff
+    except ValueError:
+        return True
+
+
+def delete_run_queries(run_key: str, now: datetime) -> None:
+    own_prefix = f"{RUN_QUERIES_PREFIX}/{run_key}/"
+    cutoff = now - EXECUTION_TIMEOUT - timedelta(hours=1)
+    keys = [
+        key
+        for key in object_storage.iter_keys(f"{RUN_QUERIES_PREFIX}/")
+        if key.startswith(own_prefix) or _is_expired_run_key(key, cutoff)
+    ]
+    if not keys:
+        return
+    failed = object_storage.delete_objects(keys)
+    if failed:
+        raise RuntimeError(f"Object storage kept {len(failed)} of {len(keys)} warming run files")
+
+
 @activity.defn(name="web-analytics-cache-warming-cleanup")
 @asyncify
-def delete_run_queries_activity(selection: SelectionResult) -> None:
-    object_storage.delete_objects(
-        [run_queries_key(selection.run_key, shard_index) for shard_index in range(selection.shard_count)]
-    )
+def delete_run_queries_activity(run_key: str) -> None:
+    delete_run_queries(run_key, datetime.now(UTC))

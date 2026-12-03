@@ -79,8 +79,9 @@ paused. Unpause it in the Temporal UI only after stopping the Dagster schedule, 
 two warmers never run the same hour. Deploys keep the pause.
 
 Each run publishes the volume floor and writes the selection to object storage, one file
-per shard, under `web_analytics/warming_runs/<run id>/<shard>.json.gz`. It then warms
-one activity per shard (each in its own spawned process) and deletes the files. Queries
+per shard, under `web_analytics/warming_runs/<start hour>/<run id>/<shard>.json.gz`. It
+then warms one activity per shard (each in its own spawned process) and deletes the
+files, along with any files a run older than the execution timeout left behind. Queries
 run as the `web_analytics` ClickHouse user.
 
 Start a targeted run with the same inputs the Launchpad config takes, plus `dry_run`:
@@ -91,5 +92,7 @@ temporal workflow start --type web-analytics-cache-warming \
   --input '{"mode": "refresh", "team_ids": [2], "limit": 500, "release_window_seconds": 0, "dry_run": false}'
 ```
 
-A manual run is not blocked by the scheduled run, so keep `limit` small and start it
-outside the :03 to :25 window.
+Invalid inputs fail the run before it does any work. A run scoped by `team_ids` or
+`limit` skips the fleet-wide volume floor and reuses the last published one. A manual
+run is not blocked by the scheduled run, so keep `limit` small and start it outside the
+:03 to :25 window. Pause the schedule before a manual run with no scope.
