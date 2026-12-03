@@ -385,37 +385,48 @@ describe('hog error-tracking upload', () => {
         }
     })
 
-    // `bun build --compile --minify --sourcemap=external --outfile app` output from Bun 1.4.2. A Mach-O
-    // header stands in for the executable, which is about 60 MB.
+    // `bun build --compile --minify --sourcemap=external --outfile app` output from Bun 1.4.2. A Mach-O or
+    // Windows header stands in for the executable, which is about 60 MB.
     const BUN_COMPILED_MAP =
         '{\n  "version": 3,\n  "sources": ["src/lib/helper.ts", "src/index.ts"],\n  "sourcesContent": [\n    "export function checkout(cart: string[]): number {\\n    if (cart.length === 0) {\\n        throw new Error(\'The cart is empty\')\\n    }\\n    return cart.length\\n}\\n",\n    "import { checkout } from \'./lib/helper\'\\n\\ntry {\\n    checkout([])\\n} catch (error) {\\n    console.log((error as Error).stack)\\n}\\n"\n  ],\n  "mappings": ";AAAO,SAAS,CAAQ,CAAC,EAAwB,CAC7C,GAAI,EAAK,SAAW,EAChB,MAAU,MAAM,mBAAmB,EAEvC,OAAO,EAAK,OCFhB,GAAI,CACA,EAAS,CAAC,CAAC,EACb,MAAO,EAAO,CACZ,QAAQ,IAAK,EAAgB,KAAK",\n  "debugId": "0DEC47A8FA89B47E64756E2164756E21",\n  "names": []\n}'
     const BUN_COMPILED_DEBUG_ID = '0DEC47A8FA89B47E64756E2164756E21'
-    const BUN_EXECUTABLE = new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
 
-    test('upload sends only the map next to a Bun executable, under its debug ID, and --delete-after deletes only that map', async () => {
-        const staleMap =
-            '{"version":3,"sources":["src/old.ts"],"sourcesContent":["export const old = 1"],"names":[],"mappings":"AAAA","debugId":"6C1D3A7F0E2B4C9864756E2164756E21"}'
-        const folder = project({ 'compiled/app.map': BUN_COMPILED_MAP, 'compiled/stale.js.map': staleMap })
-        writeFileSync(join(folder, 'compiled/app'), BUN_EXECUTABLE)
-
-        const result = await runHog(['et', 'upload', 'compiled', '--delete-after'], {
-            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
-            cwd: folder,
-            useDisk: true,
-            respond: (url) =>
-                url.endsWith('/bulk_check_upload')
-                    ? { status: 200, body: { chunk_ids_to_upload: [] } }
-                    : { status: 404, body: { detail: 'Not found.' } },
-        })
-
-        expect(result.exitCode).toBe(EXIT_SUCCESS)
-        expect(result.json()).toMatchObject({
-            symbolSets: [{ path: 'compiled/app.map', kind: 'js', chunkId: BUN_COMPILED_DEBUG_ID }],
+    test.each([
+        {
+            platform: 'macOS',
+            executable: 'compiled/app',
+            header: [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01],
             skipped: [{ path: 'compiled/app', reason: expect.stringContaining('compiled/app.map') }],
-            deletedMaps: ['compiled/app.map'],
-        })
-        expect(readFileSync(join(folder, 'compiled/app'))).toEqual(Buffer.from(BUN_EXECUTABLE))
-    })
+        },
+        { platform: 'Windows', executable: 'compiled/app.exe', header: [0x4d, 0x5a, 0x90, 0x00], skipped: [] },
+    ])(
+        'upload sends only the map next to a $platform Bun executable, under its debug ID, and --delete-after deletes only that map',
+        async ({ executable, header, skipped }) => {
+            const map = `${executable}.map`
+            const staleMap =
+                '{"version":3,"sources":["src/old.ts"],"sourcesContent":["export const old = 1"],"names":[],"mappings":"AAAA","debugId":"6C1D3A7F0E2B4C9864756E2164756E21"}'
+            const folder = project({ [map]: BUN_COMPILED_MAP, 'compiled/stale.js.map': staleMap })
+            writeFileSync(join(folder, executable), new Uint8Array(header))
+
+            const result = await runHog(['et', 'upload', 'compiled', '--delete-after'], {
+                env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+                cwd: folder,
+                useDisk: true,
+                respond: (url) =>
+                    url.endsWith('/bulk_check_upload')
+                        ? { status: 200, body: { chunk_ids_to_upload: [] } }
+                        : { status: 404, body: { detail: 'Not found.' } },
+            })
+
+            expect(result.exitCode).toBe(EXIT_SUCCESS)
+            expect(result.json()).toMatchObject({
+                symbolSets: [{ path: map, kind: 'js', chunkId: BUN_COMPILED_DEBUG_ID }],
+                skipped,
+                deletedMaps: [map],
+            })
+            expect(readFileSync(join(folder, executable))).toEqual(Buffer.from(header))
+        }
+    )
 
     test.skipIf(process.getuid?.() === 0)('inject changes no bundle when a map cannot be written', async () => {
         const bundle = 'a();\n//# sourceMappingURL=a.js.map\n'

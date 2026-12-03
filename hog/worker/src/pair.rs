@@ -12,6 +12,7 @@ use sourcemap::SourceMap;
 use std::{
     collections::BTreeMap,
     fs,
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -284,7 +285,19 @@ fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
         .is_some_and(|extension| extension == MAP_EXTENSION)
         && debug_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
         && !composed
-        && native::magic_format(&path.with_extension("")).is_some()
+        && is_executable(&path.with_extension(""))
+}
+
+// A Windows executable starts with `MZ`. `native` does not detect one, because hog uploads no debug
+// info from it.
+const PE_MAGIC: &[u8; 2] = b"MZ";
+
+fn is_executable(path: &Path) -> bool {
+    let mut magic = [0u8; 2];
+    native::magic_format(path).is_some()
+        || fs::File::open(path)
+            .and_then(|mut file| file.read_exact(&mut magic))
+            .is_ok_and(|()| &magic == PE_MAGIC)
 }
 
 // By path component, as `isInside` in hog/src/core/paths.ts, so a folder named `..maps` is inside.
