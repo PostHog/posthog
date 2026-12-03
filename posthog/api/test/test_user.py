@@ -2956,6 +2956,21 @@ class TestUserAPI(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["code"], "invalid_input")
 
+    def test_messaging_failures_disabled_rejects_an_environment_id(self):
+        environment = Team.objects.create(
+            organization=self.organization, project=self.team.project, parent_team=self.team, name="Staging"
+        )
+
+        response = self.client.patch(
+            "/api/users/@me/",
+            {"notification_settings": {"messaging_failures_disabled": {str(environment.id): True}}},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.user.refresh_from_db()
+        self.assertNotIn("messaging_failures_disabled", self.user.partial_notification_settings or {})
+
     def test_notification_settings_organization_member_join_settings_are_merged_not_replaced(self):
         # First update
         response = self.client.patch(

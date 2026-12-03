@@ -2,10 +2,12 @@ import re
 from collections.abc import Mapping
 from typing import Any, cast
 
+from django.db.models import F
+
 from rest_framework import serializers
 from rest_framework.request import Request
 
-from posthog.models import User
+from posthog.models import Team, User
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import Notifications
 from posthog.permissions import check_team_within_credential_scope
@@ -70,6 +72,7 @@ def _validate_pipeline_notifications(incoming: dict, merged: dict) -> None:
 # ASCII digits only: `str.isdigit` also accepts characters such as "²" that `int` rejects.
 _PROJECT_ID_PATTERN = re.compile(r"[1-9][0-9]{0,18}")
 MAX_MESSAGING_FAILURE_PROJECTS = 1000
+_MAX_BIGINT = 2**63 - 1
 _WORKFLOW_FAILING_BELL = NotificationType.MESSAGING_WORKFLOW_FAILING.value
 
 
@@ -79,6 +82,14 @@ def _validate_team_ids(incoming: dict, merged: dict) -> None:
             raise serializers.ValidationError(
                 f"messaging_failures_disabled keys must be project ids, got {team_id!r}", code="invalid_input"
             )
+    # The email mute keys on the project, so an environment's id would store a mute the sender never reads.
+    ids = [int(team_id) for team_id in incoming if int(team_id) <= _MAX_BIGINT]
+    environment = Team.objects.filter(id__in=ids).exclude(project_id=F("id")).values_list("id", flat=True).first()
+    if environment is not None:
+        raise serializers.ValidationError(
+            f"messaging_failures_disabled keys must be project ids, got environment {environment}",
+            code="invalid_input",
+        )
     if len(merged) > MAX_MESSAGING_FAILURE_PROJECTS:
         raise serializers.ValidationError(
             f"messaging_failures_disabled cannot have more than {MAX_MESSAGING_FAILURE_PROJECTS} entries",
