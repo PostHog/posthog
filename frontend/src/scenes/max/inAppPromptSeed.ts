@@ -6,6 +6,7 @@ export function inAppPromptSeed(request: AiPromptRequest, dataProcessingAccepted
     return {
         prompt: request.prompt,
         autoSubmit: request.autoSubmit && dataProcessingAccepted,
+        requireEmptyComposer: request.requireEmptyComposer,
         handoffRequestId: request.id,
         model: request.model,
         files: request.files,

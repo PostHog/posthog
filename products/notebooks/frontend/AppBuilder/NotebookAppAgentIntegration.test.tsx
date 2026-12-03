@@ -4,11 +4,14 @@ import { expectLogic } from 'kea-test-utils'
 
 import api, { ApiError } from 'lib/api'
 import * as aiPrompt from 'lib/utils/openAiPrompt'
+import * as retryImportModule from 'lib/utils/retryImport'
 import { notebookTestTemplate } from 'scenes/notebooks/Notebook/__mocks__/notebook-template-for-snapshot'
 import { buildMarkdownNotebookContent } from 'scenes/notebooks/Notebook/markdownNotebookV2'
 import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
@@ -99,18 +102,23 @@ describe('app builder AI updates', () => {
         }
     })
 
-    it('sends the requested edit with Opus 5.5 and retains it until AI opens', async () => {
+    it('retains the requested edit until its composer acknowledges receipt', async () => {
         const messages: { prompt: string; model?: string; autoSubmit?: boolean }[] = []
+        let requestId = ''
+        const unmountContext = attachedContextLogic.mount()
+        attachedContextLogic.actions.registerContext('notebook-test', [{ type: 'notebook', key: shortId }])
         jest.spyOn(aiPrompt, 'openAiPrompt')
             .mockResolvedValueOnce(false)
             .mockImplementation(async (prompt, options) => {
                 if (options?.target === 'sidepanel') {
+                    requestId = options.requestId!
                     messages.push({ prompt, model: options.model, autoSubmit: options.autoSubmit })
                 }
                 return true
             })
         render(
             <NotebookCanvasPrompt
+                shortId={shortId}
                 hasApp
                 openAgent={jest.fn()}
                 improveWidget={async () => {
@@ -125,14 +133,80 @@ describe('app builder AI updates', () => {
         await waitFor(() => expect(send.disabled).toBe(false))
         expect(field.value).toBe('Compare signups by channel')
         fireEvent.click(send)
-        await waitFor(() => expect(field.value).toBe(''))
+        await waitFor(() => expect(messages).toHaveLength(1))
+        expect(field.value).toBe('Compare signups by channel')
+        act(() => aiPromptLogic.actions.acknowledgePrompt(requestId))
+        expect(field.value).toBe('Compare signups by channel')
+        expect(send.disabled).toBe(false)
+        fireEvent.click(send)
+        await waitFor(() => expect(messages).toHaveLength(2))
+        act(() => aiPromptLogic.actions.acknowledgePrompt('unrelated-request', true))
+        expect(field.value).toBe('Compare signups by channel')
+        act(() => aiPromptLogic.actions.acknowledgePrompt(requestId, true))
+        expect(field.value).toBe('')
         expect(messages).toEqual([
             {
                 prompt: 'Compare signups by channel',
                 model: 'claude-opus-5-5',
                 autoSubmit: true,
             },
+            {
+                prompt: 'Compare signups by channel',
+                model: 'claude-opus-5-5',
+                autoSubmit: true,
+            },
         ])
+        unmountContext()
+    })
+
+    it('keeps the request when its notebook was dismissed from AI context', async () => {
+        const unmountContext = attachedContextLogic.mount()
+        attachedContextLogic.actions.registerContext('notebook-test', [
+            { type: 'notebook', key: shortId, dismissGroup: 'notebook-test' },
+        ])
+        attachedContextLogic.actions.dismissContext(`notebook:${shortId}`, 'notebook-test')
+        render(<NotebookCanvasPrompt shortId={shortId} hasApp openAgent={() => {}} />)
+        const field = screen.getByRole<HTMLTextAreaElement>('textbox')
+        fireEvent.change(field, { target: { value: 'Compare signups by channel' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Update app with AI' }))
+        expect(await screen.findByText('Attach this notebook in PostHog AI before building the app.')).toBeVisible()
+        expect(field.value).toBe('Compare signups by channel')
+        unmountContext()
+    })
+
+    it.each(['revision', 'saving'] as const)('cancels a delayed handoff when the %s changes', async (change) => {
+        const unmountContext = attachedContextLogic.mount()
+        const unmountHandoff = aiPromptLogic.mount()
+        attachedContextLogic.actions.registerContext('notebook-test', [{ type: 'notebook', key: shortId }])
+        const originalImport = retryImportModule.retryImport
+        let releaseChunk = (): void => {}
+        const chunk = new Promise<void>((resolve) => {
+            releaseChunk = resolve
+        })
+        jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
+            await chunk
+            return originalImport(factory)
+        })
+        const prompt = (changed: boolean): JSX.Element => (
+            <NotebookCanvasPrompt
+                shortId={shortId}
+                hasApp
+                openAgent={() => {}}
+                requestRevision={changed && change === 'revision' ? '2' : '1'}
+                disabledReason={changed && change === 'saving' ? 'Save the draft first.' : undefined}
+            />
+        )
+        const { rerender } = render(prompt(false))
+        const field = screen.getByRole<HTMLTextAreaElement>('textbox')
+        fireEvent.change(field, { target: { value: 'Compare signups by channel' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Update app with AI' }))
+        rerender(prompt(true))
+        await act(async () => releaseChunk())
+        expect(await screen.findByText("Couldn't open PostHog AI. Try again.")).toBeVisible()
+        expect(field.value).toBe('Compare signups by channel')
+        expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
+        unmountHandoff()
+        unmountContext()
     })
 
     it.each([
@@ -362,3 +436,4 @@ describe('app builder AI updates', () => {
         expect(logic.values.savedNotebook?.app_revision).toBe(target === shortId && !dirty ? 2 : 1)
     })
 })
+import '@testing-library/jest-dom'

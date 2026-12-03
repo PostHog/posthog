@@ -23,6 +23,7 @@ function buildAiPromptRequest(prompt: string, options: OpenAiPromptOptions): AiP
         userId: getCurrentUserIdOrNone(),
         prompt,
         autoSubmit: options.autoSubmit ?? true,
+        requireEmptyComposer: options.requireEmptyComposer,
         mode: options.mode,
         model: options.model,
         uiContext: options.uiContext ?? maxContextLogic.findMounted()?.values.compiledContext ?? undefined,

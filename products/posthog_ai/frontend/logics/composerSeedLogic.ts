@@ -10,6 +10,7 @@ import { SidePanelTab } from '~/types'
 export interface ComposerSeed {
     prompt: string
     autoSubmit: boolean
+    requireEmptyComposer?: boolean
     model?: string
     contextItems?: AttachedContextItem[]
     files?: File[]

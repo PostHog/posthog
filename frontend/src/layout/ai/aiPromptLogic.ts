@@ -13,7 +13,7 @@ export interface aiPromptLogicValues {
     pendingPrompts: Record<AiPromptTarget, AiPromptRequest | null>
 }
 export interface aiPromptLogicActions {
-    acknowledgePrompt: (id: string) => { id: string }
+    acknowledgePrompt: (id: string, applied?: boolean) => { id: string; applied: boolean }
     requestPrompt: (
         target: AiPromptTarget,
         request: AiPromptRequest
@@ -25,7 +25,7 @@ export type aiPromptLogicType = MakeLogicType<aiPromptLogicValues, aiPromptLogic
 export const aiPromptLogic = kea<aiPromptLogicType>([
     path(['layout', 'ai', 'aiPromptLogic']),
     actions({
-        acknowledgePrompt: (id: string) => ({ id }),
+        acknowledgePrompt: (id: string, applied = false) => ({ id, applied }),
         requestPrompt: (target: AiPromptTarget, request: AiPromptRequest) => ({ target, request }),
         consumePrompt: (target: AiPromptTarget, id: string) => ({ target, id }),
     }),

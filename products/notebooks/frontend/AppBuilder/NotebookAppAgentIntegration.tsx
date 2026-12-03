@@ -35,8 +35,8 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
         },
         {
             type: 'notebook-editor-state',
-            key: shortId,
             value: JSON.stringify({
+                notebook_short_id: shortId,
                 has_unsaved_notebook_changes: localContent !== null,
                 notebook_saving: notebookLoading,
                 read_only: !canEditNotebook || isTemplate,
@@ -148,8 +148,8 @@ export function NotebookAppEditorAgentContext({
     useAttachedContext([
         {
             type: 'notebook-app-editor-state',
-            key: shortId,
             value: JSON.stringify({
+                notebook_short_id: shortId,
                 has_unsaved_app_changes: dirty,
                 app_saving: savedNotebookLoading,
                 selected_block_id: selectedBlockId,
