@@ -28,7 +28,7 @@ describe('sendFromCodePrompt', () => {
             "If our code already sends this email with a from address, keep that address. Otherwise leave out the from address, so PostHog picks the project's sender."
         )
         expect(prompt).toContain(
-            'an idempotency key of 1 to 255 visible ASCII characters with no spaces. Make it new for each email and the same when you send that email again'
+            "an idempotency key of 1 to 255 visible ASCII characters with no spaces. Make it new for each email and the same when you send that email again, such as a short name for this email, the id of the request or job that triggers it and the recipient's distinct ID"
         )
         expect(prompt).not.toContain('No sending domain is verified')
     })
