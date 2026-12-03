@@ -10,8 +10,6 @@ from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
 if TYPE_CHECKING:
-    from posthog.models import Team
-
     from products.conversations.backend.models import Ticket
 
 with workflow.unsafe.imports_passed_through():
@@ -20,7 +18,6 @@ with workflow.unsafe.imports_passed_through():
     from django.utils import timezone
 
     import structlog
-    import posthoganalytics
 
     from posthog.models.comment import Comment
     from posthog.sync import database_sync_to_async
@@ -65,8 +62,6 @@ TICKET_LOOKBACK_MINUTES = 10
 # Anything over the cap simply rolls to the next tick (the lookback window keeps it eligible).
 MAX_TICKETS_PER_TEAM_PER_RUN = 10
 MAX_TICKETS_PER_RUN = 50
-
-MASTER_FLAG = "product-support-ai-suggestion-orgs"
 
 # Minimum number of READY BK sources required before the coordinator will draft replies.
 # Set to 0 locally to skip the BK readiness check entirely.
@@ -173,28 +168,6 @@ class CollectEligibleTicketsOutput:
     tickets: list[EligibleTicket]
 
 
-def _is_master_flag_enabled(team: Team) -> bool:
-    # The flag is targeted by organization group. The headless
-    # worker only sends the group properties listed here (unlike posthog-js, which auto-attaches full
-    # group properties), so a release condition on any other organization property never matches.
-    try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                MASTER_FLAG,
-                str(team.organization_id),
-                groups={"organization": str(team.organization_id)},
-                group_properties={"organization": {"id": str(team.organization_id)}},
-                only_evaluate_locally=False,
-                send_feature_flag_events=False,
-            )
-        )
-    except Exception:
-        # A flag-service blip must skip the ticket, not throw inside the scan loop and fail the
-        # whole coordinator tick. Fail closed: treat as disabled.
-        logger.warning("support_reply coordinator: master flag eval failed", team_id=team.id, exc_info=True)
-        return False
-
-
 def _collect_eligible(lookback_minutes: int = TICKET_LOOKBACK_MINUTES) -> list[EligibleTicket]:
     """Sync DB scan for eligible tickets. Runs in a worker thread."""
     now = timezone.now()
@@ -217,16 +190,8 @@ def _collect_eligible(lookback_minutes: int = TICKET_LOOKBACK_MINUTES) -> list[E
     rerun_triage_by_ticket: dict[str, dict] = {}
     asking_rerun_key_by_ticket: dict[str, str] = {}
     skipped_ticket_ids_by_result: dict[str, list[str]] = {SKIPPED_TEAM_REPLIED: [], SKIPPED_CHANNEL_EXCLUDED: []}
-    # The flag is org-keyed, so evaluate it once per org per scan instead of once per ticket.
-    master_flag_by_org: dict[str, bool] = {}
     for ticket in recent_tickets:
         team = ticket.team
-
-        org_key = str(team.organization_id)
-        if org_key not in master_flag_by_org:
-            master_flag_by_org[org_key] = _is_master_flag_enabled(team)
-        if not master_flag_by_org[org_key]:
-            continue
 
         settings_dict = team.conversations_settings or {}
         if not settings_dict.get("ai_suggestions_enabled", False):

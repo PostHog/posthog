@@ -92,7 +92,6 @@ def _release_claim(ticket_id: str, team_id: int, claim: str) -> None:
 def start_manual_rerun(ticket: Ticket, team: Team) -> str:
     """Start a run for `ticket` and return its workflow id. Raises ManualRerunRefused when it does not start."""
     # Imported here to keep the Temporal workflows off the API import path.
-    from products.conversations.backend.temporal.coordinator import _is_master_flag_enabled  # noqa: PLC0415
     from products.conversations.backend.temporal.pipeline import (  # noqa: PLC0415
         SupportReplyInput,
         SupportReplyWorkflow,
@@ -102,7 +101,6 @@ def start_manual_rerun(ticket: Ticket, team: Team) -> str:
     if (
         not conversations_settings.get("ai_suggestions_enabled", False)
         or not team.organization.is_ai_data_processing_approved
-        or not _is_master_flag_enabled(team)
     ):
         raise ManualRerunRefused(
             "ai_rerun_unavailable", "Support AI is not turned on for this project.", conflict=False
