@@ -97,7 +97,7 @@ export interface todayOrgMenuLogicMeta {
             isCloudOrDev: boolean | undefined,
             billingEntryUrl: string | null,
             preflight: PreflightStatus | null,
-            user: any
+            user: UserType | null
         ) => OrgMenuActionKey[]
     }
 }
