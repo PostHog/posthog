@@ -5,7 +5,7 @@ import inspect
 import logging
 import warnings
 import subprocess
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -452,7 +452,7 @@ def _seed_migration_defaults(django_db_blocker: Any) -> None:
             )
 
 
-def _django_db_setup(django_db_keepdb: bool, django_db_blocker: Any, postgres_ready: bool = False) -> Iterator[None]:
+def _django_db_setup(django_db_keepdb: bool, django_db_blocker: Any, postgres_ready: bool = False) -> Generator[None]:
     # Django migrations have run (via django_db_setup parameter)
     # Configure persons database now that we know the actual test database name
     from django.db import connection
