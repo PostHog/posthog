@@ -163,6 +163,14 @@ class CopyFlagsRequestSerializer(serializers.Serializer):
         default=False,
         help_text="Whether to also copy missing feature flags that this flag depends on",
     )
+    stop_replication = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Confirm that copying over a flag that replicates from another project stops that replication. "
+            "Without it, those projects fail with the reason."
+        ),
+    )
 
 
 class CopyFlagsResultSerializer(serializers.Serializer):
@@ -521,6 +529,7 @@ class OrganizationFeatureFlagView(
         target_project_ids = body.get("target_project_ids")
         copy_schedule = body.get("copy_schedule", False)  # Optional parameter to copy schedules
         disable_copied_flag = body.get("disable_copied_flag", False)
+        stop_replication = body.get("stop_replication", False) is True
         copy_dependencies = body.get("copy_dependencies", False)
         user = cast(User, request.user)
         user_permissions = UserPermissions(user=user)
@@ -604,6 +613,7 @@ class OrganizationFeatureFlagView(
                         disable_copied_flag,
                         source_context=copy_source_contexts[flag_to_copy.id],
                         target_flag_access_context=target_flag_access_context,
+                        stop_replication=stop_replication,
                     )
                     if copied_dependency_keys:
                         result["copied_dependency_keys"] = copied_dependency_keys
@@ -1335,6 +1345,7 @@ class OrganizationFeatureFlagView(
         update_existing_target: bool = True,
         source_context: FeatureFlagCopySourceContext | None = None,
         target_flag_access_context: TargetFlagAccessContext | None = None,
+        stop_replication: bool = False,
     ) -> dict:
         user = cast(User, request.user)
         if target_flag_access_context is not None:
@@ -1474,6 +1485,9 @@ class OrganizationFeatureFlagView(
             "is_remote_configuration": source_flag.is_remote_configuration,
             "has_encrypted_payloads": source_flag.has_encrypted_payloads,
         }
+        if stop_replication:
+            # A copy over a replica replaces its replicated fields, so it stops the replication there.
+            flag_data["stop_replication"] = True
         original_request_method = request.method
         try:
             # FeatureFlagSerializer validates create/update semantics from the request method.

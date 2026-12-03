@@ -266,24 +266,6 @@ class TestFlagReplication(APIBaseTest):
         assert response.status_code == status.HTTP_404_NOT_FOUND
         assert "filters" not in str(response.json())
 
-    def test_reordering_a_replica_keeps_each_rollout_on_its_condition(self, _enabled: Any) -> None:
-        self.source.filters = {"groups": [EMAIL, COUNTRY]}
-        self.source.save()
-        self._patch(self.source, {"replicate_to": [self.production.id]})
-        replica = self._replica()
-        email, country = replica.filters["groups"]
-        edit = self._patch(
-            replica,
-            {"filters": {"groups": [{**country, "rollout_percentage": 70}, {**email, "rollout_percentage": 20}]}},
-        )
-        assert edit.status_code == status.HTTP_200_OK, edit.json()
-
-        self._patch(self.source, {"name": "Checkout v2"})
-
-        replica.refresh_from_db()
-        rollouts = {group["properties"][0]["key"]: group["rollout_percentage"] for group in replica.filters["groups"]}
-        assert rollouts == {"email": 20, "country": 70}
-
     def test_deleting_the_source_turns_replicas_into_normal_flags(self, _enabled: Any) -> None:
         self._patch(self.source, {"replicate_to": [self.production.id]})
 

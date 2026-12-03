@@ -643,6 +643,9 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         if serializer_data is None:
             raise Exception(f"Unrecognized operation: {payload['operation']}")
 
+        if self.replica_of_id is not None and "filters" in serializer_data:
+            # The person who scheduled it was warned that it stops the replication to this project.
+            serializer_data["stop_replication"] = True
         update_flag(self, serializer_data, team=self.team, user=http_request.user, request=http_request)
 
     @property

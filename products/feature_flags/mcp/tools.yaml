@@ -397,6 +397,27 @@ tools:
                     - flag_id
                     - feature_flag_id
                     - featureFlagId
+    feature-flag-replicate-again:
+        operation: feature_flags_replicate_again_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: true
+            idempotent: false
+        title: Replicate a feature flag again
+        description: >
+            Attach a detached replica in a project again, so the flag replicates there again. The sync overwrites that
+            replica's conditions, variants and payloads, and only its conditions identical to the source keep their
+            rollout. Show the user `feature-flag-replication-preview` for that project and confirm first.
+        param_overrides:
+            id:
+                cast: string-int
+                aliases:
+                    - flagId
+                    - flag_id
+                    - feature_flag_id
+                    - featureFlagId
+        feature_flag: feature-flag-replication
     feature-flag-replication-links-create:
         operation: feature_flag_replication_links_create
         enabled: true
@@ -1232,7 +1253,13 @@ tools:
             - evaluation_runtime
             - bucketing_identifier
             - version
+            - stop_replication
         param_overrides:
+            stop_replication:
+                description: >
+                    Only for a flag that replicates from another project. An edit to its conditions, variants, payloads,
+                    name or key returns 409 and names the source. Tell the user that the edit stops the replication to
+                    this project, and send true only after they confirm.
             id:
                 cast: string-int
                 aliases:

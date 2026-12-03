@@ -8323,6 +8323,22 @@
             "readOnlyHint": true
         }
     },
+    "feature-flag-replicate-again": {
+        "description": "Attach a detached replica in a project again, so the flag replicates there again. The sync overwrites that replica's conditions, variants and payloads, and only its conditions identical to the source keep their rollout. Show the user `feature-flag-replication-preview` for that project and confirm first.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Replicate a feature flag again",
+        "title": "Replicate a feature flag again",
+        "required_scopes": ["feature_flag:write"],
+        "api_operations": ["POST /api/projects/{project_id}/feature_flags/{id}/replicate_again/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "feature-flag-replication"
+    },
     "feature-flag-replication-links-create": {
         "description": "Let the current project send feature flags to another project of the organization, for example Staging to Production. A project sends or receives, never both, and receives from one project at most. The link replicates nothing by itself. Requires admin access to both projects. Take the project ID from `projects-get`, and confirm the direction with the user first.",
         "category": "Feature flags",

@@ -356,6 +356,8 @@ export interface CopyFlagsRequestApi {
     disable_copied_flag?: boolean
     /** Whether to also copy missing feature flags that this flag depends on */
     copy_dependencies?: boolean
+    /** Confirm that copying over a flag that replicates from another project stops that replication. Without it, those projects fail with the reason. */
+    stop_replication?: boolean
 }
 
 export interface CopyFlagsSuccessItemApi {
@@ -755,6 +757,16 @@ export interface FeatureFlagReplicationTargetApi {
      * @nullable
      */
     last_error: string | null
+    /**
+     * Who edited the replica in that project and stopped its replication.
+     * @nullable
+     */
+    detached_by?: string | null
+    /**
+     * When the replication to that project stopped.
+     * @nullable
+     */
+    detached_at?: string | null
     /** The parts of the flag that the replica in that project keeps in sync. */
     replicated_parts: FeatureFlagReplicatedPartEnumApi[]
 }
@@ -860,6 +872,8 @@ export interface FeatureFlagApi {
     replicated_parts?: FeatureFlagReplicatedPartEnumApi[]
     /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
     take_over_existing_flags?: boolean
+    /** Only for a replica: confirm that this edit stops the replication from its source project. Without it, an edit to the replicated fields of a replica returns 409. On/off, rollout percentages and the parts that the source leaves out of replicated_parts never need it. */
+    stop_replication?: boolean
     /**
      * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
      * @nullable
@@ -1436,6 +1450,8 @@ export interface PatchedFeatureFlagPartialUpdateRequestSchemaApi {
     replicated_parts?: FeatureFlagReplicatedPartEnumApi[]
     /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
     take_over_existing_flags?: boolean
+    /** Only for a replica: confirm that this edit stops the replication from its source project. Without it, an edit to the replicated fields of a replica returns 409. On/off, rollout percentages and the parts that the source leaves out of replicated_parts never need it. */
+    stop_replication?: boolean
     /**
      * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
      * @nullable
@@ -2143,6 +2159,11 @@ export interface FeatureFlagCodeCleanupStartApi {
      * @nullable
      */
     keep_outcome?: string | null
+}
+
+export interface FeatureFlagReplicateAgainRequestApi {
+    /** ID of the project where the replica was detached. */
+    project_id: number
 }
 
 /**

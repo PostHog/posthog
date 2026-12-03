@@ -178,6 +178,7 @@ export const featureFlagsCopyFlagsCreateBodyTargetProjectIdsMax = 50
 export const featureFlagsCopyFlagsCreateBodyCopyScheduleDefault = false
 export const featureFlagsCopyFlagsCreateBodyDisableCopiedFlagDefault = false
 export const featureFlagsCopyFlagsCreateBodyCopyDependenciesDefault = false
+export const featureFlagsCopyFlagsCreateBodyStopReplicationDefault = false
 
 export const FeatureFlagsCopyFlagsCreateBody = /* @__PURE__ */ zod.object({
     feature_flag_key: zod.string().describe('Key of the feature flag to copy'),
@@ -201,6 +202,12 @@ export const FeatureFlagsCopyFlagsCreateBody = /* @__PURE__ */ zod.object({
         .boolean()
         .default(featureFlagsCopyFlagsCreateBodyCopyDependenciesDefault)
         .describe('Whether to also copy missing feature flags that this flag depends on'),
+    stop_replication: zod
+        .boolean()
+        .default(featureFlagsCopyFlagsCreateBodyStopReplicationDefault)
+        .describe(
+            'Confirm that copying over a flag that replicates from another project stops that replication. Without it, those projects fail with the reason.'
+        ),
 })
 
 export const featureFlagsCopyFlagsDependencyRequirementsCreateBodyTargetProjectIdsMax = 50
@@ -646,6 +653,7 @@ export const featureFlagsUpdateBodyKeyMax = 400
 
 export const featureFlagsUpdateBodyVersionDefault = 0
 export const featureFlagsUpdateBodyTakeOverExistingFlagsDefault = false
+export const featureFlagsUpdateBodyStopReplicationDefault = false
 
 export const FeatureFlagsUpdateBody = /* @__PURE__ */ zod
     .object({
@@ -733,6 +741,12 @@ export const FeatureFlagsUpdateBody = /* @__PURE__ */ zod
             .default(featureFlagsUpdateBodyTakeOverExistingFlagsDefault)
             .describe(
                 "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
+            ),
+        stop_replication: zod
+            .boolean()
+            .default(featureFlagsUpdateBodyStopReplicationDefault)
+            .describe(
+                'Only for a replica: confirm that this edit stops the replication from its source project. Without it, an edit to the replicated fields of a replica returns 409. On\/off, rollout percentages and the parts that the source leaves out of replicated_parts never need it.'
             ),
         condition_ids: zod
             .array(zod.string().nullable())
@@ -1175,6 +1189,12 @@ export const FeatureFlagsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe(
             "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
         ),
+    stop_replication: zod
+        .boolean()
+        .optional()
+        .describe(
+            'Only for a replica: confirm that this edit stops the replication from its source project. Without it, an edit to the replicated fields of a replica returns 409. On\/off, rollout percentages and the parts that the source leaves out of replicated_parts never need it.'
+        ),
     condition_ids: zod
         .array(zod.string().nullable())
         .nullish()
@@ -1271,6 +1291,16 @@ export const FeatureFlagsOpenCleanupPrCreateBody = /* @__PURE__ */ zod.object({
         .describe(
             'Outcome whose code to keep: `enabled`, `disabled`, or a variant key from `cleanup.outcome_options`. Omit it to keep `cleanup.suggested_outcome`.'
         ),
+})
+
+/**
+ * Attach the detached replica in a project again. The sync then overwrites that replica with this flag: its
+ * on/off state stays, and only its conditions identical to this flag's keep their rollout. Show the user
+ * `replication_preview` for that project first.
+ * @summary Replicate a flag again to a project where its replica was detached
+ */
+export const FeatureFlagsReplicateAgainCreateBody = /* @__PURE__ */ zod.object({
+    project_id: zod.number().describe('ID of the project where the replica was detached.'),
 })
 
 /**
