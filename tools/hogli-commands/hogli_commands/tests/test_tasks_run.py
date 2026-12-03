@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+import click
 from click.testing import CliRunner, Result
 from hogli_commands.tasks import _shared, run
 
@@ -185,6 +186,13 @@ def test_follow_hint_keeps_the_devbox(invoke: Invoker, args: list[str], events: 
     result = invoke(run.tasks_run, ["hello", "--devbox", "logs-e2e", *args], events)
 
     assert f"hogli tasks:logs {_RUN_ID} --follow --devbox logs-e2e" in result.stdout
+
+
+@pytest.mark.parametrize("command", [run.tasks_run, run.tasks_logs])
+def test_no_args_prints_help(invoke: Invoker, command: click.Command) -> None:
+    result = invoke(command, [], [])
+
+    assert ("Usage:" in result.stdout, "Options:" in result.stdout, invoke.commands) == (True, True, [])
 
 
 def test_prompt_and_smoke_are_exclusive(

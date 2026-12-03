@@ -73,7 +73,7 @@ class Collected:
         return [event for event in self.events if event["event"] == name]
 
 
-@click.command(name="tasks:run", help="Start a local task run.")
+@click.command(name="tasks:run", help="Start a local task run.", no_args_is_help=True)
 @click.argument("prompt", required=False)
 @click.option("--repo", help="Repository (org/name).")
 @click.option("--wait", is_flag=True, help="Follow until it ends.")
@@ -108,7 +108,7 @@ def tasks_run(
     _finish(report, as_json, lambda: _print_run_footer(report, wait=wait, devbox_target=devbox_target))
 
 
-@click.command(name="tasks:logs", help="Show a run's conversation.")
+@click.command(name="tasks:logs", help="Show a run's conversation.", no_args_is_help=True)
 @click.argument("run_id")
 @click.option("--follow", is_flag=True, help="Follow until it ends.")
 @click.option("--timeout", "timeout_seconds", type=int, default=TIMEOUT_SECONDS_DEFAULT, show_default=True)
