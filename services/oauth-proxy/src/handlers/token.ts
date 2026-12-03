@@ -1,12 +1,11 @@
 import { rewriteEmaSetupEndpointInResponse } from '@/handlers/ema'
-import { type Region, clientCallbackUrl, isRegion, proxyOrigin } from '@/lib/constants'
+import { type Region, clientCallbackUrl, isRegion, proxyOrigin, regionTag } from '@/lib/constants'
 import { type SigningKeyEnv } from '@/lib/idtoken'
 import {
     type ClientMapping,
     getCallbackRedirectUri,
     getClientMapping,
     getCodeRoute,
-    getPkceRoute,
     getRefreshRoute,
     getRegionSelection,
     putRefreshRoute,
@@ -19,6 +18,8 @@ import { duplicateParamError, errorResponse, findDuplicateParam } from '@/lib/va
 
 /** RFC 7523, which PostHog serves as the ID-JAG identity assertion exchange. */
 const JWT_BEARER_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:jwt-bearer'
+
+const REFRESH_TOKEN_PREFIX = 'phr_'
 
 // The proxy reads a form body with `.get()`, which returns the first value, while Django's
 // QueryDict returns the last. A repeat lets the two authenticate different clients.
@@ -37,8 +38,8 @@ const SINGLE_VALUE_TOKEN_PARAMS = [
  *
  * Routes the token exchange to the correct regional PostHog server.
  * An authorization code is routed by the region recorded for that code when the proxy
- * forwarded its callback. A client without a mapping is routed by the region recorded under
- * its flow's PKCE challenge for a code, and under the refresh token itself for a refresh.
+ * forwarded its callback. A code or refresh token tagged with its region goes to that region,
+ * and an untagged refresh token goes to the region recorded under it.
  * Otherwise the region comes from the KV selection on client_id
  * (stored during the authorize step). That selection is shared by every user of a client,
  * so for refresh_token grants it is only a first guess: a rejection there is retried in the
@@ -51,7 +52,6 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
     let clientId: string | null = null
     let grantType: string | null = null
     let code: string | null = null
-    let codeVerifier: string | null = null
     let refreshToken: string | null = null
 
     if (contentType.includes('application/json')) {
@@ -60,7 +60,6 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
             clientId = (json.client_id as string) || null
             grantType = (json.grant_type as string) || null
             code = typeof json.code === 'string' ? json.code : null
-            codeVerifier = typeof json.code_verifier === 'string' ? json.code_verifier : null
             refreshToken = typeof json.refresh_token === 'string' ? json.refresh_token : null
         } catch {
             return errorResponse(
@@ -77,11 +76,10 @@ export async function handleToken(request: Request, kv: KVNamespace, env: Signin
         clientId = formParams.get('client_id')
         grantType = formParams.get('grant_type')
         code = formParams.get('code')
-        codeVerifier = formParams.get('code_verifier')
         refreshToken = formParams.get('refresh_token')
     }
 
-    const params = { clientId, grantType, code, codeVerifier, refreshToken }
+    const params = { clientId, grantType, code, refreshToken }
     const response = await routeToken(request, kv, body, params)
 
     if (grantType === JWT_BEARER_GRANT_TYPE) {
@@ -135,7 +133,6 @@ interface TokenParams {
     clientId: string | null
     grantType: string | null
     code: string | null
-    codeVerifier: string | null
     refreshToken: string | null
 }
 
@@ -144,47 +141,58 @@ async function recordRefreshRoute(kv: KVNamespace, response: Response): Promise<
     const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
     const refreshToken = payload?.refresh_token
     const region = payload?.posthog_region
-    if (typeof refreshToken !== 'string' || !isRegion(region)) {
+    if (typeof refreshToken !== 'string' || !isRegion(region) || regionTag(refreshToken, REFRESH_TOKEN_PREFIX)) {
         return
     }
     await putRefreshRoute(kv, refreshToken, region)
 }
 
-interface RecordedRegion {
+interface IssuingRegion {
     region: Region
-    source: 'pkce' | 'refresh_token'
+    source: 'tag' | 'refresh_token'
 }
 
-/** A recorded route skips the client_id rewrite, so a client with a mapping never takes one. */
-async function recordedRegion(kv: KVNamespace, params: TokenParams): Promise<RecordedRegion | null> {
-    const { clientId, grantType, codeVerifier, refreshToken } = params
-    if (clientId && (await getClientMapping(kv, clientId))) {
-        return null
+function credentialTag({ grantType, code, refreshToken }: TokenParams): Region | null {
+    if (grantType === 'authorization_code') {
+        return regionTag(code)
     }
-    if (grantType === 'authorization_code' && clientId && codeVerifier) {
-        const region = await getPkceRoute(kv, clientId, codeVerifier)
-        return region ? { region, source: 'pkce' } : null
-    }
-    if (grantType === 'refresh_token' && refreshToken) {
-        const region = await getRefreshRoute(kv, refreshToken)
-        return region ? { region, source: 'refresh_token' } : null
+    if (grantType === 'refresh_token') {
+        return regionTag(refreshToken, REFRESH_TOKEN_PREFIX)
     }
     return null
 }
 
-async function proxyToRecordedRegion(
+async function issuingRegion(kv: KVNamespace, params: TokenParams): Promise<IssuingRegion | null> {
+    const tagged = credentialTag(params)
+    if (tagged) {
+        return { region: tagged, source: 'tag' }
+    }
+    if (params.grantType === 'refresh_token' && params.refreshToken) {
+        const recorded = await getRefreshRoute(kv, params.refreshToken)
+        return recorded ? { region: recorded, source: 'refresh_token' } : null
+    }
+    return null
+}
+
+async function proxyToIssuingRegion(
     request: Request,
-    recorded: RecordedRegion,
+    kv: KVNamespace,
+    clientId: string | null,
+    issuing: IssuingRegion,
     log: { grantType: string | null; clientIdPrefix: string }
 ): Promise<Response> {
-    const response = await proxyToRegion(request, recorded.region, '/oauth/token/')
+    const mapping = clientId ? await getClientMapping(kv, clientId) : null
+    const response =
+        clientId && mapping && resolveMappingRewrite(mapping, issuing.region)
+            ? await proxyWithMapping(request, kv, clientId, issuing.region, await getCallbackRedirectUri(kv, clientId))
+            : await proxyToRegion(request, issuing.region, '/oauth/token/')
     console.info(
         JSON.stringify({
             handler: 'token',
             grant_type: log.grantType,
             client_id_prefix: log.clientIdPrefix,
-            region_source: recorded.source,
-            region: recorded.region,
+            region_source: issuing.source,
+            region: issuing.region,
             status: response.status,
         })
     )
@@ -243,9 +251,9 @@ async function routeToken(request: Request, kv: KVNamespace, body: string, param
         }
     }
 
-    const recorded = await recordedRegion(kv, params)
-    if (recorded) {
-        return proxyToRecordedRegion(rebuild(), recorded, { grantType, clientIdPrefix })
+    const issuing = await issuingRegion(kv, params)
+    if (issuing) {
+        return proxyToIssuingRegion(rebuild(), kv, clientId, issuing, { grantType, clientIdPrefix })
     }
 
     // Look up region by client_id (stored during the authorize step)

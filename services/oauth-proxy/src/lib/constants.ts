@@ -19,6 +19,18 @@ export function isRegion(value: unknown): value is Region {
     return value === 'us' || value === 'eu'
 }
 
+// A regional server starts each code and refresh token it issues with its region, followed by 44 base57
+// characters. An untagged code or refresh token never has that length, so it never reads as tagged.
+const REGION_TAGGED_BODY = /^(us|eu)[2-9a-km-zA-HJ-NP-Z]{44}$/
+
+export function regionTag(credential: string | null, prefix: string = ''): Region | null {
+    if (!credential?.startsWith(prefix)) {
+        return null
+    }
+    const tag = REGION_TAGGED_BODY.exec(credential.slice(prefix.length))?.[1]
+    return isRegion(tag) ? tag : null
+}
+
 export function baseUrlForRegion(region: Region): string {
     return REGION_BASE_URLS[region]
 }
