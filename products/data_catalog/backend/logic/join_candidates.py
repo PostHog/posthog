@@ -271,11 +271,12 @@ def save_join_candidates(
                 fingerprint__in=list(rows), status=JoinCandidateStatus.PENDING
             ).values_list("id", flat=True)
         ]
-        if pending:
+        if pending and user is not None:
+            user_id = user.id
+            # Not robust: when the broker is down, the call fails and the agent sends the batch again.
             transaction.on_commit(
                 lambda: probe_join_candidates_task.apply_async(
-                    args=[project_team_id, str(source_id), pending], countdown=PROBE_DELAY.total_seconds()
-                ),
-                robust=True,
+                    args=[project_team_id, str(source_id), pending, user_id], countdown=PROBE_DELAY.total_seconds()
+                )
             )
     return len(rows)

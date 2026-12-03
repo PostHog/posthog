@@ -67,7 +67,7 @@ from ..logic.pending_review import (
     build_team_pending_review,
     pending_review_counts,
 )
-from ..logic.relationships import accept_proposal, propose_relationship, reject_proposal, relationships_for_team
+from ..logic.relationships import accept_proposal, propose_relationship, reject_proposal, relationships_visible_to_user
 from ..logic.usage_judge import AIConsentMissing
 from ..logic.usage_scan import ScanAlreadyRunning, ScanCooldown, start_usage_scan
 from ..logic.usage_snapshots import (
@@ -156,7 +156,7 @@ __all__ = [
     "propose_relationship",
     "refresh_metric_from_insight",
     "reject_proposal",
-    "relationships_for_team",
+    "relationships_visible_to_user",
     "revoke_certification",
     "run_metric",
     "save_join_candidates",

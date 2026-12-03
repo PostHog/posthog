@@ -19,7 +19,7 @@ from ..models import Metric, RelationshipProposal, TableCertification
 from .analytics import certification_target_name
 from .certifications import certifications_for_team
 from .metrics import cached_denied_tables, metrics_for_team, metrics_visible_to_user
-from .relationships import relationships_for_team
+from .relationships import relationships_for_team, relationships_visible_to_user
 
 logger = structlog.get_logger(__name__)
 
@@ -109,19 +109,23 @@ def _denied_tables_for_proposed_metrics(team: Team, user: User, user_access_cont
     )
 
 
-def _proposed_relationships(team: Team) -> QuerySet[RelationshipProposal]:
-    return relationships_for_team(team).filter(status=RelationshipStatus.PROPOSED)
+def _visible_proposed_relationships(
+    team: Team, user: User, user_access_control: UserAccessControl
+) -> QuerySet[RelationshipProposal]:
+    return relationships_visible_to_user(team, user, user_access_control).filter(status=RelationshipStatus.PROPOSED)
 
 
 def _proposed_certifications(team: Team) -> QuerySet[TableCertification]:
     return certifications_for_team(team).filter(status=CertificationStatus.PROPOSED)
 
 
-def _relationships_group(team: Team, sample_size: int, new_since: datetime | None) -> PendingGroup:
+def _relationships_group(
+    proposed: QuerySet[RelationshipProposal], sample_size: int, new_since: datetime | None
+) -> PendingGroup:
     return _group(
         PendingKind.RELATIONSHIPS,
         "relationship",
-        _proposed_relationships(team),
+        proposed,
         lambda proposal: f"{proposal.source_table_name} to {proposal.joining_table_name}",
         sample_size,
         new_since,
@@ -150,7 +154,9 @@ def build_team_pending_review(
         group
         for group in (
             _metrics_group(_proposed_metrics(team), sample_size, new_since),
-            _relationships_group(team, sample_size, new_since),
+            _relationships_group(
+                relationships_for_team(team).filter(status=RelationshipStatus.PROPOSED), sample_size, new_since
+            ),
             _certifications_group(team, sample_size, new_since),
         )
         if group.count
@@ -169,7 +175,7 @@ def pending_review_counts(team: Team, user: User, user_access_control: UserAcces
     """How many items wait in each review queue, as the caller's lists show them, up to ten minutes behind an access change."""
     return PendingReviewCounts(
         metrics=_visible_proposed_metrics(team, user, user_access_control).count(),
-        relationships=_proposed_relationships(team).count(),
+        relationships=_visible_proposed_relationships(team, user, user_access_control).count(),
         certifications=_proposed_certifications(team).count(),
     )
 
@@ -181,10 +187,13 @@ def groups_visible_to(
     user_access_control: UserAccessControl,
     new_since: datetime | None = None,
 ) -> list[PendingGroup]:
-    """The review's queues as `user` sees them: the metrics queue drops metrics that read a table `user` cannot read."""
-    others = [group for group in review.groups if group.kind != PendingKind.METRICS]
+    """The review's queues as `user` sees them, without the metrics and relationships that read a table `user` cannot."""
+    others = [group for group in review.groups if group.kind not in (PendingKind.METRICS, PendingKind.RELATIONSHIPS)]
     metrics = _metrics_group(_visible_proposed_metrics(team, user, user_access_control), DEFAULT_SAMPLE_SIZE, new_since)
-    return [metrics, *others] if metrics.count else others
+    relationships = _relationships_group(
+        _visible_proposed_relationships(team, user, user_access_control), DEFAULT_SAMPLE_SIZE, new_since
+    )
+    return [*(group for group in (metrics, relationships) if group.count), *others]
 
 
 def _visible_proposed_metrics(team: Team, user: User, user_access_control: UserAccessControl) -> QuerySet[Metric]:

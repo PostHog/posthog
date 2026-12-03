@@ -50,11 +50,16 @@ def refresh_metric_embedding_task(metric_id: str, team_id: int) -> None:
     name="posthog.tasks.data_catalog.probe_join_candidates",
     ignore_result=True,
     queue=CeleryQueue.LONG_RUNNING.value,
+    autoretry_for=(Exception,),
+    retry_backoff=60,
+    max_retries=3,
 )
-def probe_join_candidates_task(team_id: int, source_id: str, candidate_ids: list[str]) -> None:
+def probe_join_candidates_task(team_id: int, source_id: str, candidate_ids: list[str], user_id: int) -> None:
     from ..logic.join_probe import (  # noqa: PLC0415 -- keeps the HogQL query stack off the Celery import path
         probe_candidates,
     )
 
     with team_scope(team_id):
-        probe_candidates(team_id, UUID(source_id), [UUID(candidate_id) for candidate_id in candidate_ids])
+        probe_candidates(
+            team_id, UUID(source_id), [UUID(candidate_id) for candidate_id in candidate_ids], user_id=user_id
+        )

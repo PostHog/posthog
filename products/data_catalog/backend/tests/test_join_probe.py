@@ -3,16 +3,24 @@ from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
+from unittest.mock import patch
 
 from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.schema import HogQLQueryResponse
+
 from posthog.hogql.query import execute_hogql_query
 
+from posthog.constants import AvailableFeature
+from posthog.exceptions import ClickHouseAtCapacity
+from posthog.models import OrganizationMembership
 from posthog.test.persons import create_person
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.access_control.backend.models.access_control import AccessControl
 from products.authorization.backend.facade.contracts import Subject
 from products.data_catalog.backend.facade.enums import (
     JoinCandidateDropReason,
@@ -21,19 +29,28 @@ from products.data_catalog.backend.facade.enums import (
     JoinCandidateTargetKind,
     RelationshipStatus,
 )
-from products.data_catalog.backend.logic import join_probe
+from products.data_catalog.backend.logic import join_probe, relationships
 from products.data_catalog.backend.logic.join_candidates import JoinCandidateSpec, save_join_candidates
 from products.data_catalog.backend.logic.join_probe import (
+    ProbeIncomplete,
     ProbeMeasures,
     ProbeSummary,
     ResolvedJoin,
+    _SourceProber,
     field_name_for,
     judge,
     probe_candidates,
 )
-from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
+from products.data_catalog.backend.logic.pending_review import pending_review_counts
+from products.data_catalog.backend.logic.relationships import (
+    accept_proposal,
+    propose_relationship,
+    reject_proposal,
+    relationships_visible_to_user,
+)
 from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
 from products.data_tools.backend.facade.models import DataWarehouseJoin
+from products.warehouse_sources.backend.facade.catalog_hints import synced_source_tables
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 from products.warehouse_sources.backend.test.utils import create_synced_table_from_rows
@@ -179,7 +196,9 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
     def _probe(self) -> ProbeSummary:
         pending = JoinCandidate.objects.for_team(self.team.id).filter(status=JoinCandidateStatus.PENDING)
-        return probe_candidates(self.team.id, self.users.source_id, list(pending.values_list("id", flat=True)))
+        return probe_candidates(
+            self.team.id, self.users.source_id, list(pending.values_list("id", flat=True)), user_id=self.user.id
+        )
 
     def _identify(self, ids: Sequence[int]) -> None:
         for n in ids:
@@ -319,13 +338,17 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             field_name="app_user",
         )
         reject_proposal(proposal, self.user)
-        candidate = self._send()
+        self._identify(range(1, 31))
+        candidate, other = self._send(), self._send_persons()
 
-        self._probe()
+        with patch.object(join_probe, "MAX_OPEN_PROPOSALS_PER_SOURCE", 1):
+            self._probe()
+            other.refresh_from_db()
+            assert other.status == JoinCandidateStatus.PROPOSED
 
         candidate.refresh_from_db()
         assert (candidate.status, candidate.proposal_id) == (JoinCandidateStatus.PROPOSED, proposal.id)
-        assert RelationshipProposal.objects.for_team(self.team.id).count() == 1
+        assert RelationshipProposal.objects.for_team(self.team.id).count() == 2
 
     def test_two_open_proposals_never_take_the_same_field(self) -> None:
         accounts = self._synced(
@@ -383,6 +406,76 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         earlier.refresh_from_db()
         later.refresh_from_db()
         assert (earlier.status, later.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.DROPPED)
+
+    def test_a_temporary_error_keeps_the_join_for_the_next_run(self) -> None:
+        self._identify(range(1, 31))
+        customer, person = self._send(), self._send_persons()
+        real = join_probe.execute_hogql_query
+
+        def busy_for_the_vendor_join(*args: Any, **kwargs: Any) -> HogQLQueryResponse:
+            if "stripe_customer_id" in kwargs["query"].to_hogql():
+                raise ClickHouseAtCapacity()
+            return real(*args, **kwargs)
+
+        with patch.object(join_probe, "execute_hogql_query", side_effect=busy_for_the_vendor_join):
+            with pytest.raises(ProbeIncomplete):
+                self._probe()
+
+        customer.refresh_from_db()
+        person.refresh_from_db()
+        assert (customer.status, person.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.PROPOSED)
+        assert self._probe() == ProbeSummary(proposed=1)
+
+    def test_overlapping_checks_never_take_the_same_field(self) -> None:
+        accounts = self._synced(
+            ExternalDataSourceType.POSTGRES,
+            "public.accounts",
+            "postgres_accounts",
+            {"id": TEXT},
+            [(f"cus_{n}",) for n in range(1, 31)],
+            source=self.users.source,
+        )
+        first = self._send()
+        second = self._send(target_source_id=self.users.source_id, target_table_name=accounts.name)
+        # Both checks start before either one stores a proposal.
+        probers = [_SourceProber(self.team, self.user, self.users.source_id) for _ in range(2)]
+        for prober, candidate in zip(probers, (first, second)):
+            tables = synced_source_tables(self.team.id, join_probe._table_names([candidate]))
+            join = join_probe._resolve(candidate, tables)
+            assert join is not None
+            prober.settle(candidate, join)
+
+        names = RelationshipProposal.objects.for_team(self.team.id).values_list("field_name", flat=True)
+        assert sorted(names) == ["accounts", "stripe_customer"]
+
+    @parameterized.expand([("allowed", "viewer", "proposed"), ("denied", "none", "dropped")])
+    def test_the_check_reads_what_its_sender_may_read(self, _name: str, level: str, status: str) -> None:
+        candidate = self._send()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team, resource="warehouse_table", resource_id=str(self.customers.table_id), access_level=level
+        )
+
+        with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+            self._probe()
+
+        candidate.refresh_from_db()
+        assert candidate.status == status
+
+    def test_match_counts_are_hidden_from_a_reader_without_table_access(self) -> None:
+        self._send()
+        self._probe()
+        proposal = RelationshipProposal.objects.for_team(self.team.id).get()
+        access = UserAccessControl(user=self.user, team=self.team)
+        for denied, visible in ((set(), [proposal]), ({"stripe.customer"}, [])):
+            with patch.object(relationships, "denied_tables_for_user", return_value=denied):
+                assert list(relationships_visible_to_user(self.team, self.user, access)) == visible
+                assert pending_review_counts(self.team, self.user, access).relationships == len(visible)
 
     def test_a_source_adds_no_proposal_while_its_review_list_is_full(self) -> None:
         self._identify(range(1, 31))

@@ -24,6 +24,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.lazy_join_tags import DATA_WAREHOUSE, DATA_WAREHOUSE_EXPERIMENTS
 from posthog.hogql.database.models import LazyJoin
+from posthog.hogql.database.schema.information_schema import references_denied_table
 from posthog.hogql.database.utils import get_join_field_chain
 from posthog.hogql.database.warehouse_join_resolvers import data_warehouse_resolver_params
 from posthog.hogql.errors import (
@@ -38,11 +39,12 @@ from posthog.errors import ExposedCHQueryError
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team, User
 
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 
 from ..facade.enums import RelationshipStatus
 from ..metrics import DatabaseBuildTrigger, record_relationship_probe, relationship_probe_outcome_for
-from ..models import RelationshipProposal
+from ..models import JoinCandidate, RelationshipProposal
 from .analytics import (
     RELATIONSHIP_ACCEPTED_EVENT,
     RELATIONSHIP_PROPOSED_EVENT,
@@ -50,6 +52,7 @@ from .analytics import (
     capture_relationship_event,
 )
 from .exceptions import CatalogConflict
+from .metrics import denied_tables_for_user
 
 if TYPE_CHECKING:
     from rest_framework.request import Request
@@ -134,19 +137,20 @@ def create_proposal(
         )
 
     try:
-        proposal = RelationshipProposal.objects.for_team(team.id).create(
-            team=team,
-            source_table_name=source_table_name,
-            source_table_key=source_table_key,
-            joining_table_name=joining_table_name,
-            joining_table_key=joining_table_key,
-            field_name=field_name,
-            configuration=configuration or {},
-            reasoning=reasoning,
-            evidence=evidence or {},
-            undirected_fingerprint=fingerprint,
-            created_by=user,
-        )
+        with transaction.atomic():
+            proposal = RelationshipProposal.objects.for_team(team.id).create(
+                team=team,
+                source_table_name=source_table_name,
+                source_table_key=source_table_key,
+                joining_table_name=joining_table_name,
+                joining_table_key=joining_table_key,
+                field_name=field_name,
+                configuration=configuration or {},
+                reasoning=reasoning,
+                evidence=evidence or {},
+                undirected_fingerprint=fingerprint,
+                created_by=user,
+            )
     except IntegrityError:
         # A concurrent reverse-orientation proposal won the fingerprint (the DB constraint kills the
         # race the logic check alone cannot).
@@ -327,6 +331,19 @@ def reject_proposal(
         extra={"has_rejection_reason": bool(reason)},
     )
     return proposal
+
+
+def relationships_visible_to_user(
+    team: Team, user: User, user_access_control: UserAccessControl
+) -> QuerySet[RelationshipProposal]:
+    """The team's proposals, without the ones whose match counts come from a table that the user cannot read."""
+    proposals = relationships_for_team(team)
+    measured = proposals.filter(id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id"))
+    names = list(measured.values_list("id", "source_table_name", "joining_table_name"))
+    # The denied tables need the HogQL database, which is slow to build.
+    denied = denied_tables_for_user(team, user, user_access_control) if names else set()
+    hidden = [proposal_id for proposal_id, *tables in names if references_denied_table(tables, denied)]
+    return proposals.exclude(id__in=hidden) if hidden else proposals
 
 
 def relationships_for_team(team: Team) -> QuerySet[RelationshipProposal]:

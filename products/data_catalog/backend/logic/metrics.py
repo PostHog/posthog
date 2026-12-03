@@ -215,7 +215,7 @@ def _refine(metric: Metric, fields: dict) -> None:
     metric.save()
 
 
-def _denied_tables(team: Team, user: User, user_access_control: UserAccessControl) -> set[str]:
+def denied_tables_for_user(team: Team, user: User, user_access_control: UserAccessControl) -> set[str]:
     if user_access_control.is_organization_admin:
         return {f"system.{name}" for name in system_table_denials(team, user, user_access_control)}
     return Database.create_for(
@@ -240,7 +240,7 @@ def cached_denied_tables(
     cached = get_safe_cache(key)
     if cached is not None and _already_judged(cached["referenced_tables_by_metric"], referenced_tables_by_metric):
         return set(cached["denied"])
-    denied = sorted(_denied_tables(team, user, user_access_control))
+    denied = sorted(denied_tables_for_user(team, user, user_access_control))
     safe_cache_set(
         key,
         {"denied": denied, "referenced_tables_by_metric": referenced_tables_by_metric},
@@ -365,14 +365,14 @@ def upsert_metric(
     # row lock, and only when the name is held by a metric that reads tables.
     denied_tables: set[str] | None = None
     if user is not None and user_access_control is not None and _live_metric_reads_tables(team, name):
-        denied_tables = _denied_tables(team, user, user_access_control)
+        denied_tables = denied_tables_for_user(team, user, user_access_control)
 
     def refuse_taken_name(existing: Metric) -> None:
         nonlocal denied_tables
         if user is not None and user_access_control is not None and existing.referenced_table_names:
             if denied_tables is None:
                 # A concurrent write gave the row its table references after the read above.
-                denied_tables = _denied_tables(team, user, user_access_control)
+                denied_tables = denied_tables_for_user(team, user, user_access_control)
             if references_denied_table(existing.referenced_table_names, denied_tables):
                 raise _name_conflict(existing, visible=False, team=team, user=user, request=request)
         if not overwrite:
@@ -757,7 +757,7 @@ def metrics_visible_to_user(
     filters: MetricListFilters | None = None,
     *,
     denied_tables: set[str] | None = None,
-    load_denied_tables: DeniedTablesLoader = _denied_tables,
+    load_denied_tables: DeniedTablesLoader = denied_tables_for_user,
 ) -> QuerySet[Metric]:
     """Live metrics whose definitions do not disclose a warehouse table the caller cannot read.
 

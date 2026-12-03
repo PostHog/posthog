@@ -2,20 +2,24 @@
 
 The check samples key values from one side of a join and looks them up on the other side. A join that matches
 becomes a relationship proposal, which a person accepts or rejects. Each join is checked once, a few minutes after
-an agent sends it. A join whose tables have not synced by then stays pending, and no page shows it.
+an agent sends it, as the person whose credentials the agent used. A join whose tables have not synced by then stays
+pending, and no page shows it.
 """
 
+import time
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 from uuid import UUID
 
+from django.db import connection, transaction
 from django.utils import timezone
 
 import structlog
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
+from posthog.hogql.constants import HogQLGlobalSettings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import LazyJoin, Table
@@ -29,7 +33,7 @@ from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
-from posthog.models import Team
+from posthog.models import Team, User
 from posthog.ph_client import ph_scoped_capture
 
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
@@ -64,6 +68,10 @@ MIN_MATCH_RATE = 0.8
 # Identified people can come from another environment, or from after the last sync of the user table.
 MIN_IDENTIFY_MATCH_RATE = 0.5
 IDENTIFY_DAYS = 30
+
+# One lookup can read the key column of a whole table. The limits keep a batch from holding a worker for long.
+QUERY_SETTINGS = HogQLGlobalSettings(max_execution_time=30, max_bytes_to_read=10 * 1024**3)
+MAX_SECONDS_PER_RUN = 600
 
 PERSONS_TABLE = "persons"
 PERSONS_KEY = "pdi.distinct_id"
@@ -164,6 +172,10 @@ class ProbeSummary:
     dropped: int = 0
 
 
+class ProbeIncomplete(Exception):
+    """Some candidates are still pending for a reason that can pass, so the task runs again."""
+
+
 def judge(measures: ProbeMeasures, target_kind: JoinCandidateTargetKind) -> JoinCandidateDropReason | None:
     """Why the probe rules the join out, or None when it can go to review."""
     if measures.sampled_keys < MIN_SAMPLED_KEYS:
@@ -198,10 +210,14 @@ def _tables_synced(candidate: JoinCandidate, names: Mapping[UUID, Collection[str
     )
 
 
-def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UUID]) -> ProbeSummary:
-    """Check the given pending candidates of one source, and propose the joins that hold."""
+def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UUID], *, user_id: int) -> ProbeSummary:
+    """Check the given pending candidates of one source as the user, and propose the joins that hold.
+
+    Raises ``ProbeIncomplete`` after it checked every other candidate, when some failed on a temporary error.
+    """
     team = Team.objects.select_related("organization").filter(id=team_id).first()
-    if team is None:
+    user = User.objects.filter(id=user_id, is_active=True).first()
+    if team is None or user is None:
         return ProbeSummary()
     stored = JoinCandidate.objects.for_team(team_id).filter(source_id=source_id)
     candidates = list(stored.filter(id__in=candidate_ids, status=JoinCandidateStatus.PENDING))
@@ -213,20 +229,29 @@ def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UU
         ((candidate, join) for candidate, join in resolved if join is not None),
         key=lambda pair: (_ORIGIN_RANK[pair[1].origin], pair[0].created_at),
     )
-    open_proposals = stored.filter(
-        status=JoinCandidateStatus.PROPOSED, proposal__status=RelationshipStatus.PROPOSED
-    ).count()
-    room = MAX_OPEN_PROPOSALS_PER_SOURCE - open_proposals
-    if not ready or room <= 0:
+    if not ready:
         return ProbeSummary(waiting=len(candidates))
 
-    prober = _SourceProber(team)
+    prober = _SourceProber(team, user, source_id)
     outcomes: Counter[str] = Counter()
-    for candidate, join in ready:
-        if outcomes[JoinCandidateStatus.PROPOSED] >= room:
-            break
-        outcomes[prober.settle(candidate, join)] += 1
-    prober.report_proposals()
+    temporary_error: Exception | None = None
+    deadline = time.monotonic() + MAX_SECONDS_PER_RUN
+    try:
+        for candidate, join in ready:
+            if time.monotonic() > deadline:
+                temporary_error = TimeoutError(f"the run took more than {MAX_SECONDS_PER_RUN} seconds")
+                break
+            try:
+                outcomes[prober.settle(candidate, join)] += 1
+            except ReviewListFull:
+                break
+            except Exception as error:
+                capture_exception(error)
+                temporary_error = error
+    finally:
+        prober.report_proposals()
+    if temporary_error is not None:
+        raise ProbeIncomplete(f"{len(candidates) - outcomes.total()} join candidates left") from temporary_error
     return ProbeSummary(
         proposed=outcomes[JoinCandidateStatus.PROPOSED],
         waiting=len(candidates) - outcomes.total(),
@@ -266,27 +291,32 @@ def _resolve(candidate: JoinCandidate, tables: Mapping[UUID, Mapping[str, Synced
     )
 
 
+class ReviewListFull(Exception):
+    pass
+
+
 class _SourceProber:
     """Checks candidates of one source with one HogQL database, which takes seconds to build."""
 
-    def __init__(self, team: Team) -> None:
+    def __init__(self, team: Team, user: User, source_id: UUID) -> None:
         self._team = team
-        self._database = Database.create_for(team=team, trigger=DatabaseBuildTrigger.JOIN_CANDIDATE_PROBE)
+        self._user = user
+        self._source_id = source_id
+        self._database = Database.create_for(team=team, user=user, trigger=DatabaseBuildTrigger.JOIN_CANDIDATE_PROBE)
         self._table_names = _queryable_names(team.id)
         self._proposals = {
             fingerprint: proposal.id
             for proposal in RelationshipProposal.objects.for_team(team.id)
             if (fingerprint := self._fingerprint(proposal)) is not None
         }
-        # An open proposal does not add its field to the database yet, but accepting it will.
-        self._assigned: defaultdict[str, set[str]] = defaultdict(set)
-        for proposal in RelationshipProposal.objects.for_team(team.id).filter(status=RelationshipStatus.PROPOSED):
-            name = self._table_names.get(proposal.source_table_name, proposal.source_table_name)
-            self._assigned[name].add(proposal.field_name)
         self._created: list[RelationshipProposal] = []
 
     def settle(self, candidate: JoinCandidate, join: ResolvedJoin) -> JoinCandidateStatus:
-        """Check one candidate, store the result, and return the candidate's new status."""
+        """Check one candidate, store the result, and return the candidate's new status.
+
+        Raises ``ReviewListFull`` when the source has no room for another proposal. Any other error that leaves this
+        method is temporary, and the candidate stays pending.
+        """
         measures: ProbeMeasures | None = None
         try:
             table = self._database.get_table(join.table)
@@ -296,22 +326,41 @@ class _SourceProber:
                 return self._store_proposed(candidate, proposal_id)
             if _already_joined(table, target, join):
                 return self._store_failed(candidate, join, JoinCandidateDropReason.ALREADY_JOINED, measures)
+            self._require_room()
             measures = self._measure(join)
-            if (reason := judge(measures, join.target_kind)) is not None:
-                return self._store_failed(candidate, join, reason, measures)
         except (ExposedHogQLError, ExposedCHQueryError) as error:
+            # The join or the query is wrong, so another try gives the same error.
             return self._store_failed(
                 candidate, join, JoinCandidateDropReason.PROBE_FAILED, measures, error=str(error)[:500]
             )
-        except Exception as error:
-            capture_exception(error)
-            return self._store_failed(candidate, join, JoinCandidateDropReason.PROBE_FAILED, measures)
+        if (reason := judge(measures, join.target_kind)) is not None:
+            return self._store_failed(candidate, join, reason, measures)
 
-        field_name = field_name_for(join, table.fields.keys() | self._assigned[join.table])
-        if field_name is None:
-            return self._store_failed(candidate, join, JoinCandidateDropReason.FIELD_NAME_TAKEN, measures)
         try:
-            proposal = create_proposal(
+            proposal = self._propose(join, table, measures)
+        except CatalogConflict as conflict:
+            # Someone proposed the same join during the check.
+            return self._store_proposed(candidate, conflict.extra.get("proposal_id"))
+        if proposal is None:
+            return self._store_failed(candidate, join, JoinCandidateDropReason.FIELD_NAME_TAKEN, measures)
+        self._proposals[fingerprint] = proposal.id
+        self._created.append(proposal)
+        return self._store_proposed(candidate, proposal.id)
+
+    def _propose(self, join: ResolvedJoin, table: Table, measures: ProbeMeasures) -> RelationshipProposal | None:
+        """Store the proposal, or return None when every name for its field is taken."""
+        with transaction.atomic():
+            # Two sends of one project can run at the same time. Both would see the same free names and the same room.
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                    [f"data-catalog-join-probe:{self._team.id}"],
+                )
+            self._require_room()
+            field_name = field_name_for(join, table.fields.keys() | self._open_field_names(join.table))
+            if field_name is None:
+                return None
+            return create_proposal(
                 team=self._team,
                 user=None,
                 source_table_name=join.table,
@@ -322,13 +371,24 @@ class _SourceProber:
                 reasoning=reasoning_for(join, measures),
                 evidence=_evidence(join, measures),
             )
-        except CatalogConflict as conflict:
-            # Someone proposed the same join during the check.
-            return self._store_proposed(candidate, conflict.extra.get("proposal_id"))
-        self._proposals[fingerprint] = proposal.id
-        self._assigned[join.table].add(field_name)
-        self._created.append(proposal)
-        return self._store_proposed(candidate, proposal.id)
+
+    def _require_room(self) -> None:
+        open_proposals = JoinCandidate.objects.for_team(self._team.id).filter(
+            source_id=self._source_id,
+            status=JoinCandidateStatus.PROPOSED,
+            proposal__status=RelationshipStatus.PROPOSED,
+        )
+        if open_proposals.count() >= MAX_OPEN_PROPOSALS_PER_SOURCE:
+            raise ReviewListFull()
+
+    def _open_field_names(self, table_name: str) -> set[str]:
+        """The fields that open proposals will add to the table. The database holds only the accepted ones."""
+        proposals = RelationshipProposal.objects.for_team(self._team.id).filter(status=RelationshipStatus.PROPOSED)
+        return {
+            field_name
+            for source_table, field_name in proposals.values_list("source_table_name", "field_name")
+            if self._table_names.get(source_table, source_table) == table_name
+        }
 
     def report_proposals(self) -> None:
         if not self._created:
@@ -378,7 +438,8 @@ class _SourceProber:
             team=self._team,
             query_type="data_catalog_join_candidate_probe",
             workload=Workload.OFFLINE,  # a background task runs it, and no person waits for the result
-            context=HogQLContext(database=self._database),
+            settings=QUERY_SETTINGS,
+            context=HogQLContext(database=self._database, user=self._user),
         )
         return list(response.results[0])
 
