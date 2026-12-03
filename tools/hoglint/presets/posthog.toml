@@ -1200,7 +1200,7 @@ doc        = "No new dependency may close a cycle between products. A sealed FK 
 why        = "Products must not form a cycle. A cycle makes the products one unit for tests and for change."
 ways       = [
   { safety = "care", text = "Remove the new dependency. Call a hook that the other product exports instead. If it has none, ask the owners of that product to add one, or move the shared code to the product that owns it." },
-  { safety = "person", text = "If the dependency is correct, stop and tell the person." },
+  { safety = "person", text = "If the dependency is correct, or no hook fits and no product owns the code, stop and tell the person. Do not make a new product, or move code into core or common/, only to clear this finding. See products/architecture.md#shared-code-as-its-own-product." },
 ]
 view       = "packages"
 kinds      = ["import", "reference", "dotted-path", "model-label", "relation"]
