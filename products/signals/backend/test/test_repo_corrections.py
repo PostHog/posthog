@@ -114,6 +114,29 @@ class TestRepoCorrections(BaseTest):
 
 
 class TestSelectRepositoryPassesCorrections(BaseTest):
+    def test_only_a_distinct_still_eligible_first_pick_is_available_as_context(self) -> None:
+        original, target = "example/web", "example/api"
+        report_id = str(SignalReport.objects.create(team=self.team).pk)
+        scope = select_repo.repository_discovery_scope(self.team.id, report_id, [], original)
+        SignalReportArtefact.append_status(
+            team_id=self.team.id,
+            report_id=report_id,
+            content=RepoSelectionResult(repository=target, reason="Verified handler", discovery_scope=scope),
+            attribution=ArtefactAttribution.system(),
+            reevaluate_autostart=False,
+        )
+        assert (
+            select_repo.repository_discovery_scope(self.team.id, report_id, [], target).provisional_repository
+            == original
+        )
+        with patch.object(select_repo, "discovery_candidates", return_value=[target, original]) as candidates:
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) == original
+            assert select_repo.implementation_context_repository(self.team.id, report_id, original) is None
+            candidates.return_value = [target]
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) is None
+            candidates.return_value = [original]
+            assert select_repo.implementation_context_repository(self.team.id, report_id, target) is None
+
     def test_large_private_discovery_grant_keeps_its_source_and_excludes_public_targets(self) -> None:
         private = [f"example/repo-{index:03d}" for index in range(501)]
         source = private[-1]
