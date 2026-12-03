@@ -427,16 +427,26 @@ jobs:
                           return;
                       }
 
-                      // For workflow_dispatch we need to fetch the PR to get the
-                      // head SHA and author. For pull_request the payload has both.
+                      const { data: pr } = await github.rest.pulls.get({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          pull_number: prNumber
+                      });
+
+                      const thisRepo = `${context.repo.owner}/${context.repo.repo}`;
+                      if (pr.head.repo?.full_name !== thisRepo) {
+                          core.setFailed(
+                              `PR #${prNumber} cannot enable canary: its head branch is not in ${thisRepo}. ` +
+                              `Push the branch to ${thisRepo} and open the PR from there.`
+                          );
+                          return;
+                      }
+
+                      // For workflow_dispatch the head SHA and author come from the
+                      // fetched PR. For pull_request the payload has both.
                       // For issue_comment the SHA was already pinned in handle_comment.
                       let prAuthor;
                       if (context.eventName === 'workflow_dispatch') {
-                          const { data: pr } = await github.rest.pulls.get({
-                              owner: context.repo.owner,
-                              repo: context.repo.repo,
-                              pull_number: prNumber
-                          });
                           headSha = pr.head.sha;
                           prAuthor = pr.user.login;
                       } else if (context.eventName === 'pull_request') {
@@ -706,7 +716,7 @@ jobs:
             !cancelled() &&
             needs.preflight.result == 'success' &&
             needs.preflight.outputs.should_proceed == 'true'
-        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
+        runs-on: depot-ubuntu-22.04
         timeout-minutes: 30
         permissions:
             id-token: write
