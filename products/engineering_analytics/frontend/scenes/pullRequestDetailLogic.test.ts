@@ -84,4 +84,57 @@ describe('pullRequestDetailLogic', () => {
             expect(mockJobs).toHaveBeenCalledTimes(1)
         }
     )
+
+    it('reads the latest push by push time, past a later merge-queue gate run or re-run of an older push', async () => {
+        const run = (overrides: Partial<WorkflowRunDetailApi>): WorkflowRunDetailApi => ({
+            repo: { provider: 'github', owner: 'PostHog', name: 'posthog' },
+            id: 1,
+            ci_engine: 'github_actions',
+            workflow_name: 'Backend CI',
+            head_sha: 'pushed',
+            head_branch: 'feature',
+            status: 'completed',
+            conclusion: 'success',
+            run_started_at: '2026-06-01T10:00:00Z',
+            updated_at: '2026-06-01T10:15:00Z',
+            duration_seconds: 900,
+            run_attempt: 1,
+            pr_number: 10,
+            commit_pr_number: null,
+            is_merge_queue: false,
+            ...overrides,
+        })
+        mockRuns.mockResolvedValue([
+            run({ id: 1 }),
+            run({
+                id: 2,
+                head_sha: 'older',
+                run_started_at: '2026-06-01T09:00:00Z',
+                updated_at: '2026-06-01T09:15:00Z',
+            }),
+            run({
+                id: 4,
+                head_sha: 'older',
+                workflow_name: 'E2E',
+                run_attempt: 2,
+                run_started_at: '2026-06-03T10:00:00Z',
+                updated_at: '2026-06-03T10:15:00Z',
+            }),
+            run({
+                id: 3,
+                head_sha: 'gate',
+                head_branch: 'trunk-merge/pr-10/abc',
+                is_merge_queue: true,
+                run_started_at: '2026-06-02T10:00:00Z',
+                updated_at: '2026-06-02T10:30:00Z',
+                duration_seconds: 1800,
+            }),
+        ])
+        logic = pullRequestDetailLogic({ repoOwner: 'PostHog', repoName: 'posthog', number: 10, sourceId: null })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadPrRunsSuccess']).toFinishAllListeners()
+
+        expect(logic.values.latestPushRound).toMatchObject({ headSha: 'pushed', wallSeconds: 900 })
+        expect(logic.values.latestPushStats?.headSha).toBe('pushed')
+    })
 })
