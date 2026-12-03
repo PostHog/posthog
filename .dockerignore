@@ -5,6 +5,7 @@
 !bin
 !common/hogvm
 !common/esbuilder
+!common/log-scrubbing/credentials.txt
 !common/migration_utils
 !common/mosaic
 !common/replay-headless

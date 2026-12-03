@@ -1,43 +1,30 @@
 import re
 from collections.abc import Callable, Mapping
+from pathlib import Path
 from urllib.parse import ParseResult, SplitResult, unquote
 
 from structlog.typing import EventDict, WrappedLogger
 
 REDACTED = "[REDACTED]"
 
-AMBIGUOUS_NAMES = frozenset({"code", "key", "sig", "auth", "appid"})
-CREDENTIAL_NAMES = frozenset(
-    {
-        "token",
-        "api_key",
-        "personal_api_key",
-        "access_token",
-        "refresh_token",
-        "id_token",
-        "client_secret",
-        "secret",
-        "password",
-        "passwd",
-        "signature",
-        "x-amz-signature",
-        "x-amz-credential",
-        "x-amz-security-token",
-        "x-goog-signature",
-        "x-goog-credential",
-        "apikey",
-        "api-key",
-        "authorization",
-        "proxy-authorization",
-        "auth_token",
-        "code_verifier",
-        "client_assertion",
-        "subject_token",
-        "actor_token",
-        "id_token_hint",
-    }
+
+def _read_credentials() -> dict[str, list[list[str]]]:
+    credentials: dict[str, list[list[str]]] = {"name": [], "suffix": [], "param": [], "prefix": []}
+    path = Path(__file__).resolve().parents[2] / "common" / "log-scrubbing" / "credentials.txt"
+    for line in path.read_text().splitlines():
+        kind, *values = line.split() or [""]
+        if kind and not kind.startswith("#"):
+            credentials[kind].append(values)
+    return credentials
+
+
+_CREDENTIALS = _read_credentials()
+CREDENTIAL_NAMES = frozenset(name for name, *_ in _CREDENTIALS["name"])
+CREDENTIAL_NAME_SUFFIX = re.compile(
+    rf"[_.-](?:{'|'.join(re.escape(suffix) for suffix, *_ in _CREDENTIALS['suffix'])})\Z"
 )
-CREDENTIAL_NAME_SUFFIX = re.compile(r"[_.-](?:secret|token|password|passwd|signature|credential|api[_-]?key)\Z")
+_AMBIGUOUS_NAMES = "|".join(re.escape(param) for param, *_ in _CREDENTIALS["param"])
+_KEY_LENGTHS = {prefix: int(length) for prefix, length in _CREDENTIALS["prefix"]}
 
 _MAX_DEPTH = 6
 _SCHEMED_NAMES = frozenset({"authorization", "proxy-authorization"})
@@ -57,12 +44,12 @@ _ASSIGNMENT = re.compile(
 _CREDENTIAL_VALUE = re.compile(rf"(?P<scheme>(?i:bearer|basic|token|digest)\s++)?+{_VALUE}")
 _SECOND_WORD = re.compile(rf"[ \t]++({_VALUE})")
 _SCHEME_WORD = re.compile(r"(?i:bearer|basic|token|digest)\Z")
-_AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:code|key|sig|auth|appid)(?:=|%3[Dd])){_VALUE}")
+_AMBIGUOUS_PARAM = re.compile(rf"{_PARAM_START}((?i:{_AMBIGUOUS_NAMES})(?:=|%3[Dd])){_VALUE}")
 _BEARER = re.compile(rf"({_WORD_START}(?i:bearer)(?:\s++|%20|\+))([A-Za-z0-9._~+/=%-]{{16,}}+)")
-_SECRET_SHAPES = re.compile(
-    rf"{_WORD_START}(?:"
-    r"ph[sxarhe]_[A-Za-z0-9]+|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+|"
-    r"sk-ant-[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{16,}|xox[bpa]-[A-Za-z0-9-]+)"
+# The longest prefix comes first, so `sk-ant-` is tried before `sk-`.
+_KEY_PREFIXES = re.compile(
+    rf"{_WORD_START}(?P<prefix>{'|'.join(re.escape(prefix) for prefix in sorted(_KEY_LENGTHS, key=len, reverse=True))})"
+    r"(?P<key>[A-Za-z0-9_-]++(?:\.[A-Za-z0-9_-]++)*+)"
 )
 
 
@@ -71,7 +58,7 @@ def scrub_log_text(text: str) -> str:
     text = _redact_assignments(text)
     text = _AMBIGUOUS_PARAM.sub(rf"\1{REDACTED}", text)
     text = _BEARER.sub(_redact_bearer, text)
-    return _SECRET_SHAPES.sub(REDACTED, text)
+    return _KEY_PREFIXES.sub(_redact_key, text)
 
 
 def scrub_log_event(
@@ -115,6 +102,10 @@ def _second_word_end(text: str, start: int) -> int:
         return start
     assignment = _ASSIGNMENT.match(text, word.start(1))
     return start if assignment is not None and is_credential_name(unquote(assignment["name"])) else word.end()
+
+
+def _redact_key(match: re.Match[str]) -> str:
+    return REDACTED if len(match["key"]) >= _KEY_LENGTHS[match["prefix"]] else match[0]
 
 
 def _redact_bearer(match: re.Match[str]) -> str:
