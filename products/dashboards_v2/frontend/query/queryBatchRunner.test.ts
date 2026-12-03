@@ -129,6 +129,28 @@ describe('createQueryBatchRunner', () => {
         await expect(first).rejects.toThrow('Query timed out')
     })
 
+    it('sends the compare filter and breakdown as dashboard filters of a query node, and leaves SQL as written', async () => {
+        const runQuery = createQueryBatchRunner(7)
+        const filters = [
+            { id: 'compare', type: 'compare', config: {}, value: 'previous' },
+            { id: 'split', type: 'breakdown', config: {}, value: { type: 'event', key: '$browser' } },
+        ]
+        void runQuery({ ...TRENDS, filters }).catch(() => {})
+        void runQuery({ ...SQL, filters }).catch(() => {})
+        await flush()
+
+        expect(streams[0].body.queries.map((query: { target: { query: string } }) => query.target.query)).toEqual([
+            JSON.stringify({
+                query: { kind: NodeKind.TrendsQuery, series: [] },
+                filters: {
+                    breakdown_filter: { breakdown: '$browser', breakdown_type: 'event' },
+                    compareFilter: { compare: true },
+                },
+            }),
+            'select 1 as total',
+        ])
+    })
+
     it("sends a query that names another project to that project's endpoint, in its own stream", async () => {
         const runQuery = createQueryBatchRunner(7, { allowsProject: (project) => project === 9 })
         const own = runQuery(SQL)

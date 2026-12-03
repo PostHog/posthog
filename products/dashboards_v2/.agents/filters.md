@@ -11,6 +11,14 @@ Paths are relative to `products/dashboards_v2/frontend/`.
 - **The runner applies them.** A chart sends its applied filters on `QueryRequest.filters`, and the host's `RunQuery` applies the kinds it understands. A kind the runner does not know changes nothing.
 - **The time range is a kind of filter** (`createTimeFilter`). A `{ type: 'time' }` entry in `filters` shows the picker, and `config.default` holds the range charts run on until a viewer picks one. A dashboard holds at most one. Its spec sets `pinned`, so the bar draws it in the row rather than in the list of filters. Its range reaches panels as their time, never as an applied filter. `time` in a chart's `ignoredFilterTypes` keeps the chart on its own range.
 
+## Compare to previous period
+
+- **Compare is a kind of filter** (`filters/compare/`). A `{ type: 'compare', config: {} }` entry in `filters` shows a toggle pinned in the row. Its value is `'previous'` when on, and nothing when off.
+- A kind of chart takes it only when its `VizSpec` sets `comparesPeriods`. Every other kind ignores it, as if it listed `compare` in `ignoredFilterTypes`, so its charts never get the extra frames. A chart can list `compare` in its own `config.ignoredFilterTypes` to opt out.
+- The batch runner sends it as the target's `filters.compareFilter`, which the endpoint applies as a v1 dashboard filter. A query kind without a `compareFilter`, or a Trends display that can't draw a comparison, keeps its own.
+- The result has one more frame per series, with `meta.previous` set and the same `labels`. `currentPeriod` and `previousPeriodOf` in `panels/chart/data/comparedFrames.ts` tell them apart.
+- `big-number` and `metric` show the change from the previous period, colored by `options.lowerIsBetter`. `line` draws each previous series dashed in its series' color, lined up by position with the current range.
+
 ## Kinds of filter
 
 A kind is split like a panel type, so code outside the browser can validate a document:
@@ -88,7 +96,7 @@ The time range follows its own order: the chart's `timeOverride`, then the picke
 
 `filters/analytics/` is the set for PostHog's own event queries:
 
-- `analyticsFilterKinds({ timezone })` gives the time, property and breakdown kinds, with the common web properties featured. Pass the project's timezone, and keep the result stable between renders.
+- `analyticsFilterKinds({ timezone })` gives the time, compare, property and breakdown kinds, with the common web properties featured. Pass the project's timezone, and keep the result stable between renders.
 - `analyticsPropertyFilters(filters)` turns applied property and select filters into `properties` entries for a `QuerySchema` node.
 - `analyticsBreakdownFilter(filters, kind)` turns the breakdown into a `breakdownFilter`.
 

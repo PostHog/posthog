@@ -9,6 +9,7 @@ import { dayjs } from 'lib/dayjs'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
+import { currentPeriod, percentChange, previousPeriodOf } from '../../data/comparedFrames'
 import { latestValue } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
 import { METRIC_FORMATTERS, type MetricOptions } from './metricSpec'
@@ -18,7 +19,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
     const { thresholds } = options
-    const first = frames.slice(0, 1)
+    const first = currentPeriod(frames).slice(0, 1)
     const latest = latestValue(first)
     if (latest === null) {
         return <span className="MetricViz__empty">-</span>
@@ -26,9 +27,15 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const { labels, series } = timeSeriesFromFrames(first)
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
+    const previousFrame = previousPeriodOf(frames, first[0])
+    const percent = previousFrame ? percentChange(latest, latestValue([previousFrame])) : null
+    // `null` hides the change, which `undefined` would work out from the sparkline instead.
+    const change = previousFrame ? (percent === null ? null : { value: percent }) : undefined
     return (
         <Metric
             value={latest}
+            change={change}
+            changeTooltip={previousFrame ? 'Change from the previous period' : undefined}
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
@@ -43,7 +50,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
             <div className="MetricViz__headline">
                 <MetricValue />
-                {trend && <MetricDelta />}
+                {(trend || change) && <MetricDelta />}
             </div>
             {trend && <MetricSubtitle className="MetricViz__subtitle" />}
             {trend ? (

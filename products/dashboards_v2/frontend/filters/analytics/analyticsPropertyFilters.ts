@@ -1,4 +1,4 @@
-import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
+import type { BreakdownFilter, CompareFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
 import {
     type CohortPropertyFilter,
@@ -14,6 +14,7 @@ import {
     type BreakdownFilterValue,
     breakdownPicks,
 } from '../breakdown/breakdownFilterSpec'
+import { COMPARE_FILTER_TYPE } from '../compare/compareFilterSpec'
 import type { AppliedFilter } from '../filtersContext'
 import {
     PROPERTY_FILTER_TYPE,
@@ -89,4 +90,10 @@ export function analyticsBreakdownFilter(filters: AppliedFilter[], kind: string)
         return { breakdown: picks[0].key, breakdown_type: picks[0].type as BreakdownType }
     }
     return { breakdowns: picks.map(({ key, type }) => ({ property: key, type: type as MultipleBreakdownType })) }
+}
+
+export function analyticsCompareFilter(filters: AppliedFilter[]): CompareFilter | undefined {
+    return filters.some((filter) => filter.type === COMPARE_FILTER_TYPE && filter.value === 'previous')
+        ? { compare: true }
+        : undefined
 }
