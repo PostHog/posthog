@@ -9,7 +9,7 @@ import { createCdpConsumerDeps } from '../../../tests/helpers/cdp'
 import { createOrganization, createTeam, createTestTeamFixture, getTeam } from '../../../tests/helpers/sql'
 import { Hub, Team } from '../../types'
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
-import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES } from '../_tests/examples'
+import { HOG_EXAMPLES, HOG_FILTERS_EXAMPLES, HOG_INPUTS_EXAMPLES, HOG_MASK_EXAMPLES } from '../_tests/examples'
 import {
     insertHogFunction as _insertHogFunction,
     createInternalEvent,
@@ -227,6 +227,24 @@ describe('CDP Internal Events Consumer', () => {
             expect(invocations).toHaveLength(1)
             expect(invocations[0].functionId).toBe(fn.id)
             expect(mockQueueInvocations).toHaveBeenCalledWith(invocations)
+        })
+
+        it('lets the retry deliver a masked destination when the workflow load fails', async () => {
+            const fn = await insertHogFunction({
+                ...HOG_EXAMPLES.simple_fetch,
+                ...HOG_INPUTS_EXAMPLES.simple_fetch,
+                ...HOG_MASK_EXAMPLES.all,
+                filters: internalEventFilters(),
+            })
+            const globals = await processor._parseKafkaBatch([createKafkaMessage(createInternalEvent(team.id, {}))])
+            jest.spyOn(processor['hogFlowManager'], 'getHogFlowsForTeams').mockRejectedValueOnce(
+                new Error('postgres unavailable')
+            )
+
+            await expect(processor.processBatch(globals)).rejects.toThrow('postgres unavailable')
+            const { invocations } = await processor.processBatch(globals)
+
+            expect(invocations.map((invocation) => invocation.functionId)).toEqual([fn.id])
         })
 
         it('should return empty when given no events', async () => {

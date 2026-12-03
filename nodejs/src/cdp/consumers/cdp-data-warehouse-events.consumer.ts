@@ -69,8 +69,8 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
         // Warehouse rows carry no `$groups` property — group enrichment is a no-op here, so we skip the
         // call entirely to avoid the per-batch group-types lookup.
 
-        const [hogInvocations, hogflowInvocations] = await Promise.all([
-            this.hogFunctionPipeline.buildInvocations(invocationGlobals, {
+        const [hogInvocations, hogflowInvocations] = await this.buildAllOrRelease([
+            this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: (fn) => WAREHOUSE_TRIGGER_TYPES.has(fn.filters?.source ?? 'events'),
                 // Destinations pick their tables in `filters.data_warehouse`, which never reaches the
@@ -84,7 +84,7 @@ export class CdpDatawarehouseEventsConsumer extends CdpConsumerBase {
             // consumer knows it's serving warehouse rows, so it filters flows to only those whose
             // trigger matches the row's kind and $source_table property. The executor then just
             // evaluates filter bytecode on the matched flows.
-            this.hogFlowPipeline.buildInvocations(invocationGlobals, {
+            this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 triggerTypes: WAREHOUSE_HOG_FLOW_TRIGGER_TYPES,
                 eligibilityFn: (flow, globals) =>
                     (flow.trigger.type === 'data-warehouse-table' || flow.trigger.type === 'data-warehouse-view') &&

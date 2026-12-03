@@ -74,13 +74,13 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
 
         const ownSlackMessages = await this.findOwnSlackMessages(invocationGlobals)
 
-        const [hogInvocations, hogflowInvocations] = await Promise.all([
-            this.hogFunctionPipeline.buildInvocations(invocationGlobals, {
+        const [hogInvocations, hogflowInvocations] = await this.buildAllOrRelease([
+            this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: (fn) => getInternalEventFilterEventIds(fn.filters) !== null,
                 invocationFilterFn: (fn, globals) => hasMatchingInternalEventFilter(fn.filters, globals.event.event),
             }),
-            this.hogFlowPipeline.buildInvocations(invocationGlobals, {
+            this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 triggerTypes: ['internal-event'],
                 eligibilityFn: (flow, globals) =>
                     flow.trigger.type === 'internal-event' &&
