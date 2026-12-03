@@ -11,16 +11,15 @@ export function QuillSentryProjectStep(): JSX.Element {
     const {
         projects,
         selectedProjectKey,
-        selectedProject,
         items,
         itemsLoading,
         previewFailed,
         previewFailureMessage,
         omittedFilterNames,
+        hasItems,
+        hasPreview,
     } = useValues(sentryMigrationLogic)
     const { disconnect, loadPreview, goToNextStep, goToPreviousStep } = useActions(sentryMigrationLogic)
-    const hasItems = !!selectedProject && !itemsLoading && !!items && items.length > 0
-    const hasPreview = !!selectedProjectKey && !itemsLoading && !previewFailed && items !== null
 
     return (
         <>

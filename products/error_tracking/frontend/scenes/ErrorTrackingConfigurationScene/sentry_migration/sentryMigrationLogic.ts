@@ -106,6 +106,8 @@ export interface sentryMigrationLogicValues {
     currentTeamId: number | null // teamLogic
     authToken: string
     baseUrl: string
+    hasItems: boolean
+    hasPreview: boolean
     hosting: SentryHosting | null
     importPlan: SentryImportPlan
     importResult: SentryMigrationApplyResponseApi | null
@@ -241,6 +243,17 @@ export interface sentryMigrationLogicMeta {
         importPlan: (items: SentryMigrationItemApi[] | null, selectedItemIds: string[]) => SentryImportPlan
         steps: (items: SentryMigrationItemApi[] | null) => ImportWizardStepperStep<ImportWizardStep>[]
         previewFailureMessage: (previewThrottle: SentryMigrationThrottle | null) => string
+        hasItems: (
+            selectedProject: SentryProjectApi | null,
+            itemsLoading: boolean,
+            items: SentryMigrationItemApi[] | null
+        ) => boolean
+        hasPreview: (
+            selectedProjectKey: string | null,
+            itemsLoading: boolean,
+            previewFailed: boolean,
+            items: SentryMigrationItemApi[] | null
+        ) => boolean
     }
 }
 
@@ -514,6 +527,23 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
         previewFailureMessage: [
             (s) => [s.previewThrottle],
             (previewThrottle: SentryMigrationThrottle | null): string => describePreviewFailure(previewThrottle),
+        ],
+        hasItems: [
+            (s) => [s.selectedProject, s.itemsLoading, s.items],
+            (
+                selectedProject: SentryProjectApi | null,
+                itemsLoading: boolean,
+                items: SentryMigrationItemApi[] | null
+            ): boolean => !!selectedProject && !itemsLoading && !!items && items.length > 0,
+        ],
+        hasPreview: [
+            (s) => [s.selectedProjectKey, s.itemsLoading, s.previewFailed, s.items],
+            (
+                selectedProjectKey: string | null,
+                itemsLoading: boolean,
+                previewFailed: boolean,
+                items: SentryMigrationItemApi[] | null
+            ): boolean => !!selectedProjectKey && !itemsLoading && !previewFailed && items !== null,
         ],
     }),
 
