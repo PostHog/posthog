@@ -28,7 +28,7 @@ describe('createProcessPersonsStep with the personhog store', () => {
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
-        PERSON_MERGE_NOT_APPLIED_WAIT_MS: 0,
+        PERSON_MERGE_RESEND_WAIT_MS: 0,
         PERSON_JSONB_SIZE_ESTIMATE_ENABLE: 0,
         PERSON_PROPERTIES_UPDATE_ALL: false,
         FLAG_CALLED_PERSONLESS_DEFAULT_TEAMS: '*',

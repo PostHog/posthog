@@ -4,7 +4,6 @@ import { PostgresRouter } from '~/common/utils/db/postgres'
 import { EventIngestionRestrictionManagerComponent } from '~/common/utils/event-ingestion-restrictions'
 import { TeamManager } from '~/common/utils/team-manager'
 import { EventFilterManagerComponent } from '~/ingestion/common/event-filters'
-import { CommonIngestionConsumerConfig, CommonIngestionConsumerScope } from '~/ingestion/common/ingestion-consumer'
 import { ProducerName } from '~/ingestion/common/outputs/producers'
 import { Scope, extend } from '~/ingestion/common/scopes'
 import { PromiseSchedulerComponent } from '~/ingestion/common/utils/promise-scheduler'
@@ -12,14 +11,9 @@ import { IngestionConsumerConfig, IngestionOutputsConfig } from '~/ingestion/con
 import { RedisPool } from '~/types'
 
 import { createOutputsRegistry } from './outputs/registry'
-import { createClientWarningsPipeline } from './pipeline'
 
 export type ClientWarningsScopeConfig = IngestionOutputsConfig &
     Pick<IngestionConsumerConfig, 'DROP_EVENTS_BY_TOKEN_DISTINCT_ID'>
-
-export type ClientWarningsConsumerConfig = CommonIngestionConsumerConfig &
-    ClientWarningsScopeConfig &
-    Pick<IngestionConsumerConfig, 'TEAMS_PREFETCH_ENABLED'>
 
 export type ClientWarningsSharedScope = Scope<{
     postgres: PostgresRouter
@@ -48,20 +42,5 @@ export function createClientWarningsScope(config: ClientWarningsScopeConfig, sha
                 'outputs',
                 new IngestionOutputsComponent(() => createOutputsRegistry().build(container.producerRegistry, config))
             )
-    )
-}
-
-export function createClientWarningsConsumer(
-    config: ClientWarningsConsumerConfig,
-    sharedScope: ClientWarningsSharedScope
-) {
-    const scope = createClientWarningsScope(config, sharedScope)
-
-    return new CommonIngestionConsumerScope('clientwarnings', config, scope, ({ container }) =>
-        createClientWarningsPipeline({
-            ...container,
-            teamsPrefetchEnabled: config.TEAMS_PREFETCH_ENABLED,
-            concurrentBatches: 1,
-        })
     )
 }

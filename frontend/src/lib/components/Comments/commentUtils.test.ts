@@ -3,7 +3,7 @@ import { generateText } from '@tiptap/core'
 import { DEFAULT_EXTENSIONS, serializationOptions } from 'lib/components/RichContentEditor/LemonRichContentEditor'
 import { JSONContent } from 'lib/components/RichContentEditor/types'
 
-import { getCommentText } from './commentUtils'
+import { getCommentText, linkedSlackThreadImportNote } from './commentUtils'
 
 describe('getCommentText', () => {
     // Each shape here carries a mark or node DEFAULT_EXTENSIONS lacks, which used to throw out of
@@ -110,5 +110,25 @@ describe('getCommentText', () => {
         expect(getCommentText({ rich_content: richContent })).toBe(
             generateText(richContent, DEFAULT_EXTENSIONS, serializationOptions)
         )
+    })
+})
+
+describe('linkedSlackThreadImportNote', () => {
+    // Both discussion panels show this under a linked thread's opening comment, so a finished import must stay quiet.
+    it.each<[string, Record<string, any> | null, RegExp | null]>([
+        ['pending', { from_slack: true, slack_import_state: 'pending' }, /Bringing in the earlier replies/],
+        ['truncated', { from_slack: true, slack_import_state: 'truncated' }, /Only the earliest messages/],
+        ['failed', { from_slack: true, slack_import_state: 'failed' }, /didn't come in from Slack/],
+        ['done', { from_slack: true, slack_import_state: 'done' }, null],
+        ['an unknown state', { from_slack: true, slack_import_state: 'importing' }, null],
+        ['no import state', { from_slack: true }, null],
+        ['no item context', null, null],
+    ])('%s', (_name, itemContext, expected) => {
+        const note = linkedSlackThreadImportNote({ item_context: itemContext })
+        if (expected) {
+            expect(note).toMatch(expected)
+        } else {
+            expect(note).toBeNull()
+        }
     })
 })

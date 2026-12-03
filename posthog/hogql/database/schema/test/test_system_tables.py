@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -94,6 +95,7 @@ from products.customer_analytics.backend.facade.testing import (
     create_feature_request_product_area_link,
     create_meeting,
 )
+from products.dashboards.backend.facade import api as dashboards_api
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery
@@ -554,6 +556,17 @@ def _create_dashboard(team: Team, label: str) -> Dashboard:
     return Dashboard.objects.create(team=team, name=f"dashboard_{label}")
 
 
+def _create_dashboard_v2_board(team: Team, label: str) -> str:
+    user = User.objects.create(email=f"board_{label}@example.com")
+    spec: dict[str, Any] = {
+        "version": 2,
+        "title": f"board_{label}",
+        "tabs": [{"id": "main", "title": "Main", "tiles": []}],
+    }
+    with team_scope(team.pk):
+        return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
+
+
 def _create_dashboard_tile(team: Team, label: str) -> DashboardTile:
     dashboard = Dashboard.objects.create(team=team, name=f"dashboard_for_tile_{label}")
     insight = Insight.objects.create(team=team, short_id=f"tile_{label}"[:12], name=f"insight_{label}")
@@ -934,13 +947,13 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from posthog.models import SessionRecording
+    from products.session_replay.backend.models import SessionRecording
 
     return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from posthog.models import SessionRecordingPlaylist
+    from products.session_replay.backend.models import SessionRecordingPlaylist
 
     return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
 
@@ -1368,6 +1381,7 @@ SYSTEM_TABLE_FACTORIES = [
     ("survey_response_archives", _create_survey_response_archive),
     ("surveys", _create_survey),
     ("_task_public_channels", _create_public_task_channel),
+    ("_dashboard_v2_boards", _create_dashboard_v2_board),
     ("_task_public_slack_tasks", _create_public_slack_task),
     ("tags", _create_tag),
     ("task_artifacts", _create_task_artifact),
