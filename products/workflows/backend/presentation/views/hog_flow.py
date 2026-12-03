@@ -1498,21 +1498,32 @@ def _event_config_has_event_or_action(event_config: dict) -> bool:
     return bool(filters.get("events") or filters.get("actions"))
 
 
-def _ab_test_goal_entry_names_a_target(entry: dict) -> bool:
-    # An event selector with no id matches every event, which would count all activity as a conversion.
-    filters = entry.get("filters") or {}
-    events = filters.get("events") or []
-    return bool(filters.get("actions") or any(isinstance(event, dict) and event.get("id") for event in events))
-
-
-def _refuse_untargeted_ab_test_goal(config: dict[str, Any], strict: bool) -> None:
-    goal = config.get("goal")
-    if goal is not None:
-        # Compiling can empty an entry, such as a person-updates one that named events, and the next save would drop it.
-        goal["events"] = [entry for entry in goal["events"] if _ab_test_goal_entry_names_a_target(entry)]
-    # The web builder autosaves a conversion test before its goal is picked, so only a strict save needs one.
-    if strict:
-        refuse_empty_conversion_goal(config)
+def _compile_ab_test_goal(goal: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
+    for entry in goal["events"]:
+        if not isinstance(entry.get("filters"), dict):
+            entry["filters"] = {}
+        for key in ("events", "actions"):
+            selectors = entry["filters"].get(key, [])
+            if not isinstance(selectors, list):
+                raise serializers.ValidationError({"config": {"goal": f"A goal event's {key} must be a list."}})
+            # A selector compiles to match-all unless it names a typed event or action, or has properties.
+            entry["filters"][key] = [
+                selector
+                for selector in selectors
+                if isinstance(selector, dict)
+                and (
+                    selector.get("properties") or (selector.get("type") in ("events", "actions") and selector.get("id"))
+                )
+            ]
+    entry_count = len(goal["events"])
+    # Compiling drops entries left with no selectors, and empties a person-updates one.
+    _compile_conversion(goal, context, strict)
+    goal["events"] = [entry for entry in goal["events"] if _event_config_has_event_or_action(entry)]
+    # The web builder autosaves goal events before they're picked, so only a strict save refuses an empty one.
+    if strict and len(goal["events"]) != entry_count:
+        raise serializers.ValidationError(
+            {"config": {"goal": "Each goal event needs an event or action, or a property to match on."}}
+        )
 
 
 def _compile_conversion(conversion: dict[str, Any], context: dict[str, Any], strict: bool) -> None:
@@ -2541,8 +2552,9 @@ class HogFlowActionSerializer(serializers.Serializer):
                 data["config"]["goal"] = goal.validated_data
                 if not data["config"]["goal"].get("window"):
                     data["config"]["goal"]["window"] = AB_TEST_DEFAULT_GOAL_WINDOW
-                _compile_conversion(data["config"]["goal"], self.context, strict)
-            _refuse_untargeted_ab_test_goal(data["config"], strict)
+                _compile_ab_test_goal(data["config"]["goal"], self.context, strict)
+            if strict:
+                refuse_empty_conversion_goal(data["config"])
             return data
 
         trigger_is_function = False
@@ -4745,7 +4757,8 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
 
         data["trigger"] = trigger_actions[0]["config"]
 
-        if _should_validate_strictly(self.context, is_draft):
+        # A save that leaves the graph alone keeps its stored wiring, which earlier rules accepted.
+        if _should_validate_strictly(self.context, is_draft) and ("actions" in data or "edges" in data):
             validate_ab_test_flow(actions, data.get("edges", instance.edges if instance else []), data["trigger"])
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder

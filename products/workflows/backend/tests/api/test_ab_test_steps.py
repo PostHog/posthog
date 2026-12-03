@@ -10,6 +10,8 @@ from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 
 STEP_ID = "ab_1"
+SIGNED_UP = {"id": "signed_up", "name": "signed_up", "type": "events"}
+PAID_PLAN = {"key": "plan", "value": "paid", "operator": "exact", "type": "event"}
 
 
 def _flag(enabled: bool):
@@ -81,45 +83,6 @@ class TestABTestSteps(APIBaseTest):
                 _with(lambda g, c: c.update(metric="conversion", goal="invalid")),
                 "Expected a dictionary",
             ),
-            (
-                "goal_event_filters_not_an_object",
-                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": "invalid"}]})),
-                "Expected an object of filters",
-            ),
-            (
-                "goal_event_filters_false",
-                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": False}]})),
-                "Expected an object of filters",
-            ),
-            (
-                "goal_event_with_an_empty_selector",
-                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {"events": [{}]}}]})),
-                "needs a goal",
-            ),
-            (
-                "goal_event_naming_nothing",
-                _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": {}}]})),
-                "needs a goal",
-            ),
-            (
-                "goal_person_updates_event",
-                _with(
-                    lambda g, c: c.update(
-                        metric="conversion",
-                        goal={
-                            "events": [
-                                {
-                                    "filters": {
-                                        "source": "person-updates",
-                                        "events": [{"id": "signed_up", "name": "signed_up", "type": "events"}],
-                                    }
-                                }
-                            ]
-                        },
-                    )
-                ),
-                "needs a goal",
-            ),
             ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "fix index 1"),
             (
                 "second_control_edge",
@@ -139,6 +102,58 @@ class TestABTestSteps(APIBaseTest):
         else:
             assert response.status_code == 400
             assert error in str(response.json())
+
+    @parameterized.expand(
+        [
+            ("events_not_a_list_in_a_web_draft", {"events": 1}, False, "must be a list"),
+            ("filters_false", False, True, "Expected an object of filters"),
+            ("filters_not_an_object", "invalid", True, "Expected an object of filters"),
+            ("filters_empty_list", [], True, "Each goal event needs"),
+            ("filters_empty_list_in_a_web_draft", [], False, []),
+            ("only_an_empty_selector", {"events": [{}]}, True, "Each goal event needs"),
+            ("only_a_selector_with_no_type", {"events": [{"id": "signed_up"}]}, True, "Each goal event needs"),
+            ("named_event_or_an_empty_selector", {"events": [SIGNED_UP, {}]}, True, [["signed_up"]]),
+            ("any_event_with_a_property", {"events": [{"properties": [PAID_PLAN]}]}, True, [[None]]),
+            ("person_updates", {"source": "person-updates", "events": [SIGNED_UP]}, True, "Each goal event needs"),
+        ]
+    )
+    def test_saving_keeps_only_goal_selectors_that_match_something(
+        self, _name: str, filters: Any, strict: bool, expected: str | list
+    ):
+        graph = _with(lambda g, c: c.update(metric="conversion", goal={"events": [{"filters": filters}]}))
+        with _flag(True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows",
+                {"name": "A/B flow", "status": "draft", **graph},
+                format="json",
+                **({"HTTP_X_POSTHOG_CLIENT": "mcp"} if strict else {}),
+            )
+
+        if isinstance(expected, str):
+            assert response.status_code == 400, response.json()
+            assert expected in str(response.json())
+        else:
+            assert response.status_code == 201, response.json()
+            goal = HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]
+            assert [
+                [selector.get("id") for selector in entry["filters"]["events"]] for entry in goal["events"]
+            ] == expected
+
+    def test_a_save_that_leaves_the_graph_alone_keeps_its_stored_arm_edges(self):
+        with _flag(True):
+            flow_id = self._create(_graph()).json()["id"]
+            flow = HogFlow.objects.get(id=flow_id)
+            flow.edges = [*flow.edges, {"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0}]
+            flow.save(update_fields=["edges"])
+
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                {"name": "Renamed"},
+                format="json",
+                HTTP_X_POSTHOG_CLIENT="mcp",
+            )
+
+        assert response.status_code == 200, response.json()
 
     def test_the_web_builder_saves_a_conversion_test_before_its_goal_is_picked(self):
         with _flag(True):
