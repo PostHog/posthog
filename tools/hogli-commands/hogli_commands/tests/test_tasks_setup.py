@@ -38,7 +38,7 @@ class Sandbox:
     token_expires_in: timedelta = timedelta(hours=12)
     token_remaining_usd: float | None = None
     terminal: bool = False
-    minted: list[int | None] = field(default_factory=list)
+    minted: list[tuple[float | None, int | None]] = field(default_factory=list)
 
     def write(self, name: str, text: str) -> None:
         (self.root / name).write_text(text)
@@ -64,12 +64,12 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         return subprocess.CompletedProcess(command, 0, box.op_accounts, "")
 
     def token_status(_host: str, token: str) -> dict[str, Any]:
-        expires = datetime.now(UTC) + (timedelta(hours=24) if token == _NEW_TOKEN else box.token_expires_in)
+        expires = datetime.now(UTC) + (timedelta(days=7) if token == _NEW_TOKEN else box.token_expires_in)
         remaining_usd = None if token == _NEW_TOKEN else box.token_remaining_usd
         return {"status": "live", "expires_at": expires.isoformat(), "remaining_usd": remaining_usd}
 
     def mint_token(_host: str, *, cap_usd: float | None, ttl_seconds: int | None) -> dict[str, Any]:
-        box.minted.append(ttl_seconds)
+        box.minted.append((cap_usd, ttl_seconds))
         return {"token": _NEW_TOKEN}
 
     monkeypatch.setattr(setup, "REPO_ROOT", tmp_path)
@@ -263,7 +263,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
         f"SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_API_URL=https://{_DNS}\n"
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
-    assert sandbox.minted == [24 * 60 * 60]
+    assert sandbox.minted == [(50.0, 7 * 24 * 60 * 60)]
 
 
 def test_backup_is_taken_once_from_the_original(sandbox: Sandbox) -> None:
