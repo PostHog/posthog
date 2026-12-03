@@ -1,6 +1,8 @@
 import { useActions, useValues } from 'kea'
 import type { ReactNode } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { Dashboard } from 'scenes/dashboard/Dashboard'
 import { DASHBOARD_CANNOT_EDIT_MESSAGE, insightIsAddedToDashboard } from 'scenes/dashboard/DashboardHeader'
 import { DashboardLoadAction } from 'scenes/dashboard/dashboardLogic'
@@ -12,6 +14,7 @@ import { useMcpToolApplyBack } from 'products/posthog_ai/frontend/api/logics'
 import { homeDashboardChoiceLogic } from './homeDashboardChoiceLogic'
 import { homeTabDashboardLogic, homeTabDashboardProps } from './homeTabDashboardLogic'
 import { HomeTabDefault } from './HomeTabDefault'
+import { HomeTabDefaultV2 } from './HomeTabDefaultV2'
 import { HomeTabEmptyDashboard } from './HomeTabEmptyDashboard'
 
 export interface HomeTabPage {
@@ -35,6 +38,7 @@ export function HomeTabDashboard({
     const { dashboardMissing, dashboardEmpty, canEditDashboard } = useValues(logic)
     const { loadDashboard } = useActions(logic)
     const { currentTeamLoading } = useValues(teamLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
     const { dataProcessingAccepted, dataProcessingApprovalDisabledReason } = useValues(maxGlobalLogic)
     const { continueHomeDashboardWithAI, restorePostHogHome } = useActions(homeDashboardChoiceLogic)
 
@@ -55,7 +59,11 @@ export function HomeTabDashboard({
         return (
             <>
                 {page?.title}
-                <HomeTabDefault dashboardActions={dashboardActions} />
+                {featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_HOME_TAB_DASHBOARD_V2] ? (
+                    <HomeTabDefaultV2 dashboardActions={dashboardActions} />
+                ) : (
+                    <HomeTabDefault dashboardActions={dashboardActions} />
+                )}
             </>
         )
     }
