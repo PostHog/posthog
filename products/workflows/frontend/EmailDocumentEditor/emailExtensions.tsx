@@ -13,7 +13,7 @@ import { EmailImageBlockView } from './components/EmailImageBlockView'
 import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
 import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
-import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING } from './emailSocialIcons'
+import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING, safeSocialAttrs } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
@@ -351,7 +351,20 @@ export const EmailSocial = Node.create({
     selectable: true,
     addAttributes() {
         return {
-            icons: { default: [] },
+            icons: {
+                default: [],
+                // Copy and paste go through html, which would otherwise turn the list into "[object Object]".
+                parseHTML: (element: HTMLElement) => {
+                    try {
+                        return safeSocialAttrs({ icons: JSON.parse(element.getAttribute('data-icons') ?? '[]') }).icons
+                    } catch {
+                        return []
+                    }
+                },
+                renderHTML: (attributes: Record<string, any>) => ({
+                    'data-icons': JSON.stringify(attributes.icons ?? []),
+                }),
+            },
             iconStyle: { default: 'circle' },
             iconSize: { default: DEFAULT_SOCIAL_ICON_SIZE },
             spacing: { default: DEFAULT_SOCIAL_SPACING },
