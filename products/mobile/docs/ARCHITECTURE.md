@@ -62,6 +62,8 @@ products/mobile/
                           (tabs) route when pinned, the pushed screen when not, without selecting a hidden native
                           tab), navPinActions (pin change with toast and Undo), NavPinMenu (the Views row menu),
                           TabHeaderPublisher (a pinned screen's status line), useTabVisit (counts tab visits)
+      projects/           ProjectSheet (the Switch project picker shared by More and Settings: recent projects,
+                          search by project or organization, organization browser), projectList (search filter)
       inbox/              InboxScreen, InboxRow, InboxListFooter, hooks,
                           prefetchPlan (prefetch window and queue), usePrefetchReports,
                           useInboxUnread (the unread count of the saved inbox list, for the Inbox tab's dot and Live's
@@ -206,13 +208,14 @@ Details per domain: [DATA.md](DATA.md), [HANDOFF.md](HANDOFF.md), [CHAT.md](CHAT
 | `useChatList()`                                                          | `features/chats/hooks.ts`                   | `QueryState<ChatListItem[]>`                                                                                                                                                                                                                                                 |
 | `useArchiveChat()`                                                       | `features/chats/hooks.ts`                   | `ChatArchiveActions` (`archive`, `restore`), both optimistic on the cached list                                                                                                                                                                                              |
 | `usePushRegistration()`, `useNotificationRouting()`                      | `features/notifications/`                   | registers the device, routes taps                                                                                                                                                                                                                                            |
-| `useViewer()`                                                            | `auth/useViewer.ts`                         | `{ name, projectName }`                                                                                                                                                                                                                                                      |
+| `useViewer()`                                                            | `auth/useViewer.ts`                         | `{ name, projectName, organizationName }`                                                                                                                                                                                                                                    |
 
 ## Stores
 
 - `useAuthStore` (`src/auth/authStore.ts`, zustand, non-secret state persisted with AsyncStorage,
   tokens in the secure store): `status`, `signedIn`, `region`, `host`, `clientId`, `method`,
-  `user`, `organizations`, `projects`, `projectId`, `projectName`, `signedOutReason`;
+  `user`, `organizations`, `projects`, `projectId`, `recentProjectIds` (up to four projects
+  recently used on this device, the active one first), `projectName`, `signedOutReason`;
   actions `restore`, `signIn`, `signInWithPersonalApiKey` (dev builds), `selectProject`,
   `reloadAccount`, `signOut`. It installs the auth provider that `src/api/client.ts` uses for
   the base URL, bearer token and refresh.
