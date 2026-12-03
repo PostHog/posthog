@@ -84,7 +84,8 @@ describe('HogFlowManager', () => {
     const flowRows = (rows: Record<string, unknown>[], id: string): Record<string, unknown>[] =>
         rows.filter((row) => row.id === id && 'actions' in row)
 
-    const hasPayload = (row: Record<string, unknown>): boolean => row.actions !== null
+    const hasPayload = (row: Record<string, unknown>): boolean =>
+        ['name', 'description', 'trigger', 'edges', 'actions', 'variables'].some((column) => row[column] !== null)
 
     // Polls on performance.now(), because these tests freeze Date.now()
     async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
@@ -178,6 +179,10 @@ describe('HogFlowManager', () => {
                 )
 
                 await until(() => flowRows(rows, hogFlows[1].id).length > 0)
+                expect((await manager.getHogFlowsForTeam(teamId1)).map((item) => item.name).sort()).toEqual([
+                    'Renamed without notification',
+                    'Test Hog Flow team 1 - other',
+                ])
                 expect(flowRows(rows, hogFlows[0].id).map(hasPayload)).toEqual([true])
                 expect(flowRows(rows, hogFlows[1].id).map(hasPayload)).toEqual([false])
             } finally {
