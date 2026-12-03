@@ -13,6 +13,7 @@ from django.db.models.functions import RowNumber
 from django.utils import timezone
 
 import structlog
+import posthoganalytics
 from celery import Task, shared_task
 from celery.exceptions import SoftTimeLimitExceeded
 from slack_sdk.errors import SlackApiError
@@ -99,6 +100,7 @@ from products.signals.backend.report_note_mentions import (
 from products.signals.backend.reviewer_pr_assignment import deliver_pull_request_assignment
 from products.signals.backend.reviewer_pr_ready import open_pull_request_ready_for_review
 from products.signals.backend.scout_harness.background_bands import refresh_background_bands
+from products.signals.backend.scout_harness.fleet_sweep import run_fleet_sweep
 from products.signals.backend.scout_harness.inactivity import sweep_inactive_scouts
 from products.signals.backend.scout_harness.slack_delivery import (
     DELIVERABLE_REPORT_STATUSES,
@@ -1522,6 +1524,37 @@ def refresh_signal_scout_background_bands() -> None:
     """
     outcome = refresh_background_bands()
     logger.info("signals_scout background bands refreshed", written=outcome.written, removed=outcome.removed)
+
+
+@shared_task(
+    name="products.signals.backend.tasks.sweep_signal_scout_fleet",
+    ignore_result=True,
+    max_retries=0,
+    soft_time_limit=270,
+    time_limit=300,
+)
+@skip_team_scope_audit
+def sweep_signal_scout_fleet() -> None:
+    """Every 10 minutes: sync the canonical scout fleet to wildcard projects after the fleet changes.
+
+    Runs here rather than on the coordinator tick, which skips this work for wildcard projects to
+    keep dispatch cheap. See `scout_harness/fleet_sweep.py`.
+    """
+    try:
+        outcome = run_fleet_sweep()
+    finally:
+        # Each sync captures `signals_scout_fleet_synced` through the global client, and a recycled
+        # worker child exits without flushing that client's queue.
+        posthoganalytics.flush()
+    if outcome.status in ("disabled", "not_wildcard", "up_to_date"):
+        return
+    logger.info(
+        "signals_scout fleet sweep ran",
+        status=outcome.status,
+        synced=outcome.synced,
+        failed=outcome.failed,
+        remaining=outcome.remaining,
+    )
 
 
 @shared_task(
