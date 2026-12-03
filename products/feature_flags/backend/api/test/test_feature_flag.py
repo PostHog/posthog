@@ -10583,6 +10583,20 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
         flag.refresh_from_db()
         self.assertEqual(flag.filters["groups"][0]["rollout_percentage"], 50 if expected_status == 200 else 100)
 
+    def test_write_by_a_user_outside_the_organization_is_refused(self):
+        restrict_properties(self, [SALARY])
+        flag = self._create_flag([{"properties": [], "rollout_percentage": 100}])
+        former_member = User.objects.create_and_join(self.organization, "former@example.com", "password123")
+        self.organization.memberships.filter(user=former_member).delete()
+        groups = [{"properties": [SALARY_CONDITION], "rollout_percentage": 100}]
+
+        with self.assertRaises(ValidationError) as caught:
+            update_flag(flag, {"filters": {"groups": groups}}, team=self.team, user=former_member)
+
+        self.assertIn("no longer in the organization", str(caught.exception.detail))
+        flag.refresh_from_db()
+        self.assertEqual(flag.filters["groups"], [{"properties": [], "rollout_percentage": 100}])
+
     def test_system_write_changes_targeting_of_a_flag_using_a_restricted_property(self):
         restrict_properties(self, [SALARY])
         flag = self._create_flag(
