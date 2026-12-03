@@ -686,7 +686,11 @@ function nativeSocialIcons(values: Record<string, any>): JSONContent | null {
             iconStyle,
             iconSize: parsePx(values.iconSize) ?? 32,
             spacing: parsePx(values.spacing) ?? 5,
-            emailStyle: compact({ textAlign: align(values.align) ?? 'center', padding: containerPadding(values) }),
+            emailStyle: compact({
+                textAlign: align(values.align) ?? 'center',
+                padding: containerPadding(values),
+                backgroundColor: values.backgroundColor || undefined,
+            }),
         },
     }
 }

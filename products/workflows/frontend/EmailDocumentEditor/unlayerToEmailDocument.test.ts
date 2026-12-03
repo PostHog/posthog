@@ -898,7 +898,11 @@ describe('unlayerToEmailDocument', () => {
                         iconStyle: 'rounded',
                         iconSize: 40,
                         spacing: 12,
-                        emailStyle: { textAlign: 'right', padding: { top: 4, right: 0, bottom: 4, left: 0 } },
+                        emailStyle: {
+                            textAlign: 'right',
+                            padding: { top: 4, right: 0, bottom: 4, left: 0 },
+                            backgroundColor: '#eeeeff',
+                        },
                     },
                 },
             ],
@@ -924,7 +928,11 @@ describe('unlayerToEmailDocument', () => {
         // The page's padding moves onto the blocks next to it in the old editor, as it does for every block.
         expect(back?.content?.[11].attrs).toEqual({
             ...doc.content[11].attrs,
-            emailStyle: { textAlign: 'right', padding: { top: 4, right: 24, bottom: 28, left: 24 } },
+            emailStyle: {
+                textAlign: 'right',
+                padding: { top: 4, right: 24, bottom: 28, left: 24 },
+                backgroundColor: '#eeeeff',
+            },
         })
         expect(back?.content?.[10].attrs?.emailVisibility).toMatchObject(doc.content[10].attrs?.emailVisibility)
         expect(back?.attrs?.page.bodyBackgroundColor).toEqual('#fafafa')

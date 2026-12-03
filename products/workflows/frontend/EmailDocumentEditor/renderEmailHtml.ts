@@ -602,7 +602,6 @@ function renderImage(node: JSONContent, ctx: RenderContext): string {
     return blockCell({ ...style, borderRadius: undefined, borderWidth: undefined }, inner, NO_SIDES)
 }
 
-/** The icons as an email writes them. Its own function, so the canvas shows the same markup the email sends. */
 export function socialIconsHtml(rawAttrs: Record<string, any> | undefined, align: EmailTextAlign = 'center'): string {
     const { icons, iconStyle, iconSize, spacing } = safeSocialAttrs(rawAttrs)
     const cells = icons.map((icon, index) => {

@@ -244,6 +244,7 @@ function socialContent(node: JSONContent, outer: EmailSides): Content | null {
             spacing,
             align: style.textAlign ?? 'center',
             containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+            ...(style.backgroundColor ? { backgroundColor: style.backgroundColor } : {}),
         },
     }
 }

@@ -75,9 +75,10 @@ export function safeSocialStyle(value: unknown): EmailSocialStyle | undefined {
     return EMAIL_SOCIAL_STYLES.find((style) => style.key === value)?.key
 }
 
-function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
+// Like every other number setting, a saved size outside the field's limits keeps rendering as saved.
+function savedNumber(value: unknown, fallback: number): number {
     const number = typeof value === 'number' ? value : parseFloat(String(value ?? ''))
-    return Number.isFinite(number) ? Math.min(max, Math.max(min, Math.round(number))) : fallback
+    return Number.isFinite(number) && number >= 0 ? Math.round(number) : fallback
 }
 
 /** The block's settings with anything unknown dropped, so a document from the API can't render an icon we don't host. */
@@ -88,8 +89,8 @@ export function safeSocialAttrs(attrs: Record<string, any> | undefined): EmailSo
             .filter((icon: any) => icon && typeof icon === 'object' && NETWORKS_BY_KEY.has(icon.network))
             .map((icon: any) => ({ network: String(icon.network), url: String(icon.url ?? '') })),
         iconStyle: safeSocialStyle(attrs?.iconStyle) ?? 'circle',
-        iconSize: boundedNumber(attrs?.iconSize, DEFAULT_SOCIAL_ICON_SIZE, 16, 64),
-        spacing: boundedNumber(attrs?.spacing, DEFAULT_SOCIAL_SPACING, 0, 40),
+        iconSize: savedNumber(attrs?.iconSize, DEFAULT_SOCIAL_ICON_SIZE),
+        spacing: savedNumber(attrs?.spacing, DEFAULT_SOCIAL_SPACING),
     }
 }
 
@@ -105,7 +106,7 @@ export function socialIconUrl(network: string, style: EmailSocialStyle): string 
 /** An email address becomes a mailto link, as the old editor did for its Email icon. */
 export function socialIconHref(icon: EmailSocialIcon): string {
     const url = icon.url.trim()
-    if (icon.network === 'email' && url && !/^mailto:/i.test(url) && !/^\s*\{[{%]/.test(url)) {
+    if (icon.network === 'email' && url && !/^mailto:/i.test(url)) {
         return `mailto:${url}`
     }
     return url
