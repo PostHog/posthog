@@ -689,6 +689,44 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "anyHeavyIf(user_id, id > 1) FILTER (WHERE id > 2)",
             'FILTER (WHERE (("users"."id" > 1)) AND (("users"."id" > 2)))',
         ),
+        ("any(user_id) FILTER (WHERE id > 2)", 'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))'),
+        (
+            "anyLast(user_id) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "stddevPop(id) FILTER (WHERE id)",
+            'stddev_pop("users"."id") FILTER (WHERE ((CAST("users"."id" AS BOOLEAN))))',
+        ),
+        (
+            "anyIf(user_id, id > 1) FILTER (WHERE id > 2)",
+            'arbitrary("users"."user_id") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "argMax(user_id, created_at) FILTER (WHERE id > 2)",
+            'max_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "argMinIf(user_id, created_at, id > 1) FILTER (WHERE id > 2)",
+            'min_by("users"."user_id", "users"."created_at") FILTER (WHERE ((("users"."id" > 1)) AND (("users"."id" > 2))))',
+        ),
+        (
+            "quantile(0.9)(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", DOUBLE \'0.9\') FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        (
+            "uniq(user_id) FILTER (WHERE id > 2)",
+            'count(DISTINCT "users"."user_id") FILTER (WHERE ((("users"."id" > 2))))',
+        ),
+        ("groupBitOr(id) FILTER (WHERE id > 2)", 'bitwise_or_agg("users"."id") FILTER (WHERE ((("users"."id" > 2))))'),
+        ("groupArray(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        ("COUNTDISTINCT(id) FILTER (WHERE id > 2)", 'count(DISTINCT "users"."id") FILTER (WHERE ("users"."id" > 2))'),
+        ("anyLastIf(user_id, id)", 'arbitrary("users"."user_id") FILTER (WHERE CAST("users"."id" AS BOOLEAN))'),
+        ("array_agg(user_id) FILTER (WHERE id > 2)", 'array_agg("users"."user_id") FILTER (WHERE'),
+        (
+            "median(id) FILTER (WHERE id > 2)",
+            'approx_percentile("users"."id", 0.5) FILTER (WHERE ((("users"."id" > 2))))',
+        ),
         (
             "anyHeavy(toNullable(user_id))",
             'SELECT element_at(map_keys(approx_most_frequent(1, "users"."user_id", 10)), 1) FROM',
@@ -1043,6 +1081,11 @@ def test_tracks_every_registered_function_without_a_trino_mapping(snapshot: Snap
         ("avgWeighted(id, user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("toNullableString(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("anyHeavy(DISTINCT user_id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
+        ("every(id > 1) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("string_agg(user_id, ',') FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("array_agg(DISTINCT user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("countIf() FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
+        ("topK(1)(user_id) FILTER (WHERE id > 2)", "TRINO_AGGREGATE_FILTER_UNSUPPORTED"),
         ("groupUniqArrayArray(0)([1, 2])", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("to_timestamp(1.5)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
         ("lagInFrame(id)", "TRINO_FUNCTION_ARGUMENTS_UNSUPPORTED"),
