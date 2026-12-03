@@ -1361,7 +1361,7 @@ class TestBytecodeExecute:
                 "after catch return",
             ),
             (
-                "non_string_error_message_after_try_return",
+                "int_error_message_after_try_return",
                 """
                 fun helper() {
                     let x := 1;
@@ -1376,9 +1376,61 @@ class TestBytecodeExecute:
                 """,
                 123,
             ),
+            (
+                "float_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(1.5);
+                """,
+                1.5,
+            ),
+            (
+                "bool_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                throw Error(true);
+                """,
+                True,
+            ),
+            (
+                "null_error_message_after_try_return",
+                """
+                fun helper() {
+                    let x := 1;
+                    try {
+                        return 2;
+                    } catch (e) {
+                        return 0;
+                    }
+                }
+                helper();
+                let err := Error('x');
+                err.message := null;
+                throw err;
+                """,
+                None,
+            ),
         ]
     )
-    def test_return_from_try_unwinds_throw_stack(self, _name: str, program: str, expected_message: str | int) -> None:
+    def test_return_from_try_unwinds_throw_stack(
+        self, _name: str, program: str, expected_message: str | int | float | bool | None
+    ) -> None:
         with pytest.raises(UncaughtHogVMException) as exc_info:
             self._run_program(program)
         assert exc_info.value.type == "Error"
