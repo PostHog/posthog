@@ -17,7 +17,10 @@ The install step has no option, so it ends only on a `hog setup` that started on
 | `state.ts`             | The state file each folder keeps in `~/.posthog/setup/`                                       |
 | `products.ts`          | The product table that `--products` picks from                                                |
 | `agents-md.ts`         | The PostHog section in `AGENTS.md` and `CLAUDE.md`                                            |
+| `add-products.ts`      | `--products` in a folder that is already set up                                               |
 | `steps/<nn>-<step>.ts` | One step each, in the order of `STEP_IDS` in `state.ts`: `01-purpose.ts` to `10-connected.ts` |
+
+In a folder that is already set up, whoever set it up, `--products` skips the steps. The first `hog setup` logs in to the project in `posthog.json` if needed, records the products and returns their skills. The agent checks that the app's token is for that project, sets the products up, and runs `hog setup` again, which turns them on.
 
 The diagrams show who talks to whom in each step. The numbers match the files in `steps/`.
 

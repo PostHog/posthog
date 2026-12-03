@@ -225,8 +225,11 @@ def api(flow, scenario):
     project = projects[key]
     pid = project["id"]
 
+    def note(kind: str, **extra) -> None:
+        log(kind, flow, scenario, project=pid, login=key, **extra)
+
     if path in ("/api/users/@me/",):
-        log("api", flow, scenario, project=pid, login=key)
+        note("api")
         return respond(
             flow,
             200,
@@ -242,7 +245,7 @@ def api(flow, scenario):
 
     if path.rstrip("/") == "/api/personal_api_keys/@current":
         # The MCP tool handlers behind `hog api call` read the caller's access from here.
-        log("api", flow, scenario, project=pid, login=key)
+        note("api")
         return respond(
             flow,
             200,
@@ -253,7 +256,7 @@ def api(flow, scenario):
     if match:
         requested, rest = match.groups()
         if requested != "@current" and int(requested) != pid:
-            log("api_wrong_project", flow, scenario, project=pid, login=key, requested=requested)
+            note("api_wrong_project", requested=requested)
             return respond(
                 flow,
                 403,
@@ -267,14 +270,14 @@ def api(flow, scenario):
         if rest == "":
             if flow.request.method == "PATCH" and isinstance(body, dict):
                 project.update(body)
-                log("project_updated", flow, scenario, project=pid, login=key, fields=body)
+                note("project_updated", fields=body)
             else:
-                log("api", flow, scenario, project=pid, login=key)
+                note("api")
             return respond(flow, 200, project)
         if rest == "add_product_intent/":
             intent = (body or {}).get("product_type")
             project["product_intents"].append({"product_type": intent})
-            log("product_intent", flow, scenario, project=pid, login=key, product=intent)
+            note("product_intent", product=intent)
             return respond(flow, 200, project)
         if rest == "product_enablement/" and flow.request.method == "POST":
             # The server owns each recipe, as in posthog/api/product_enablement.py.
@@ -286,17 +289,17 @@ def api(flow, scenario):
                     continue
                 results[product] = "already_enabled" if project[field] else "enabled"
                 project[field] = True
-            log("product_enabled", flow, scenario, project=pid, login=key, results=results)
+            note("product_enabled", results=results)
             return respond(flow, 200, {"results": results})
         if rest.startswith("releases/flag_suggestions"):
             # `create-feature-flag` reads this right after it creates the flag, and reports the whole call
             # as failed when the answer has no `current` list.
-            log("api_generic", flow, scenario, project=pid, login=key, body=None)
+            note("api_generic", body=None)
             return respond(flow, 200, {"current": [], "suggestions": [], "auto_release": False})
         if rest.startswith("query"):
             query = ((body or {}).get("query") or {}).get("query", "")
             count = scenario["events"] if "count()" in query and "from events" in query else 0
-            log("query", flow, scenario, project=pid, login=key, query=query[:300], answered=count)
+            note("query", query=query[:300], answered=count)
             return respond(
                 flow,
                 200,
@@ -305,7 +308,7 @@ def api(flow, scenario):
 
     # Anything else an agent reaches through `hog api`: record it and answer like an empty project.
     body = body_json(flow)
-    log("api_generic", flow, scenario, project=pid, login=key, body=body)
+    note("api_generic", body=body)
     if flow.request.method == "GET":
         return respond(flow, 200, {"results": [], "count": 0, "next": None, "previous": None})
     if flow.request.method == "DELETE":

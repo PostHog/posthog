@@ -331,7 +331,9 @@ function workspace(fixture: Fixture): string {
     for (const overlay of layers.overlays) {
         cpSync(join(fixtures, 'overlays', overlay), built, { recursive: true })
     }
-    for (const name of readdirSync(built).filter((file) => file.endsWith('.fixture'))) {
+    for (const name of readdirSync(built, { recursive: true, encoding: 'utf8' }).filter((file) =>
+        file.endsWith('.fixture')
+    )) {
         renameSync(join(built, name), join(built, name.slice(0, -'.fixture'.length)))
     }
     return built

@@ -5,7 +5,7 @@ import { escapeControls } from '@/core/output'
 import { isInside } from '@/core/paths'
 import type { Runtime } from '@/core/runtime'
 
-import type { Product, ProductId } from './products'
+import { PRODUCT_IDS, productLabel, type Product, type ProductId } from './products'
 
 const START = '<!-- posthog:setup:start -->'
 const END = '<!-- posthog:setup:end -->'
@@ -58,6 +58,15 @@ const USE_CASES: readonly UseCase[] = [
     { text: 'AI observability (LLM analytics)', products: ['llm-analytics'], onlyWhenChosen: true },
 ]
 
+function findUseCase(id: ProductId): UseCase | undefined {
+    return USE_CASES.find((candidate) => candidate.products.includes(id))
+}
+
+// The start of each line in the section, which `listedProducts` reads back.
+function linePrefix(text: string): string {
+    return `- ${text}:`
+}
+
 // Lines for the products picked in the purpose step come first, in the order picked.
 export function finalBlock(options: {
     host: string
@@ -68,15 +77,15 @@ export function finalBlock(options: {
     const { host, projectId, products, chosen } = options
     const command = (id: ProductId): string => `\`${products.find((product) => product.id === id)?.command}\``
     const lineFor = (useCase: UseCase): string =>
-        `- ${useCase.text}: ${useCase.command ?? useCase.products.map(command).join(', ')}`
+        `${linePrefix(useCase.text)} ${useCase.command ?? useCase.products.map(command).join(', ')}`
 
     const lines: string[] = []
     const listed = new Set<UseCase>()
     for (const id of chosen) {
-        const useCase = USE_CASES.find((candidate) => candidate.products.includes(id))
+        const useCase = findUseCase(id)
         if (!useCase) {
             const label = products.find((product) => product.id === id)?.label ?? id
-            lines.push(`- ${label}: ${command(id)}`)
+            lines.push(`${linePrefix(label)} ${command(id)}`)
         } else if (!listed.has(useCase)) {
             listed.add(useCase)
             lines.push(lineFor(useCase))
@@ -140,19 +149,19 @@ function withBlock(path: string, text: string, body: string): string {
 // missing file, is neither read nor written through.
 async function destination(runtime: Runtime, root: string, path: string): Promise<string> {
     const target = await runtime.realPath(path).catch(() => undefined)
-    if (target !== undefined && isInside(root, target) && extname(target).toLowerCase() !== '.md') {
-        throw new HogError(
-            'setup_file_not_markdown',
-            `${escapeControls(path)} links to ${escapeControls(target)}, which isn't a Markdown file. hog only writes its section to Markdown files.`,
-            `Replace ${basename(path)} with a regular file, or link it to AGENTS.md. Then run \`hog setup\` again.`
-        )
-    }
     if (target === undefined || !isInside(root, target)) {
         const where = target === undefined ? 'a missing file' : escapeControls(target)
         throw new HogError(
             'setup_file_outside_folder',
             `${escapeControls(path)} links to ${where}, outside ${escapeControls(root)}. hog doesn't write through links that leave the folder.`,
             `Replace ${basename(path)} with a regular file, or link it to a file inside ${escapeControls(root)}. Then run \`hog setup\` again.`
+        )
+    }
+    if (extname(target).toLowerCase() !== '.md') {
+        throw new HogError(
+            'setup_file_not_markdown',
+            `${escapeControls(path)} links to ${escapeControls(target)}, which isn't a Markdown file. hog only writes its section to Markdown files.`,
+            `Replace ${basename(path)} with a regular file, or link it to AGENTS.md. Then run \`hog setup\` again.`
         )
     }
 
@@ -197,30 +206,29 @@ export async function writeBlock(runtime: Runtime, folder: string, body: string)
 
 // The products a PostHog section already lists beyond the lines every section has, so rewriting the
 // section keeps them.
-export async function listedProducts(
-    runtime: Runtime,
-    folder: string,
-    products: readonly Product[]
-): Promise<ProductId[]> {
-    const text = await readText(runtime, join(folder, AGENTS_FILE))
-    const found = text ? findBlock(text) : undefined
-    if (!text || !found) {
+export async function listedProducts(runtime: Runtime, folder: string): Promise<ProductId[]> {
+    const block = await readBlock(runtime, folder)
+    if (block === undefined) {
         return []
     }
 
-    const block = text.slice(found.start, found.end)
-    return products.flatMap(({ id, label }) => {
-        const useCase = USE_CASES.find((candidate) => candidate.products.includes(id))
-        const line = useCase === undefined ? `- ${label}:` : useCase.onlyWhenChosen ? `- ${useCase.text}:` : undefined
-        return line !== undefined && block.includes(line) ? [id] : []
+    return PRODUCT_IDS.filter((id) => {
+        const useCase = findUseCase(id)
+        const text = useCase === undefined ? productLabel(id) : useCase.onlyWhenChosen ? useCase.text : undefined
+        return text !== undefined && block.includes(linePrefix(text))
     })
 }
 
-export async function blockStage(runtime: Runtime, folder: string): Promise<'early' | 'final' | undefined> {
+async function readBlock(runtime: Runtime, folder: string): Promise<string | undefined> {
     const text = await readText(runtime, join(folder, AGENTS_FILE))
     const found = text ? findBlock(text) : undefined
-    if (!text || !found) {
+    return text && found ? text.slice(found.start, found.end) : undefined
+}
+
+export async function blockStage(runtime: Runtime, folder: string): Promise<'early' | 'final' | undefined> {
+    const block = await readBlock(runtime, folder)
+    if (block === undefined) {
         return undefined
     }
-    return text.slice(found.start, found.end).includes(IN_PROGRESS) ? 'early' : 'final'
+    return block.includes(IN_PROGRESS) ? 'early' : 'final'
 }

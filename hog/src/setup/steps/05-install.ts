@@ -65,11 +65,9 @@ export const install: Step = {
         }
 
         const picked = await productReads(run)
+        const installText = `Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${EXISTING_INSTALL}${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`
         if (read) {
-            return runNext(
-                'setup_install_pending',
-                `Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${EXISTING_INSTALL}${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`
-            )
+            return runNext('setup_install_pending', installText)
         }
 
         return {
@@ -78,7 +76,7 @@ export const install: Step = {
                 kind: 'read',
                 read: [readCommand(SKILL_READ), readCommand(RULES_READ), ...picked.map((product) => product.command)],
                 command: SETUP_COMMAND,
-                instructions: `Run ${picked.length > 0 ? 'the first two commands' : 'both commands'} and read each file in full, without \`--lines\`. Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${EXISTING_INSTALL}${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`,
+                instructions: `Run ${picked.length > 0 ? 'the first two commands' : 'both commands'} and read each file in full, without \`--lines\`. ${installText}`,
             },
         }
     },

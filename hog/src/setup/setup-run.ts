@@ -5,8 +5,9 @@ import { cloudRegion, REGIONS, sameHost, type Host } from '@/posthog/host'
 import type { ProjectId } from '@/posthog/ids'
 import { loginFor, readSettings, type LoginRecord } from '@/posthog/settings'
 
-import { chosenFirst, loadProducts, type Product } from './products'
-import type { DoneStep, SetupContext, SetupInput, Stop } from './result'
+import { finalBlock, writeBlock } from './agents-md'
+import { chosenFirst, loadProducts, type Product, type ProductId } from './products'
+import type { DoneStep, SetupContext, SetupInput, SetupResult, Stop } from './result'
 import { SETUP_COMMAND, updateState, type SetupScope, type SetupState, type StepId } from './state'
 
 // One step of the setup. Each one lives in its own file under `steps/`.
@@ -130,6 +131,19 @@ export class SetupRun {
         })
 
         this.ctx.telemetry.capture('hog setup step completed', { step })
+    }
+
+    // What `hog setup` returns when a step stops for the person or the agent.
+    async stopped(step: StepId, stop: Stop): Promise<SetupResult> {
+        await this.fillLoginContext()
+        return { step, status: 'in_progress', ...stop, done: this.done, context: this.context }
+    }
+
+    // The PostHog section with the commands for this folder's project, `chosen` first.
+    async writeFinalBlock(chosen: readonly ProductId[]): Promise<void> {
+        const [{ host, projectId }, products] = await Promise.all([this.requireLogin(), this.products()])
+        const body = finalBlock({ host, projectId, products, chosen })
+        this.context.agentsMd = await writeBlock(this.ctx.runtime, this.scope.folder, body)
     }
 
     async fillLoginContext(): Promise<void> {

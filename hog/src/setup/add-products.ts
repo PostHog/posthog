@@ -1,29 +1,25 @@
 import { EXIT_USAGE, HogError } from '@/core/errors'
 import { escapeControls } from '@/core/output'
+import { joinList } from '@/core/text'
 import { sameHost } from '@/posthog/host'
 
-import { finalBlock, listedProducts, writeBlock } from './agents-md'
+import { listedProducts } from './agents-md'
 import { productLabel, type ProductId } from './products'
-import type { SetupResult, Stop } from './result'
-import type { SetupRun } from './setup-run'
-import { SETUP_COMMAND, STEP_IDS, updateState, type SetupState, type StepId } from './state'
+import type { SetupResult } from './result'
+import { runNext, type SetupRun } from './setup-run'
+import { SETUP_COMMAND, STEP_IDS, updateState, type SetupState } from './state'
 import { login } from './steps/02-login'
 import { enableProducts, recordIntents } from './steps/03-project'
 import { fillInstallContext } from './steps/05-install'
 
 type Adding = NonNullable<SetupState['adding']>
 
-function listed(items: readonly string[]): string {
-    return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
+function union(...lists: (readonly ProductId[])[]): ProductId[] {
+    return [...new Set(lists.flat())]
 }
 
-function union(first: readonly ProductId[], second: readonly ProductId[]): ProductId[] {
-    return [...new Set([...first, ...second])]
-}
-
-async function stopped(run: SetupRun, step: StepId, stop: Stop): Promise<SetupResult> {
-    await run.fillLoginContext()
-    return { step, status: 'in_progress', ...stop, done: run.done, context: run.context }
+function labels(ids: readonly ProductId[]): string {
+    return joinList(ids.map(productLabel), 'and')
 }
 
 // A posthog.json for a self-hosted PostHog needs --host, or the login would go to PostHog Cloud and
@@ -41,7 +37,8 @@ async function hostNeeded(run: SetupRun): Promise<HogError> {
 }
 
 // Saved before anything can stop for the person, so the `hog setup` that resumes after a login still
-// has them. A folder set up on another machine gets a state file here that counts it as connected.
+// has the products. A folder set up on another machine has no state file, and gets one that counts it as
+// connected, so the resumed call comes back here.
 async function remember(run: SetupRun, adding: Adding): Promise<void> {
     const fresh: SetupState = {
         folder: run.scope.folder,
@@ -52,72 +49,44 @@ async function remember(run: SetupRun, adding: Adding): Promise<void> {
         reads: [],
         completed: [...STEP_IDS],
     }
-    run.state = await updateState(run.ctx, run.scope, (current) => ({ ...(current ?? run.state ?? fresh), adding }))
+    run.state = await updateState(run.ctx, run.scope, (current) => ({ ...(current ?? fresh), adding }))
 }
 
 async function handOff(run: SetupRun, adding: Adding): Promise<SetupResult> {
+    const { ctx, scope } = run
     const ids = adding.products
-    const labels = listed(ids.map(productLabel))
-    if (!run.input.next) {
-        return stopped(run, 'products', {
-            code: 'setup_products_pending',
-            next: {
-                kind: 'run',
-                command: SETUP_COMMAND,
-                instructions: `Run \`${SETUP_COMMAND}\` to add ${labels} to this folder's PostHog setup.`,
-            },
-        })
-    }
-
     await remember(run, adding)
-    if ((await run.login()) === undefined) {
+    if (!(await login.isDone?.(run))) {
         const stop = await login.advance(run)
         if (stop) {
-            return stopped(run, 'login', stop)
+            return run.stopped('login', stop)
         }
     }
 
-    const { ctx, scope } = run
-    const products = await run.products()
-    const [listedBefore] = await Promise.all([
-        listedProducts(ctx.runtime, scope.folder, products),
+    const [products, listedBefore] = await Promise.all([
+        run.products(),
+        listedProducts(ctx.runtime, scope.folder),
         recordIntents(run, ids),
         fillInstallContext(run),
     ])
-    const { host, projectId } = await run.requireLogin()
-    const chosen = union(union(listedBefore, run.state?.products ?? []), ids)
-    run.context.agentsMd = await writeBlock(
-        ctx.runtime,
-        scope.folder,
-        finalBlock({ host, projectId, products, chosen })
-    )
+    await run.writeFinalBlock(union(listedBefore, run.state?.products ?? [], ids))
     run.state = await updateState(ctx, scope, (state) => state && { ...state, adding: { ...adding, handedOff: true } })
 
-    return stopped(run, 'products', {
+    const { projectId } = adding
+    return run.stopped('products', {
         code: 'setup_products_read',
         next: {
             kind: 'read',
             read: ids.flatMap((id) => products.find((product) => product.id === id)?.command ?? []),
             command: SETUP_COMMAND,
-            instructions: `PostHog is already set up in this folder, so hog won't install it again. Run each command in \`next.read\` and read what it returns in full. If the app's PostHog project token isn't \`context.token\`, don't change it and don't run \`${SETUP_COMMAND}\`: tell the user the app sends to a different PostHog project than project ${projectId}, ask which one the app should use, and end your turn. Otherwise set each product up in the app as its skill describes, keeping the PostHog code and token the app already has. Then run \`${SETUP_COMMAND}\` to turn on ${labels} in project ${projectId}.`,
+            instructions: `PostHog is already set up in this folder, so hog won't install it again. Run each command in \`next.read\` and read what it returns in full. If the app's PostHog project token isn't \`context.token\`, don't change it and don't run \`${SETUP_COMMAND}\`: tell the user the app sends to a different PostHog project than project ${projectId}, ask which one the app should use, and end your turn. Otherwise set each product up in the app as its skill describes, keeping the PostHog code and token the app already has. Then run \`${SETUP_COMMAND}\` to turn on ${labels(ids)} in project ${projectId}.`,
         },
     })
 }
 
 // The agent has the skills and found the app's token is for this project, so hog turns the products
 // on. A product hog couldn't turn on stays out of the state file, so a later `--products` tries again.
-async function turnOn(run: SetupRun, adding: Adding): Promise<SetupResult | undefined> {
-    if (!run.input.next) {
-        return stopped(run, 'products', {
-            code: 'setup_products_pending',
-            next: {
-                kind: 'run',
-                command: SETUP_COMMAND,
-                instructions: `Run \`${SETUP_COMMAND}\` to turn on ${listed(adding.products.map(productLabel))}.`,
-            },
-        })
-    }
-
+async function turnOn(run: SetupRun, adding: Adding): Promise<void> {
     const failed = await enableProducts(run, adding.products)
     const added = adding.products.filter((id) => !failed.includes(id))
     run.state = await updateState(
@@ -126,11 +95,11 @@ async function turnOn(run: SetupRun, adding: Adding): Promise<SetupResult | unde
         (state) => state && { ...state, products: union(state.products, added), adding: undefined }
     )
     run.ctx.telemetry.capture('hog setup products added', { products: added })
-    return undefined
 }
 
-// `--products` in a folder where PostHog is already set up, whoever set it up and however. Returns
-// undefined when there is nothing to add, so the caller reports the folder as connected.
+// `--products` in a folder where PostHog is already set up, whoever set it up and however. The first call
+// hands the agent the product skills, and the next one turns the products on. Returns undefined when
+// there is nothing more to say than that the folder is connected.
 export async function addProducts(run: SetupRun): Promise<SetupResult | undefined> {
     const have = run.state?.products ?? []
     const asked = (run.input.products ?? []).filter((id) => !have.includes(id))
@@ -147,13 +116,24 @@ export async function addProducts(run: SetupRun): Promise<SetupResult | undefine
         return undefined
     }
 
-    const target = { host, projectId: String(projectId) }
     // Products asked for another project, as on another branch, don't carry over.
-    const pending = saved && sameHost(saved.host, host) && saved.projectId === target.projectId ? saved : undefined
-    const fresh = asked.filter((id) => !pending?.products.includes(id))
-
-    if (fresh.length > 0 || (pending && !pending.handedOff)) {
-        return handOff(run, { ...target, products: union(pending?.products ?? [], fresh), handedOff: false })
+    const pending = saved && sameHost(saved.host, host) && saved.projectId === String(projectId) ? saved : undefined
+    const products = union(pending?.products ?? [], asked)
+    if (products.length === 0) {
+        return undefined
     }
-    return pending ? turnOn(run, pending) : undefined
+
+    const handingOff = !pending?.handedOff || products.length > pending.products.length
+    if (!run.input.next) {
+        const action = handingOff
+            ? `add ${labels(products)} to this folder's PostHog setup`
+            : `turn on ${labels(products)}`
+        return run.stopped('products', runNext('setup_products_pending', `Run \`${SETUP_COMMAND}\` to ${action}.`))
+    }
+    if (handingOff || pending === undefined) {
+        return handOff(run, { host, projectId: String(projectId), products, handedOff: false })
+    }
+
+    await turnOn(run, pending)
+    return undefined
 }

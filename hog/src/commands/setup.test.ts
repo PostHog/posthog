@@ -21,6 +21,7 @@ import { escapeControls } from '@/core/output'
 import { processRuntime } from '@/core/runtime'
 import { LOGIN_SCOPES } from '@/posthog/device-auth'
 import { AGENTS_FILE, writeBlock } from '@/setup/agents-md'
+import { STEP_IDS } from '@/setup/state'
 import { fakeRuntime, readJson, runHog, type HogRun } from '@/testing'
 
 const EU = 'https://eu.posthog.com'
@@ -192,6 +193,19 @@ function world(files: Record<string, string> = {}, cwd = '/work'): World {
 
 const ANSWERS = ['--reason', 'See where users drop off', '--products', 'session-replay,feature-flags', '--region', 'eu']
 const ONE_PRODUCT = ['--reason', 'x', '--products', 'product-analytics']
+
+// What hog sent to each PostHog URL ending in `path`, in order.
+function sent(result: HogRun, path: string): unknown[] {
+    return result.requests.filter((request) => request.url.endsWith(path)).map((request) => request.body)
+}
+
+// A folder someone else set up: its posthog.json and the final PostHog section in AGENTS.md.
+function setUpFolder({ host = EU, before = '', section = 'Project 42.' } = {}): Record<string, string> {
+    return {
+        '/work/posthog.json': JSON.stringify({ host, projectId: 42 }),
+        '/work/AGENTS.md': `${before}<!-- posthog:setup:start -->\n${section}\n<!-- posthog:setup:end -->\n`,
+    }
+}
 
 function telemetryEvents(
     result: HogRun
@@ -559,11 +573,13 @@ describe('hog setup', () => {
     })
 
     test("a teammate adds a product to a folder someone else set up, after logging in to the folder's project", async () => {
-        const machine = world({
-            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
-            '/work/AGENTS.md':
-                '# My app\n\n<!-- posthog:setup:start -->\nThis folder sends data to PostHog project 42.\n\n- Session replay: `hog skills read integration-session-replay`\n<!-- posthog:setup:end -->\n',
-        })
+        const machine = world(
+            setUpFolder({
+                before: '# My app\n\n',
+                section:
+                    'This folder sends data to PostHog project 42.\n\n- Session replay: `hog skills read integration-session-replay`',
+            })
+        )
 
         const asked = await machine.run(['setup', '--products', 'error-tracking'])
         expect(asked.json()).toMatchObject({
@@ -585,11 +601,11 @@ describe('hog setup', () => {
             },
             context: { loggedIn: true, projectId: '42', host: EU, token: TOKEN },
         })
-        expect(handedOff.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+        expect(sent(handedOff, '/add_product_intent/')).toEqual([
             { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
         ])
         // Nothing turns on until the agent has checked that the app sends to this project.
-        expect(handedOff.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
+        expect(sent(handedOff, '/product_enablement/')).toEqual([])
         const agentsMd = machine.files['/work/AGENTS.md'] ?? ''
         expect(agentsMd).toStartWith('# My app\n\n<!-- posthog:setup:start -->')
         expect(agentsMd).toContain(`project 42 on ${EU}`)
@@ -599,13 +615,11 @@ describe('hog setup', () => {
 
         const turnedOn = await machine.run(['setup'])
         expect(turnedOn.json()).toMatchObject({ status: 'connected', context: { loggedIn: true } })
-        expect(turnedOn.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
-            { products: ['error_tracking'] },
-        ])
+        expect(sent(turnedOn, '/product_enablement/')).toEqual([{ products: ['error_tracking'] }])
 
         const after = await machine.run(['setup', '--products', 'error-tracking'])
         expect(after.json()).toMatchObject({ status: 'connected' })
-        expect(after.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+        expect(sent(after, '/add_product_intent/')).toEqual([])
     })
 
     test('a finished folder adds a new product without logging in again, and retries one hog could not turn on', async () => {
@@ -615,7 +629,7 @@ describe('hog setup', () => {
         const state = readJson(machine.files[statePath('/work')] ?? '{}') as { completed: string[] }
         machine.files[statePath('/work')] = JSON.stringify({
             ...state,
-            completed: [...state.completed, 'install', 'review', 'verify', 'products', 'mcp', 'connected'],
+            completed: [...STEP_IDS],
         })
         expect((await machine.run(['setup', 'status'])).json()).toMatchObject({ status: 'connected' })
 
@@ -625,8 +639,8 @@ describe('hog setup', () => {
             code: 'setup_products_read',
             next: { kind: 'read', read: [expect.stringContaining('error')] },
         })
-        expect(handedOff.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
-        expect(handedOff.requests.filter((r) => r.url.endsWith('/add_product_intent/')).map((r) => r.body)).toEqual([
+        expect(sent(handedOff, '/oauth/device-authorization/')).toEqual([])
+        expect(sent(handedOff, '/add_product_intent/')).toEqual([
             { product_type: 'error_tracking', metadata: { source: 'hog setup' } },
         ])
 
@@ -641,34 +655,26 @@ describe('hog setup', () => {
         const retried = await machine.run(['setup', '--products', 'error-tracking'])
         expect(retried.json()).toMatchObject({ code: 'setup_products_read' })
         const turnedOn = await machine.run(['setup'])
-        expect(turnedOn.requests.filter((r) => r.url.endsWith('/product_enablement/')).map((r) => r.body)).toEqual([
-            { products: ['error_tracking'] },
-        ])
+        expect(sent(turnedOn, '/product_enablement/')).toEqual([{ products: ['error_tracking'] }])
 
         const again = await machine.run(['setup', '--products', 'session-replay,error-tracking'])
         expect(again.json()).toMatchObject({ status: 'connected' })
-        expect(again.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+        expect(sent(again, '/add_product_intent/')).toEqual([])
     })
 
     test('products asked for one project are not turned on in another', async () => {
-        const machine = world({
-            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
-            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
-        })
+        const machine = world(setUpFolder())
         await machine.run(['setup', '--products', 'error-tracking'])
         await machine.run(['setup'])
         machine.files['/work/posthog.json'] = JSON.stringify({ host: EU, projectId: 7 })
 
         const other = await machine.run(['setup'])
         expect(other.json()).toMatchObject({ status: 'connected', context: { projectId: '7' } })
-        expect(other.requests.some((r) => r.url.endsWith('/product_enablement/'))).toBe(false)
+        expect(sent(other, '/product_enablement/')).toEqual([])
     })
 
     test('a folder set up for a self-hosted PostHog needs --host to add products', async () => {
-        const machine = world({
-            '/work/posthog.json': JSON.stringify({ host: 'https://posthog.example.com', projectId: 42 }),
-            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
-        })
+        const machine = world(setUpFolder({ host: 'https://posthog.example.com' }))
 
         const result = await machine.run(['setup', '--products', 'error-tracking'])
 
@@ -676,15 +682,12 @@ describe('hog setup', () => {
         expect(result.stderr).toContain('setup_host_needed')
         expect(result.stderr).toContain('on https://posthog.example.com')
         expect(result.stderr).not.toContain('--host https://posthog.example.com')
-        expect(result.requests.some((r) => r.url.endsWith('/oauth/device-authorization/'))).toBe(false)
+        expect(sent(result, '/oauth/device-authorization/')).toEqual([])
         expect(readJson(machine.files['/work/posthog.json'] ?? '')).toMatchObject({ projectId: 42 })
     })
 
     test('hog setup status names the products a resumed setup will add, and changes nothing', async () => {
-        const machine = world({
-            '/work/posthog.json': JSON.stringify({ host: EU, projectId: 42 }),
-            '/work/AGENTS.md': '<!-- posthog:setup:start -->\nProject 42.\n<!-- posthog:setup:end -->\n',
-        })
+        const machine = world(setUpFolder())
         machine.login = 'pending'
         await machine.run(['setup', '--products', 'surveys'])
 
@@ -694,7 +697,7 @@ describe('hog setup', () => {
             code: 'setup_products_pending',
             next: { kind: 'run', command: 'hog setup', instructions: expect.stringContaining('Surveys') },
         })
-        expect(status.requests.some((r) => r.url.endsWith('/add_product_intent/'))).toBe(false)
+        expect(sent(status, '/add_product_intent/')).toEqual([])
     })
 
     test('each app in a monorepo keeps its own setup, from its own posthog.json', async () => {
