@@ -214,6 +214,24 @@ def test_new_domains_record_on_the_shared_family() -> None:
     assert new_domains_off_the_family == []
 
 
+def _passes_endpoint_normalizer(call: ast.Call) -> bool:
+    return len(call.args) >= 3 or any(keyword.arg == "endpoint_normalizer" for keyword in call.keywords)
+
+
+# On the shared family a raw-URL endpoint label with a customer slug mints series that every domain's
+# queries pay for, and the default normalizer only templates numeric ids. Passing the normalizer by
+# name makes a new domain decide, even when the decision is the default.
+def test_shared_family_domains_pass_an_endpoint_normalizer() -> None:
+    implicit = [
+        domain.name
+        for domain in _domain_dirs()
+        if _shared_metrics_calls(domain)
+        for call in _calls_to(domain, "EgressObservability")
+        if not _passes_endpoint_normalizer(call)
+    ]
+    assert implicit == []
+
+
 def test_own_metric_domains_still_declare_their_own_metrics() -> None:
     declares_own_metrics = {domain.name for domain in _domain_dirs() if _calls_to(domain, "EgressMetrics")}
     assert sorted(_OWN_METRIC_DOMAINS - declares_own_metrics) == []
@@ -262,6 +280,17 @@ def test_every_registered_policy_name_matches_its_domain_directory() -> None:
         if name != domain.name and not name.startswith(f"{domain.name}_")
     ]
     assert misnamed == []
+
+
+# register_policy replaces a provider registered under the same name, so a package named after another
+# domain's resource policy (a `github_search` directory) would silently swap that domain's budget.
+def test_every_registered_policy_name_has_one_owning_domain() -> None:
+    owners: dict[str, set[str]] = {}
+    for domain in _domain_dirs():
+        for name in _registered_policy_names(domain):
+            owners.setdefault(name, set()).add(domain.name)
+    shared = {name: sorted(domains) for name, domains in owners.items() if len(domains) > 1}
+    assert shared == {}
 
 
 # The helpers that pass their own scope and that no other test proves to reach the gate. Dropping the
