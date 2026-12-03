@@ -58,10 +58,13 @@ on:
             # Stack configuration and test dependencies
             - '.github/actions/setup-sqlx-cli/**'
             - '.github/actions/setup-uv/**'
+            - '.github/actions/temporal-test-servers/action.yml'
             - 'bin/ci-wait-for-docker'
             - 'docker-compose.base.yml'
             - 'docker-compose.dev.yml'
             - 'docker-compose.profiles.yml'
+            - 'conftest.py'
+            - 'posthog/test/temporal_test_servers.py'
             - 'posthog/test/test_vendor_credential_gate.py'
             - 'posthog/conftest.py'
             - pytest.ini
@@ -220,8 +223,6 @@ jobs:
             - name: Install sqlx-cli
               uses: ./.github/actions/setup-sqlx-cli
 
-            # No ./.github/actions/temporal-test-servers here: it sets timeout-minutes on a composite step,
-            # which only Depot accepts. The Temporal SDK downloads its test server itself.
             - name: Add service hostnames to /etc/hosts
               run: echo "127.0.0.1 db redis7 kafka clickhouse clickhouse-coordinator objectstorage seaweedfs temporal" | sudo tee -a /etc/hosts
 
@@ -283,6 +284,40 @@ jobs:
                   bin/wait-for-docker temporal
                   timeout --signal=ABRT --kill-after=30s 3m python manage.py register_temporal_search_attributes
 
+            - name: Verify Temporal test servers
+              id: temporal-binaries
+              timeout-minutes: 5
+              shell: bash
+              run: |
+                  version=$(python -c 'from temporalio.service import __version__; print(__version__)')
+                  server_dir=$(mktemp -d "$RUNNER_TEMP/temporal-verified.XXXXXX")
+                  cd "$server_dir"
+                  awk -v version="$version" \
+                      '$2 == "temporal-sdk-python-" version || $2 == "temporal-test-server-sdk-python-" version { print $1 "  " $2 }' \
+                      "$GITHUB_WORKSPACE/.github/actions/temporal-test-servers/action.yml" > checksums.sha256
+                  if [ "$(wc -l < checksums.sha256)" -ne 2 ]; then
+                      echo "::error::Expected two pinned Temporal binary digests for temporalio $version"
+                      exit 1
+                  fi
+
+                  download_server() {
+                      local server="$1" binary="$2" metadata archive member
+                      metadata=$(curl --fail --silent --show-error --retry 2 --max-time 30 \
+                          "https://temporal.download/$server/default?platform=linux&arch=amd64&format=tar.gz&sdk-name=python&sdk-version=$version")
+                      archive=$(jq -er '.archiveUrl | select(startswith("https://temporal.download/assets/"))' <<< "$metadata")
+                      member=$(jq -er '.fileToExtract' <<< "$metadata")
+                      curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 60 \
+                          --output server.tar.gz "$archive"
+                      tar -xOzf server.tar.gz -- "$member" > "$binary"
+                  }
+
+                  download_server cli "temporal-sdk-python-$version"
+                  download_server temporal-test-server "temporal-test-server-sdk-python-$version"
+                  sha256sum --check --strict checksums.sha256
+                  chmod u+x "temporal-sdk-python-$version" "temporal-test-server-sdk-python-$version"
+                  rm server.tar.gz
+                  echo "dir=$server_dir" >> "$GITHUB_OUTPUT"
+
             # Secrets stay in this step's env. GitHub masks secret values in logs, but not lines derived from them,
             # so each line of the decoded key is masked before use. No artifact is uploaded: GitHub does not mask them.
             # The tests also hold the key decrypted in memory, which no mask covers, so never add --showlocals here.
@@ -291,6 +326,7 @@ jobs:
               id: snowflake-tests
               if: matrix.destination == 'snowflake'
               env:
+                  POSTHOG_TEMPORAL_TEST_SERVER_DIR: ${{ steps.temporal-binaries.outputs.dir }}
                   POSTHOG_VENDOR_CREDENTIAL_TESTS: ${{ matrix.vendor }}
                   TEST_PATHS: ${{ matrix.test_paths }}
                   SNOWFLAKE_ACCOUNT: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_ACCOUNT }}
@@ -300,6 +336,7 @@ jobs:
                   SNOWFLAKE_PRIVATE_KEY_B64: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_B64 }}
                   SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
+                  : "${POSTHOG_TEMPORAL_TEST_SERVER_DIR:?Verified Temporal test servers are required}"
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
                   # The Temporal tests save credentials in Postgres, so use a key known only to this test step.
                   ENCRYPTION_SALT_KEYS="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
