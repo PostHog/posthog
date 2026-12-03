@@ -6,18 +6,8 @@ import { IconChevronLeft, IconChevronRight } from '@posthog/icons'
 import { Button, Dialog, DialogContent, DialogTitle } from '@posthog/quill'
 
 import { useDashboard } from '../dashboard/core/dashboardContext'
-import { type Tile, isSectionPanel } from '../dashboard/document/dashboardTypes'
-import { inReadingOrder } from '../grid/layout/gridTiles'
-import { type SavedPanel } from '../panels/core/panelSchema'
+import { contentTilesInOrder } from '../dashboard/document/tileTree'
 import { ContentTile } from './core/ContentTile'
-
-/** A tab's content tiles in the order a person reads them, the tiles in a section where the section sits. */
-/** The tiles a slideshow steps through: every content tile on a tab, with a section's tiles in its place. */
-export function contentTilesInOrder(tiles: Tile[]): { id: string; panel: SavedPanel }[] {
-    return inReadingOrder(tiles).flatMap(({ id, panel }) =>
-        isSectionPanel(panel) ? contentTilesInOrder(panel.tiles) : [{ id, panel }]
-    )
-}
 
 export function TileSlideshow(): JSX.Element {
     const { activeTab, panels, slideshowTileId, showSlideshow } = useDashboard()

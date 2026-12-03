@@ -1,7 +1,20 @@
 from django.db import models
-from django.db.models import Case, CharField, Exists, Expression, F, FloatField, Func, OuterRef, Value, When
+from django.db.models import (
+    Case,
+    CharField,
+    Exists,
+    Expression,
+    F,
+    FloatField,
+    Func,
+    IntegerField,
+    OuterRef,
+    Value,
+    When,
+)
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
+from django.db.models.lookups import Exact
 
 from posthog.migration_helpers import deprecate_field
 from posthog.models.utils import UUIDModel
@@ -41,6 +54,11 @@ class ObservationTrigger(models.TextChoices):
     ON_DEMAND = "on_demand", "On demand"
     RETRY = "retry", "Retry"
     BACKFILL = "backfill", "Backfill"
+
+
+# The bound on a scope's label. A writer checks it before storing one, because variant keys come
+# from a flag's JSONB filters, where nothing bounds their length.
+GROUP_KEY_MAX_LENGTH = 400
 
 
 class ReplayObservation(UUIDModel):
@@ -106,7 +124,7 @@ class ReplayObservation(UUIDModel):
     # Real keys are short ("test_a", "step_2"), but a variant key is only charset-validated, never
     # length-bounded, so this matches `FeatureFlag.key` rather than truncate one a flag accepted.
     group_key = models.CharField(
-        max_length=400,
+        max_length=GROUP_KEY_MAX_LENGTH,
         null=True,
         blank=True,
         help_text="The label the scanner's scope gave this session, such as an experiment variant. Null when the scope gives none.",
@@ -116,7 +134,7 @@ class ReplayObservation(UUIDModel):
         models.JSONField(
             null=True,
             blank=True,
-            help_text="Highlight feed ranking derived from the observation's embedding; see `watch_rank.WatchRank`.",
+            help_text="Highlight feed ranking derived from the observation's embedding; see `highlight_rank.HighlightRank`.",
         ),
         raise_on_access=True,
     )
@@ -260,6 +278,18 @@ def hydrate_for_serialization(
             scanner_prompt_valence=F("scanner__prompt_valence"),
             viewed=viewed,
         )
+    )
+
+
+def snapshot_version() -> Case:
+    """`scanner_snapshot.scanner_version` as an integer, null when it isn't a JSON number so a bad row can't fail the query."""
+    return Case(
+        When(
+            Exact(jsonb_typeof(KeyTransform("scanner_version", "scanner_snapshot")), "number"),
+            then=Cast(KeyTextTransform("scanner_version", "scanner_snapshot"), IntegerField()),
+        ),
+        default=Value(None),
+        output_field=IntegerField(),
     )
 
 

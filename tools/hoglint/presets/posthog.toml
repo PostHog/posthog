@@ -59,10 +59,6 @@ migrations = [
 # A third-party end reads no package, so it is no crossing.
 [conditions]
 crosses-package = "src.package != dst.package and dst.external == none"
-# A use whose import public-surface reports: a product module past its export, in another package,
-# that no allowance of public-surface lets through. model-crossings leaves it there: one rule
-# owns each coupling.
-public-surface-reports = "surface.tier == 'product' and surface.package != src.package and src.history != true and not (surface.exported or (src.wiring == 'registration' and surface.wiring == 'location') or (surface.permanent == true and src.tier == 'core'))"
 # A facade's own code, its fixtures left out.
 facade-code = "src.zone == 'facade' and src.zone != 'fixtures'"
 # A capability submodule hands out wiring and holds no body: a module the `capability` zone
@@ -443,7 +439,7 @@ composition    = {}
 infrastructure = {}
 backend        = { paths = ["backend/**"] }
 facade         = { parent = "backend", paths = ["backend/facade/**"] }
-contracts      = { parent = "facade", paths = ["backend/facade/contracts.py", "backend/facade/enums.py"] }
+contracts      = { parent = "facade", paths = ["backend/facade/contracts.py", "backend/facade/enums.py", "backend/facade/types.py"] }
 # A capability submodule hands out wiring and holds no body. These names always are one; `api*.py`
 # holds the data capabilities and never is one. Both apply at the top of the facade only.
 capability     = { parent = "facade", paths = [
@@ -558,12 +554,12 @@ shape    = "registration"
 
 # Public modules of core packages, fitted to how code uses them. core-package-surface holds
 # code outside the package to them; tests may import any module. egress: each vendor's package
-# init, transport and clients, GitHub's pacing, and the shared limiter's policies and outbound
-# facade.
+# init, transport and clients, its limiter (the gate, pacing and admission-interval helpers the
+# egress README tells callers to use), and the shared limiter's policies and outbound facade.
 [exports.egress]
 within   = "posthog/egress"
 paths    = [
-  "*/__init__.py", "*/transport.py", "*/client.py", "*/async_client.py", "github/limiter.py",
+  "*/__init__.py", "*/transport.py", "*/client.py", "*/async_client.py", "*/limiter.py",
   "limiter/policies.py", "limiter/outbound.py",
 ]
 audience = "*"
@@ -726,7 +722,7 @@ primitive      = "entrypoint"
 doc            = "Other packages import posthog.egress and posthog.ingress only through their public modules; tests may import any module. A later use of an imported name is judged once, at its import. Migrations are frozen history and are not judged."
 why            = "The module is inside posthog.egress or posthog.ingress and is not one of the package's public modules. Its owners change it freely, and code that calls it can skip the pacing and recording that the public modules do."
 ways           = [
-  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, posthog.egress.github.limiter, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
+  { safety = "safe", text = "Import it from one of the package's public modules. posthog.egress: each vendor package (posthog.egress.<vendor>) and its transport, client and async_client modules, each vendor's limiter module, posthog.egress.limiter.policies and posthog.egress.limiter.outbound. posthog.ingress: contracts, views, verify.schemes, each <provider>.provider and dispatch.database." },
   { safety = "person", text = "If the name you need is not there, ask the package's owners to add it." },
 ]
 example        = { finding = "from posthog.egress.slack.observability import record_slack_api_response", fixed = "from posthog.egress.slack import SlackWebClient" }
@@ -837,7 +833,8 @@ ways       = [
 ]
 example    = { finding = "from rest_framework import serializers  # in backend/facade/api.py", fixed = "from products.billing.backend.facade.contracts import InvoiceRow" }
 view       = "zones"
-from       = "facade-code"
+# The fixtures count too: every test that imports them would load DRF.
+from       = "src.zone == 'facade'"
 deny       = "dst.external == 'rest_framework' or dst.module startswith 'django.http' or dst.zone in ['presentation', 'api']"
 identity   = "module-pair"
 growth_key = ["dst.module", "src.package"]
@@ -1038,7 +1035,7 @@ growth_key = ["dst.module", "src.package"]
 
 [rules.model-crossings]
 primitive    = "use-shape"
-doc          = "Outside its package, a model appears only in allowed shapes: a type, a cast, value rows, a signal sender, the team-extension registry. Judged at the origin, so a re-export hides nothing. A use that came in past the export, where public-surface reports its import, is that rule's (one rule owns each coupling)."
+doc          = "Outside its package, a model appears only in allowed shapes: a type, a cast, value rows, a signal sender, the team-extension registry. Judged at the origin, so a re-export hides nothing. A use is judged however the model was imported, so a query on a model imported past the export is this rule's too."
 why          = "Outside its product, a model may appear only as a type, a cast, value rows, a signal sender or in the team-extension registry. A query or a write from outside the product depends on the tables of that product."
 ways         = [
   { safety = "care", text = "If the code reads a few values, call a facade function that returns them as values or as a contract type." },
@@ -1047,7 +1044,7 @@ ways         = [
 ]
 example      = { finding = "Invoice.objects.filter(team_id=team_id).count()  # outside the billing product", fixed = "billing_api.count_invoices(team_id)" }
 kinds        = ["reference"]
-select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none and not public-surface-reports"
+select       = "dst.kind == 'model' and dst.tier == 'product' and crosses-package and edge.shape != none"
 endpoint     = "origin"
 allow_shapes = [
   "annotation", "exception", "nested-class-attr", "_meta", "scalar-chain", "subquery", "sender",
@@ -1059,9 +1056,8 @@ requires     = ["django.uses"]
 identity     = "crossing"
 counted      = true
 growth_key   = ["dst.symbol", "edge.label", "src.package"]
-# Reports and never blocks, as public-surface does.
-report       = "advisory"
-ledger       = false
+# Blocks with a ledger, apart from public-surface: a new query or write on the tables of another
+# product is a new coupling, and a facade function of that product is the way out.
 
 [rules.get-model]
 primitive  = "edge"
@@ -1075,14 +1071,12 @@ example    = { finding = "apps.get_model(\"billing\", \"Invoice\")  # outside th
 kinds      = ["model-label"]
 select     = "edge.shape == 'get_model' and dst.tier == 'product' and crosses-package"
 contexts   = { exclude = ["test", "migration"] }
-# A label held in a variable, or one no model answers for, is an item, not a finding.
-on_unresolved = "incomplete"
+# A label held in a variable is a finding, so the existing ones sit in the ledger as debt and a new
+# one blocks like a literal label. As an unknown it would block every policy change that exposes it.
+on_unresolved = "finding"
 identity   = "crossing"
 counted    = true
 growth_key = ["dst.symbol", "edge.label", "src.package"]
-# Reports and never blocks, as public-surface does.
-report     = "advisory"
-ledger     = false
 
 [rules.reverse-accessor]
 primitive     = "edge"

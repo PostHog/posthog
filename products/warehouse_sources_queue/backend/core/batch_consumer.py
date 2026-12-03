@@ -179,6 +179,7 @@ def _is_dead_group_connection_error(error: BaseException, conn: psycopg.AsyncCon
         isinstance(error, psycopg.InterfaceError)
         or _is_connection_dropped_error(error)
         or _is_admin_shutdown_error(error)
+        or _is_read_only_transaction_error(error)
     )
 
 
@@ -781,6 +782,10 @@ class BatchConsumer:
                 conn = await self._ensure_queue_conn(conn_attr)
                 return await operation(conn)
             except Exception as error:
+                if _is_read_only_transaction_error(error):
+                    # Drop the session also when this is the last attempt, because the next
+                    # cycle would otherwise reuse a connection that is still on the read-only node.
+                    await self._drop_conn(conn_attr)
                 if (
                     attempt == QUEUE_RETRY_MAX_ATTEMPTS
                     or not _is_retryable_queue_db_error(error)
@@ -944,7 +949,10 @@ class BatchConsumer:
                     # OperationalError, so a bare except on that class alone would let it escape
                     # this loop uncaught and crash the whole consumer instead of waiting out the
                     # blip like every other transient shape here does.
-                    self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
+                    if _is_schema_lag_error(e):
+                        logger.warning(self._event("poll_failed_queue_db_schema_lag"), error=str(e))
+                    else:
+                        self._report_queue_failure(self._event("poll_failed_queue_db_unreachable"), e)
                     self._note_poll_failure("db_unreachable", duration=time.monotonic() - poll_start)
                     await self._wait_or_shutdown(self._poll_retry_delay())
                     continue

@@ -17,6 +17,7 @@ import { ContentAutopilotPromptSuggestModal } from './ContentAutopilotPromptSugg
 import { ContentAutopilotRankings } from './ContentAutopilotRankings'
 import { ContentAutopilotSettings } from './ContentAutopilotSettings'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
+import { ContentAutopilotTopicBrandModal } from './ContentAutopilotTopicBrandModal'
 import {
     type ContentAutopilotWorkspaceTabDefinition,
     ContentAutopilotWorkspaceTabs,
@@ -115,6 +116,7 @@ export const ContentAutopilot = (): JSX.Element => {
             <ContentAutopilotPromptAddModal />
             <ContentAutopilotPromptSuggestModal />
             <ContentAutopilotCitationsModal />
+            <ContentAutopilotTopicBrandModal />
         </div>
     )
 }

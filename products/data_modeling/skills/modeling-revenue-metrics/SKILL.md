@@ -56,7 +56,7 @@ WHERE position(table_name, 'revenue_view') > 0 ORDER BY table_name
 ```
 
 If this returns nothing, the project has no revenue source configured yet. Check the governed `mrr` metric
-(`metric-list`) or discover warehouse billing tables, and read their columns before modeling. Do not guess
+(`metric-list` with `search` set to `mrr, monthly recurring revenue`) or discover warehouse billing tables, and read their columns before modeling. Do not guess
 view names.
 
 | Managed view                    | Grain                        | Use for                                                                                                               |

@@ -203,6 +203,8 @@ The engine reads the stamped login as `admitted_bot`, checks it against `POLICY.
 An attestation pins its publisher through `publisher_files` or through an `issuer` manifest, never both, and one that does neither never counts for a bot, because a job of any PR could post it.
 Neither does a `sibling_files` companion, because the publisher did not name it.
 That proof is the PR's independent assurance (`assurance.every_file_proven`), and the reviewer prompt carries a provenance block for the admitted bot, because its bot-author rule would otherwise refuse the PR.
+With every file proven, that block leaves the content to the proof and asks the reviewer only for what no proof sees, so an attestation named for a bot is the approval decision for the content of its paths.
+A bot's `attestations` limit is either absent, which counts every pinned attestation, or a non-empty list. The engine refuses an empty list at policy load, and the server admits no bot from such an entry.
 A pending pinned attestation that could cover every unproven file turns that gate into a WAIT, and the check-run wake carries the `bot_admission` stamp into the re-run, because the refetched PR fails the bot pre-filter on its own.
 Removing the policy entry is enough to stop reviews.
 The next delivery skips and dismisses the standing approval, and the engine refuses a woken re-run.
@@ -389,6 +391,8 @@ The engine's git has no credential, so every object it reads must arrive in `_cl
 Test clone changes with `GIT_NO_LAZY_FETCH=1`, because a public repository hides that failure.
 
 The server's pre-check (`refuse_on_pre_gates`, `backend/logic/engine_pregate.py`) runs `review_local.py --pregate` in a child process on the worker, in a temporary tree with the run's effective trusted policy and the PR head's `AGENT_APPROVALS.md` files.
+The effective trusted policy includes the root `.gitattributes`, read from the default branch as a git blob like an issuer manifest and stored in `run.output["policy_files"]`, and the sandbox payload wipes the PR head's copy.
+Its `linguist-generated` marks decide which files the size gate skips, so the sandbox, the pre-check and the attestation must all read that one copy.
 It never imports the engine: the engine's bare module names and its import-time policy load would bind to the worker's own checkout.
 Its fast verdict (a gate refusal, or the pending-migration WAIT) may only be one the sandbox review would also reach, because nothing re-reviews it.
 Every input the sandbox reads from its checkout must reach the tree too, or finality must not depend on it: the folder files decide the size gate, and the manifest scripts scan still needs git, so a dependency manifest keeps the pending-migration case undecided.

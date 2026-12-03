@@ -219,6 +219,16 @@ class TestSlotSetupErrorMessage:
         assert 'relation "public.orders" does not exist' in error
         assert "doesn't exist on your database" in error
 
+    def test_undefined_publication_points_at_repair_cdc(self) -> None:
+        # ALTER PUBLICATION ADD TABLE raises this when the publication itself was dropped on the
+        # source database. Without this branch the raw driver text falls through to the generic
+        # "Failed to create replication slot" message and gets reported as a platform error.
+        error = _slot_setup_error_message(
+            psycopg.errors.UndefinedObject('publication "posthog_pub_abc123" does not exist')
+        )
+        assert 'publication "posthog_pub_abc123" does not exist' in error
+        assert "Repair CDC" in error
+
 
 class TestRecreateStream:
     @patch(f"{_ADAPTER}.create_slot_and_publication")

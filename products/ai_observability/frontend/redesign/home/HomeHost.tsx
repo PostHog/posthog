@@ -15,7 +15,11 @@ import { InstrumentationRow } from './components/InstrumentationRow'
 import { KpiTileChartPanel } from './components/KpiTileChartPanel'
 import { KpiTileRow } from './components/KpiTileRow'
 import { OpenDashboardLink } from './components/OpenDashboardLink'
+import { ToReviewSection } from './components/ToReviewSection'
+import { EvalsToInspectHost } from './EvalsToInspectHost'
 import { homeLogic } from './homeLogic'
+import { homeToReviewLogic } from './homeToReviewLogic'
+import { TopTopicsHost } from './TopTopicsHost'
 
 const FALLBACK_PEOPLE_DOCS_URL = shellDocsUrl({ tab: 'people', scope: null })
 
@@ -39,6 +43,8 @@ export function HomeHost(): JSX.Element {
         expensivePeopleViewAllHref,
     } = useValues(logic)
     const { loadMetrics, loadExpensivePeoplePage, toggleChart, closeChart } = useActions(logic)
+    const toReview = useValues(homeToReviewLogic)
+    const { loadToReview } = useActions(homeToReviewLogic)
     const { timezone } = useValues(teamLogic)
     const { checklist, checklistBusy, checklistLoading, pendingCheckKey, refreshFailed } =
         useValues(instrumentationChecklistLogic)
@@ -61,6 +67,7 @@ export function HomeHost(): JSX.Element {
                     tile={openChart}
                     bucketStarts={metrics.bucketStarts}
                     bucketSize={metrics.bucketSize}
+                    lastBucketPartial={metrics.lastBucketPartial}
                     dateFrom={dateFrom}
                     dateTo={dateTo}
                     timezone={timezone}
@@ -95,6 +102,7 @@ export function HomeHost(): JSX.Element {
             dashboardLink={<OpenDashboardLink dashboardId={dashboardId} />}
             tiles={tiles}
             showComparison={metrics !== null && !metricsLoading}
+            topics={<TopTopicsHost />}
             expensivePeople={
                 <ExpensivePeopleSection
                     people={expensivePeople}
@@ -107,6 +115,19 @@ export function HomeHost(): JSX.Element {
                     viewAllHref={expensivePeopleViewAllHref}
                 />
             }
+            toReview={
+                <ToReviewSection
+                    items={toReview.items}
+                    loading={toReview.itemsLoading}
+                    failure={toReview.failure}
+                    previews={toReview.previews}
+                    people={toReview.people}
+                    onRetry={loadToReview}
+                    traceHref={toReview.traceHref}
+                    viewAllHref={toReview.viewAllHref}
+                />
+            }
+            evals={<EvalsToInspectHost />}
             instrumentation={
                 <InstrumentationRow
                     checklist={checklist}

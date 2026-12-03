@@ -9,13 +9,6 @@ import { objectsEqual } from 'lib/utils/objects'
 import { experimentLogic, saveExperimentUpdate } from 'scenes/experiments/experimentLogic'
 import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
 import { modalsLogic } from 'scenes/experiments/modalsLogic'
-import {
-    getFlagVariants,
-    metricResults,
-    isExperimentConflictError,
-    toConcurrencyPayload,
-} from 'scenes/experiments/utils'
-import type { MetricWithResult } from 'scenes/experiments/utils'
 
 import type { CachedNewExperimentQueryResponse } from '~/queries/schema/schema-general'
 import { experimentsConfigLogic } from '~/scenes/settings/environment/experimentsConfigLogic'
@@ -31,6 +24,13 @@ import type {
     RunningTimeCalculationInputApi,
     RunningTimeTargetApi,
 } from 'products/experiments/frontend/generated/api.schemas'
+import {
+    getFlagVariants,
+    metricResults,
+    isExperimentConflictError,
+    toConcurrencyPayload,
+} from 'products/experiments/frontend/utils'
+import type { MetricWithResult } from 'products/experiments/frontend/utils'
 
 import {
     ManualCalculatorMetricType,

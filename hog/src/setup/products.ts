@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import type { Context } from '@/core/context'
 import { SKILL_COMMANDS } from '@/core/skill-commands'
+import { withoutPosthogPrefix } from '@/core/text'
 
 export const PRODUCT_IDS = [
     'product-analytics',
@@ -152,7 +153,7 @@ function productList(skills: readonly string[] | undefined): Product[] {
         const { label, description, search, skill } = PRODUCTS[id]
         const instrument = `${INSTRUMENT_PREFIX}${id}`
         const command = known.has(instrument)
-            ? SKILL_COMMANDS.read(instrument.replace(/^posthog:/, ''))
+            ? SKILL_COMMANDS.read(withoutPosthogPrefix(instrument))
             : skill !== undefined && skills !== undefined
               ? SKILL_COMMANDS.read(skill)
               : SKILL_COMMANDS.search(search)

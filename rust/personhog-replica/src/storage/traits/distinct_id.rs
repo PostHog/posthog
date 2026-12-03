@@ -31,4 +31,12 @@ pub trait DistinctIdLookup: Send + Sync {
         distinct_ids: &[String],
         consistency: ConsistencyLevel,
     ) -> StorageResult<Vec<DistinctIdRow>>;
+
+    /// The live mapping of each of `distinct_ids`. Missing and tombstoned ids are left out.
+    async fn resolve_person_ids(
+        &self,
+        team_id: i64,
+        distinct_ids: &[String],
+        consistency: ConsistencyLevel,
+    ) -> StorageResult<Vec<DistinctIdMapping>>;
 }

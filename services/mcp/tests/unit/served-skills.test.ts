@@ -1,23 +1,40 @@
 import { describe, expect, it } from 'vitest'
 
-import { getServedSkillFeatureFlags, isSkillServed, parseServedSkills } from '@/skills/served-skills'
+import {
+    getServedSkillFeatureFlags,
+    isHeaderServedToCli,
+    isSkillServed,
+    parseServedSkills,
+    servedSkillsFromHeaders,
+} from '@/skills/served-skills'
 
 describe('served skills', () => {
-    const served = parseServedSkills({
-        skills: {
-            'open-skill': {},
-            'gated-skill': { feature_flag: 'gate' },
-            'slack-skill': { consumers: ['slack'] },
-            'gated-slack-skill': { feature_flag: 'gate', consumers: ['slack'] },
-        },
-        context_mill_skills: { 'overlay-skill': { feature_flag: 'gate' } },
-    })
+    const served = new Map([
+        ...parseServedSkills({
+            skills: {
+                'open-skill': {},
+                'gated-skill': { feature_flag: 'gate' },
+                'slack-skill': { consumers: ['slack'] },
+                'gated-slack-skill': { feature_flag: 'gate', consumers: ['slack'] },
+            },
+        }),
+        ...servedSkillsFromHeaders([
+            { name: 'overlay-skill', audience: 'customer' },
+            { name: 'gated-overlay-skill', audience: 'customer', featureFlag: 'gate' },
+            { name: 'internal-overlay-skill', audience: 'internal' },
+            { name: 'unlabeled-overlay-skill' },
+        ]),
+    ])
 
     it.each([
         { name: 'open-skill', caller: {}, expected: true },
         { name: 'open-skill', caller: { featureFlags: { gate: false }, consumer: 'slack' }, expected: true },
         { name: 'gated-skill', caller: { featureFlags: { gate: true } }, expected: true },
-        { name: 'overlay-skill', caller: { featureFlags: { gate: true } }, expected: true },
+        { name: 'overlay-skill', caller: {}, expected: true },
+        { name: 'gated-overlay-skill', caller: { featureFlags: { gate: true } }, expected: true },
+        { name: 'gated-overlay-skill', caller: {}, expected: false },
+        { name: 'internal-overlay-skill', caller: {}, expected: false },
+        { name: 'unlabeled-overlay-skill', caller: {}, expected: false },
         { name: 'gated-skill', caller: {}, expected: false },
         { name: 'gated-skill', caller: { featureFlags: { gate: false } }, expected: false },
         { name: 'gated-skill', caller: { featureFlags: { gate: 'some-variant' } }, expected: false },
@@ -46,15 +63,35 @@ describe('served skills', () => {
         { label: 'an audience the server does not serve', entry: { audience: 'internal' } },
         { label: 'an empty consumer list', entry: { consumers: [] } },
     ])('rejects $label, so a typo cannot change who gets a skill', ({ entry }) => {
-        expect(() => parseServedSkills({ skills: { 'some-skill': entry }, context_mill_skills: {} })).toThrow()
+        expect(() => parseServedSkills({ skills: { 'some-skill': entry } })).toThrow()
     })
 
-    it('rejects a name listed in both sections, so the second entry cannot drop a flag', () => {
-        expect(() =>
-            parseServedSkills({
-                skills: { 'some-skill': { feature_flag: 'gate' } },
-                context_mill_skills: { 'some-skill': {} },
-            })
-        ).toThrow('listed in both sections: some-skill')
+    it.each([
+        { label: 'a customer skill', header: { audience: 'customer' }, expected: true },
+        { label: 'a scout skill', header: { audience: 'scout' }, expected: true },
+        { label: 'a flagged customer skill', header: { audience: 'customer', featureFlag: 'gate' }, expected: false },
+        {
+            label: 'a flagged customer skill whose flag is on',
+            header: { audience: 'customer', featureFlag: 'gate' },
+            featureFlags: { gate: true },
+            expected: true,
+        },
+        {
+            label: 'a skill limited to one consumer',
+            header: { audience: 'customer', consumers: ['slack'] },
+            expected: false,
+        },
+        { label: 'an internal skill', header: { audience: 'internal' }, expected: false },
+        { label: 'a skill with no audience', header: {}, expected: false },
+    ])('the CLI serves $label from its header: $expected', ({ header, featureFlags, expected }) => {
+        expect(isHeaderServedToCli({ name: 'some-skill', ...header }, ['customer', 'scout'], featureFlags)).toBe(
+            expected
+        )
+    })
+
+    it('does not serve a context-mill skill that names a consumer, because context-mill cannot name one', () => {
+        const fromHeaders = servedSkillsFromHeaders([{ name: 'odd-skill', audience: 'customer', consumers: ['slack'] }])
+
+        expect(fromHeaders.has('odd-skill')).toBe(false)
     })
 })

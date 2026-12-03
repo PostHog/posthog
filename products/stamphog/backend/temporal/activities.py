@@ -140,6 +140,7 @@ from products.stamphog.backend.temporal.constants import (
     SANDBOX_PHASE_RESERVE_SECONDS,
     SANDBOX_START_TIMEOUT,
     STAMPHOG_BOT_EYES_MAX_AGE_SECONDS,
+    STAMPHOG_GITATTRIBUTES_PATH,
     STAMPHOG_OPTIONAL_POLICY_PATHS,
     STAMPHOG_POLICY_ENTRYPOINT,
     STAMPHOG_POLICY_PATHS,
@@ -544,6 +545,10 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             path: submit(f"policy:{path}", client.get_default_branch_file, repo, path)
             for path in (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS)
         }
+        # A blob read like the issuer manifests, so a symlink reads as its link text, which marks no file generated.
+        gitattributes_future = submit(
+            "gitattributes", client.get_default_branch_blob_text, repo, STAMPHOG_GITATTRIBUTES_PATH
+        )
 
         pr = pr_future.result()
         files = files_future.result()
@@ -579,6 +584,8 @@ def _read_review_context(run: ReviewRun) -> dict[str, Any]:
             content = future.result()
             if content is not None:
                 policy_files[path] = content
+        if (gitattributes := gitattributes_future.result()) is not None:
+            policy_files[STAMPHOG_GITATTRIBUTES_PATH] = gitattributes
         # The policy names these manifests, so they can only be read once the policy is in. Like the
         # policy, each comes from the default branch, and an absent one leaves its entry unusable.
         # Each is read as the blob at its path, so a symlink reads as its link text and the entry
@@ -2588,7 +2595,10 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     file (a repo with no steering.md) must not leave the PR head's planted copy behind for the engine
     to load, any more than a missing policy.yml would. The issuer manifests the policy names are wiped
     the same way, so a manifest the default branch lacks leaves its attestation entry unusable rather
-    than read from the PR head.
+    than read from the PR head. So is every .gitattributes in the checkout, nested ones included, so
+    the size gate never reads the PR head's linguist-generated marks, and a PR head's `-diff` mark
+    cannot make git report a text file as binary, which would hide its lines from the size count and
+    its content from the reviewer.
 
     The engine and owners directories are wiped whole: the PR head's checkout may carry
     attacker-controlled files beside our engine (e.g. tools/pr-approval-agent/yaml.py), which Python
@@ -2600,13 +2610,14 @@ def _review_payload_command(issuer_paths: tuple[str, ...] = ()) -> str:
     a parent path, so the trusted files would land wherever the PR points, beside files the PR chose.
     """
     repo_dir = shlex.quote(STAMPHOG_SANDBOX_REPO_DIR)
-    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, *issuer_paths)
+    wiped = (*STAMPHOG_POLICY_PATHS, *STAMPHOG_OPTIONAL_POLICY_PATHS, STAMPHOG_GITATTRIBUTES_PATH, *issuer_paths)
     policy_paths = " ".join(shlex.quote(path) for path in wiped)
     destinations = (*wiped, _ENGINE_RELATIVE_DIR, _OWNERS_RELATIVE_DIR)
     parent_dirs = sorted({parent.as_posix() for path in destinations for parent in PurePosixPath(path).parents} - {"."})
     no_symlinked_parents = " && ".join(f"test ! -L {shlex.quote(parent)}" for parent in parent_dirs)
     return (
         f"cd {repo_dir} && {no_symlinked_parents} && rm -f {policy_paths} && "
+        "find . -path ./.git -prune -o -name .gitattributes \\( -type f -o -type l \\) -exec rm -f {} + && "
         f"rm -rf {shlex.quote(_ENGINE_RELATIVE_DIR)} {shlex.quote(_OWNERS_RELATIVE_DIR)} && "
         f"tar -xzf {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)} --no-same-owner && "
         f"rm -f {shlex.quote(STAMPHOG_SANDBOX_PAYLOAD_PATH)}"

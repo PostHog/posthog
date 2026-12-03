@@ -112,6 +112,16 @@ def _customer_fixable_setup_message(exc: BaseException) -> str | None:
             "The table doesn't exist on your database — it may have been renamed or dropped "
             "since PostHog last synced the schema. Refresh the schema and try again."
         )
+    # ALTER PUBLICATION ADD/DROP TABLE raises this when the publication itself is gone — the same
+    # condition the streaming path classifies as PUBLICATION_MISSING, but this call site (adding a
+    # table to the capture set) reaches psycopg directly rather than through classify_postgres_cdc_error.
+    if isinstance(exc, psycopg.errors.UndefinedObject) and "publication" in message:
+        return (
+            f"Could not add this table to change data capture: {exc} "
+            "The publication used for change data capture no longer exists on your database. "
+            "Recreate it (self-managed), or use Repair CDC (PostHog-managed) to recreate it, then "
+            "try again."
+        )
     return None
 
 

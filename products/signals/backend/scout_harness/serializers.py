@@ -174,6 +174,7 @@ from products.signals.backend.serializers import (
     SignalReportCheckWriteSerializer,
 )
 from products.signals.backend.source_issues import parse_source_issue_url
+from products.signals.backend.spend_billing import scout_skill_spend_exempt
 from products.skills.backend.api.skill_serializers import (
     MAX_SKILL_FILE_COUNT,
     SPEC_DESCRIPTION_MAX_LENGTH,
@@ -4120,8 +4121,8 @@ _WRITE_SCOPES_HELP = (
     f"{', '.join(f'`{scope}`' for scope in GRANTABLE_WRITE_SCOPES)}. A new scout starts with "
     f"{', '.join(f'`{scope}`' for scope in sorted(SCOUT_DEFAULT_WRITE_SCOPES))} when this field is "
     "omitted. Empty means the scout reads the project and writes only its findings and its own "
-    "memory. Each scope is project-wide and object-level, so a scout holding "
-    "`dashboard:write` can update or delete any dashboard in the project, not only ones it made. "
+    "memory. Each scope is project-wide, so a scout holding "
+    "`dashboard:write` can change any dashboard in the project, not only ones it made. "
     "`ticket:write` lets the scout update tickets, manage saved views, and add private notes. "
     "Scouts cannot send public replies, compose emails, change existing notes, or change customer "
     "identity fields. Ticket changes can start workflows that message customers. "
@@ -4262,6 +4263,11 @@ class ScoutRole(models.TextChoices):
     OPERATIONAL = "operational", "operational"
 
 
+class ScoutRunBilling(models.TextChoices):
+    INCLUDED = "included", "included"
+    BILLED = "billed", "billed"
+
+
 class ScoutPrecheckQuerySource(models.TextChoices):
     CONFIG = "config", "config"
     SKILL_DEFAULT = "skill_default", "skill_default"
@@ -4330,6 +4336,15 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "itself. An operational scout is exempt from the inactivity sweep and from the "
             "enabled-scout cap, and is not a scout a project should delete. Always `specialist` "
             "for a custom scout."
+        ),
+    )
+    run_billing = serializers.SerializerMethodField(
+        help_text=(
+            "Whether this scout's runs cost the project credits: `included` for a scout PostHog runs "
+            "at no charge, or `billed` for one whose runs are charged. A scout is `included` when it is "
+            "a PostHog system scout, such as an operational one, and the project has not edited it. "
+            "Editing an `included` scout makes it `billed`, like a custom scout. Pausing an `included` "
+            "scout saves the project nothing, so do not pause one to cut cost."
         ),
     )
     deprecation = serializers.SerializerMethodField(
@@ -4596,6 +4611,13 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
         info = (self.context.get("skill_info") or {}).get(obj.skill_name)
         return info.role if info else "specialist"
 
+    @extend_schema_field(serializers.ChoiceField(choices=ScoutRunBilling.choices))
+    def get_run_billing(self, obj: SignalScoutConfig) -> str:
+        # The runner's own check, so the label cannot disagree with the charge. Only system scout
+        # names reach the database, so a list costs a few queries at most.
+        exempt = scout_skill_spend_exempt(obj.team_id, obj.skill_name, None)
+        return ScoutRunBilling.INCLUDED.value if exempt else ScoutRunBilling.BILLED.value
+
     def _message_cap(self, obj: SignalScoutConfig) -> ScoutMessageCap:
         return resolve_scout_message_cap(obj.max_messages_per_day, _message_cap_layers(self.context, obj.team_id))
 
@@ -4663,6 +4685,7 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
             "display_name",
             "scout_origin",
             "scout_role",
+            "run_billing",
             "deprecation",
             "owners",
             "enabled",
