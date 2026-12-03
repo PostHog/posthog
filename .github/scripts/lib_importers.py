@@ -31,7 +31,7 @@ from typing import Any
 
 # The repo files this producer reads besides the diff and the Python sources it scans. PostMono's producer registry
 # reads this literal list by AST.
-PRODUCER_INPUTS: list[str] = []
+PRODUCER_INPUTS = []
 
 # Each lib package directory, with the Python module it ships, as its package.json declares in pythonImportName.
 # test_lib_importers.py pins this table to the package.json files.
