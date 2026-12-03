@@ -32,7 +32,11 @@ pub struct EncryptedFields {
 impl EncryptedFields {
     pub fn new(salt_keys: &str) -> anyhow::Result<Self> {
         let mut fernets = Vec::new();
-        for key in salt_keys.split(',').filter(|k| !k.is_empty()) {
+        for key in salt_keys
+            .split(',')
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
             let fernet = Fernet::new(&URL_SAFE.encode(key.as_bytes())).ok_or_else(|| {
                 anyhow::anyhow!("ENCRYPTION_SALT_KEYS holds a key that is not 32 bytes")
             })?;
@@ -351,6 +355,12 @@ mod tests {
         let token = rotated.encrypt(plain).unwrap();
         assert_eq!(
             text(decrypt_encrypted_inputs(Some(&token), &fields)),
+            expected
+        );
+
+        let padded = EncryptedFields::new(&format!(" {} , {KEY} ,", "1".repeat(32))).unwrap();
+        assert_eq!(
+            text(decrypt_encrypted_inputs(Some(NODE_TOKEN), &padded)),
             expected
         );
 

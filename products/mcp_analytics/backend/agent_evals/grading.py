@@ -1,4 +1,6 @@
+import json
 import asyncio
+import hashlib
 import dataclasses
 from collections.abc import Callable, Coroutine, Iterator, Mapping
 from typing import Any
@@ -8,7 +10,8 @@ from posthog.dataclasses import frozen
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
-EXEC_TOOL = "exec"
+# The names the dispatcher goes by, including the pair a server lists when it splits reads from writes.
+EXEC_TOOLS = frozenset({"exec", "exec-read", "exec-write"})
 # The flags the server's parseCallFlags strips before the inner tool name.
 EXEC_CALL_FLAGS = frozenset({"--json", "--confirm"})
 
@@ -35,14 +38,14 @@ class Verdict:
 
 
 def called_tools(trial: AgentTrial) -> frozenset[str]:
-    """The tools a trial called, with PostHog's `exec` dispatcher unwrapped to the tool behind `call`.
+    """The tools a trial called, with PostHog's `exec` dispatchers unwrapped to the tool behind `call`.
 
     Discovery verbs such as `learn` or `info` only describe a tool, so they name none. An attempt
     counts whether or not it errored, because the grader asks whether the agent reached for the tool.
     """
     tools: set[str] = set()
     for record in trial.tool_calls:
-        if record.name != EXEC_TOOL:
+        if record.name not in EXEC_TOOLS:
             tools.add(record.name)
         elif target := _exec_call_target(record.input):
             tools.add(target)
@@ -79,6 +82,20 @@ async def expected_tools_grader(scenario: Scenario, trial: AgentTrial) -> Judgme
     return Judgment(passed=True, score=1.0, rationale="every expected tool was called")
 
 
+async def tool_errors_grader(scenario: Scenario, trial: AgentTrial) -> Judgment:
+    if not trial.tool_calls:
+        return Judgment(passed=None, score=None, rationale="the trial called no tools")
+    errors = sum(1 for record in trial.tool_calls if record.is_error)
+    calls = len(trial.tool_calls)
+    return Judgment(
+        passed=errors == 0, score=(calls - errors) / calls, rationale=f"{errors} of {calls} tool calls errored"
+    )
+
+
+# These read the tool calls, so a trial that never answered is still theirs to grade.
+GRADES_WITHOUT_AN_ANSWER: frozenset[Grader] = frozenset({tool_errors_grader})
+
+
 @frozen
 class TrialGrade:
     scenario_id: str
@@ -92,7 +109,12 @@ class GradedReport:
     server_origin: str
     model: str
     effort: str | None
+    trials_per_scenario: int
+    max_turns: int
+    max_tokens: int
     started_at: str
+    tool_names: tuple[str, ...]
+    scenarios_digest: str
     grader_models: dict[str, str]
     grades: tuple[TrialGrade, ...]
 
@@ -100,20 +122,23 @@ class GradedReport:
         return dataclasses.asdict(self)
 
 
+def scenarios_digest(scenarios: tuple[Scenario, ...]) -> str:
+    definitions = [scenario.model_dump(mode="json") for scenario in sorted(scenarios, key=lambda s: s.id)]
+    return hashlib.sha256(json.dumps(definitions).encode()).hexdigest()
+
+
 async def grade_trial(scenario: Scenario, trial: AgentTrial, graders: Mapping[str, Grader]) -> TrialGrade:
     """The outcome gate: only an answered trial reaches a grader, because only it has an answer to grade."""
-    if trial.outcome == "answered":
-        verdicts = await asyncio.gather(
-            *(_run_grader(name, grader, scenario, trial) for name, grader in graders.items())
-        )
-    elif trial.outcome == "mcp_error":
-        verdicts = [
-            Verdict(grader=name, passed=None, score=None, rationale="mcp_error: infrastructure failure")
-            for name in graders
-        ]
-    else:
-        verdicts = [Verdict(grader=name, passed=False, score=None, rationale=trial.outcome) for name in graders]
+    verdicts = await asyncio.gather(*(_gated(name, grader, scenario, trial) for name, grader in graders.items()))
     return TrialGrade(scenario_id=scenario.id, trial=trial.trial, outcome=trial.outcome, verdicts=tuple(verdicts))
+
+
+async def _gated(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:
+    if trial.outcome == "mcp_error":
+        return Verdict(grader=name, passed=None, score=None, rationale="mcp_error: infrastructure failure")
+    if trial.outcome == "answered" or grader in GRADES_WITHOUT_AN_ANSWER:
+        return await _run_grader(name, grader, scenario, trial)
+    return Verdict(grader=name, passed=False, score=None, rationale=trial.outcome)
 
 
 async def _run_grader(name: str, grader: Grader, scenario: Scenario, trial: AgentTrial) -> Verdict:

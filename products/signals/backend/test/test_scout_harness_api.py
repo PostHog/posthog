@@ -2054,6 +2054,8 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
             ({"allowed_mcp_tools": []},),
             ({"tool_preset": "read_only"},),
             ({"custom_image_id": "8f6d2c1e-4b7a-4e0f-9a3d-5c2b1e7f6a90"},),
+            # A scout must not raise or remove its own spend limit.
+            ({"spend_limit_usd": "100.00", "spend_limit_window": "month"},),
         ]
     )
     def test_sandbox_token_cannot_select_tools(self, payload: dict) -> None:
@@ -2067,6 +2069,7 @@ class TestScoutHarnessConfigWriteScopesAPI(APIBaseTest):
         config.refresh_from_db()
         assert config.allowed_mcp_tools is None
         assert config.custom_image_id is None
+        assert config.spend_limit_usd is None
 
     def test_preset_is_snapshotted_and_reordered_list_does_not_log(self) -> None:
         config = self._config()
@@ -2183,6 +2186,8 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         [
             ("pause", {"enabled": False}),
             ("stop_emitting", {"emit": False}),
+            # A low spend limit stops every run, so it is a pause by another name.
+            ("spend_limit", {"spend_limit_usd": "0.01", "spend_limit_window": "month"}),
         ]
     )
     def test_a_locked_scout_refuses_a_lifecycle_write_from_another_member(self, _name: str, body: dict) -> None:
@@ -2192,12 +2197,14 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         config = self._config(lifecycle_locked=True)
         self._authored_by(self._other_member())
 
-        response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
+        with patch("products.signals.backend.scout_harness.serializers.scout_spend_limit_enabled", return_value=True):
+            response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         config.refresh_from_db()
         assert config.enabled is True
         assert config.emit is True
+        assert config.spend_limit_usd is None
 
     @parameterized.expand(
         [
