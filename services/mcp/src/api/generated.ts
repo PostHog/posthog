@@ -2320,6 +2320,7 @@ export namespace Schemas {
      * * `marketing_analytics` - marketing_analytics
      * * `mcp_analytics` - mcp_analytics
      * * `mcp_registry` - mcp_registry
+     * * `messaging` - messaging
      * * `messaging_preference` - messaging_preference
      * * `metrics` - metrics
      * * `notebook` - notebook
@@ -2448,6 +2449,7 @@ export namespace Schemas {
       MarketingAnalytics: 'marketing_analytics',
       McpAnalytics: 'mcp_analytics',
       McpRegistry: 'mcp_registry',
+      Messaging: 'messaging',
       MessagingPreference: 'messaging_preference',
       Metrics: 'metrics',
       Notebook: 'notebook',
@@ -2576,6 +2578,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -2827,6 +2830,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -3250,6 +3254,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -15301,6 +15306,15 @@ export namespace Schemas {
       reasons?: AiFeedbackReasonEnum[];
     }
 
+    export type AiHandoffReasonEnum = typeof AiHandoffReasonEnum[keyof typeof AiHandoffReasonEnum];
+
+
+    export const AiHandoffReasonEnum = {
+      ReplyReady: 'reply_ready',
+      QuestionReady: 'question_ready',
+      NeedsAnswer: 'needs_answer',
+    } as const;
+
     /**
      * Payload for recording whether a human adopted an AI draft.
      */
@@ -17624,7 +17638,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count comes from a copy of these insights that scoring refreshes every few hours, so it can lag behind recent views, edits and alerts. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -60161,6 +60175,8 @@ export namespace Schemas {
     export interface FileSystemMoveRequest {
       /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
       new_path: string;
+      /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+      reject_merge?: boolean;
     }
 
     export interface FileSystemRankedSearchItem {
@@ -79060,6 +79076,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -91928,6 +91945,13 @@ export namespace Schemas {
          * @nullable
          */
       readonly last_message_author_id: number | null;
+      /** What the finished AI run asks of a teammate: reply_ready (a drafted reply to review and send), question_ready (a drafted clarifying question), or needs_answer (the AI could not draft a reply). Null when the AI has not finished, or when its reply went to the customer. */
+      readonly ai_handoff_reason: AiHandoffReasonEnum | null;
+      /**
+         * First characters of the latest private AI note on the ticket. Only set on list requests that pass `ai_handoff`. Null otherwise.
+         * @nullable
+         */
+      readonly ai_note_preview: string | null;
       readonly unread_team_count: number;
       readonly unread_customer_count: number;
       /** @nullable */
@@ -112448,6 +112472,7 @@ export namespace Schemas {
     /**
      * * `event` - Event
      * * `person` - Person
+     * * `cohort` - Cohort
      */
     export type QueryBatchPropertyTypeEnum = typeof QueryBatchPropertyTypeEnum[keyof typeof QueryBatchPropertyTypeEnum];
 
@@ -112455,18 +112480,20 @@ export namespace Schemas {
     export const QueryBatchPropertyTypeEnum = {
       Event: 'event',
       Person: 'person',
+      Cohort: 'cohort',
     } as const;
 
     export interface QueryBatchProperty {
       /**
-         * The property's name, such as `$browser`.
+         * The property's name, such as `$browser`. For a cohort, the cohort's ID.
          * @maxLength 400
          */
       key: string;
-      /** Whether `key` is an event or a person property.
+      /** Whether `key` is an event property, a person property, or a cohort the person is in.
        *
        * * `event` - Event
-       * * `person` - Person */
+       * * `person` - Person
+       * * `cohort` - Cohort */
       type: QueryBatchPropertyTypeEnum;
       /**
          * A PostHog property operator, such as `exact`, `is_not` or `icontains`.
@@ -126512,8 +126539,6 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
-      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
       /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -128591,7 +128616,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -128641,7 +128666,7 @@ export namespace Schemas {
          * @nullable
          */
       default_repository: string | null;
-      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. `ask` and `never` make each person's mode stricter. `auto` applies only to people who never picked a mode.
+      /** What PostHog does with top-level questions in this channel that do not tag it. Null uses each person's mode. Any other value replaces each person's mode. Only project admins can change it.
        *
        * * `auto` - Answers automatically
        * * `ask` - Asks before answering
@@ -134927,6 +134952,34 @@ export namespace Schemas {
       metadata: TextReprMetadata;
     }
 
+    export interface TicketAiHandoffCountsResponse {
+      /**
+         * Tickets the AI agent has handed to a teammate and that nobody has replied to since.
+         * @minimum 0
+         */
+      total: number;
+      /**
+         * Handoffs with a drafted reply to review and send.
+         * @minimum 0
+         */
+      reply_ready: number;
+      /**
+         * Handoffs with a drafted clarifying question to review and send.
+         * @minimum 0
+         */
+      question_ready: number;
+      /**
+         * Handoffs where the AI agent could not draft a reply.
+         * @minimum 0
+         */
+      needs_answer: number;
+      /**
+         * New or open tickets the AI agent is still working on.
+         * @minimum 0
+         */
+      in_progress: number;
+    }
+
     export interface TicketAttachment {
       /** ID of the stored file. */
       id: string;
@@ -135700,8 +135753,6 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
-      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
     }
@@ -135713,9 +135764,7 @@ export namespace Schemas {
       errors: number;
       /** How many of them have user feedback. */
       feedback: number;
-      /** How many of them took at least 10 seconds. */
-      slow: number;
-      /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+      /** How many of them have an error and have no saved human review. */
       needsReview: number;
     }
 
@@ -135726,8 +135775,6 @@ export namespace Schemas {
       counts: TraceListCounts | null;
       /** The cursor of the next page, or null on the last one. */
       nextCursor: string | null;
-      /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
-      slowAfterMs: number;
     }
 
     export type TraceMessageRoleEnum = typeof TraceMessageRoleEnum[keyof typeof TraceMessageRoleEnum];
@@ -147560,11 +147607,10 @@ export namespace Schemas {
      */
     tool?: string;
     /**
-     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, and `needs_review` only traces that errored and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
-     * * `slow` - slow
      * * `needs_review` - needs_review
      * @minLength 1
      */
@@ -147577,7 +147623,6 @@ export namespace Schemas {
     export const AiObservabilityTracesListView = {
       Errors: 'errors',
       Feedback: 'feedback',
-      Slow: 'slow',
       NeedsReview: 'needs_review',
     } as const;
 
@@ -149479,6 +149524,10 @@ export namespace Schemas {
     };
 
     export type ConversationsTicketsListParams = {
+    /**
+     * Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.
+     */
+    ai_handoff?: string;
     /**
      * Filter by AI triage outcome. Accepts a single value or a comma-separated list. Valid values: `persisted`, `suggested`, `escalated_with_findings`, `escalated_with_best`, `escalated_no_reply`, `skipped_unactionable`, `skipped_team_replied`, `skipped_channel_excluded`, `blocked_unsafe`, `blocked_unsafe_reply`, `clarified`, `suggested_clarification`, `in_progress`.
      */
@@ -153181,7 +153230,11 @@ export namespace Schemas {
      */
     offset?: number;
     /**
-     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`.
+     * When true, keep only events last ingested more than 30 days ago. Events never seen are left out. The inverse of `exclude_stale`.
+     */
+    only_stale?: boolean;
+    /**
+     * Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. Projects with more than 100000 event definitions default to `name`, unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or `event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last 30 days, most or least queried first, and replace every other key.
      */
     ordering?: string[];
     /**
