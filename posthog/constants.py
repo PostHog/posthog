@@ -3,6 +3,8 @@ from typing import Literal
 
 from semantic_version import Version
 
+from posthog.enums import LabeledStrEnum
+
 FROZEN_POSTHOG_VERSION = Version("1.43.0")  # Frozen at the last self-hosted version, just for backwards compat now
 INTERNAL_BOT_EMAIL_SUFFIX = "@posthogbot.user"
 POSTHOG_INTERNAL_EMAIL_SUFFIX = "@posthog.com"
@@ -12,6 +14,11 @@ POSTHOG_INTERNAL_EMAIL_SUFFIX = "@posthog.com"
 AI_EVENT_NAME_PREFIX = "$ai_"
 
 MCP_EVENT_NAME_PREFIX = "$mcp_"
+
+
+class UserType(LabeledStrEnum):
+    HUMAN = "human", "Human"
+    SERVICE_ACCOUNT = "service_account", "Service account"
 
 
 # N.B. Keep this in sync with frontend enum (types.ts)

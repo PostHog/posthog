@@ -39,7 +39,9 @@ SANDBOX_METRICS_LATEST = "sandbox_metrics_latest"
 # E2B lets users stash arbitrary key/value data on a sandbox, and its own docs suggest keeping secrets
 # (API keys, tokens) there. Writing it to the warehouse table would let anyone with table read access
 # read credentials they can't see in the protected source config, so we drop it before ingesting.
-SENSITIVE_FIELDS = ("metadata",)
+# A single volume's response carries an auth `token` for the volume's content; the list omits it
+# today, but drop it too so a list that starts returning it never writes it to the warehouse.
+SENSITIVE_FIELDS = ("metadata", "token")
 
 # Shared with the source's 401 and 403 entries in `get_non_retryable_errors` so a rejected key reads
 # the same whether it surfaces while the source is being set up or during a later sync.

@@ -21,7 +21,7 @@ export function BulkSelectionBar<T extends Record<string, any>, K extends BulkSe
     const word = context.selectedCount === 1 ? singular : plural
     const selectionLabel = config.getSelectionLabel?.(context) ?? `${context.selectedCount} ${word} selected`
     const summary = <span className="text-secondary text-sm">{selectionLabel}</span>
-    const clearButton = (
+    const clearButton = config.hideClearButton ? null : (
         <LemonButton type="secondary" size="small" onClick={context.clearSelection}>
             Clear
         </LemonButton>

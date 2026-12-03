@@ -1,3 +1,5 @@
+import { fileSystemBaseType, isAnalyticsType } from 'scenes/analytics/analyticsUtils'
+
 import { iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
 import { pinKey } from '~/layout/today/sidebar/sidebarPinsLogic'
 import { StoredAutomateRecent } from '~/layout/today/todayAutomateRecents'
@@ -42,6 +44,11 @@ export function homeObjectRows(entries: FileSystemEntry[]): HomeObjectRow[] {
         }
     }
     return [...rows.values()]
+}
+
+/** Home pins only what a person reads or watches. Every other pin shows in its own pane and in the Pinned pane. */
+export function homePinnedRows(shortcuts: FileSystemEntry[]): HomeObjectRow[] {
+    return homeObjectRows(shortcuts).filter((row) => isAnalyticsType(fileSystemBaseType(row.type)))
 }
 
 function viewedAt(entry: Pick<FileSystemEntry, 'last_viewed_at'>): number {

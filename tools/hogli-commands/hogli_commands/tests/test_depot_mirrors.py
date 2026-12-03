@@ -6,74 +6,120 @@ from pathlib import Path
 
 import pytest
 
-from hogli_commands.depot_mirrors import mirror_violations
+from hogli_commands.depot_mirrors import mirror_names, mirror_violations, record_deltas
 
 TREE = {
     ".depot/workflows/ci-backend.yml": "steps:\n  - uses: ./.depot/actions/setup-uv\n  - uses: './.github/actions/pnpm-install'\n",
     ".github/actions/setup-uv/action.yml": "name: uv\n",
     ".depot/actions/setup-uv/action.yml": "name: uv\n",
-    ".github/actions/pnpm-install/action.yml": "name: pnpm\n",
-    ".depot/actions/pnpm-install/action.yml": "name: pnpm with a depot delta\n",
+    ".github/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n",
+    ".depot/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n  - save\n",
     ".github/actions/semgrep-ci/action.yml": "name: not used by depot\n",
+    ".github/actions/twin-steps/action.yml": "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  echo done\n",
+    ".depot/actions/twin-steps/action.yml": (
+        "- name: verify\n  echo ready\n  check-signature\n  echo done\n- name: log\n  echo ready\n  echo done\n"
+    ),
 }
+
+
+def _prepend(root: Path, line: str, *relatives: str) -> None:
+    for relative in relatives:
+        path = root / relative
+        path.write_text(line + path.read_text())
+
+
+def _drift_mirror_used_through_parent_dir(root: Path) -> None:
+    (root / ".depot/workflows/ci-backend.yml").write_text("steps:\n  - uses: ./.github/actions/../actions/setup-uv\n")
+    _prepend(root, "# drift\n", ".depot/actions/setup-uv/action.yml")
 
 
 class TestMirrorViolations:
     @pytest.mark.parametrize(
-        "changed,mutate,expected",
+        "mutate,expected",
         [
+            pytest.param(lambda root: None, None, id="in-sync-with-delta-mirror"),
             pytest.param(
-                {
-                    ".github/actions/setup-uv/action.yml",
-                    ".depot/actions/setup-uv/action.yml",
+                lambda root: _prepend(root, "# edit\n", ".github/actions/semgrep-ci/action.yml"),
+                None,
+                id="action-depot-does-not-use",
+            ),
+            pytest.param(
+                lambda root: (root / ".github/actions/setup-uv/node_modules.bin").write_bytes(b"\xff\x00"),
+                None,
+                id="untracked-file-ignored",
+            ),
+            pytest.param(
+                lambda root: _prepend(
+                    root,
+                    "# ported\n",
                     ".github/actions/pnpm-install/action.yml",
                     ".depot/actions/pnpm-install/action.yml",
-                },
+                ),
                 None,
-                None,
-                id="in-sync-with-delta-mirror",
-            ),
-            pytest.param({".github/actions/semgrep-ci/action.yml"}, None, None, id="action-depot-does-not-use"),
-            pytest.param(
-                {".github/actions/setup-uv/action.yml"},
-                None,
-                "without a matching update to .depot/actions/setup-uv/action.yml",
-                id="canonical-action-only",
+                id="change-ported-to-both-copies-of-delta-mirror",
             ),
             pytest.param(
-                {".github/actions/pnpm-install/action.yml"},
-                None,
-                "without a matching update to .depot/actions/pnpm-install/action.yml",
-                id="canonical-delta-action-only",
+                lambda root: _prepend(root, "# edit\n", ".github/actions/setup-uv/action.yml"),
+                ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
+                id="exact-mirror-drifts",
             ),
             pytest.param(
-                set(),
-                lambda root: (root / ".depot/actions/setup-uv/action.yml").write_text("drift\n"),
-                ".depot/actions/setup-uv/ differs",
-                id="exact-mirror-differs",
+                _drift_mirror_used_through_parent_dir,
+                ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
+                id="mirror-used-through-unmatched-path-drifts",
             ),
             pytest.param(
-                {".depot/actions/pnpm-install/action.yml"},
+                lambda root: (root / ".depot/actions/setup-uv/action.yml").write_text("name: uv\f"),
+                ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
+                id="mirror-differs-only-by-line-break",
+            ),
+            pytest.param(
+                lambda root: _prepend(root, "# edit\n", ".github/actions/pnpm-install/action.yml"),
+                ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
+                id="delta-mirror-drifts",
+            ),
+            pytest.param(
+                lambda root: (root / ".depot/actions/pnpm-install/action.yml").write_text(
+                    "name: pnpm\nsteps:\n  - restore\n  - save\n  - install\n"
+                ),
+                ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
+                id="delta-line-moves",
+            ),
+            pytest.param(
+                lambda root: (root / ".depot/actions/twin-steps/action.yml").write_text(
+                    "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  check-signature\n  echo done\n"
+                ),
+                ".depot/actions/twin-steps/ differs from .github/actions/twin-steps/ by more than",
+                id="delta-line-moves-between-identical-steps",
+            ),
+            pytest.param(
                 lambda root: shutil.rmtree(root / ".depot/actions/pnpm-install"),
                 "but .depot/actions/pnpm-install/ does not exist",
                 id="used-mirror-deleted",
+            ),
+            pytest.param(
+                lambda root: (root / ".depot/mirror-deltas/semgrep-ci.diff").write_text("@@\n"),
+                ".depot/mirror-deltas/semgrep-ci.diff records a delta for an action with no Depot mirror",
+                id="stale-delta-left-behind",
             ),
         ],
     )
     def test_reports_drift(
         self,
         tmp_path: Path,
-        changed: set[str],
-        mutate: Callable[[Path], object] | None,
+        git: Callable[..., str],
+        mutate: Callable[[Path], object],
         expected: str | None,
     ) -> None:
         for relative, content in TREE.items():
             (tmp_path / relative).parent.mkdir(parents=True, exist_ok=True)
             (tmp_path / relative).write_text(content)
-        if mutate:
-            mutate(tmp_path)
+        git(tmp_path, "init", "-q")
+        git(tmp_path, "add", "-A")
+        record_deltas(tmp_path, mirror_names(tmp_path))
+        mutate(tmp_path)
 
-        violations = mirror_violations(tmp_path, changed)
+        violations = mirror_violations(tmp_path)
 
         if expected is None:
             assert violations == []

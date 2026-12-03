@@ -15,12 +15,20 @@ import (
 const (
 	leaseDuration = 30 * time.Second
 	clockMargin   = 3 * time.Second
+	// refreshFloor is the shortest time a successful entry stays cached before the next
+	// lookup, even when the configured margin schedules the refresh in the past.
+	refreshFloor = time.Second
+	// maxRefreshBeforeExpiry is the longest margin that still leaves refreshFloor of use
+	// from an entry. A margin above it comes from a large lookup timeout and would
+	// otherwise make every sequential request refresh.
+	maxRefreshBeforeExpiry = leaseDuration - clockMargin - refreshFloor
 )
 
 type CacheConfig struct {
 	Lookup               identity.Lookup
 	MaxEntries           int
 	MaxConcurrentLookups int
+	RefreshBeforeExpiry  time.Duration
 }
 
 type clockReading struct {
@@ -42,25 +50,29 @@ type pendingLookup struct {
 }
 
 type Cache struct {
-	lookup     identity.Lookup
-	maxEntries int
-	maxPending int
-	started    time.Time
-	clock      func() clockReading
-	mu         sync.Mutex
-	entries    map[identity.LookupRequest]*list.Element
-	lru        list.List
-	pending    map[identity.LookupRequest]*pendingLookup
+	lookup              identity.Lookup
+	maxEntries          int
+	maxPending          int
+	refreshBeforeExpiry time.Duration
+	started             time.Time
+	clock               func() clockReading
+	mu                  sync.Mutex
+	entries             map[identity.LookupRequest]*list.Element
+	lru                 list.List
+	pending             map[identity.LookupRequest]*pendingLookup
 }
 
 func NewCache(config CacheConfig) (*Cache, error) {
-	if config.Lookup == nil || config.MaxEntries <= 0 || config.MaxConcurrentLookups <= 0 {
+	if config.Lookup == nil || config.MaxEntries <= 0 || config.MaxConcurrentLookups <= 0 || config.RefreshBeforeExpiry < 0 {
 		return nil, errors.New("invalid registry cache configuration")
 	}
+	// A margin beyond the cache's own lifetime cannot shorten the wait below refreshFloor.
+	refreshBeforeExpiry := min(config.RefreshBeforeExpiry, maxRefreshBeforeExpiry)
 	started := time.Now()
 	return &Cache{
 		lookup: config.Lookup, maxEntries: config.MaxEntries, maxPending: config.MaxConcurrentLookups,
-		started: started,
+		refreshBeforeExpiry: refreshBeforeExpiry,
+		started:             started,
 		clock: func() clockReading {
 			now := time.Now()
 			return clockReading{wall: now, elapsed: now.Sub(started)}
@@ -143,6 +155,20 @@ func (c *Cache) refresh(ctx context.Context, key identity.LookupRequest, previou
 		remaining := registration.LeaseExpiresAt.Sub(started.wall) - clockMargin
 		entry.deadline = started.elapsed + min(remaining, leaseDuration-clockMargin)
 		entry.refreshAt = started.elapsed + refreshDelay()
+		if c.refreshBeforeExpiry > 0 {
+			entry.refreshAt = min(entry.refreshAt, entry.deadline-c.refreshBeforeExpiry)
+		}
+		// A short lease, or a margin that consumes it, can leave the refresh due before
+		// the lookup that just succeeded; a lookup that returns the same lease gains
+		// nothing from running again straight away. Hold the fresh entry for refreshFloor
+		// instead of refreshing on every sequential request.
+		floor := min(started.elapsed+refreshFloor, entry.deadline)
+		if previous.registration.LeaseExpiresAt.Equal(registration.LeaseExpiresAt) {
+			floor = min(finished.elapsed+refreshFloor, entry.deadline)
+		}
+		if entry.refreshAt < floor {
+			entry.refreshAt = floor
+		}
 		if registration.Revoked || remaining <= 0 || !entry.valid(finished) {
 			err = identity.ErrUnauthorized
 		} else if registration.TeamID != key.TeamID || registration.RunID != key.RunID || registration.ExecutionID != key.ExecutionID ||
