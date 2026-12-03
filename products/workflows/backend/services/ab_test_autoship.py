@@ -77,7 +77,7 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
             if step.get("type") != AB_TEST_ACTION_TYPE or not experiment_id:
                 continue
             try:
-                variant = _autoship(flow, step["id"], experiment_id, now)
+                variant = _autoship(flow, experiment_id, bool(step["config"].get("holdout")), now)
             except Exception:
                 logger.exception("workflow_ab_test_autoship_failed", team_id=flow.team_id, experiment_id=experiment_id)
                 continue
@@ -86,7 +86,7 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
     return shipped
 
 
-def _autoship(flow: HogFlow, step_id: str, experiment_id: int, now: datetime) -> str | None:
+def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -> str | None:
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
     from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
@@ -96,7 +96,7 @@ def _autoship(flow: HogFlow, step_id: str, experiment_id: int, now: datetime) ->
         return None
     primary = _result(flow.team, experiment_id, experiment.metrics[0])
     # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
-    secondary = [] if _test_branch_is_empty(flow, step_id) else (experiment.metrics_secondary or [])
+    secondary = [] if holdout else (experiment.metrics_secondary or [])
     variant = pick_winner(
         age=now - experiment.start_date,
         window=_judging_window(experiment.metrics[0]),
@@ -145,16 +145,3 @@ def _judging_window(metric: dict[str, Any]) -> timedelta:
     # Going live sets the primary metric's conversion window to the judging window: the longer branch's waits plus the goal window.
     unit = WINDOW_UNITS.get(metric.get("conversion_window_unit") or "day", timedelta())
     return (metric.get("conversion_window") or 0) * unit
-
-
-def _test_branch_is_empty(flow: HogFlow, step_id: str) -> bool:
-    """Whether the test branch rejoins the control branch, or exits, before any step of its own."""
-    targets = {edge.get("index"): edge.get("to") for edge in flow.edges if edge.get("from") == step_id}
-    reachable, queue = set(), [targets.get(0)]
-    while queue:
-        action_id = queue.pop()
-        if action_id and action_id not in reachable:
-            reachable.add(action_id)
-            queue.extend(edge.get("to") for edge in flow.edges if edge.get("from") == action_id)
-    types = {action.get("id"): action.get("type") for action in flow.actions}
-    return targets.get(1) in reachable or types.get(targets.get(1)) == "exit"

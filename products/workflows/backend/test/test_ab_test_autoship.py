@@ -127,7 +127,7 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         # Control sends an email, and the test branch either sends its own or goes straight to the exit.
         actions: list[dict[str, Any]] = [
             {"id": "trigger", "type": "trigger", "config": {}},
-            {"id": "split", "type": "ab_test", "config": {"experiment_id": experiment_id}},
+            {"id": "split", "type": "ab_test", "config": {"experiment_id": experiment_id, "holdout": holdout}},
             {"id": "email_a", "type": "function_email", "config": {}},
             {"id": "email_b", "type": "function_email", "config": {}},
             {"id": "exit", "type": "exit", "config": {}},
