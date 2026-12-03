@@ -60,6 +60,8 @@ common-alloc = { path = "../common/alloc" }
 common-continuous-profiling = { path = "../common/continuous_profiling" }
 strum = { version = "0.28", features = ["derive"] }
 lifecycle = { path = "../common/lifecycle" }
+personhog-common = { path = "../personhog-common" }
+personhog-proto = { path = "../personhog-proto" }
 common-metrics = { path = "../common/metrics" }
 common-geoip = { path = "../common/geoip" }
 tower = { workspace = true }

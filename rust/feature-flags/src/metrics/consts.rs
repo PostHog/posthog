@@ -333,6 +333,10 @@ pub const FLAG_DB_CONNECTION_TIME: &str = "flags_db_connection_time";
 // Wall time of the preparation join in `evaluate_flags_with_overrides`, in fractional ms.
 // docs/internal/feature-flags/database-interaction-patterns.md defines its labels.
 pub const FLAG_DB_PREP_DURATION_MS: &str = "flags_db_prep_duration_ms";
+// One personhog call, its retry included, in fractional ms.
+pub const FLAG_PERSONHOG_CALL_DURATION_MS: &str = "flags_personhog_call_duration_ms";
+// Both personhog calls of one probe read, in fractional ms.
+pub const FLAG_PERSONHOG_READ_DURATION_MS: &str = "flags_personhog_read_duration_ms";
 
 // Flag request kludges (to see how often we have to massage our request data to be able to parse it)
 pub const FLAG_REQUEST_KLUDGE_COUNTER: &str = "flags_request_kludge_total";

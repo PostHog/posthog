@@ -11,7 +11,11 @@
 
 use common_metrics::Matcher;
 
-use crate::metrics::consts::FLAG_DB_PREP_DURATION_MS;
+use personhog_common::client::ROUTER_CLIENT_CALL_DURATION_MS;
+
+use crate::metrics::consts::{
+    FLAG_DB_PREP_DURATION_MS, FLAG_PERSONHOG_CALL_DURATION_MS, FLAG_PERSONHOG_READ_DURATION_MS,
+};
 
 // Queue-time class buckets (ms). 30s ceiling = ~6× `request_timeout_ms`
 // (4_500 ms) so Envoy retries and proxy stalls remain visible above the
@@ -92,9 +96,10 @@ const REALTIME_COHORT_DB_QUERY_BUCKETS_MS: &[f64] = &[
     0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 50.0, 100.0, 250.0, 500.0, 1000.0,
 ];
 
-// Preparation join. Steps of at most 0.5ms up to 3ms, so that a sub-millisecond shift in the
-// median is visible. The 5s ceiling is above the `/flags` request timeout.
-const DB_PREP_BUCKETS_MS: &[f64] = &[
+// Persons reads, Postgres and personhog alike. Steps of at most 0.5ms up to 3ms, so that a
+// sub-millisecond shift in the median is visible. The 5s ceiling is above the `/flags` request
+// timeout.
+const PERSONS_READ_BUCKETS_MS: &[f64] = &[
     0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 50.0, 100.0,
     250.0, 500.0, 1000.0, 2500.0, 5000.0,
 ];
@@ -163,7 +168,19 @@ pub fn bucket_overrides() -> Vec<(Matcher, &'static [f64])> {
         ),
         (
             Matcher::Full(FLAG_DB_PREP_DURATION_MS.into()),
-            DB_PREP_BUCKETS_MS,
+            PERSONS_READ_BUCKETS_MS,
+        ),
+        (
+            Matcher::Full(FLAG_PERSONHOG_CALL_DURATION_MS.into()),
+            PERSONS_READ_BUCKETS_MS,
+        ),
+        (
+            Matcher::Full(FLAG_PERSONHOG_READ_DURATION_MS.into()),
+            PERSONS_READ_BUCKETS_MS,
+        ),
+        (
+            Matcher::Full(ROUTER_CLIENT_CALL_DURATION_MS.into()),
+            PERSONS_READ_BUCKETS_MS,
         ),
     ]
 }

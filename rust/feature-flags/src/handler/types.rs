@@ -21,6 +21,7 @@ use crate::{
         flag_group_type_mapping::GroupTypeCacheManager, flag_models::FeatureFlagList,
         flag_request::KnownAbsentProperties,
     },
+    persons::probe::PersonhogProbe,
     rayon_dispatcher::RayonDispatcher,
     router,
     utils::user_agent::UserAgentInfo,
@@ -117,6 +118,7 @@ pub struct FeatureFlagEvaluationContext {
     pub only_use_override_person_properties: bool,
     /// Persons DB calls in this evaluation fail after this instant. `None` disables the deadline.
     pub persons_db_deadline: Option<tokio::time::Instant>,
+    pub personhog_probe: Option<PersonhogProbe>,
 }
 
 /// SDK type classification based on user-agent parsing.

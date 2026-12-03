@@ -42,6 +42,10 @@ mod tests {
         handler::canonical_log::{run_with_canonical_log, FlagsCanonicalLogLine},
         metrics::consts::{FLAG_DATABASE_ERROR_COUNTER, FLAG_DB_PREP_DURATION_MS},
         mock,
+        persons::{
+            personhog_test_support::{FakeRouter, Message},
+            probe::PersonhogProbe,
+        },
         properties::property_models::{OperatorType, PropertyFilter, PropertyType},
         utils::{
             graph_utils::PrecomputedDependencyGraph,
@@ -54,6 +58,7 @@ mod tests {
         },
     };
     use metrics_util::debugging::{DebugValue, DebuggingRecorder, Snapshotter};
+    use personhog_proto::personhog::types::v1::{GetFlagContextRequest, GroupIdentifier};
 
     fn empty_group_type_cache() -> Arc<GroupTypeCacheManager> {
         mock_group_type_cache(HashMap::new())
@@ -8916,6 +8921,77 @@ mod tests {
             )),
             Some(HashMap::from([("organization".to_string(), json!("acme"))])),
         )
+    }
+
+    #[rstest::rstest]
+    #[case::static_cohort(DbPropertyKind::StaticCohort)]
+    #[case::group(DbPropertyKind::Group)]
+    #[tokio::test]
+    async fn test_personhog_probe_reads_what_the_property_fetch_reads(
+        #[case] kind: DbPropertyKind,
+    ) {
+        let context = TestContext::new(None).await;
+        let team = context.insert_new_team(None).await.unwrap();
+        let distinct_id = "probed_user";
+        let property_flag =
+            insert_person_and_db_property_flag(&context, team.id, distinct_id, Some(kind))
+                .await
+                .unwrap();
+        let personhog = FakeRouter::serve(&[(distinct_id, 42)]).await;
+        let probe = PersonhogProbe::from_config(
+            &personhog.addr(),
+            Duration::from_secs(5),
+            "100".parse().unwrap(),
+        )
+        .unwrap();
+        let mut matcher = matcher_with_real_caches(
+            &context,
+            team.id,
+            distinct_id,
+            context.create_postgres_router(),
+        )
+        .with_personhog_probe(probe);
+
+        matcher
+            .evaluate_all_feature_flags(
+                flag_list_with_metadata(vec![property_flag.clone()]),
+                None,
+                None,
+                None,
+                Uuid::new_v4(),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        let (static_cohort_ids, group_identifiers) = match kind {
+            DbPropertyKind::StaticCohort => {
+                let cohort_filter =
+                    &property_flag.filters.groups[0].properties.as_ref().unwrap()[0];
+                let cohort_id = cohort_filter.value.as_ref().unwrap().as_i64().unwrap();
+                (vec![cohort_id], vec![])
+            }
+            DbPropertyKind::Group => (
+                vec![],
+                vec![GroupIdentifier {
+                    group_type_index: 1,
+                    group_key: "acme".to_string(),
+                }],
+            ),
+            DbPropertyKind::Person => unreachable!("not a case of this test"),
+        };
+        let calls = personhog.wait_for_calls(2).await;
+        assert_eq!(
+            calls[1].message,
+            Message::GetFlagContext(GetFlagContextRequest {
+                team_id: i64::from(team.id),
+                person_id: Some(42),
+                static_cohort_ids,
+                group_identifiers,
+                override_distinct_ids: vec![],
+            })
+        );
     }
 
     /// The properties fetch gets the whole persons DB deadline, not what a slower override lookup

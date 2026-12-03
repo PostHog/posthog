@@ -464,6 +464,7 @@ pub async fn evaluate_for_request(
             only_use_override_person_properties: only_use_override_person_properties
                 .unwrap_or(false),
             persons_db_deadline: persons_db_deadline.map(|deadline| deadline.at),
+            personhog_probe: state.personhog_probe.clone(),
         };
 
         evaluation::evaluate_feature_flags(ctx, request_id).await?
