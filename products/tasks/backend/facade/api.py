@@ -3658,6 +3658,34 @@ _AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
 _LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
 _MAX_LOGGED_STATE_KEYS = 20
 
+
+def _note_unlisted_run_state_patch_keys(run_id: UUID, state_keys: set[str], *, caller_is_agent: bool) -> None:
+    from products.tasks.backend.metrics import observe_run_state_patch_unlisted_keys  # noqa: PLC0415
+
+    unlisted_state_keys = sorted(state_keys - _LISTED_RUN_STATE_PATCH_KEYS)
+    if not unlisted_state_keys:
+        return
+    observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+    logger.info(
+        "task_run_state_patch_unlisted_keys",
+        extra={
+            "run_id": str(run_id),
+            "keys": [str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
+        },
+    )
+
+
+def _sync_task_options_after_state_patch(
+    run: TaskRun, old_state: dict[str, Any] | None, update_fields: set[str]
+) -> None:
+    if (
+        "state" in update_fields
+        and not TaskOptions.is_waiting_warm_run(run.state)
+        and TaskOptions.settings_of(old_state) != TaskOptions.settings_of(run.state)
+    ):
+        transaction.on_commit(partial(Task.sync_options_from_latest_run, run.task_id))
+
+
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 
 TASK_RUN_FAILURE_ERROR_TYPES = (
@@ -4153,7 +4181,6 @@ def update_task_run(
     from products.tasks.backend.metrics import (  # noqa: PLC0415 — keep prometheus deps off the api import path
         observe_agent_turn_failed,
         observe_prewarmed_unused_if_never_activated,
-        observe_run_state_patch_unlisted_keys,
         observe_task_run_terminal,
         observe_wizard_run_unbound,
     )
@@ -4199,19 +4226,11 @@ def update_task_run(
         else {}
     )
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
-    unlisted_state_keys = sorted(
-        {*(validated_data["state"] if has_state_merge else ()), *state_remove_keys, *state_append}
-        - _LISTED_RUN_STATE_PATCH_KEYS
+    _note_unlisted_run_state_patch_keys(
+        run.id,
+        {*(validated_data["state"] if has_state_merge else ()), *state_remove_keys, *state_append},
+        caller_is_agent=caller_is_agent,
     )
-    if unlisted_state_keys:
-        observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
-        logger.info(
-            "task_run_state_patch_unlisted_keys",
-            extra={
-                "run_id": str(run.id),
-                "keys": [str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
-            },
-        )
     update_fields: set[str] = set()
 
     with transaction.atomic():
@@ -4314,12 +4333,7 @@ def update_task_run(
                 run.completed_at = django_timezone.now()
                 update_fields.add("completed_at")
 
-        if (
-            "state" in update_fields
-            and not TaskOptions.is_waiting_warm_run(run.state)
-            and TaskOptions.settings_of(old_state) != TaskOptions.settings_of(run.state)
-        ):
-            transaction.on_commit(partial(Task.sync_options_from_latest_run, run.task_id))
+        _sync_task_options_after_state_patch(run, old_state, update_fields)
         update_fields.add("updated_at")
         run.save(update_fields=list(update_fields))
         PullRequestReconciler.schedule(run, previous_output=old_output, previous_branch=old_branch)
