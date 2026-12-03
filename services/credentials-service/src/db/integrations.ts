@@ -36,6 +36,8 @@ export interface IntegrationRow {
     createdAt: Date
     updatedAt: Date
     version: number
+    /** The Django `row_version` that the mirror last wrote. Null for a row the mirror did not write. */
+    sourceVersion: number | null
     deletedAt: Date | null
     refreshDueAt: Date | null
     refreshState: RefreshState
@@ -99,7 +101,7 @@ export function formatIntegrationRef(ref: IntegrationRef): string {
 
 export const COLUMNS = `
     id, legacy_id, owner_type, owner_id, kind, external_id, auth_type, is_source_row, config, errors,
-    created_by_id, created_at, updated_at, version, deleted_at, refresh_due_at, refresh_state,
+    created_by_id, created_at, updated_at, version, source_version, deleted_at, refresh_due_at, refresh_state,
     refresh_attempts, refresh_last_error, refresh_locked_until`
 
 export interface DbRow {
@@ -117,6 +119,7 @@ export interface DbRow {
     created_at: Date
     updated_at: Date
     version: number
+    source_version: string | null
     deleted_at: Date | null
     refresh_due_at: Date | null
     refresh_state: RefreshState
@@ -150,6 +153,7 @@ export function toRow(row: DbRow): IntegrationRow {
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         version: row.version,
+        sourceVersion: row.source_version === null ? null : toInt(row.source_version),
         deletedAt: row.deleted_at,
         refreshDueAt: row.refresh_due_at,
         refreshState: row.refresh_state,

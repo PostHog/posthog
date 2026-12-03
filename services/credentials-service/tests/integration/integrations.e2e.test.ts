@@ -295,6 +295,7 @@ describe('CRUD', () => {
             errors: '',
             is_source_row: false,
             version: 1,
+            source_version: null,
         })
         expect(created).not.toHaveProperty('sensitive_config')
 
@@ -1768,6 +1769,79 @@ describe('mirror', () => {
             ['updated', ['access_token', 'refresh_token'], { origin: 'retry', legacy_id: 501, source_version: 2 }],
             ['created', ['access_token'], { origin: 'write', legacy_id: 501, source_version: 1 }],
         ])
+    })
+
+    describe('source_version on reads', () => {
+        const MIRRORED_VERSION = 7
+
+        // A mirrored row and a row from POST /, with the same kind in two teams for the cross-team routes.
+        async function seedRows(): Promise<{ mirroredId: string; createdId: string }> {
+            const res = await mirror([mirrorRow(601, MIRRORED_VERSION)])
+            expect(res.json.results[0]).toMatchObject({ legacy_id: 601, outcome: 'created' })
+            const created = await create({ integration_id: 'portal-created' })
+            return { mirroredId: res.json.results[0].id, createdId: created.id }
+        }
+
+        it('returns the mirrored version, and null for a row from POST /, on GET /:ref', async () => {
+            const { mirroredId, createdId } = await seedRows()
+            for (const [ref, expected] of [
+                ['601', MIRRORED_VERSION],
+                [mirroredId, MIRRORED_VERSION],
+                [createdId, null],
+            ] as const) {
+                const res = await call('GET', `/${ref}`)
+                expect(res.status).toBe(200)
+                expect(res.json.source_version).toBe(expected)
+            }
+        })
+
+        it('returns it from batch-get and resolve', async () => {
+            const { createdId } = await seedRows()
+            for (const path of ['/batch-get', '/resolve']) {
+                const res = await call('POST', path, { body: { refs: ['601', createdId] } })
+                expect(res.status).toBe(200)
+                const record = (ref: string) => res.json.records[ref].record ?? res.json.records[ref]
+                expect(record('601').source_version).toBe(MIRRORED_VERSION)
+                expect(record(createdId).source_version).toBeNull()
+            }
+        })
+
+        it('returns it from the list and the by-external-id route', async () => {
+            await seedRows()
+            const listed = await call('GET', '/?kind=hubspot')
+            expect(listed.status).toBe(200)
+            expect(
+                Object.fromEntries(listed.json.results.map((r: any) => [r.integration_id, r.source_version]))
+            ).toEqual({ 'portal-601': MIRRORED_VERSION, 'portal-created': null })
+
+            const shared = await byExternalId('GET', sharedPath('hubspot', 'portal-601'))
+            expect(shared.status).toBe(200)
+            expect(shared.json.results.map((r: any) => r.source_version)).toEqual([MIRRORED_VERSION])
+        })
+
+        it('returns it from list-across-teams', async () => {
+            await seedRows()
+            const res = await call('POST', '/list-across-teams', {
+                team: null,
+                ops: ['list_across_teams'],
+                body: { kinds: ['hubspot'] },
+            })
+            expect(res.status).toBe(200)
+            expect(Object.fromEntries(res.json.results.map((r: any) => [r.integration_id, r.source_version]))).toEqual({
+                'portal-601': MIRRORED_VERSION,
+                'portal-created': null,
+            })
+        })
+
+        it('keeps the version after a later PATCH of the mirrored row', async () => {
+            await seedRows()
+            const patched = await call('PATCH', '/601', {
+                headers: { 'If-Match': '"1"' },
+                body: { config_patch: { display_name: 'Renamed' } },
+            })
+            expect(patched.status).toBe(200)
+            expect(patched.json).toMatchObject({ version: 2, source_version: MIRRORED_VERSION })
+        })
     })
 
     it('refuses a lower version after a higher one and keeps the newer secret', async () => {

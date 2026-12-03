@@ -477,7 +477,10 @@ Every query binds the owner from the token.
 | `POST /v1/integrations/mirror/digests`                      | `reconcile`             | Salted content digests of mirrored rows of one kind. Celery worker only      |
 | `POST /v1/integrations/mirror/purge`                        | `mirror_purge`          | Hard-deletes one page of the mirrored rows of a kind. Celery worker only     |
 
-- A record mirrors the Python `IntegrationRecord`, plus `reference`, `version`, `legacy_id` and `is_source_row`. No read returns a secret.
+- A record mirrors the Python `IntegrationRecord`, plus `reference`, `version`, `source_version`, `legacy_id` and `is_source_row`. No read returns a secret.
+- `source_version` is the Django `row_version` that the `mirror` route last wrote for the row. Every route that returns a record has it.
+  It is `null` for a row that the mirror did not write, such as a row that `POST /v1/integrations` created.
+  `version` is the service's own counter for `If-Match`. It is not the same number.
 - `resolve` returns the decrypted secret blob without `refresh_token`, and without `client_secret` for an `oauth` row. `expires_at` is `refreshed_at + expires_in` from the config, or null.
   A ref with no live row is in `missing`. A ref whose secret cannot be read (a legacy unreadable key, or a ciphertext that fails to decrypt) is in `errors` with `unreadable_secret`.
 - A write that changes secrets decrypts the blob, applies the change, and seals it again with a fresh data key, in the transaction of the row update.
