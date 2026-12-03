@@ -108,7 +108,7 @@ describe('sendFromCodeSnippet', () => {
             const sent = sentParams(sdk, sendFromCodeSnippet(sdk, { ...input(null), templateKey }).code)
 
             expect(sent.templateKey).toEqual(templateKey)
-            expect(String(sent.idempotencyKey).length).toBeLessThanOrEqual(255)
+            expect(sent.idempotencyKey).toEqual(expect.stringMatching(/^.{1,255}$/))
         }
     )
 
