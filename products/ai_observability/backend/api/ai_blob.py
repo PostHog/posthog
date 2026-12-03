@@ -1,9 +1,10 @@
 import re
 import threading
+from collections import deque
 from typing import TYPE_CHECKING, cast
 
 from django.conf import settings
-from django.http import HttpResponse, StreamingHttpResponse
+from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from django.utils.cache import get_conditional_response
 
 from drf_spectacular.types import OpenApiTypes
@@ -35,6 +36,7 @@ INLINE_MIMES = {"application/pdf"}
 SINGLE_BYTE_RANGE = re.compile(r"^bytes=(\d+-\d*|-\d+)$")
 CACHE_CONTROL = "private, max-age=86400, immutable"
 STREAM_RETRY_AFTER_SECONDS = "5"
+ETAG_PRECONDITION_HEADERS = ("HTTP_IF_MATCH", "HTTP_IF_NONE_MATCH")
 
 
 def _disposition(content_type: str | None) -> tuple[str, bool]:
@@ -60,9 +62,23 @@ def _bodiless_response(status: int, headers: dict[str, str] | None = None) -> Ht
     return _without_content_type(HttpResponse(status=status, headers=headers))
 
 
+def _requested_range(request: Request, etag: str) -> str | None:
+    # A client sends If-Range to resume the copy it holds part of. Any other validator, a date
+    # included because blobs have no modification time, means that copy is stale, so it gets the whole blob.
+    if request.headers.get("If-Range", etag) != etag:
+        return None
+    return _single_byte_range(request.headers.get("Range"))
+
+
 def _precondition_response(request: Request, etag: str) -> HttpResponse | None:
+    # Blobs have no modification time, so only the ETag preconditions apply. Django answers a date
+    # precondition it cannot evaluate, such as If-Unmodified-Since, with 412.
+    etag_request = HttpRequest()
+    etag_request.method = request.method
+    etag_request.path = request.path
+    etag_request.META = {key: request.META[key] for key in ETAG_PRECONDITION_HEADERS if key in request.META}
     validators = HttpResponse(headers={"ETag": etag, "Cache-Control": CACHE_CONTROL})
-    response = get_conditional_response(request, etag=etag, response=validators)
+    response = get_conditional_response(etag_request, etag=etag, response=validators)
     if response is None or response is validators:
         return None
     return _without_content_type(response)
@@ -88,9 +104,14 @@ class _StreamSlots:
     def __init__(self) -> None:
         self.active = 0
         self.lock = threading.Lock()
+        # Releases from `_StreamSlot.__del__` that found the lock taken. The next reservation applies them.
+        self.deferred_releases: deque[None] = deque()
 
     def try_reserve(self) -> "_StreamSlot | None":
         with self.lock:
+            while self.deferred_releases:
+                self.deferred_releases.popleft()
+                self.active -= 1
             if self.active >= settings.AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS:
                 return None
             self.active += 1
@@ -108,6 +129,21 @@ class _StreamSlot:
                 return
             self._released = True
             self._slots.active -= 1
+
+    def __del__(self) -> None:
+        # Django's ASGI handler can drop a response without closing it, for example when the client
+        # disconnects during the response middleware, so the slot would never come back. Garbage
+        # collection can run on a thread that holds the lock, so this never blocks on it.
+        if self._released:
+            return
+        self._released = True
+        if self._slots.lock.acquire(blocking=False):
+            try:
+                self._slots.active -= 1
+            finally:
+                self._slots.lock.release()
+        else:
+            self._slots.deferred_releases.append(None)
 
 
 _stream_slots = _StreamSlots()
@@ -183,7 +219,7 @@ class AIBlobViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             stream = object_storage.open_object(
                 key,
                 bucket=settings.AI_BLOB_S3_BUCKET,
-                byte_range=_single_byte_range(request.headers.get("Range")),
+                byte_range=_requested_range(request, etag),
             )
         except ObjectStorageRangeNotSatisfiable as e:
             headers = {"Accept-Ranges": "bytes"}
