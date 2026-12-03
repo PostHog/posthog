@@ -90,7 +90,8 @@ async function buildWorkers() {
             })
         )
     )
-    return hashedFileNames
+    // The workers finish in any order. Sorted keys keep the define, and so the app chunks that inline it, the same between builds.
+    return Object.fromEntries(Object.entries(hashedFileNames).sort(([a], [b]) => a.localeCompare(b)))
 }
 
 // lib/utils/createWorker.ts loads each worker by its hashed name, so the app bundles need the names at build time.
@@ -114,6 +115,7 @@ await buildInParallel(
             format: 'esm',
             outdir: path.resolve(__dirname, 'dist'),
             heavy: true,
+            entryStylesheetsOnly: true,
             ...appBundle,
             // minifyAppChunks minifies the identifiers of each chunk on its own, after the build.
             ...(isDev ? {} : { minify: false, minifyWhitespace: true, minifySyntax: true }),
@@ -128,6 +130,7 @@ await buildInParallel(
             format: 'esm',
             outdir: path.resolve(__dirname, 'dist'),
             heavy: true,
+            entryStylesheetsOnly: true,
             ...appBundle,
         },
         {
@@ -136,6 +139,8 @@ await buildInParallel(
             entryPoints: ['src/render-query/index.tsx'],
             format: 'iife',
             outfile: path.resolve(__dirname, 'dist', 'render-query.js'),
+            // Bundles most of the app's modules, so its build graph is as large as the split builds' graphs.
+            heavy: true,
             ...appBundle,
         },
         {
