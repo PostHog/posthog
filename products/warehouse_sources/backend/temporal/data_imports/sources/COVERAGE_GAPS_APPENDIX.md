@@ -8647,10 +8647,10 @@ Note: Kong publishes 25 separate Konnect OpenAPI specs under https://github.com/
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/Kong/developer.konghq.com/main/api-specs/konnect/ai-cost-management/v1/openapi.yaml>
 
-- [ ] `AI cost usage events (GET /ai-cost-management/events)` — per-request AI usage and cost events, newest first, with filter and cursor paging (AI Cost Management v1) (high)
-- [ ] `AI budgets and balances (GET /ai-cost-management/budgets; GET /ai-cost-management/budget-balances)` — spend limits and how much of each is consumed (medium)
-- [ ] `Portal applications and registrations (GET /portals/{portalId}/applications; GET /portals/{portalId}/application-registrations)` — developer portal apps and their registration status against API products we already sync; fan-out over GET /portals (medium)
-- [ ] `Portal developers and teams (GET /portals/{portalId}/developers; GET /portals/{portalId}/teams)` — who consumes the portal, to attribute applications to people and teams (low)
+- [x] `AI cost usage events (GET /ai-cost-management/events)` — per-request AI usage and cost events, newest first, with filter and cursor paging (AI Cost Management v1) (high). Added as `ai_usage_events`.
+- [x] `AI budgets and balances (GET /ai-cost-management/budgets; GET /ai-cost-management/budget-balances)` — spend limits and how much of each is consumed (medium). Added as `ai_budgets` and `ai_budget_balances`.
+- [x] `Portal applications and registrations (GET /portals/{portalId}/applications; GET /portals/{portalId}/application-registrations)` — developer portal apps and their registration status against API products we already sync; fan-out over GET /portals (medium). Added as `portals`, `portal_applications` and `portal_application_registrations`.
+- [x] `Portal developers and teams (GET /portals/{portalId}/developers; GET /portals/{portalId}/teams)` — who consumes the portal, to attribute applications to people and teams (low). Added as `portal_developers` and `portal_teams`.
 - [ ] `Org users and teams (GET /users; GET /teams; GET /teams/{teamId}/users)` — Konnect organization users, teams and membership from Identity v3 (global base URL) (low)
 - [ ] `Cloud gateway networks and configurations (GET /cloud-gateways/networks; GET /cloud-gateways/configurations)` — dedicated cloud gateway infrastructure inventory (low)
 
