@@ -75,6 +75,10 @@ rules:
           - '/management/commands/backfill_code_review_scopes.py'
           - '/management/commands/test/test_backfill_code_review_scopes.py'
       owners: team-devex
+    - match:
+          - '/management/commands/null_out_legacy_secret_tokens.py'
+          - '/management/commands/test/test_null_out_legacy_secret_tokens.py'
+      owners: team-security
     - match: '/organization_admission/'
       owners: team-platform-features
     - match: '/queries/'

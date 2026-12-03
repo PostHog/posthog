@@ -60,8 +60,6 @@ from posthog.hogql.query import execute_hogql_query
 from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.models.team.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.data_retention import retention_period_in_days
-from posthog.session_recordings.queries.session_replay_events import SessionReplayEvents
 from posthog.utils import get_safe_cache, safe_cache_set
 
 from products.access_control.backend.facade.property_access import sort_restricted_properties
@@ -99,6 +97,8 @@ from products.experiments.backend.session_exposure import (
     SessionExposure,
     resolve_session_exposure,
 )
+from products.session_replay.backend.data_retention import retention_period_in_days
+from products.session_replay.backend.queries.session_replay_events import SessionReplayEvents
 
 logger = logging.getLogger(__name__)
 
