@@ -54,7 +54,7 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
     alias reference) consumes a column's value is `exported_properties`' question, answered from the select itself.
     """
 
-    def __init__(self, context: HogQLContext | None = None):
+    def __init__(self, context: HogQLContext | None = None) -> None:
         super().__init__()
         self.context = context
         self.demands: dict[int, set[str]] = defaultdict(set)
@@ -543,14 +543,14 @@ class ProjectionPushdownOptimizer(TraversingVisitor):
     ) -> ast.Alias | ast.SelectQuery | None:
         """The node that holds a `column.<key>` read, where `exported_properties` can re-point the read: the hidden
         alias the resolver wrapped it in, or the select whose column it is, which is where the resolver leaves a
-        bracket read bare. A read of the JSON text itself, or of a position, needs the blob."""
+        bracket read bare. A read of the JSON text itself, of a position, or of an empty first key needs the blob."""
         if property_type is None or property_type.as_json or not property_type.chain:
             return None
-        if not isinstance(property_type.chain[0], str):
+        if not isinstance(property_type.chain[0], str) or not property_type.chain[0]:
             return None
         if self._alias_stack and self._alias_stack[-1].expr is node:
             return self._alias_stack[-1]
-        if not all(isinstance(key, str) for key in property_type.chain):
+        if not all(isinstance(key, str) and key for key in property_type.chain):
             return None
         if self._select_stack and any(column is node for column in self._select_stack[-1].select):
             return self._select_stack[-1]

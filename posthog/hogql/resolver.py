@@ -2989,10 +2989,8 @@ class Resolver(CloningVisitor):
         ):
             array.chain.append(node.property.value)
             array.type = array.type.get_child(node.property.value, self.context)
-            # A key read through a subquery column is narrowed only when a hidden alias wraps it, as `visit_field` wraps
-            # `properties.key`. The HogQL pass names result columns, so it keeps the bare field and its column name.
-            # A read with a position in its chain stays bare, so its subquery keeps the blob. So does a read of the
-            # empty key, because an alias cannot have an empty name.
+            # The hidden alias marks a key read, as `visit_field` marks `properties.key`, so a subquery can export only
+            # that key. A position or an empty key has no alias name, so that read stays bare.
             if (
                 self.dialect != "hogql"
                 and isinstance(array.type, ast.PropertyType)
@@ -3012,11 +3010,11 @@ class Resolver(CloningVisitor):
         )
         return node
 
-    def _visit_select_column(self, expr: ast.Expr):
+    def _visit_select_column(self, expr: ast.Expr) -> Any:
+        """Visits one select column. A bracket key read stays a bare field here, because its hidden alias would name
+        the column in the execution passes only, and the HogQL pass would export a different column list."""
         new_expr = self.visit(expr)
         if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
-            # The hidden alias of a bracket key read would name this column in the execution passes only. The HogQL
-            # pass keeps the bare field, so the passes would export different columns from this select.
             return new_expr.expr
         return new_expr
 

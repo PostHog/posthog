@@ -187,6 +187,8 @@ class TestExportedProperties(BaseTest):
             ),
             ("query_output", "SELECT properties FROM (SELECT properties FROM events)"),
             ("read_by_position", f"SELECT properties.arr[1] FROM {STAR_EVENTS}"),
+            ("bracket_read_of_the_empty_key", f"WITH e AS {STAR_EVENTS} SELECT properties[''] FROM e"),
+            ("aliased_bracket_read_of_the_empty_key", f"WITH e AS {STAR_EVENTS} SELECT properties[''] AS k FROM e"),
             ("native_flag_map", "SELECT properties.$feature_flags FROM (SELECT properties FROM events)", True),
         ]
     )

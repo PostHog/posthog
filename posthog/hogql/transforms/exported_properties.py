@@ -273,8 +273,7 @@ class _ExportedPropertiesNarrower:
         new_expr = document_key_extract(lookup, list(property_type.chain[1:]))
         if isinstance(holder, ast.SelectQuery):
             position = next(index for index, column in enumerate(holder.select) if column is field_node)
-            # `_exprs_by_name` and the optimizer's positions keep the replaced field, so the select's columns keep
-            # the names and positions the column groups were decided with.
+            # The cached names and positions keep the replaced field, as the column groups were decided with it.
             holder.select[position] = new_expr
             return
         holder.expr = new_expr
