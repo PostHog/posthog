@@ -1,5 +1,4 @@
 import { MakeLogicType, actions, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
-import { waitForCondition } from 'kea-waitfor'
 import posthog from 'posthog-js'
 
 import type { ImportProviderOptionApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -40,14 +39,6 @@ const importerFor = (
     const importerKey = offersImport && provider ? IMPORTER_KEYS[provider] : undefined
     return importProviders?.find((importProvider) => importProvider.key === importerKey) ?? null
 }
-
-const importProvidersSettled = (): Promise<unknown> =>
-    waitForCondition(({ type }) =>
-        [
-            providerImportLogic.actionTypes.loadImportProvidersSuccess,
-            providerImportLogic.actionTypes.loadImportProvidersFailure,
-        ].includes(type)
-    )
 
 export interface PreviousProviderLogicProps {
     integrationId: number
@@ -116,17 +107,30 @@ export const previousProviderLogic = kea<previousProviderLogicType>([
             ): ImportProviderOptionApi | null => importerFor(pickedProvider, importProviders, offersImport),
         ],
     }),
-    listeners(({ props, values }) => ({
-        pickProvider: async ({ provider }) => {
-            if (props.offersImport && values.importProvidersLoading) {
-                await importProvidersSettled()
-            }
+    listeners(({ props, values, cache }) => {
+        const recordPick = (provider: PreviousProvider): void => {
             // pinned: analytics event name, counted per org in the switched orgs by previous email provider insight
             posthog.capture('email previous provider selected', {
                 provider,
                 surface: 'email_domain_ready',
                 import_offered: importerFor(provider, values.importProviders, props.offersImport) !== null,
             })
-        },
-    })),
+        }
+        const recordPicksMadeWhileLoading = (): void => {
+            const picks: PreviousProvider[] = cache.picksMadeWhileLoading ?? []
+            cache.picksMadeWhileLoading = []
+            picks.forEach(recordPick)
+        }
+        return {
+            pickProvider: ({ provider }) => {
+                if (props.offersImport && values.importProvidersLoading) {
+                    cache.picksMadeWhileLoading = [...(cache.picksMadeWhileLoading ?? []), provider]
+                    return
+                }
+                recordPick(provider)
+            },
+            [providerImportLogic.actionTypes.loadImportProvidersSuccess]: recordPicksMadeWhileLoading,
+            [providerImportLogic.actionTypes.loadImportProvidersFailure]: recordPicksMadeWhileLoading,
+        }
+    }),
 ])
