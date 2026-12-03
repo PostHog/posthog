@@ -2963,7 +2963,7 @@ export interface ProjectCreateRequestApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `180d`, `1y`, or `5y` (availability depends on plan).
+    /** Retention for new recordings: `30d`, `90d`, `180d`, `1y`, or `5y` (plan limits apply).
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
@@ -4007,7 +4007,7 @@ export interface ProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `180d`, `1y`, or `5y` (availability depends on plan).
+    /** Retention for new recordings: `30d`, `90d`, `180d`, `1y`, or `5y` (plan limits apply).
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
@@ -4907,7 +4907,7 @@ export interface PatchedProjectBackwardCompatApi {
     session_recording_trigger_match_type_config?: string | null
     /** V2 trigger groups configuration for session recording. If present, takes precedence over legacy trigger fields. */
     session_recording_trigger_groups?: unknown
-    /** How long to retain new session recordings. One of `30d`, `90d`, `180d`, `1y`, or `5y` (availability depends on plan).
+    /** Retention for new recordings: `30d`, `90d`, `180d`, `1y`, or `5y` (plan limits apply).
      *
      * * `30d` - 30 Days
      * * `90d` - 90 Days
