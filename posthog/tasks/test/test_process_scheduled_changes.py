@@ -18,17 +18,16 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Organization
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team import Team
 from posthog.tasks.process_scheduled_changes import process_scheduled_changes, resolve_schedule_timezone
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import create_property_access_control
 from products.cohorts.backend.models.cohort import Cohort
-from products.feature_flags.backend.api.test.feature_flag_write_test_helpers import (
-    SALARY,
-    SALARY_CONDITION,
-    restrict_properties,
-)
+from products.event_definitions.backend.models import PropertyDefinition
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.scheduled_change import ScheduledChange
 
@@ -206,8 +205,17 @@ class TestProcessScheduledChanges(APIBaseTest, QueryMatchingTest):
         self, rejection: str, classification: str, expected_error: str
     ) -> None:
         if rejection == "restricted_property":
-            restrict_properties(self, [SALARY])
-            prop = SALARY_CONDITION
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            salary = PropertyDefinition.objects.create(
+                team=self.team, name="salary", property_type="String", type=PropertyDefinition.Type.PERSON
+            )
+            create_property_access_control(
+                team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
+            )
+            prop = {"key": "salary", "type": "person", "value": "100000", "operator": "gt"}
         elif rejection == "deleted_cohort":
             cohort = Cohort.objects.create(team=self.team, name="Retired cohort", deleted=True)
             prop = {"key": "id", "type": "cohort", "value": cohort.id}
