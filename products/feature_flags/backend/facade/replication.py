@@ -107,3 +107,8 @@ def replicate_again(flag_id: int, target: Team, *, user: User) -> list[Replicati
 def lock_replication_of_replica(replica_flag_id: int) -> None:
     """Lock the replication row of a replica, before the flag row, in the order the sync takes them."""
     _service.lock_replication_of_replica(replica_flag_id)
+
+
+def end_replication_of_deleted_flags(flag_ids: Iterable[int]) -> None:
+    """End the replication of flags that a write deleted without the model's save, such as a batched delete."""
+    _service.end_replication_of_deleted_flags(flag_ids)

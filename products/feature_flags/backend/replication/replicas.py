@@ -1,8 +1,9 @@
 """Ending the replication of a flag to a project."""
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -125,3 +126,19 @@ def reattach_replica(source_flag_id: int, target_team_id: int, *, user: User) ->
 def lock_replication_of_replica(replica_flag_id: int) -> None:
     """Lock the replication row of a replica for the current transaction."""
     list(FeatureFlagReplica.objects.unscoped().select_for_update().filter(replica_flag_id=replica_flag_id).values("id"))
+
+
+def end_replication_of_deleted_flags(flag_ids: Iterable[int]) -> None:
+    """End the replication of deleted flags. The replicas of a deleted source and the other copies of a deleted
+    replica become normal flags. Every path that deletes a flag calls it, including the batched delete, which skips
+    model signals."""
+    flag_ids = list(flag_ids)
+    if not flag_ids:
+        return
+    detach_rows(
+        list(
+            FeatureFlagReplica.objects.unscoped()
+            .filter(Q(source_flag_id__in=flag_ids) | Q(replica_flag_id__in=flag_ids))
+            .values_list("id", flat=True)
+        )
+    )
