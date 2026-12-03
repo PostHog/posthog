@@ -21,9 +21,11 @@ from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.models import (
+    DatabaseField,
     DateTimeDatabaseField,
     ExpressionField,
     FieldTraverser,
+    FloatDatabaseField,
     IntegerDatabaseField,
     SavedQuery,
     StringDatabaseField,
@@ -185,13 +187,17 @@ class TestInheritedCtes(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("SELECT team_id, event FROM events", ["team_id", "event"]),
-            ("SELECT team_id, id FROM system.batch_exports", ["team_id", "id"]),
+            ("WITH c AS (SELECT team_id, event FROM events) SELECT * FROM c", ["team_id", "event"]),
+            ("WITH c AS (SELECT team_id, id FROM system.batch_exports) SELECT * FROM c", ["team_id", "id"]),
+            (
+                "SELECT * FROM (SELECT event, count() / 2, event = 'a' FROM events GROUP BY event)",
+                ["event", "divide(count(), 2)", "equals(event, 'a')"],
+            ),
         ]
     )
-    def test_asterisk_over_cte_keeps_every_selected_column(self, cte_body: str, expected: list[str]) -> None:
+    def test_asterisk_keeps_every_selected_column(self, query_text: str, expected: list[str]) -> None:
         context = HogQLContext(database=Database(), enable_select_queries=True)
-        query = resolve_types(parse_select(f"WITH c AS ({cte_body}) SELECT * FROM c"), context, "clickhouse")
+        query = resolve_types(parse_select(query_text), context, "clickhouse")
 
         assert isinstance(query.type, ast.SelectQueryType)
         assert list(query.type.columns) == expected
@@ -1238,28 +1244,49 @@ class TestResolver(BaseTest):
 
     @parameterized.expand(
         [
-            ("named_column", "(SELECT ts FROM latest)"),
-            # An unaliased arithmetic result gets no column name, so the scalar subquery exposes no columns
-            ("unnamed_arithmetic_column", "(SELECT dateDiff('second', ts, now()) / 60 FROM latest)"),
+            ("named_column", "(SELECT ts FROM latest)", DateTimeDatabaseField),
+            (
+                "unnamed_arithmetic_column",
+                "(SELECT avg(dateDiff('second', ts, now())) / 100 FROM latest)",
+                FloatDatabaseField,
+            ),
         ]
     )
-    def test_ctes_with_scalar_subquery_column(self, _name: str, scalar_subquery: str):
+    def test_ctes_with_scalar_subquery_column(
+        self, _name: str, scalar_subquery: str, expected_field: type[DatabaseField]
+    ):
         # A table CTE that uses a scalar subquery as a SELECT column,
         # then referenced by another CTE — the resolver must unwrap
         # SelectQueryType to determine the column's field type
-        printed = self._print_hogql(
-            "WITH latest AS (SELECT max(timestamp) AS ts FROM events), "
-            "date_info AS ("
-            f"  SELECT {scalar_subquery} AS period_end FROM events"
-            ") "
-            "SELECT d.period_end FROM date_info d CROSS JOIN events e"
+        query = resolve_types(
+            self._select(
+                "WITH latest AS (SELECT max(timestamp) AS ts FROM events), "
+                "date_info AS ("
+                f"  SELECT {scalar_subquery} AS period_end FROM events"
+                ") "
+                "SELECT d.period_end FROM date_info d CROSS JOIN events e"
+            ),
+            self.context,
+            dialect="clickhouse",
         )
-        self.assertIn("SELECT d.period_end FROM date_info AS d", printed)
 
-    def test_ctes_table_subquery_as_scalar_error(self):
+        period_end = cast(ast.FieldType, query.select[0].type).resolve_database_field(self.context)
+        assert isinstance(period_end, expected_field)
+
+    @parameterized.expand(
+        [
+            ("table_cte_as_scalar", "WITH x AS (SELECT 1) SELECT x FROM events", "Cannot use table CTE"),
+            (
+                "scalar_subquery_with_unnamed_column",
+                "WITH d AS (SELECT (SELECT (SELECT 1)) AS v FROM events) SELECT * FROM d",
+                "Can't read the type of column v",
+            ),
+        ]
+    )
+    def test_ctes_subquery_column_errors(self, _name: str, query: str, message: str):
         with self.assertRaises(QueryError) as e:
-            self._print_hogql("WITH x AS (SELECT 1) SELECT x FROM events")
-        self.assertIn("Cannot use table CTE", str(e.exception))
+            self._print_hogql(query)
+        self.assertIn(message, str(e.exception))
 
     def test_ctes_in_subquery_for_clickhouse(self):
         # Test that CTEs defined in a subquery remain with that subquery for ClickHouse

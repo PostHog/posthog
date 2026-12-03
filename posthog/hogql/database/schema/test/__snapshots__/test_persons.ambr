@@ -367,7 +367,7 @@
 # name: TestPersonsV2LimitPushDown.test_v2_full_row_set_selects_do_not_push_limit_down_2_window
   '''
   SELECT persons.id AS id,
-         count() OVER ()
+         count() OVER () AS `count() OVER ()`
   FROM
     (SELECT person.id AS id
      FROM person

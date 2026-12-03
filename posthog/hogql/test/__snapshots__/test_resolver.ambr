@@ -13878,7 +13878,11 @@
     type: {
       aliases: {}
       anonymous_tables: []
-      columns: {}
+      columns: {
+        and(1, 1): <recursion ...>,
+        not(true): <recursion ...>,
+        or(1, 1): <recursion ...>
+      }
       ctes: {}
       is_lambda_type: False
       tables: {}

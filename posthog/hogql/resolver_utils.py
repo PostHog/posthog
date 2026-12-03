@@ -537,9 +537,10 @@ def _recursively_resolve_column(
     elif isinstance(column, ast.SelectQueryType):
         first_col = next(iter(column.columns.values()), None)
         if first_col is None:
-            # An unaliased expression whose type is not a call (e.g. `a / b`) gets no column name
-            fields[name] = UnknownDatabaseField(name=name, nullable=True)
-            return
+            raise QueryError(
+                f"Can't read the type of column {name} because its subquery's column has no name. "
+                "Add an alias to that column."
+            )
         return _recursively_resolve_column(name, first_col, fields, context)
     else:
         raise QueryError(f"{column.__class__.__name__} is not supported in CTETableType")

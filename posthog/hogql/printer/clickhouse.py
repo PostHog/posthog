@@ -30,12 +30,7 @@ from posthog.hogql.database.schema.util.where_clause_extractor import (
     get_events_session_id_table_type,
 )
 from posthog.hogql.errors import ImpossibleASTError, InternalHogQLError, QueryError
-from posthog.hogql.escape_sql import (
-    escape_clickhouse_identifier,
-    escape_clickhouse_json_path,
-    escape_clickhouse_string,
-    safe_identifier,
-)
+from posthog.hogql.escape_sql import escape_clickhouse_identifier, escape_clickhouse_json_path, escape_clickhouse_string
 from posthog.hogql.functions import ADD_OR_NULL_DATETIME_FUNCTIONS, FIRST_ARG_DATETIME_FUNCTIONS
 from posthog.hogql.functions.clickhouse.json import (
     JSON_FUNCTIONS,
@@ -47,8 +42,8 @@ from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
 from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
+from posthog.hogql.printer.column_names import generated_column_name
 from posthog.hogql.printer.events_json_document import event_document_sql, json_document_sql, person_document_sql
-from posthog.hogql.printer.hogql import HogQLPrinter
 from posthog.hogql.restricted_properties import (
     RESTRICTABLE_JSON_BLOB_COLUMNS,
     key_read_overlaps_restriction,
@@ -1522,9 +1517,12 @@ class ClickHousePrinter(BasePrinter):
             if printed_alias is None:
                 printed_alias = _alias_from_column_type(column)
 
-            if isinstance(column, ast.Call) and not dropped_hidden_alias:
-                with self.context.timings.measure("printer"):
-                    column_alias = safe_identifier(HogQLPrinter(context=self.context).visit(column))
+            column_alias = (
+                None
+                if dropped_hidden_alias or printed_alias is not None
+                else generated_column_name(column, self.context, "clickhouse")
+            )
+            if column_alias is not None:
                 # ClickHouse rejects duplicate aliases for different expressions in the
                 # same SELECT. This can happen after "*" expansion if a subquery already
                 # exposes a generated expression name like `toDate(period_end)`.
