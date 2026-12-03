@@ -53,6 +53,7 @@ import {
 } from './todayRecentOrder'
 import {
     TodayWorkItem,
+    TodayWorkItemKind,
     appendRecentTasks,
     buildRecentItems,
     refreshRecentTasks,
@@ -291,6 +292,15 @@ export interface todaySpacesLogicActions {
         lower: TodayWorkSectionId
         upper: TodayWorkSectionId
     }
+    workItemOpened: (
+        kind: TodayWorkItemKind,
+        section: TodayWorkSectionId,
+        newTab: boolean
+    ) => {
+        kind: TodayWorkItemKind
+        section: TodayWorkSectionId
+        newTab: boolean
+    }
     setPhoneSection: (section: TodayWorkSectionId) => {
         section: TodayWorkSectionId
     }
@@ -392,6 +402,11 @@ export const todaySpacesLogic = kea<todaySpacesLogicType>([
     actions({
         toggleSection: (sectionId: TodayWorkSectionId) => ({ sectionId }),
         setPhoneSection: (section: TodayWorkSectionId) => ({ section }),
+        workItemOpened: (kind: TodayWorkItemKind, section: TodayWorkSectionId, newTab: boolean) => ({
+            kind,
+            section,
+            newTab,
+        }),
         touchMenuOpened: (menu: TodayTouchMenu) => ({ menu }),
         setSectionHeights: (heights: Partial<Record<TodayWorkSectionId, number>>) => ({ heights }),
         resetSectionPair: (upper: TodayWorkSectionId, lower: TodayWorkSectionId) => ({ upper, lower }),
@@ -716,6 +731,9 @@ export const todaySpacesLogic = kea<todaySpacesLogicType>([
     listeners(({ actions, values }) => ({
         setPhoneSection: ({ section }) => {
             posthog.capture('today spaces section picked', { section })
+        },
+        workItemOpened: ({ kind, section, newTab }) => {
+            posthog.capture('today spaces item opened', { kind, section, new_tab: newTab })
         },
         touchMenuOpened: ({ menu }) => {
             posthog.capture('today touch menu opened', { menu })
