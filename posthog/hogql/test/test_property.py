@@ -2,7 +2,7 @@ from collections.abc import Iterable
 from typing import Any, Literal, Optional, Union, cast
 
 import time_machine
-from posthog.test.base import APIBaseTest, BaseTest, _create_event, cleanup_materialized_columns
+from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_event, cleanup_materialized_columns
 from unittest.mock import patch
 
 from django.conf import settings
@@ -48,6 +48,7 @@ from posthog.constants import TREND_FILTER_TYPE_ACTIONS, TREND_FILTER_TYPE_EVENT
 from posthog.models import Property, Team
 from posthog.models.event import MAX_SELECTOR_LENGTH
 from posthog.models.event.sql import EVENTS_PROPERTIES_JSON_TYPE
+from posthog.models.group.util import create_group
 from posthog.models.property import PropertyGroup
 from posthog.models.property.util import get_property_string_expr
 from posthog.utils import relative_date_parse
@@ -2632,6 +2633,26 @@ class TestPropertyIsSetIsNotSetWithData(APIBaseTest):
         results = dict(zip(result.columns, row))
 
         assert results == self._expected_is_not_set_values(is_materialized)
+
+
+class TestGroupKeyIsSetIsNotSetWithData(ClickhouseTestMixin, APIBaseTest):
+    @parameterized.expand([("is_set", ["in_group"]), ("is_not_set", ["no_group_a", "no_group_b"])])
+    def test_group_key_operator_follows_group_membership(self, operator: str, expected: list[str]) -> None:
+        create_group(team_id=self.team.pk, group_type_index=0, group_key="org_1", properties={})
+        _create_event(team=self.team, event="in_group", distinct_id="user", properties={"$group_0": "org_1"})
+        _create_event(team=self.team, event="no_group_a", distinct_id="user")
+        _create_event(team=self.team, event="no_group_b", distinct_id="user")
+
+        query = ast.SelectQuery(
+            select=[ast.Field(chain=["event"])],
+            select_from=ast.JoinExpr(table=ast.Field(chain=["events"])),
+            where=property_to_expr(
+                {"type": "group", "group_type_index": 0, "key": "$group_key", "operator": operator},
+                team=self.team,
+            ),
+        )
+
+        assert sorted(row[0] for row in execute_hogql_query(team=self.team, query=query).results) == expected
 
 
 class TestPropertyDateOperatorsWithData(APIBaseTest):
