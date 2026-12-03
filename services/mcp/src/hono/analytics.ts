@@ -24,6 +24,7 @@ import { MAX_CAPTURED_DESCRIPTION_LENGTH, getToolCategory, getToolDescription } 
 import { APP_DATA_META_KEY } from '@/ui-apps/types'
 
 import { MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from './constants'
+import { GET_STARTED_TOOL_NAME } from './get-started'
 import { MCP_INTENT_PROMPT_FLAG } from './intent-prompt'
 import { interviewRecruitmentProperties } from './interview-recruitment'
 import { buildMCPSessionAnalyticsProperties, getEffectiveMCPClientIdentity } from './mcp-context'
@@ -373,6 +374,7 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'identity-provider-configs-create-execute',
     'identity-provider-configs-partial-update-execute',
     'skill-store-install-command',
+    GET_STARTED_TOOL_NAME,
     'external-data-destinations-connect-link',
 ]
 

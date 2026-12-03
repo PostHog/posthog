@@ -83,6 +83,15 @@ import {
 } from './analytics'
 import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
 import {
+    buildGetStartedToolEntry,
+    createGetStartedTool,
+    GET_STARTED_TOOL_DESCRIPTION,
+    GET_STARTED_TOOL_NAME,
+    listsGetStarted,
+    MCP_GET_STARTED_FLAG,
+    servesGetStarted,
+} from './get-started'
+import {
     type GuidanceEngine,
     type GuidanceNotice,
     guidanceAnalyticsProperties,
@@ -137,8 +146,9 @@ interface ExecMetricState {
  *
  * Clients that prefer formatted text read `content[].text`, so for them the structured
  * copy only adds tokens. A render-ui host in single-exec mode is the exception, because there
- * `buildAdvertisedTools` offers `exec` and `render-ui` only, and `handleToolCall` routes
- * both of those before this path. Any other tool name that reaches here is therefore the
+ * `buildAdvertisedTools` offers `exec`, `render-ui` and `get-started` only. `handleToolCall`
+ * routes `exec` and `render-ui` before this path, and `get-started` returns plain text, which
+ * has no structured copy. Any other tool name that reaches here is therefore the
  * render-ui app calling `callServerTool` to load its own data. That app reads
  * `structuredContent` and ignores the text channel, so dropping the structured payload
  * leaves it with nothing to draw, and it shows its error state instead of the chart. The
@@ -212,6 +222,11 @@ export class ToolExecutor {
     async handleToolsList(state: ResolvedState): Promise<ListToolsResult> {
         const tools = this.injectAnalyticsParameters(this.buildAdvertisedTools(state), state.intentPrompt)
 
+        // Every arm reports at this list, where a treatment arm lists the tool, so the experiment compares like with like.
+        if (state.getStarted?.awaitingFirstEvent) {
+            state.reportFlagExposure?.(MCP_GET_STARTED_FLAG)
+        }
+
         void trackToolsList(
             tools.map((t) => t.name),
             state
@@ -230,11 +245,16 @@ export class ToolExecutor {
     }
 
     private buildAdvertisedTools(state: ResolvedState): ListToolsResult['tools'] {
+        const getStartedEntries = listsGetStarted(state) ? [buildGetStartedToolEntry()] : []
         if (state.useSingleExec) {
             const renderUiEntry = state.renderUiEnabled
                 ? this.instructionsBuilder.buildRenderUiToolEntry(this.catalog.getPreBuiltEntries())
                 : null
-            return [...this.instructionsBuilder.buildExecToolEntries(state), ...(renderUiEntry ? [renderUiEntry] : [])]
+            return [
+                ...this.instructionsBuilder.buildExecToolEntries(state),
+                ...(renderUiEntry ? [renderUiEntry] : []),
+                ...getStartedEntries,
+            ]
         }
 
         // The resolver can rewrite a description for this request, so it wins over the catalog's static entry.
@@ -251,12 +271,16 @@ export class ToolExecutor {
             const description = descriptions.get(entry.name)
             return description === undefined || description === entry.description ? entry : { ...entry, description }
         })
-        return this.instructionsBuilder.isLearnToolEnabled(state)
-            ? [...tools, this.instructionsBuilder.buildLearnToolEntry()]
-            : tools
+        const learnEntries = this.instructionsBuilder.isLearnToolEnabled(state)
+            ? [this.instructionsBuilder.buildLearnToolEntry()]
+            : []
+        return [...tools, ...learnEntries, ...getStartedEntries]
     }
 
     private findOriginalTool(toolName: string, state: ResolvedState): ListToolsResult['tools'][number] | undefined {
+        if (toolName === GET_STARTED_TOOL_NAME) {
+            return servesGetStarted(state) ? buildGetStartedToolEntry() : undefined
+        }
         if (state.useSingleExec) {
             if (toolName === EXEC_TOOL_NAME) {
                 return this.instructionsBuilder.buildExecToolEntry(state)
@@ -468,6 +492,10 @@ export class ToolExecutor {
             return this.callRenderUiTool(callParams, state, analyticsMeta)
         }
 
+        if (toolName === GET_STARTED_TOOL_NAME && servesGetStarted(state)) {
+            return this.callTool(createGetStartedTool(state), callParams, state, analyticsMeta)
+        }
+
         if (!state.allTools.some((t) => t.name === toolName)) {
             toolCallsTotal.inc({ tool: toolName, status: 'error' })
             const scopeGatedTool = state.findScopeGatedTool(toolName)
@@ -502,14 +530,17 @@ export class ToolExecutor {
         )
     }
 
-    // execute-sql's advertised description is formatted per request rather than served from the catalog.
-    // trackToolCall stamps the catalog text by default, so it needs the served text
-    // for this tool or $mcp_tool_description records words the agent never saw.
+    // execute-sql's advertised description is formatted per request rather than served from the catalog,
+    // and get-started has no catalog entry. trackToolCall stamps the catalog text by default, so it needs
+    // the served text for these tools or $mcp_tool_description records words the agent never saw.
     private servedToolDescription(toolName: string, state: ResolvedState): string | undefined {
         if (toolName === EXECUTE_SQL_TOOL_NAME) {
             return this.instructionsBuilder.formatExecuteSqlDescription(state, {
                 inlineReference: !state.useSingleExec,
             })
+        }
+        if (toolName === GET_STARTED_TOOL_NAME) {
+            return GET_STARTED_TOOL_DESCRIPTION
         }
         return undefined
     }
