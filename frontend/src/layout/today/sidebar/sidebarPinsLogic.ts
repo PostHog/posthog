@@ -44,29 +44,40 @@ export interface ShortcutPartition {
 }
 
 /**
- * A star is a product page: it stores no ref, and matches a product by name or by link. The Products pane lists stars
+ * A star is a product page: it stores no ref, and matches a product by link or by name. The Products pane lists stars
  * under Starred, and every Pinned section lists the rest. A star made in the app carries the product's type or icon
- * type, and one made by the backend carries `product`, so a record pinned by link never reads as a star.
+ * type, and one made by the backend carries `product`. A star keeps the link it was saved with, so a product whose
+ * URL moved still matches by name. A record that shares a product's name links below that product's page, so it
+ * stays a pin.
  */
 export function partitionShortcuts(
     shortcuts: FileSystemEntry[],
     products: FileSystemImport[] = getNavProductPages()
 ): ShortcutPartition {
-    const starKeys = new Set<string>()
+    const starHrefs = new Set<string>()
+    const productPagesByName = new Map<string, string[]>()
     for (const product of products) {
         const name = joinPath(splitPath(product.path).slice(-1))
+        const page = product.href?.split(/[?#]/)[0]
         for (const type of new Set(['product', product.type, product.iconType])) {
-            starKeys.add(`${type}|name|${name}`)
             if (product.href) {
-                starKeys.add(`${type}|href|${product.href}`)
+                starHrefs.add(`${type}|${product.href}`)
             }
+            const key = `${type}|${name}`
+            productPagesByName.set(key, [...(productPagesByName.get(key) ?? []), ...(page ? [page] : [])])
         }
     }
-    const isStar = (shortcut: FileSystemEntry): boolean =>
-        shortcut.type !== 'folder' &&
-        !shortcut.ref &&
-        (starKeys.has(`${shortcut.type}|name|${shortcut.path}`) ||
-            (!!shortcut.href && starKeys.has(`${shortcut.type}|href|${shortcut.href}`)))
+    const isStar = (shortcut: FileSystemEntry): boolean => {
+        if (shortcut.type === 'folder' || shortcut.ref) {
+            return false
+        }
+        const { href } = shortcut
+        if (href && starHrefs.has(`${shortcut.type}|${href}`)) {
+            return true
+        }
+        const pages = productPagesByName.get(`${shortcut.type}|${shortcut.path}`)
+        return !!pages && !(href && pages.some((page) => href.startsWith(`${page}/`)))
+    }
     const partition: ShortcutPartition = { starred: [], pinned: [] }
     for (const shortcut of shortcuts) {
         partition[isStar(shortcut) ? 'starred' : 'pinned'].push(shortcut)

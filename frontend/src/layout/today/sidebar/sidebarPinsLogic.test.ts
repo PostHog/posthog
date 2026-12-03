@@ -26,6 +26,10 @@ describe('sidebarPinsLogic', () => {
         const shortcuts: FileSystemEntry[] = [
             { id: 'pin', path: 'Launch notes', type: 'notebook', ref: 'n', href: '/notebooks/n' },
             { id: 'person', path: 'Ada', type: 'person', href: '/person/ada' },
+            // A record that shares a product's name and type links below the product's page, so it stays a pin.
+            { id: 'same-name', path: 'Notebooks', type: 'notebook', href: '/notebooks/same-name' },
+            // A star saved before its product's URL moved still matches by name.
+            { id: 'moved-star', path: 'Notebooks', type: 'notebook', href: '/old-notebooks' },
             // Its type passes every pane's type filter, but it is the Notebooks product, starred from the Products pane.
             { id: 'star', path: 'Notebooks', type: 'notebook', href: '/notebooks' },
             // The backend stars a product with the `product` type and no link, so it matches by name.
@@ -33,8 +37,8 @@ describe('sidebarPinsLogic', () => {
         ]
         const { starred, pinned } = partitionShortcuts(shortcuts)
         expect({ starred: starred.map((s) => s.id), pinned: pinned.map((s) => s.id) }).toEqual({
-            starred: ['star', 'backend-star'],
-            pinned: ['pin', 'person'],
+            starred: ['moved-star', 'star', 'backend-star'],
+            pinned: ['pin', 'person', 'same-name'],
         })
     })
 })

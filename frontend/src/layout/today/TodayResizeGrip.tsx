@@ -1,9 +1,10 @@
 import './TodayResizeGrip.scss'
 
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 
-import { ResizeGrip, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
+import { QuillResizer } from 'lib/components/QuillResizer/QuillResizer'
 import { ResizerLogicProps, resizerLogic } from 'lib/lemon-ui/Resizer/resizerLogic'
 import { cn } from 'lib/utils/css-classes'
 
@@ -34,15 +35,14 @@ export function TodayResizeGrip({
     'aria-label': string
     'data-attr': string
 }): JSX.Element {
-    const logic = resizerLogic(resizerProps)
-    const { isResizeInProgress } = useValues(logic)
-    const { beginResize } = useActions(logic)
+    const { isResizeInProgress } = useValues(resizerLogic(resizerProps))
     return (
         <Tooltip trackCursorAxis="y">
             <TooltipTrigger
                 delay={tooltipDelay}
                 render={
-                    <ResizeGrip
+                    <QuillResizer
+                        resizerProps={resizerProps}
                         // The side panel sits outside the shell's quill scope, so the grip carries its own tokens.
                         data-quill
                         data-resizing={isResizeInProgress || undefined}
@@ -54,12 +54,6 @@ export function TodayResizeGrip({
                             PLACEMENT_CLASSES[placement]
                         )}
                         data-attr={dataAttr}
-                        onMouseDown={(event) => {
-                            if (event.button === 0) {
-                                event.preventDefault()
-                                beginResize(event.pageX)
-                            }
-                        }}
                     />
                 }
             />

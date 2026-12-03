@@ -258,7 +258,7 @@ export const todayProductsLogic = kea<todayProductsLogicType>([
             if (values.allProductsOpen === null) {
                 actions.setAllProductsOpen(values.allProductsVisible)
             }
-            const shortcut = findProductShortcut(item, values.shortcutData)
+            const shortcut = findProductShortcut(item, values.starredShortcuts)
             // pinned: analytics event name and properties. Renaming them breaks dashboards.
             posthog.capture('today product star toggled', { product: item.href, starred: !shortcut?.id })
             if (shortcut?.id) {
