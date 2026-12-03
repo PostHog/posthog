@@ -135,6 +135,10 @@ class DagsterCloudEndpointConfig:
     # __typename values meaning "this parent is gone" rather than "the sync failed". The parent
     # list is read before the children, so a parent deleted mid-sync must be skipped.
     skip_typenames: tuple[str, ...] = ()
+    # Substrings of a PythonError message meaning "this one parent's data is unreadable" rather
+    # than "the sync failed". Dagster+ wraps every internal resolver failure in the same generic
+    # PythonError typename, so these are matched on message instead of skip_typenames.
+    skip_message_substrings: tuple[str, ...] = ()
     # Set for top-level endpoints paginated by a cursor; None for fan-out children.
     cursor_mode: CursorMode | None = None
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
@@ -298,6 +302,11 @@ DAGSTER_CLOUD_ENDPOINTS: dict[str, DagsterCloudEndpointConfig] = {
         # A schedule and a sensor may share a name inside one repository, so the type belongs in
         # the key. repositoryName / repositoryLocationName are native fields on the row.
         primary_keys=["repositoryLocationName", "repositoryName", "instigationType", "name"],
+        # Seen in production: a repository can hold a schedule/sensor state whose stored ID the
+        # webserver itself can no longer deserialize, which fails this resolver for that
+        # repository on every call. Skip it like a deleted repository rather than failing the
+        # whole sync forever.
+        skip_message_substrings=("Invalid serialized InstigatorID",),
         fan_out=DagsterCloudFanOutConfig(
             parent_kind="repositories",
             parent_variables={"repositoryID": "repositoryId"},

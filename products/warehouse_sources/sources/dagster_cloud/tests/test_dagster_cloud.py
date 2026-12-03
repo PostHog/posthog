@@ -358,6 +358,38 @@ class TestRepositoryFanOut:
         assert result.raised is None
         assert [row["name"] for row in result.rows] == ["s"]
 
+    def test_unreadable_instigator_state_is_skipped(self) -> None:
+        # Dagster+ wraps a corrupted/unreadable instigator state in a PythonError, not a
+        # dedicated OrError member, so matching the message (not just the typename) is needed
+        # to skip this one repository instead of failing the whole sync forever.
+        result = _driver().run(
+            "instigation_states",
+            _route(
+                {
+                    "Repositories": _repositories_response([("r1", "repo_a", "loc_a"), ("r2", "repo_b", "loc_b")]),
+                    "RepositoryInstigationStates": [
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {
+                                "__typename": "PythonError",
+                                "message": (
+                                    "dagster._core.errors.DagsterInvariantViolationError: "
+                                    "Invalid serialized InstigatorID: deadbeef"
+                                ),
+                            },
+                        ),
+                        _gql_response(
+                            "instigationStatesOrError",
+                            {"__typename": "InstigationStates", "results": [{"name": "s"}]},
+                        ),
+                    ],
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert [row["name"] for row in result.rows] == ["s"]
+
     def test_resume_skips_finished_parents(self) -> None:
         result = _driver().run(
             "schedules",
