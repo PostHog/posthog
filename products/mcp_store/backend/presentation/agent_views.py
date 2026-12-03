@@ -43,7 +43,6 @@ from ..gateway import (
     agent_grant_proxy_path,
     gateway_server_url_for_viewer,
     installation_for_agent_access,
-    is_project_admin,
     reachable_agent_grants,
 )
 from ..models import MCPServerInstallationTool, MCPServiceAccount, MCPServiceAccountServerAccess
@@ -131,12 +130,6 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
             .order_by("gateway_server__name", "created_at")
         )
 
-    @staticmethod
-    def _credential_owner_is_project_admin(principal: GatewayAgentPrincipal) -> bool:
-        if principal.credential_owner_id is None:
-            return False
-        return is_project_admin(principal.credential_owner_id, principal.account.team_id)
-
     def _touch(self, account: MCPServiceAccount) -> None:
         now = timezone.now()
         if account.last_active_at is None or now - account.last_active_at > timedelta(hours=1):
@@ -173,8 +166,6 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
             tools_by_installation[tool.installation_id].append(tool)
 
         grants_per_server = Counter(access.gateway_server_id for access, _installation in catalog_entries)
-        # The run acts for its credential owner, so the URL is shown as that member would see it.
-        credential_owner_is_admin = self._credential_owner_is_project_admin(principal)
         results = []
         for access, installation in catalog_entries:
             server = access.gateway_server
@@ -212,11 +203,8 @@ class MCPGatewayAgentViewSet(viewsets.ViewSet):
                 {
                     "id": str(server.id),
                     "name": name,
-                    "url": gateway_server_url_for_viewer(
-                        server,
-                        viewer_id=principal.credential_owner_id,
-                        viewer_is_admin=credential_owner_is_admin,
-                    ),
+                    # An agent calls through proxy_path, so a bearer token never needs a custom server's full URL.
+                    "url": gateway_server_url_for_viewer(server, viewer_id=None, viewer_is_admin=False),
                     "description": server.description,
                     "credential_owner_id": access.user_id,
                     "proxy_path": agent_grant_proxy_path(access),

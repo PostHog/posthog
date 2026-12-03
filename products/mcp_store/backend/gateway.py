@@ -109,7 +109,8 @@ def link_installation_to_gateway(installation: MCPServerInstallation, created_by
             "template": template,
             "category": template.category if template else "dev",
             "auth_type": installation.auth_type,
-            "created_by": created_by,
+            # The registrant sees the full URL, so a member who was never shown it cannot become one.
+            "created_by": None if installation.url_hidden_from_owner else created_by,
         },
     )
 

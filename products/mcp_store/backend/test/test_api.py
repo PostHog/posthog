@@ -2599,13 +2599,13 @@ class TestMCPServiceAccountAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("member", False, False, "https://mcp.redact.example.com:8443"),
-            ("member_who_owns_the_grant", False, True, "https://mcp.redact.example.com:8443"),
-            ("admin", True, False, SECRET_SERVER_URL),
+            ("member", False, False),
+            ("member_who_owns_the_grant", False, True),
+            ("admin", True, False),
         ]
     )
-    def test_agent_catalog_url_is_reduced_to_its_origin_unless_the_run_owner_may_see_it(
-        self, _name: str, is_admin: bool, owns_grant: bool, expected_url: str
+    def test_agent_catalog_shows_only_a_custom_servers_origin(
+        self, _name: str, is_admin: bool, owns_grant: bool
     ) -> None:
         if is_admin:
             self._make_admin()
@@ -2617,7 +2617,7 @@ class TestMCPServiceAccountAPI(APIBaseTest):
 
         response = self._agent_client(account).get("/api/mcp_store/gateway/servers/")
 
-        assert [server["url"] for server in response.json()["results"]] == [expected_url]
+        assert [server["url"] for server in response.json()["results"]] == ["https://mcp.redact.example.com:8443"]
 
     def test_agent_catalog_query_count_does_not_grow_with_accessible_servers(self) -> None:
         account = self._active_scout_account()
@@ -5382,6 +5382,36 @@ class TestMCPInstallationScopeAccess(ClickhouseTestMixin, APIBaseTest, QueryMatc
         server = link_installation_to_gateway(installation, created_by=self.user)
 
         assert server.name == "https://mcp.redact.example.com:8443"
+
+    def test_relinking_a_hidden_url_does_not_make_its_owner_the_registrant(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL, url_hidden_from_owner=True)
+
+        server = link_installation_to_gateway(installation, created_by=self.user)
+
+        assert server.created_by_id is None
+
+    def test_proxy_auth_refusal_logs_only_the_origin(self) -> None:
+        installation = self._create_installation(url=SECRET_SERVER_URL)
+
+        with capture_logs() as logs:
+            validate_installation_auth(installation)
+
+        assert [log["url"] for log in logs if "url" in log] == ["https://mcp.redact.example.com:8443"]
+
+    @ALLOW_URL
+    def test_install_event_identifies_the_connection_without_its_url(self, _allow) -> None:
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(
+            team=self.team, name="Secret", url=SECRET_SERVER_URL, created_by=self.user
+        )
+        with patch("products.mcp_store.backend.presentation.views.report_user_action") as report:
+            created = self.client.post(
+                self._api_url("install_custom/"),
+                data={"name": "x", "gateway_server_id": str(server.id), "auth_type": "api_key", "api_key": "k"},
+                format="json",
+            ).json()
+
+        properties = report.call_args.kwargs["properties"]
+        assert (properties["installation_id"], properties["gateway_server_id"]) == (created["id"], str(server.id))
 
     def test_scope_returned_in_serializer(self) -> None:
         self._create_installation(scope="shared")

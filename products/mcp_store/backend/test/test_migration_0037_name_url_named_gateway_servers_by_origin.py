@@ -16,13 +16,20 @@ class TestNameUrlNamedGatewayServersByOrigin(NonAtomicTestMigrations):
         self.named_id = MCPGatewayServer.objects.create(
             team_id=self.team.id, name="Notion", url="https://mcp.notion.example.com/mcp?key=secret"
         ).id
+        MCPServerInstallation = apps.get_model("mcp_store", "MCPServerInstallation")
+        self.url_named_installation_id = MCPServerInstallation.objects.create(
+            team_id=self.team.id, user_id=self.user.id, display_name=_SECRET_URL, url=_SECRET_URL, auth_type="api_key"
+        ).id
 
-    def _name(self, server_id: Any) -> str:
+    def test_renames_only_url_named_rows_to_their_origin(self) -> None:
         assert self.apps is not None
-        return self.apps.get_model("mcp_store", "MCPGatewayServer").objects.get(id=server_id).name
+        servers = self.apps.get_model("mcp_store", "MCPGatewayServer").objects
+        installations = self.apps.get_model("mcp_store", "MCPServerInstallation").objects
 
-    def test_renames_a_url_named_server_to_its_origin(self) -> None:
-        assert self._name(self.url_named_id) == "https://mcp.example.com"
+        names = (
+            servers.get(id=self.url_named_id).name,
+            servers.get(id=self.named_id).name,
+            installations.get(id=self.url_named_installation_id).display_name,
+        )
 
-    def test_keeps_a_chosen_name(self) -> None:
-        assert self._name(self.named_id) == "Notion"
+        assert names == ("https://mcp.example.com", "Notion", "https://mcp.example.com")

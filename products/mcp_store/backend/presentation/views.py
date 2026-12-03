@@ -1809,6 +1809,10 @@ class MCPServerInstallationViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet
                 "mcp_store server installed",
                 properties={
                     "server_name": name,
+                    "installation_id": str(installation.id),
+                    "gateway_server_id": str(installation.gateway_server_id)
+                    if installation.gateway_server_id
+                    else None,
                     "server_url": mcp_url_origin(url),
                     "auth_type": "api_key",
                     "install_source": install_source,
@@ -2559,6 +2563,7 @@ class MCPOAuthRedirectViewSet(viewsets.ViewSet):
                 "server_name": server_name,
                 "template_id": str(template.id) if template else "",
                 "installation_id": str(installation.id),
+                "gateway_server_id": str(installation.gateway_server_id) if installation.gateway_server_id else None,
                 "server_url": mcp_url_origin(installation.url),
                 "auth_type": "oauth",
                 "install_source": install_source,
