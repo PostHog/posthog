@@ -302,6 +302,32 @@ describe('CredentialsServiceClient', () => {
         ],
         ['a body with the wrong shape', ['7'], { records: [] }, 'bad_shape'],
         [
+            'a config that is not an object',
+            ['7'],
+            {
+                records: { '7': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, config: 'x' } } },
+                missing: [],
+                errors: {},
+            },
+            'bad_shape',
+        ],
+        [
+            'a version that is not an integer',
+            ['7'],
+            {
+                records: { '7': { ...RESOLVED_RECORD, record: { ...RESOLVED_RECORD.record, version: '3' } } },
+                missing: [],
+                errors: {},
+            },
+            'bad_shape',
+        ],
+        [
+            'an expiry that is not a string',
+            ['7'],
+            { records: { '7': { ...RESOLVED_RECORD, expires_at: 5 } }, missing: [], errors: {} },
+            'bad_shape',
+        ],
+        [
             'a record that has no credentials',
             ['7'],
             { records: { '7': { record: RESOLVED_RECORD.record } }, missing: [], errors: {} },
@@ -467,6 +493,9 @@ describe('CredentialsServiceClient', () => {
         ['http://localhost:8080', false, true],
         ['ftp://credentials-service.credentials.svc.cluster.local', true, false],
         ['not a url', false, false],
+        ['https://credentials-service.example.com/?x=1', true, false],
+        ['https://credentials-service.example.com/#part', true, false],
+        ['https://user:pass@credentials-service.example.com', true, false],
     ])('allows the service URL %s in production=%s: %s', (url, production, allowed) => {
         expect(isAllowedServiceUrl(url, production)).toBe(allowed)
     })
