@@ -24,6 +24,7 @@ from products.workflows.backend.facade.enums import (
     PushTokenImportRowFailureReason,
     PushTokenImportStatus,
     SetupStepKey,
+    TeamMemberSlackDmOutcome,
     WorkflowImportNoteLevel,
     WorkflowProposalStatus,
 )
@@ -84,6 +85,30 @@ class OwnedWorkflowHealth:
     failed: int
     email_sending_paused: bool
     pending_suggestions: int
+
+
+@frozen
+class UnusableEmailSender:
+    """A sender an email step names that cannot send: it exists with an unverified domain, or it can't be found.
+
+    `sender_id` is None when the step's id is one the send path cannot load, such as a number stored as text.
+    """
+
+    sender_id: str | None
+    unverified: bool
+
+
+@frozen
+class UnusableEmailStep:
+    """An email step that cannot send all its emails. `senders` is empty when the step names no sender at all."""
+
+    id: str
+    name: str
+    senders: tuple[UnusableEmailSender, ...]
+
+    @property
+    def has_no_sender(self) -> bool:
+        return not self.senders
 
 
 @frozen
@@ -236,6 +261,7 @@ SuggestionsScoutRunReason = Literal[
     "published",
     "suggestion_resolved",
     "sends_matured",
+    "conversions_settled",
 ]
 
 
@@ -296,6 +322,8 @@ class AudienceSize:
     realtime_cohort_with_other_conditions: RealtimeAudienceCohort | None = None
     # Set when a sending rate limit can raise this audience's limit. None when no rate can.
     rate_limited: RateLimitedAudienceAllowance | None = None
+    # Keys of the project's test account filters the audience leaves out because they only apply to events.
+    skipped_test_account_filters: list[str] = field(default_factory=list)
 
 
 @frozen
@@ -364,6 +392,10 @@ class ContactsImportAccessLost(Exception):
 
 class ContactsCohortGone(Exception):
     """The cohort a list fills was deleted or isn't static anymore. Another try finds the same."""
+
+
+class ContactsPartMissing(Exception):
+    """A stored part of a contact list can't be read, so nothing may treat the list as complete."""
 
 
 class ContactsCleanupFailed(Exception):
@@ -443,7 +475,6 @@ class EmailInfrastructureHealth:
     """How the email every project in this region sends through PostHog fared, rounded for display."""
 
     emails_sent_at_least: int
-    delivery_rate: float
     bounce_rate: float
     complaint_rate: float
 
@@ -738,6 +769,7 @@ class MessageAsset:
     # Human-readable workflow name; enriched by the endpoint before serialization.
     # Left blank when the workflow no longer exists so the frontend falls back to function_id.
     function_name: str = ""
+    in_transactional_email_log: bool | None = None
 
 
 @frozen
@@ -834,6 +866,10 @@ class SuggestionsSample:
     reached: bool
     # Tracked sends (sent minus untracked) from the live version's busiest email step in the window.
     tracked_sends: int
+    # All sends, tracked or not, from the live version's busiest email step in the window.
+    sends: int
+    # A readable conversion goal lets untracked sends count toward the floor.
+    reads_conversion: bool
     required_sends: int
     version_live_since: datetime
 
@@ -858,8 +894,6 @@ class WorkflowRef:
     has_email_step: bool
 
 
-EMAIL_FROM_CODE_FLAG: Final[str] = "workflows-email-from-code"
-
 # Engagement tracking and message assets key on this id, so it stays stable across versions.
 TRANSACTIONAL_EMAIL_ACTION_ID: Final[str] = "transactional_email"
 
@@ -879,6 +913,7 @@ class TransactionalEmailContent:
     message_category_id: UUID | None
     # Sends keep a placeholder instead of the body, and clicks drop the link's query string.
     sensitive: bool = False
+    click_tracking_enabled: bool | None = None
     # Empty values use the sender's own address, name and default reply-to.
     from_email: str = ""
     from_name: str = ""
@@ -1273,6 +1308,25 @@ class ImportNote:
 
 
 @frozen
+class TranslatedTransactionalEmail:
+    """A Customer.io transactional message in one language, converted to PostHog's Liquid."""
+
+    subject: str
+    preheader: str
+    html: str
+    text: str
+    reply_to: str
+    # The team's PostHog sender with the message's from address, when it has one.
+    from_integration_id: int | None
+    from_name: str
+    notes: tuple[str, ...]
+    # The `message_data` keys the email reads, as `{{ variables.<name> }}`.
+    variables: tuple[str, ...]
+    # The Customer.io profile attributes it read, which the send now passes in `message_data.customer`.
+    customer_attributes: tuple[str, ...]
+
+
+@frozen
 class TranslatedWorkflow:
     source_id: str
     name: str
@@ -1416,6 +1470,26 @@ class RehostedWorkflow:
     notes: tuple[ImportNote, ...]
 
 
+@frozen
+class EmailImageSource:
+    """An email tool that hosts the images of the emails built in it."""
+
+    # Starts the file name of every copy, so importing again finds it.
+    key: str
+    label: str
+    hosts: tuple[str, ...] = ()
+    # Every subdomain of these is an image host too.
+    host_suffixes: tuple[str, ...] = ()
+
+
+@frozen
+class CopiedImages:
+    """Source URL to media library URL, for every image that is in the library now."""
+
+    copies: Mapping[str, str]
+    downloads: int
+
+
 @dataclass(frozen=False)
 class ImageBudget:
     """How many more email images one import request may copy, and until when, shared by every automation in it."""
@@ -1499,3 +1573,32 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
+
+
+@frozen
+class TeamMemberSlackDm:
+    recipient: str
+    text: str
+
+
+@frozen
+class TeamMemberSlackDmResult:
+    outcome: TeamMemberSlackDmOutcome
+    detail: str
+    slack_user_id: str | None = None
+
+
+class TeamMemberSlackDmIntegrationNotFound(Exception):
+    """The Slack integration is not one of this project's."""
+
+
+class TeamMemberSlackDmUndeliverable(Exception):
+    """The message cannot reach the recipient. The text goes verbatim to the workflow logs."""
+
+
+class TeamMemberSlackDmInFlight(Exception):
+    """Another attempt of the same workflow step is still sending this message."""
+
+
+class TeamMemberSlackDmLookupUnavailable(Exception):
+    """Slack could not look up the member right now. Nothing was sent, so the caller can retry."""

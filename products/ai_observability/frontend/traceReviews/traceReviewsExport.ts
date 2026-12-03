@@ -1,5 +1,7 @@
 import Papa from 'papaparse'
 
+import { flattenCellsForPaste } from 'lib/utils/flattenCellsForPaste'
+
 import { traceReviewListParamsFromFilters, traceReviewsApi, type TraceReviewListFilters } from './traceReviewsApi'
 import type { TraceReview } from './types'
 
@@ -79,5 +81,8 @@ export function formatReviewsForClipboard(reviews: TraceReview[], format: Review
     if (format === 'json') {
         return JSON.stringify(reviews, null, 4)
     }
-    return Papa.unparse(getReviewClipboardRows(reviews), format === 'tsv' ? { delimiter: '\t' } : undefined)
+    return Papa.unparse(flattenCellsForPaste(getReviewClipboardRows(reviews)), {
+        delimiter: format === 'tsv' ? '\t' : ',',
+        escapeFormulae: /^[=+\-@\t\r]/,
+    })
 }

@@ -73,8 +73,6 @@ export function getSourceMapId(
 }
 
 export const NATIVE_SOURCE_FEATURE_FLAGS: Partial<Record<NativeMarketingSource, FeatureFlagKey>> = {
-    AmazonAds: FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS,
-    RoktAds: FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS,
     TwitterAds: FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS,
     AppleSearchAds: FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS,
     OpenAIAds: FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS,
@@ -326,12 +324,24 @@ export function isDraftConversionGoalColumn(column: string, draftConversionGoal:
 
 type ConversionGoalFields = Pick<
     ConversionGoalFilter,
-    'conversion_goal_id' | 'conversion_goal_name' | 'schema_map' | 'counts_as_customer' | 'counts_as_revenue'
+    | 'conversion_goal_id'
+    | 'conversion_goal_name'
+    | 'schema_map'
+    | 'counts_as_customer'
+    | 'counts_as_revenue'
+    | 'use_in_recommendations'
 >
 
 function splitConversionGoal(goal: ConversionGoalFilter): { fields: ConversionGoalFields; node: SeriesNode } {
-    const { conversion_goal_id, conversion_goal_name, schema_map, counts_as_customer, counts_as_revenue, ...node } =
-        goal
+    const {
+        conversion_goal_id,
+        conversion_goal_name,
+        schema_map,
+        counts_as_customer,
+        counts_as_revenue,
+        use_in_recommendations,
+        ...node
+    } = goal
     return {
         fields: objectClean({
             conversion_goal_id,
@@ -339,6 +349,7 @@ function splitConversionGoal(goal: ConversionGoalFilter): { fields: ConversionGo
             schema_map,
             counts_as_customer,
             counts_as_revenue,
+            use_in_recommendations,
         }),
         node,
     }

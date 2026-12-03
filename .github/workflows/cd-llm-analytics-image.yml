@@ -62,6 +62,8 @@ jobs:
         permissions:
             id-token: write
             contents: read
+        outputs:
+            digest: ${{ steps.build.outputs.digest }}
 
         # ECR repo + role resolved once, keyed on the branch, so the configure-aws role and the
         # tags target can't drift: default branch → posthog-llm-analytics via the default-branch
@@ -160,8 +162,34 @@ jobs:
                   platforms: linux/arm64,linux/amd64
                   build-args: COMMIT_HASH=${{ github.sha }}
 
+            - name: Warn when image annotations are missing
+              if: ${{ always() && (steps.docker-meta.outcome != 'success' || steps.image-annotations.outcome != 'success' || steps.image-annotations.outputs.value == '') }}
+              run: echo "::warning::OCI image annotations are missing because annotation generation did not complete successfully."
+
+    deploy_dispatch:
+        name: Trigger deployment
+        needs: posthog_llm_analytics_build
+        if: >-
+            needs.posthog_llm_analytics_build.result == 'success'
+            && github.repository_owner == 'PostHog'
+            && vars.CD_DEPLOY_ENABLED == 'true'
+            && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        permissions:
+            contents: read
+
+        steps:
+            - name: Check out
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  ref: ${{ github.sha }}
+                  persist-credentials: false
+                  sparse-checkout: .github/actions/get-pr-labels
+                  sparse-checkout-cone-mode: false
+
             - name: Get deployer token
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               id: deployer
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
               uses: actions/create-github-app-token@v3.1.1
@@ -172,14 +200,12 @@ jobs:
                   repositories: charts
 
             - name: Get PR labels
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               id: labels
               uses: ./.github/actions/get-pr-labels
               with:
                   token: ${{ secrets.GITHUB_TOKEN }}
 
             - name: Trigger LLM Analytics Temporal Worker deployment
-              if: github.repository_owner == 'PostHog' && vars.CD_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/master'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
               uses: peter-evans/repository-dispatch@v4.0.1
               with:
@@ -190,7 +216,7 @@ jobs:
                       {
                         "values": {
                           "image": {
-                            "sha": "${{ github.sha }}@${{ steps.build.outputs.digest }}"
+                            "sha": "${{ github.sha }}@${{ needs.posthog_llm_analytics_build.outputs.digest }}"
                           }
                         },
                         "release": "temporal-worker-llm-analytics",
@@ -200,6 +226,62 @@ jobs:
                         "timestamp": "${{ github.event.head_commit.timestamp }}"
                       }
 
-            - name: Warn when image annotations are missing
-              if: ${{ always() && (steps.docker-meta.outcome != 'success' || steps.image-annotations.outcome != 'success' || steps.image-annotations.outputs.value == '') }}
-              run: echo "::warning::OCI image annotations are missing because annotation generation did not complete successfully."
+    ordered_image_alias:
+        name: Publish ordered image alias
+        needs: posthog_llm_analytics_build
+        if: >-
+            needs.posthog_llm_analytics_build.result == 'success'
+            && github.repository_owner == 'PostHog'
+            && vars.CD_DEPLOY_ENABLED == 'true'
+            && vars.ORDERED_IMAGE_ALIAS_PAUSED != 'true'
+            && github.ref == 'refs/heads/master'
+        runs-on: ubuntu-24.04
+        timeout-minutes: 30
+        permissions:
+            id-token: write
+            contents: read
+        env:
+            ECR_IMAGE: posthog-llm-analytics
+
+        steps:
+            - name: Check out
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: actions/checkout@v6.0.2
+              with:
+                  ref: ${{ github.sha }}
+                  # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
+                  # No step reads working-tree files, so pair blob:none with a minimal sparse path.
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github/workflows/cd-llm-analytics-image.yml
+                  sparse-checkout-cone-mode: false
+
+            - name: Configure AWS credentials
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/configure-aws-credentials@v6.1.0
+              with:
+                  role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}
+                  aws-region: us-east-1
+
+            - name: Login to Amazon ECR
+              id: aws-ecr
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: aws-actions/amazon-ecr-login@v2.1.2
+
+            - name: Generate ordered release tag
+              id: ordered-release
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  generate-ordered-release-tag: 'true'
+
+            - name: Publish ordered release alias
+              # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
+              uses: PostHog/.github/.github/actions/container-image-metadata@main
+              with:
+                  images: ${{ steps.aws-ecr.outputs.registry }}/${{ env.ECR_IMAGE }}
+                  publish-ordered-release-tag: 'true'
+                  ordered-release-tag: ${{ steps.ordered-release.outputs.ordered-release-tag }}
+                  ordered-release-digest: ${{ needs.posthog_llm_analytics_build.outputs.digest }}
+                  alert-slack-bot-token: ${{ secrets.SLACK_CLOUD_PLATFORM_BOT_TOKEN }}

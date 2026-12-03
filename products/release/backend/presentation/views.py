@@ -263,6 +263,14 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             )
         except api.UnknownLinkedObjectsError as error:
             raise ValidationError({error.field: f"These {error.noun} do not exist in this project: {error.ids}"})
+        report_user_action(
+            request.user,
+            "release created",
+            {"release_id": str(dto.id), "creation_source": "manual", "feature_flag_count": len(dto.feature_flag_ids)},
+            team=self.team,
+            organization=self.organization,
+            request=request,
+        )
         return Response(ReleaseSerializer(dto).data, status=status.HTTP_201_CREATED)
 
     @validated_request(
@@ -273,6 +281,7 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def partial_update(self, request: TypedRequest[dict[str, Any]], pk: UUID, **kwargs) -> Response:
         """Change the name, description, owner or linked flags, broadcasts, surveys and insights of a release."""
         try:
+            before = api.get_summary(self.team_id, pk) if "name" in request.validated_data else None
             dto = api.update(self.team_id, pk, request.validated_data, self._lookups)
         except api.ReleaseNotFoundError:
             raise NotFound("Release not found.")
@@ -285,6 +294,19 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                         f"A release can have up to {contracts.MAX_METRICS} metrics, including ones you cannot see."
                     )
                 }
+            )
+        if before is not None and before.name != dto.name:
+            report_user_action(
+                request.user,
+                "release renamed",
+                {
+                    "release_id": str(pk),
+                    "was_auto_named": before.auto_named,
+                    "feature_flag_count": len(dto.feature_flag_ids),
+                },
+                team=self.team,
+                organization=self.organization,
+                request=request,
             )
         return Response(ReleaseSerializer(dto).data)
 
@@ -317,24 +339,30 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         except ValueError:
             raise NotFound("Release not found.")
         source_ids = request.validated_data["release_ids"]
+        name = request.validated_data.get("name", "").strip() or None
         try:
-            dto = api.merge(
-                self.team_id,
-                target_id,
-                source_ids,
-                self._lookups,
-                request.validated_data.get("name", "").strip() or None,
-            )
+            before = api.get_summary(self.team_id, target_id) if name else None
+            dto = api.merge(self.team_id, target_id, source_ids, self._lookups, name)
         except api.ReleaseNotFoundError as error:
             if error.args and error.args[0] == target_id:
                 raise NotFound("Release not found.")
             raise ValidationError({"release_ids": f"These releases do not exist in this project: {list(error.args)}"})
         except api.InvalidMergeError as error:
             raise ValidationError({"release_ids": str(error)})
+        renamed = before is not None and before.name != dto.name
+        merged: dict[str, str | int | bool] = {
+            "release_id": str(target_id),
+            "merged_count": len(set(source_ids) - {target_id}),
+            "renamed": renamed,
+        }
+        if renamed and before is not None:
+            merged["was_auto_named"] = before.auto_named
         report_user_action(
             request.user,
             "releases merged",
-            {"release_id": str(target_id), "merged_count": len(set(source_ids) - {target_id})},
+            merged,
+            team=self.team,
+            organization=self.organization,
             request=request,
         )
         return Response(ReleaseSerializer(dto).data)
@@ -405,6 +433,8 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             request.user,
             "release suggestions served",
             {"suggestion_count": len(result.suggestions), "in_release": bool(result.current)},
+            team=self.team,
+            organization=self.organization,
             request=request,
         )
         return Response(FlagReleasesSerializer(result).data)
@@ -414,7 +444,14 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     def import_all(self, request: Request, **kwargs) -> Response:
         """Set up releases for the whole project once: one per active flag. Later calls create nothing."""
         created_count = api.import_all(self.team_id, self._import_flags)
-        report_user_action(request.user, "release import completed", {"created_count": created_count}, request=request)
+        report_user_action(
+            request.user,
+            "release import completed",
+            {"created_count": created_count},
+            team=self.team,
+            organization=self.organization,
+            request=request,
+        )
         return Response(
             ImportAllResponseSerializer({"created_count": created_count}).data, status=status.HTTP_201_CREATED
         )
@@ -430,5 +467,16 @@ class ReleaseViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(responses={204: None})
     def destroy(self, request: Request, pk: UUID, **kwargs) -> Response:
         """Delete a release. Its flags, experiments and early access features stay."""
-        api.delete(self.team_id, pk)
+        try:
+            api.delete(self.team_id, pk)
+        except api.ReleaseNotFoundError:
+            raise NotFound("Release not found.")
+        report_user_action(
+            request.user,
+            "release deleted",
+            {"release_id": str(pk)},
+            team=self.team,
+            organization=self.organization,
+            request=request,
+        )
         return Response(status=status.HTTP_204_NO_CONTENT)

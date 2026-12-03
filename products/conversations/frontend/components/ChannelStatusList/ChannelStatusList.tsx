@@ -32,12 +32,7 @@ export function ChannelStatusList(): JSX.Element {
             on: teamsConnected,
             available: !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED],
         },
-        {
-            key: 'github',
-            label: 'GitHub',
-            on: githubConnected,
-            available: !!featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_GITHUB_CHANNEL],
-        },
+        { key: 'github', label: 'GitHub', on: githubConnected, available: true },
         { key: 'api', label: 'Direct API', on: true, available: true },
     ]
 

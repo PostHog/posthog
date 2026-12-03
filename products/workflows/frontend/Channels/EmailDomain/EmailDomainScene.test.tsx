@@ -201,8 +201,13 @@ describe('EmailDomainScene', () => {
         })
         expect(tab.location.href).toContain(`redirect_uri=${encodeURIComponent(returnUrl)}`)
         expect(backend.senderConfig(SENDER_ID)?.setup_method).toBe('auto')
+        expect(screen.getByText('Approve the settings in Cloudflare, then come back to this tab.')).toBeInTheDocument()
 
         backend.approveDomainConnect(DOMAIN)
+        click('email-domain-auto-configure-check-again')
+        await flush()
+        expectStep('Checking your settings…')
+
         cleanup()
         await open(returnPath)
         expect(router.values.location.search).toBe(originQuery)
@@ -341,7 +346,8 @@ describe('EmailDomainScene', () => {
 
         expect(screen.getByText('Your sender')).toBeInTheDocument()
         expect(screen.getByText(`Send email from ${DOMAIN}`)).toBeInTheDocument()
-        expect(screen.queryByText(/first/i)).toBeNull()
+        expect(screen.queryByText('Your first sender')).toBeNull()
+        expect(screen.queryByText(/Send your first email/)).toBeNull()
     })
 
     it('keeps the edited sender name on screen when the save fails, and saves it on the next try', async () => {

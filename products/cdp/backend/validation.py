@@ -3,11 +3,15 @@ import json
 import logging
 import contextlib
 from collections.abc import Iterable
+from time import monotonic
 from typing import Any, Optional
 
 from django.db import models
 
+import requests
+import structlog
 from drf_spectacular.utils import extend_schema_field
+from prometheus_client import Counter
 from rest_framework import serializers
 from rest_framework.exceptions import ValidationError
 
@@ -23,8 +27,20 @@ from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
+from posthog.models.property.filter_group_validation import (
+    filter_group_error,
+    filter_group_has_empty_group,
+    filter_group_has_leaf,
+    log_record_filter_group_error,
+)
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.plugins.plugin_server_api import (
+    CDP_LIQUID_VALIDATE_JWT_PURPOSE,
+    LiquidValidationDeadlineExceeded,
+    LiquidValidationResponseTooLarge,
+    validate_liquid_templates,
+)
 
 from products.actions.backend.facade.api import get_actions
 from products.cdp.backend.filters import (
@@ -33,6 +49,7 @@ from products.cdp.backend.filters import (
     RUNTIME_CONTRACT,
     TEMPLATE_CALLABLES,
     TEMPLATE_GLOBALS,
+    TEMPLATE_GLOBALS_WITHOUT_VARIABLES,
     collect_property_cohort_ids,
     compile_filters_bytecode,
     compile_filters_expr,
@@ -667,6 +684,7 @@ def generate_template_bytecode(
     function_type: Optional[str] = None,
     is_dwh_source: bool = False,
     validate_globals: bool = True,
+    in_workflow: bool = False,
 ) -> Any:
     """
     Clones an object, compiling any string values to bytecode templates
@@ -674,12 +692,16 @@ def generate_template_bytecode(
 
     if isinstance(obj, dict):
         return {
-            key: generate_template_bytecode(value, input_collector, function_type, is_dwh_source, validate_globals)
+            key: generate_template_bytecode(
+                value, input_collector, function_type, is_dwh_source, validate_globals, in_workflow
+            )
             for key, value in obj.items()
         }
     elif isinstance(obj, list):
         return [
-            generate_template_bytecode(item, input_collector, function_type, is_dwh_source, validate_globals)
+            generate_template_bytecode(
+                item, input_collector, function_type, is_dwh_source, validate_globals, in_workflow
+            )
             for item in obj
         ]
     elif isinstance(obj, str):
@@ -716,7 +738,11 @@ def generate_template_bytecode(
             # Every other type resolves its inputs against the invocation globals at run time. A save
             # that disables or deletes the function skips this, so a broken function can be turned off.
             template_validator = TemplateGlobalsValidator(
-                available_globals=TEMPLATE_GLOBALS, runtime_functions=TEMPLATE_CALLABLES, python_stl=False
+                available_globals=TEMPLATE_GLOBALS
+                if in_workflow or function_type == "source_webhook"
+                else TEMPLATE_GLOBALS_WITHOUT_VARIABLES,
+                runtime_functions=TEMPLATE_CALLABLES,
+                python_stl=False,
             )
             template_validator.check(node)
             if template_validator.invalid_globals:
@@ -804,6 +830,7 @@ class InputsSchemaItemSerializer(serializers.Serializer):
             "task_model",
             "task_repository",
             "task_mcp_installations",
+            "task_sandbox_environment",
             "signals_scout",
             "posthog_survey",
             "task_skills",
@@ -923,7 +950,7 @@ class InputsItemSerializer(serializers.Serializer):
         # We want to override the way this gets rendered as the underlying serializer is a DictField which does weird things
         return {k: v for k, v in value.items() if v is not None}
 
-    def validate(self, attrs):
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         schema = self.context["schema"]
         function_type = self.context["function_type"]
         is_dwh_source = self.context.get("is_dwh_source", False)
@@ -1012,6 +1039,9 @@ class InputsItemSerializer(serializers.Serializer):
         elif item_type == "task_mcp_installations":
             if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                 raise serializers.ValidationError({"input": "Value must be a list of MCP connector IDs."})
+        elif item_type == "task_sandbox_environment":
+            if not isinstance(value, str):
+                raise serializers.ValidationError({"input": "Value must be a cloud environment ID."})
         elif item_type == "signals_scout":
             if not isinstance(value, str):
                 raise serializers.ValidationError({"input": "Value must be a scout skill name."})
@@ -1103,8 +1133,7 @@ class InputsItemSerializer(serializers.Serializer):
         try:
             if value and schema.get("templating", True):
                 if attrs.get("templating") == "liquid":
-                    # NOTE: We don't do validaton at this level. The frontend will validate for us
-                    # and we don't care about it being invalid at this stage.
+                    # InputsSerializer parses every Liquid input of the function in one plugin server call.
                     pass
                 else:
                     # If we have a value and hog templating is enabled, we need to transpile the value
@@ -1144,6 +1173,7 @@ class InputsItemSerializer(serializers.Serializer):
                                 function_type=function_type,
                                 is_dwh_source=is_dwh_source,
                                 validate_globals=self.context.get("function_will_be_enabled", True),
+                                in_workflow=self.context.get("in_workflow", False),
                             )
                             attrs["input_deps"] = list(input_collector)
                             attrs["bytecode_contract"] = RUNTIME_CONTRACT
@@ -1211,6 +1241,181 @@ def restore_masked_dictionary_entries(value: Any, stored: Any) -> tuple[Any, lis
     return {**stored_metadata, **value, "value": restored}, missing
 
 
+LIQUID_VALIDATION_PAUSE_SECONDS = 60
+LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS = 0.5
+LIQUID_VALIDATION_READ_TIMEOUT_SECONDS = 1.5
+LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS = (
+    LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS + LIQUID_VALIDATION_READ_TIMEOUT_SECONDS
+)
+LIQUID_VALIDATION_SAVE_BUDGET_SECONDS = 5.0
+_liquid_validation_paused_until = float("-inf")
+
+CDP_LIQUID_VALIDATION_SKIPPED = Counter(
+    "cdp_liquid_validation_skipped_total",
+    "Save-time Liquid validation checks skipped by reason.",
+    labelnames=["reason"],
+)
+
+
+def email_design_input_keys(inputs_schema: Any) -> set[str]:
+    if not isinstance(inputs_schema, list):
+        return set()
+    last_type_by_key: dict[str, Any] = {}
+    for schema in inputs_schema:
+        if not isinstance(schema, dict) or schema.get("key") is None:
+            continue
+        key = str(schema["key"]).strip()
+        if key:
+            last_type_by_key[key] = schema.get("type")
+    return {key for key, item_type in last_type_by_key.items() if item_type in ("email", "native_email")}
+
+
+def _liquid_value_for_validation(key: str, value: Any, email_design_keys: set[str]) -> Any:
+    if key in email_design_keys and isinstance(value, dict):
+        return {k: v for k, v in value.items() if k != "design"}
+    return value
+
+
+_liquid_logger = structlog.get_logger(__name__)
+
+
+def _record_liquid_validation_skip(
+    reason: str, context: dict, *, team_id: int | None = None, level: str = "warning", **details: Any
+) -> None:
+    CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason).inc()
+    extra: dict[str, Any] = {"reason": reason, **details}
+    if team_id is not None:
+        extra["team_id"] = team_id
+    if workflow_id := context.get("workflow_id"):
+        extra["workflow_id"] = workflow_id
+    if action_id := context.get("action_id"):
+        extra["action_id"] = action_id
+    getattr(_liquid_logger, level)("liquid_validation_skipped", **extra)
+
+
+def _pause_liquid_validation(reason: str, context: dict, *, team_id: int | None = None, **details: Any) -> None:
+    global _liquid_validation_paused_until
+    _liquid_validation_paused_until = monotonic() + LIQUID_VALIDATION_PAUSE_SECONDS
+    _record_liquid_validation_skip(reason, context, team_id=team_id, **details)
+
+
+def liquid_template_errors(
+    inputs_schema: Any,
+    inputs: Any,
+    context: dict,
+    *,
+    email_design_keys: set[str] | None = None,
+) -> dict[str, str]:
+    if not isinstance(inputs_schema, list) or not isinstance(inputs, dict):
+        return {}
+    secret_keys = {
+        str(schema["key"])
+        for schema in inputs_schema
+        if isinstance(schema, dict) and schema.get("key") is not None and schema.get("secret")
+    }
+    if email_design_keys is None:
+        email_design_keys = email_design_input_keys(inputs_schema)
+    unchanged_live = context.get("unchanged_live_liquid_inputs") or {}
+    live_schema = context.get("unchanged_live_liquid_schema")
+    live_email_design_keys = email_design_input_keys(live_schema) if live_schema is not None else email_design_keys
+    live_non_secret_keys: set[str] | None = None
+    if live_schema is not None:
+        live_secret_keys = {
+            str(live_entry["key"])
+            for live_entry in (live_schema if isinstance(live_schema, list) else [])
+            if isinstance(live_entry, dict) and live_entry.get("key") is not None and live_entry.get("secret")
+        }
+        live_non_secret_keys = {
+            str(live_entry["key"])
+            for live_entry in (live_schema if isinstance(live_schema, list) else [])
+            if isinstance(live_entry, dict)
+            and live_entry.get("key") is not None
+            and str(live_entry["key"]) not in live_secret_keys
+        }
+    values: dict[str, Any] = {}
+    for schema in inputs_schema:
+        if not isinstance(schema, dict) or schema.get("key") is None:
+            continue
+        key = str(schema["key"])
+        if key in secret_keys:
+            continue
+        item = inputs.get(key)
+        if not isinstance(item, dict) or item.get("templating") != "liquid" or item.get("value") is None:
+            continue
+        val = _liquid_value_for_validation(key, item.get("value"), email_design_keys)
+        live_item = unchanged_live.get(key)
+        if (
+            (live_non_secret_keys is None or key in live_non_secret_keys)
+            and isinstance(live_item, dict)
+            and live_item.get("templating") == "liquid"
+            and _liquid_value_for_validation(key, live_item.get("value"), live_email_design_keys) == val
+        ):
+            continue
+        values[key] = val
+    get_team = context.get("get_team")
+    if (
+        not values
+        or get_team is None
+        or not context.get("function_will_be_enabled", True)
+        or context.get("skip_liquid_validation")
+    ):
+        return {}
+    team_id = get_team().id
+    if not CDP_LIQUID_VALIDATE_JWT_PURPOSE.enabled():
+        _record_liquid_validation_skip("key_unset", context, team_id=team_id, level="info")
+        return {}
+    now = monotonic()
+    if now < _liquid_validation_paused_until:
+        _record_liquid_validation_skip("paused", context, team_id=team_id, level="info")
+        return {}
+    deadline = context.setdefault("_liquid_validation_deadline", now + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS)
+    if deadline - now < LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
+        return {}
+    try:
+        response = validate_liquid_templates(
+            team_id,
+            values,
+            timeout=(LIQUID_VALIDATION_CONNECT_TIMEOUT_SECONDS, LIQUID_VALIDATION_READ_TIMEOUT_SECONDS),
+            deadline=deadline,
+        )
+    except LiquidValidationDeadlineExceeded:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
+        return {}
+    except LiquidValidationResponseTooLarge:
+        _record_liquid_validation_skip("response_too_large", context, team_id=team_id)
+        return {}
+    except (
+        requests.ConnectionError,
+        requests.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ContentDecodingError,
+    ) as e:
+        _pause_liquid_validation("request_failed", context, team_id=team_id, error=str(e))
+        return {}
+    except Exception as e:
+        _record_liquid_validation_skip("request_error", context, team_id=team_id, error=str(e))
+        return {}
+    if monotonic() > deadline:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
+        return {}
+    if response.status_code >= 500:
+        _pause_liquid_validation("server_error", context, team_id=team_id, status=response.status_code)
+        return {}
+    if response.status_code != 200:
+        _record_liquid_validation_skip("request_refused", context, team_id=team_id, status=response.status_code)
+        return {}
+    try:
+        body = response.json()
+    except (ValueError, RecursionError):
+        body = None
+    errors = body.get("errors") if isinstance(body, dict) else None
+    if not isinstance(errors, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in errors.items()):
+        _record_liquid_validation_skip("unexpected_response", context, team_id=team_id)
+        return {}
+    return {key: message for key, message in errors.items() if key in values}
+
+
 class InputsSerializer(serializers.DictField):
     """
     Provides the same typing as the DictField but with custom validation to only include the inputs that are in the schema
@@ -1218,7 +1423,7 @@ class InputsSerializer(serializers.DictField):
 
     child = InputsItemSerializer()
 
-    def run_child_validation(self, data):
+    def run_child_validation(self, data: dict[str, Any]) -> dict[str, Any]:
         result = {}
         errors: dict[str, Any] = {}
 
@@ -1301,6 +1506,13 @@ class InputsSerializer(serializers.DictField):
                     errors[key] = e.detail.get("input")
                 else:
                     errors[key] = e.detail
+
+        is_mapping = isinstance(self.parent, MappingsSerializer)
+        if is_mapping or not self.context.get("skip_top_level_liquid_validation"):
+            email_design_keys = self.context.get("top_level_email_input_keys", set()) if is_mapping else None
+            errors.update(
+                liquid_template_errors(inputs_schema, result, self.context, email_design_keys=email_design_keys)
+            )
 
         if errors:
             raise ValidationError(errors)
@@ -1394,6 +1606,9 @@ def require_viewer_access_to_added_actions(context: dict[str, Any], submitted: A
         )
 
 
+_EMPTY_LOG_FILTER_GROUP = {"type": "AND", "values": [{"type": "AND", "values": []}]}
+
+
 class HogFunctionFiltersSerializer(serializers.Serializer):
     source = serializers.ChoiceField(
         choices=["events", "internal-events", "person-updates", *DATA_WAREHOUSE_SOURCES],
@@ -1407,6 +1622,10 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
     bytecode = serializers.JSONField(required=False, allow_null=True)
     transpiled = serializers.JSONField(required=False)
     filter_test_accounts = serializers.BooleanField(required=False)
+    filter_group = serializers.JSONField(
+        required=False,
+        help_text="Log transformations only. An AND/OR tree of log property filters; only matching records are transformed.",
+    )
     bytecode_error = serializers.CharField(required=False)
     bytecode_contract = serializers.CharField(required=False)
 
@@ -1415,7 +1634,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
         self.initial_data = data
         return super().to_internal_value(data)
 
-    def validate(self, data):
+    def validate(self, data: dict[str, Any] | None) -> dict[str, Any]:
         function_type = self.context.get("function_type")
         team = self.context["get_team"]()
 
@@ -1435,9 +1654,7 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             data["source"] = "internal-events"
 
         if function_type == "transformation_log":
-            # Filter bytecode is compiled against event-shaped globals, which log records
-            # don't have — silently accepting filters would mis-evaluate at ingestion time.
-            # Log transformations express conditions in Hog code instead.
+            # Event filters compile against event-shaped globals, which log records lack; use filter_group.
             disallowed = [
                 key
                 for key in ("events", "actions", "properties", "data_warehouse", "filter_test_accounts")
@@ -1445,9 +1662,33 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
             ]
             if disallowed:
                 raise serializers.ValidationError(
-                    f"Filters are not supported for log transformations (got: {', '.join(disallowed)}). "
-                    "Use conditions in the Hog code instead."
+                    f"Event filters are not supported for log transformations (got: {', '.join(disallowed)}). "
+                    "Use filter_group to match log records instead."
                 )
+            filter_group = data.get("filter_group")
+            if filter_group is None:
+                return {}
+            # Validate before the empty check: a malformed group must not fall through to "match every record".
+            error = filter_group_error(filter_group) or log_record_filter_group_error(filter_group)
+            if error:
+                raise serializers.ValidationError({"filter_group": error})
+            if not filter_group_has_leaf(filter_group):
+                # Only the editor's empty value clears filters; any other leafless tree is likely a mistake.
+                if filter_group == _EMPTY_LOG_FILTER_GROUP:
+                    return {}
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group has no filters. Add a filter or remove filter_group."}
+                )
+            if filter_group_has_empty_group(filter_group):
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group contains an empty group, which would never match any record."}
+                )
+            # Event filter fields don't apply to log records; ingestion matches filter_group directly.
+            return {"filter_group": filter_group}
+
+        if data.get("filter_group"):
+            raise serializers.ValidationError({"filter_group": "Only log transformations support filter_group."})
+        data.pop("filter_group", None)
 
         if data.get("source") == "events":
             # Don't allow events or actions for person-updates
@@ -1546,8 +1787,8 @@ COHORT_NOT_READY_CODE = "cohort_not_ready"
 def _cohort_not_ready_error(cohort: Cohort) -> serializers.ValidationError:
     if cohort.cohort_type == CohortType.REALTIME and not cohort.realtime_enabled and has_realtime_state(cohort):
         return serializers.ValidationError(
-            f"Realtime is off for cohort {cohort.pk}. Turn it on from the cohort's page, and workflows can use the "
-            "cohort once it finishes calculating.",
+            f"Real-time is off for cohort {cohort.pk}, so workflows can't use it. Open the cohort's page to turn "
+            "real-time on, or to see why it can't be turned on.",
             code=COHORT_NOT_READY_CODE,
         )
     readiness = resolve_realtime_readiness([cohort]).get(cohort.pk)
@@ -1559,8 +1800,8 @@ def _cohort_not_ready_error(cohort: Cohort) -> serializers.ValidationError:
             code=COHORT_NOT_READY_CODE,
         )
     return serializers.ValidationError(
-        f"Cohort {cohort.pk} isn't ready for realtime evaluation. "
-        f"Workflows can only use realtime cohorts that have finished calculating."
+        f"Cohort {cohort.pk} isn't ready for real-time evaluation. "
+        f"Workflows can only use real-time cohorts that have finished calculating."
     )
 
 
@@ -1583,7 +1824,7 @@ def validate_realtime_cohorts(cohort_ids: Iterable[int], team: Team, *, require_
             raise serializers.ValidationError(f"Cohort {cohort_id} doesn't exist in this environment.")
         if cohort.is_static:
             raise serializers.ValidationError(
-                f"Cohort {cohort_id} is a static cohort. Workflows can only use realtime cohorts."
+                f"Cohort {cohort_id} is a static cohort. Workflows can only use real-time cohorts."
             )
         if cohort.is_flag_compatible:
             continue
@@ -1614,7 +1855,7 @@ class MappingsSerializer(FunctionInputsSerializer):
     def to_internal_value(self, data: Any) -> dict[str, Any]:
         if isinstance(data, dict) and "inputs_schema" in data:
             try:
-                inputs_schema = self.fields["inputs_schema"].run_validation(data["inputs_schema"])
+                inputs_schema = InputsSchemaSerializer(unique_keys=False).run_validation(data["inputs_schema"])
             except ValidationError as error:
                 raise serializers.ValidationError({"inputs_schema": error.detail}) from error
             if any(schema.get("secret") for schema in inputs_schema):
@@ -1681,11 +1922,6 @@ def compile_hog(
 
         if hog_type == "destination":
             supported_functions = CORE_SUPPORTED_FUNCTIONS | PRODUCT_ASYNC_FUNCTIONS
-        elif hog_type == "tagger":
-            # Taggers classify; they must not perform side effects, so we deliberately exclude
-            # CORE_SUPPORTED_FUNCTIONS (fetch, postHogCapture) and PRODUCT_ASYNC_FUNCTIONS.
-            # Stated explicitly so a future refactor can't silently widen the surface.
-            supported_functions = set()
         elif hog_type == "transformation_log":
             # Log transformations run synchronously per log record in the logs ingestion
             # hot path — no async functions (fetch, postHogCapture) can ever be allowed.

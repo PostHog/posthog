@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Literal, Self
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -7,21 +7,26 @@ import structlog
 import posthoganalytics
 from langchain_core.output_parsers import SimpleJsonOutputParser
 from langchain_core.prompts import ChatPromptTemplate
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field
 
 from posthog.event_usage import groups
+from posthog.models import User
 from posthog.models.team.team import Team
 from posthog.sync import database_sync_to_async
 
+from products.business_knowledge.backend.facade.api import search_docs_library
+from products.business_knowledge.backend.facade.contracts import DocsLibraryOutcome, DocsPage
 from products.business_knowledge.backend.logic import RetrievalTrace, async_search_knowledge_for_team, has_ready_sources
 
+from ee.hogai.context.context import AssistantContextManager
 from ee.hogai.context.entity_search.context import EntityKind
 from ee.hogai.tool import MaxSubtool, MaxTool, ToolMessagesArtifact
 from ee.hogai.tool_errors import MaxToolAccessDeniedError, MaxToolFatalError, MaxToolRetryableError
 from ee.hogai.tools.full_text_search.tool import EntitySearchTool
-from ee.hogai.utils.feature_flags import has_business_knowledge_feature_flag
 from ee.hogai.utils.helpers import sanitize_for_system_reminder
+from ee.hogai.utils.types.base import AssistantState, NodePath
 
 logger = structlog.get_logger(__name__)
 
@@ -124,13 +129,20 @@ class SearchTool(MaxTool):
     _has_business_knowledge: bool = False
 
     @classmethod
-    async def create_tool_class(cls, *, team, user, node_path=None, state=None, config=None, context_manager=None):
-        flag_enabled = await database_sync_to_async(has_business_knowledge_feature_flag)(team)
-        has_ready = flag_enabled and await database_sync_to_async(has_ready_sources)(team.id)
+    async def create_tool_class(
+        cls,
+        *,
+        team: Team,
+        user: User,
+        node_path: tuple[NodePath, ...] | None = None,
+        state: AssistantState | None = None,
+        config: RunnableConfig | None = None,
+        context_manager: AssistantContextManager | None = None,
+    ) -> Self:
+        has_ready = await database_sync_to_async(has_ready_sources)(team.id)
         logger.info(
             "search_tool_create",
             team_id=team.id,
-            flag_enabled=flag_enabled,
             has_ready_sources=has_ready,
         )
         instance = cls(
@@ -148,6 +160,9 @@ class SearchTool(MaxTool):
 
     async def _arun_impl(self, kind: str, query: str) -> tuple[str, ToolMessagesArtifact | None]:
         if kind == "docs":
+            library_response = await docs_library_response(self._team, query, surface="posthog_ai")
+            if library_response is not None:
+                return library_response, None
             if not settings.INKEEP_API_KEY:
                 raise MaxToolFatalError(
                     "Documentation search is not available: INKEEP_API_KEY environment variable is not configured. "
@@ -276,25 +291,56 @@ async def _fetch_inkeep_payload(query: str) -> dict | None:
     return await chain.ainvoke({"query": query})
 
 
-async def perform_inkeep_docs_search(
-    query: str,
-    *,
-    include_system_reminder: bool = True,
-    team: Team | None = None,
-) -> str:
-    async def fetch_inkeep() -> dict | None:
-        return await _fetch_inkeep_payload(query)
-
-    # Circular: docs_search_shadow imports is_community_question_url from this module.
-    from ee.hogai.tools.docs_search_shadow import fetch_inkeep_with_shadow  # noqa: PLC0415
-
-    if team is None:
-        payload = await fetch_inkeep()
-    else:
-        payload = await fetch_inkeep_with_shadow(
-            team=team, query=query, fetch_inkeep=fetch_inkeep, surface="posthog_ai"
-        )
+async def perform_inkeep_docs_search(query: str, *, include_system_reminder: bool = True) -> str:
+    payload = await _fetch_inkeep_payload(query)
     return format_inkeep_docs_response(payload, include_system_reminder=include_system_reminder)
+
+
+DOCS_LIBRARY_SEARCHED_EVENT = "docs library searched"
+DocsSearchSurface = Literal["posthog_ai", "mcp"]
+
+
+async def docs_library_response(
+    team: Team, query: str, *, surface: DocsSearchSurface, include_system_reminder: bool = True
+) -> str | None:
+    """The formatted docs library results, or None when the caller must search Inkeep."""
+    search = await search_docs_library(query=query, organization_id=str(team.organization_id))
+    # The library is editable content, so a page must not be able to close or open the reminder block.
+    pages = [
+        DocsPage(
+            title=sanitize_for_system_reminder(page.title),
+            url=sanitize_for_system_reminder(page.url),
+            text=sanitize_for_system_reminder(page.text),
+        )
+        for page in search.pages
+        if not is_community_question_url(page.url)
+    ]
+    if search.outcome != "off":
+        _capture_docs_library_searched(team, surface=surface, outcome=search.outcome, page_count=len(pages))
+    if not pages:
+        return None
+    return format_docs_pages(pages, include_system_reminder=include_system_reminder)
+
+
+def _capture_docs_library_searched(
+    team: Team, *, surface: DocsSearchSurface, outcome: DocsLibraryOutcome, page_count: int
+) -> None:
+    # The fallback is decided here, after the community question filter, so the event counts a library
+    # result that held only community questions as a fallback to Inkeep.
+    try:
+        posthoganalytics.capture(
+            distinct_id=str(team.uuid),
+            event=DOCS_LIBRARY_SEARCHED_EVENT,
+            properties={
+                "surface": surface,
+                "outcome": outcome,
+                "page_count": page_count,
+                "fell_back_to_inkeep": page_count == 0,
+            },
+            groups=groups(team=team),
+        )
+    except Exception:
+        logger.warning("docs_library_capture_failed", team_id=team.id, exc_info=True)
 
 
 def format_inkeep_docs_response(rag_context_raw: dict | None, *, include_system_reminder: bool = True) -> str:
@@ -302,19 +348,28 @@ def format_inkeep_docs_response(rag_context_raw: dict | None, *, include_system_
 
     Shared between the LangChain `InkeepDocsSearchTool` (which uses ChatOpenAI) and the
     typed `MCPToolsViewSet.docs_search` endpoint (which uses the plain openai client).
-
-    Community Questions are dropped here so the results match what the tool prompts promise.
     """
-    docs: list[str] = []
+    pages: list[DocsPage] = []
     if rag_context_raw and rag_context_raw.get("content"):
         rag_context = InkeepResponse.model_validate(rag_context_raw)
         for doc in rag_context.content:
             if doc.type != "document":
                 continue
-            if is_community_question_url(doc.url):
-                continue
             text = doc.source.content[0].text if doc.source.content else ""
-            docs.append(DOC_ITEM_TEMPLATE.format(title=doc.title, url=doc.url, text=text))
+            pages.append(DocsPage(title=doc.title, url=doc.url, text=text))
+    return format_docs_pages(pages, include_system_reminder=include_system_reminder)
+
+
+def format_docs_pages(pages: list[DocsPage], *, include_system_reminder: bool = True) -> str:
+    """Format documentation pages into the agent-facing markdown, whichever search found them.
+
+    Community Questions are dropped here so the results match what the tool prompts promise.
+    """
+    docs = [
+        DOC_ITEM_TEMPLATE.format(title=page.title, url=page.url, text=page.text)
+        for page in pages
+        if not is_community_question_url(page.url)
+    ]
 
     if not docs:
         return DOCS_SEARCH_NO_RESULTS_TEMPLATE if include_system_reminder else "No documentation found."
@@ -327,7 +382,7 @@ def format_inkeep_docs_response(rag_context_raw: dict | None, *, include_system_
 
 class InkeepDocsSearchTool(MaxSubtool):
     async def execute(self, query: str, tool_call_id: str) -> tuple[str, ToolMessagesArtifact | None]:
-        return await perform_inkeep_docs_search(query, team=self._team), None
+        return await perform_inkeep_docs_search(query), None
 
 
 # ---------------------------------------------------------------------------

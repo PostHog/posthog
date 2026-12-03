@@ -11,6 +11,8 @@ from posthog.enums import LabeledStrEnum
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
 
+from ..logic.traces.turn_timing import SLOW_TRACE_S
+
 
 class Contract(BaseModel):
     # Without `json_schema_serialization_defaults_required`, fields with defaults generate as optional in TypeScript.
@@ -535,21 +537,63 @@ class TraceListItem(TraceOverview):
         description="The tools the trace's steps called, each once, in the order first called."
     )
     is_support_trace: bool = Field(description="Whether a support agent ran the trace while impersonating the user.")
+    is_slow: bool = Field(
+        description=f"Whether the trace took at least {SLOW_TRACE_S:g} seconds, by the same rule as the Slow filter."
+    )
     review: TraceReviewStatus | None = Field(
         description="The trace's review and review queue, or null when it has neither that the user may see."
     )
+
+
+class SessionListItem(Contract):
+    """A session and its facts. The facts cover every trace of the session that the AI events retention still holds,
+    whatever a list's date range, and at most its 1,000 most recent traces. A session the AI events retention does not
+    hold whole is read from the shared events table instead, over fewer of its most recent traces the more such
+    sessions a list page holds: from a week before a list's date range to its end, or for a single session from 10
+    minutes before its timestamp hint to now."""
+
+    id: str = Field(description="The session id, as sent in `$ai_session_id`.")
+    first_seen: datetime = Field(
+        description="When the session's first turn started. Send it as the timestamp hint of links into the session."
+    )
+    last_seen: datetime = Field(description="When the session's last activity ended.")
+    duration_ms: float | None = Field(description="Milliseconds from the first turn's start to the last answer.")
+    turn_count: int = Field(description="How many traces the session holds, one per turn.")
+    totals: TraceNodeStats = Field(
+        description="The sum of the session's trace totals. Latency is the total time the user waited, summed over the "
+        "turns."
+    )
+    errored_turns: int = Field(description="How many of the session's turns have an error.")
+    totals_partial: bool = Field(
+        description="Whether the session holds more traces than were read, so that the first seen time, duration, "
+        "turn count, totals and errored turns were computed from only its most recent traces."
+    )
+
+
+class SessionList(Contract):
+    items: list[SessionListItem] = Field(description="A page of sessions, by latest activity in range, newest first.")
+    next_cursor: str | None = Field(description="The cursor of the next page, or null on the last one.")
 
 
 class TraceListCounts(Contract):
     total: int = Field(description="How many traces the selection holds, ignoring its quick filter.")
     errors: int = Field(description="How many of them have an error.")
     feedback: int = Field(description="How many of them have user feedback.")
+    slow: int = Field(description=f"How many of them took at least {SLOW_TRACE_S:g} seconds.")
+    needs_review: int = Field(
+        description=f"How many of them have an error or took at least {SLOW_TRACE_S:g} seconds, and have no saved "
+        "human review."
+    )
 
 
 class TraceList(Contract):
     items: list[TraceListItem] = Field(description="A page of traces, newest first.")
     counts: TraceListCounts | None = Field(description="The selection's counts, on the first page only.")
     next_cursor: str | None = Field(description="The cursor of the next page, or null on the last one.")
+    slow_after_ms: int = Field(
+        description="How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the "
+        "`slow` view and its count."
+    )
 
 
 class TracePreviewMissingReason(LabeledStrEnum):
@@ -586,6 +630,55 @@ class TracePreviewList(Contract):
     )
 
 
+class TraceTurnSides(Contract):
+    input: TraceSideContent | None = Field(
+        description="What the trace added to the conversation: the user's message and what followed it, without the "
+        "history earlier turns carry. Null when it could not be read or there is nothing to show."
+    )
+    output: TraceSideContent | None = Field(
+        description="The trace's answer, with the hidden steps that led to it. Null when it could not be read or "
+        "there is nothing to show."
+    )
+    input_missing_reason: TracePreviewMissingReason | None = Field(
+        description="Why `input` is null or cut: `too_large` when part of it is too large to read, `timed_out` when "
+        "the page ran out of time before reading it. Null with a null `input` means there is nothing to show."
+    )
+    output_missing_reason: TracePreviewMissingReason | None = Field(
+        description="Why `output` is null or cut: `too_large` when part of it is too large to read, `timed_out` when "
+        "the page ran out of time before reading it. Null with a null `output` means there is nothing to show."
+    )
+
+
+class TraceTurn(TraceTurnSides):
+    trace_id: str = Field(description="The trace the turn belongs to.")
+
+
+class SessionTurn(TraceListItem):
+    wait_slow: bool = Field(description="Whether the user waited 10 seconds or more for the turn's answer.")
+    silence_before_ms: int | None = Field(
+        description="Milliseconds from the previous turn's answer to this turn's start, when they are a minute or "
+        "more. Null for a shorter gap and for the session's first turn."
+    )
+
+
+class SessionTurnPage(Contract):
+    items: list[SessionTurn] = Field(
+        description="A page of the session's traces, one per turn, oldest first, each read as the traces list reads "
+        "it. A turn's input and output are read by trace id from the traces' turns."
+    )
+    previous_cursor: str | None = Field(description="The cursor of the page before this one, or null on the first.")
+    next_cursor: str | None = Field(
+        description="The cursor of the next page, or null on the last one. A page read before a cursor always has one."
+    )
+
+
+class TraceTurnList(Contract):
+    items: list[TraceTurn] = Field(
+        description="One turn per requested trace that was found, in the order requested. A trace that is not found "
+        "is left out."
+    )
+
+
 class TracePersonItem(Contract):
     trace_id: str = Field(description="The trace the person belongs to.")
     person: TracePerson | None = Field(
@@ -596,6 +689,41 @@ class TracePersonItem(Contract):
 
 class TracePeopleList(Contract):
     items: list[TracePersonItem] = Field(description="One item per requested trace, in the order requested.")
+
+
+class SessionPreview(Contract):
+    session_id: str = Field(description="The session the title belongs to.")
+    input: str | None = Field(
+        description="The session's title: the user's message its first trace answered, cut at 200 characters. The "
+        "first trace is the one whose first event came earliest, ties broken by trace id. Null when there is nothing "
+        "to show, when the AI events retention no longer holds the session, or when the message could not be read and "
+        "`inputMissingReason` says why."
+    )
+    input_missing_reason: TracePreviewMissingReason | None = Field(
+        description="Why `input` is null: `too_large` when the message is too large to preview, `timed_out` when the "
+        "page ran out of time before reading it. Set only when `input` is null. Null with a null `input` means there "
+        "is nothing to show."
+    )
+
+
+class SessionPreviewList(Contract):
+    items: list[SessionPreview] = Field(
+        description="One title per requested session, in the order requested. A session that is not found has a null "
+        "title."
+    )
+
+
+class SessionPersonItem(Contract):
+    session_id: str = Field(description="The session the person belongs to.")
+    person: TracePerson | None = Field(
+        description="The person the session's first trace ran for, labeled by the project's display name properties or "
+        "else by their distinct id. Null when the AI events retention no longer holds the session, or its first trace "
+        "carries no distinct id."
+    )
+
+
+class SessionPeopleList(Contract):
+    items: list[SessionPersonItem] = Field(description="One item per requested session, in the order requested.")
 
 
 TraceSentimentLabel = Literal["positive", "neutral", "negative"]
@@ -702,6 +830,37 @@ class TracePullRequestLookup(Contract):
     pull_request: TracePullRequest | None = Field(
         description="The pull request the trace's git branch belongs to, ranked by engineering analytics, or null "
         "when the trace has no branch, the project has no GitHub source, or no pull request matches."
+    )
+
+
+MAX_DISTRIBUTED_TRACE_CANDIDATES: Final = 20
+_DISTRIBUTED_TRACE_ID_DESCRIPTION: Final = (
+    "The distributed trace, as lowercase hex. Tracing stores at least one span of it."
+)
+
+
+class DistributedTraceLink(Contract):
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+
+
+class StepDistributedTraceLink(Contract):
+    node_id: str = Field(description="The tree node of the step: its event uuid.")
+    trace_id: str = Field(description=_DISTRIBUTED_TRACE_ID_DESCRIPTION)
+    span_id: str | None = Field(
+        description="The step's span in that trace, as lowercase hex. Null when the step sent no valid span id."
+    )
+
+
+class TraceDistributedTraces(Contract):
+    trace: DistributedTraceLink | None = Field(
+        description="The distributed trace the AI trace as a whole links to: its own id when Tracing stores it, else "
+        "its trace event's, else the earliest step's that Tracing stores. Null when none holds spans or the viewer "
+        "cannot view Tracing."
+    )
+    steps: list[StepDistributedTraceLink] = Field(
+        description=f"One link per step whose distributed trace Tracing stores, in time order. At most "
+        f"{MAX_DISTRIBUTED_TRACE_CANDIDATES} distinct traces are checked per AI trace: the AI trace's own, its trace "
+        "event's, then its steps' by time."
     )
 
 
@@ -835,6 +994,10 @@ class EvaluationResult(Contract):
         description="Each bucket against the previous period. A bucket with too few graded runs to judge is never a dip."
     )
     tracked_category: str | None = Field(description="Key of the category a categorical evaluation's trend follows.")
+    urgency_rank: int = Field(
+        description="Position in the default urgency order: errored, then worse by how much worse, then silent, "
+        "then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent."
+    )
 
 
 class PeriodComparison(Contract):
@@ -1167,6 +1330,11 @@ class TraceMetricTile(Contract):
     )
 
 
+LAST_BUCKET_PARTIAL_DESCRIPTION: Final = (
+    "Whether the last bucket ends after the date range or after now, so its counts cover only part of it."
+)
+
+
 class TraceMetrics(Contract):
     date_from: datetime = Field(description="The start of the date range.")
     date_to: datetime = Field(description="The end of the date range.")
@@ -1177,6 +1345,7 @@ class TraceMetrics(Contract):
         description="The start of each hour or day of the date range in the project's time zone, oldest first, with "
         "no gaps."
     )
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     tiles: list[TraceMetricTile] = Field(description="One tile for each metric.")
 
 

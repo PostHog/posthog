@@ -1,17 +1,20 @@
 import re
 import time
+import random
 import socket
 import ipaddress
 import dataclasses
 from collections.abc import Callable, Generator, Sequence
 from contextlib import ExitStack, _GeneratorContextManager, contextmanager
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Protocol, TypeVar
 
 from django.conf import settings
 from django.db import OperationalError, close_old_connections
 
+import paramiko
 import structlog
 from sshtunnel import BaseSSHTunnelForwarderError, SSHTunnelForwarder
+from temporalio import activity
 
 from posthog.cloud_utils import is_cloud
 from posthog.dataclasses import frozen
@@ -659,6 +662,21 @@ def _enabled_ssh_tunnel(config) -> Any | None:
     return ssh if ssh and ssh.enabled else None
 
 
+class TunnelTargetConfig(Protocol):
+    """A source config with the database address that a tunnel forwards to."""
+
+    @property
+    def host(self) -> str: ...
+
+    @property
+    def port(self) -> int: ...
+
+
+def uses_ssh_tunnel(config: Config) -> bool:
+    """Whether a parsed source config connects through an enabled SSH tunnel. False for sources without one."""
+    return _enabled_ssh_tunnel(config) is not None
+
+
 @contextmanager
 def _logged_connection(config, team_id: int | None) -> Generator[None]:
     ssh = _enabled_ssh_tunnel(config)
@@ -813,6 +831,17 @@ def _check_direct_host(config, team_id: int | None, source_type: str | None = No
 # classification it reaches today, about 14 seconds later.
 _SSH_TUNNEL_CONNECT_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 4.0, 8.0)
 
+# A new source starts every table's first sync at once, and each sync opens its own tunnel. A
+# bastion that limits how many handshakes it takes at a time (sshd's MaxStartups or
+# PerSourcePenalties, or a firewall rate limit) resets most of them before it sends its banner.
+# Two changes keep that burst from switching off every table. Each wait is jittered, so the
+# syncs stop retrying in lockstep. And a reset before the banner, which proves the bastion is up,
+# gets these extra attempts, so the retries spread over about a minute instead of 14 seconds.
+# Only a Temporal activity gets them. A web request, such as a source check or a direct SQL query,
+# keeps the short budget, because a wrong port or a firewall can show the same reset.
+_SSH_GATEWAY_BUSY_EXTRA_BACKOFF_SECONDS: tuple[float, ...] = (16.0, 30.0)
+_SSH_TUNNEL_CONNECT_JITTER = (0.5, 1.5)
+
 # paramiko raises a bare, message-less EOFError when the SSH gateway accepts the TCP connection
 # but closes it during the handshake itself — a non-SSH service on the port, a bastion refusing
 # PostHog's IPs, or a proxy resetting the stream. sshtunnel doesn't wrap it (it only translates
@@ -821,6 +850,10 @@ _SSH_TUNNEL_CONNECT_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 4.0, 8.0)
 # instead. Postgres registers it in `PostgresSource.get_non_retryable_errors`; other sources using
 # this mixin at least get a readable message in place of a bare "EOFError".
 SSH_HANDSHAKE_EOF_ERROR = "SSH gateway closed the connection during the SSH handshake"
+
+
+class SSHTunnelConnectError(Exception):
+    """The SSH tunnel did not open, for a reason sshtunnel does not wrap in BaseSSHTunnelForwarderError."""
 
 
 def _release_failed_forwarder(forwarder: SSHTunnelForwarder) -> None:
@@ -857,42 +890,79 @@ def _release_failed_forwarder(forwarder: SSHTunnelForwarder) -> None:
                 logger.debug("data_imports.ssh_tunnel_cleanup_failed", error=str(e)[:200])
 
 
+def _record_gateway_errors(forwarder: SSHTunnelForwarder) -> list[Exception]:
+    """Collect the errors the forwarder hits while it connects to the gateway.
+
+    sshtunnel catches them in `_create_tunnels`, logs them and raises one fixed message, so this
+    wraps the forwarder's own connect step to keep the cause.
+    """
+    errors: list[Exception] = []
+    connect = forwarder._connect_to_gateway
+
+    def recording_connect():
+        try:
+            return connect()
+        except Exception as e:
+            errors.append(e)
+            raise
+
+    forwarder._connect_to_gateway = recording_connect  # ty: ignore[invalid-assignment]
+    return errors
+
+
+def _gateway_dropped_before_banner(error: Exception) -> bool:
+    # paramiko wraps the socket error of its banner read in SSHException, so the reset or EOF is
+    # the context of that exception.
+    return isinstance(error, paramiko.SSHException) and isinstance(error.__context__, ConnectionResetError | EOFError)
+
+
 @contextmanager
-def _connected_ssh_tunnel(ssh_tunnel: SSHTunnel, config, *, ssh_host: str) -> Generator[SSHTunnelForwarder]:
+def _connected_ssh_tunnel(
+    ssh_tunnel: SSHTunnel, config: TunnelTargetConfig, *, ssh_host: str
+) -> Generator[SSHTunnelForwarder]:
     """Yield a started forwarder, retrying a failed connect to the gateway.
 
     The retry covers the connect only. Once the tunnel is up, the caller's body runs inside the
     forwarder's own context, so a tunnel that drops part way through a sync still propagates on its
     first occurrence instead of restarting the sync.
     """
-    attempts = len(_SSH_TUNNEL_CONNECT_BACKOFF_SECONDS) + 1
+    backoff = _SSH_TUNNEL_CONNECT_BACKOFF_SECONDS
+    attempt = 0
     with ExitStack() as stack:
-        for attempt in range(attempts):
+        while True:
             forwarder = ssh_tunnel.get_tunnel(config.host, config.port, ssh_host=ssh_host)
+            gateway_errors = _record_gateway_errors(forwarder)
             try:
                 tunnel = stack.enter_context(forwarder)
             except BaseSSHTunnelForwarderError:
                 _release_failed_forwarder(forwarder)
-                if attempt == attempts - 1:
+                gateway_busy = any(_gateway_dropped_before_banner(e) for e in gateway_errors)
+                if gateway_busy and activity.in_activity():
+                    backoff = _SSH_TUNNEL_CONNECT_BACKOFF_SECONDS + _SSH_GATEWAY_BUSY_EXTRA_BACKOFF_SECONDS
+                if attempt >= len(backoff):
                     raise
                 logger.warning(
                     "data_imports.ssh_tunnel_connect_retry",
                     attempt=attempt + 1,
-                    attempts=attempts,
+                    attempts=len(backoff) + 1,
+                    gateway_busy=gateway_busy,
                 )
-                time.sleep(_SSH_TUNNEL_CONNECT_BACKOFF_SECONDS[attempt])
+                time.sleep(backoff[attempt] * random.uniform(*_SSH_TUNNEL_CONNECT_JITTER))
+                attempt += 1
                 continue
             except EOFError as e:
                 # Not one of the retried gateway-connect failures above, and retrying a dead
                 # handshake would just re-dial a port that isn't speaking SSH.
                 _release_failed_forwarder(forwarder)
-                raise Exception(SSH_HANDSHAKE_EOF_ERROR) from e
+                raise SSHTunnelConnectError(SSH_HANDSHAKE_EOF_ERROR) from e
             yield tunnel
             return
 
 
 @contextmanager
-def open_ssh_tunnel(config, team_id: int | None = None, source_type: str | None = None) -> Generator[tuple[str, int]]:
+def open_ssh_tunnel(
+    config: TunnelTargetConfig, team_id: int | None = None, source_type: str | None = None
+) -> Generator[tuple[str, int]]:
     """Yield `(host, port)` for a database connection, going through an SSH tunnel if configured."""
     with _logged_connection(config, team_id):
         ssh_config = _enabled_ssh_tunnel(config)
@@ -901,7 +971,7 @@ def open_ssh_tunnel(config, team_id: int | None = None, source_type: str | None 
 
             with _connected_ssh_tunnel(ssh_tunnel, config, ssh_host=_pinned_ssh_host(ssh_config, team_id)) as tunnel:
                 if tunnel is None:
-                    raise Exception("Can't open tunnel to SSH server")
+                    raise SSHTunnelConnectError("Can't open tunnel to SSH server")
 
                 yield _require_loopback(tunnel.local_bind_host), tunnel.local_bind_port
         else:
@@ -922,7 +992,7 @@ def make_ssh_tunnel_factory(
         ssh_tunnel = SSHTunnel.from_config(ssh_config)
 
         @contextmanager
-        def with_ssh_func():
+        def with_ssh_func() -> Generator[tuple[str, int]]:
             with _logged_connection(config, team_id):
                 # Resolved per reopen, not once when the factory is built, so a long-running
                 # sync that reopens the tunnel re-checks the host each time.
@@ -930,7 +1000,7 @@ def make_ssh_tunnel_factory(
                     ssh_tunnel, config, ssh_host=_pinned_ssh_host(ssh_config, team_id)
                 ) as tunnel:
                     if tunnel is None:
-                        raise Exception("Can't open tunnel to SSH server")
+                        raise SSHTunnelConnectError("Can't open tunnel to SSH server")
                     yield _require_loopback(tunnel.local_bind_host), tunnel.local_bind_port
 
         return with_ssh_func

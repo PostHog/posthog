@@ -24,6 +24,8 @@ import type {
     SkillsLibraryOptions,
 } from '@posthog/mcp/src/cli/library-types'
 
+import { queryTerminalBackground } from '@/brand/background'
+import type { Background } from '@/brand/draw'
 import { BUILD_DATE, VERSION } from '@/version'
 
 import { HogError } from './errors'
@@ -40,9 +42,10 @@ export interface ExecutableFile {
 
 // `timeoutMs` starts when the request leaves, so time spent waiting for --rate-limit doesn't count.
 // `skipRateLimit` marks a signed storage URL, which posthog-cli's --rate-limit doesn't count either.
+// `posthogApi` marks a request `sendRequest` sends to the PostHog API, whose answer can carry notices.
 export type RuntimeFetch = (
     input: string | URL | Request,
-    init?: RequestInit & { timeoutMs?: number; skipRateLimit?: boolean }
+    init?: RequestInit & { timeoutMs?: number; skipRateLimit?: boolean; posthogApi?: boolean }
 ) => Promise<Response>
 
 // The operating system's secret store: Keychain on macOS, Credential Manager on Windows and Secret
@@ -76,7 +79,11 @@ export interface Runtime {
     stdinIsTTY: boolean
     stdoutIsTTY: boolean
     stdoutHasColors: boolean
+    // 24 for millions of colors, 8 for 256, 4 for 16, 1 for none. The PostHog logo needs 24.
+    stdoutColorDepth: number
     stdoutColumns: number | undefined
+    // Undefined when the terminal doesn't say whether its background is dark or light.
+    terminalBackground: () => Promise<Background | undefined>
     writeStdout: (text: string) => void
     writeStderr: (text: string) => void
     fetch: RuntimeFetch
@@ -111,7 +118,8 @@ export interface Runtime {
     secrets: Secrets
     // Resolves to false when no process could start, and the caller then sends the batch itself.
     sendTelemetryInBackground: ((body: string) => Promise<boolean>) | undefined
-    // The project token for anonymous usage events. Undefined turns them off, as in tests.
+    // The token of PostHog's own project, for usage events and the feature flags that gate tools and
+    // skills. Undefined turns both off, as in tests.
     telemetryToken: string | undefined
     // Accepts any TLS certificate from here on, for every request, including the API tools' own.
     skipTlsVerification: () => void
@@ -329,6 +337,12 @@ async function isMusl(): Promise<boolean> {
 }
 
 export function processRuntime(): Runtime {
+    // getColorDepth reads NO_COLOR, FORCE_COLOR, COLORTERM and TERM.
+    const colorDepth = process.stdout.isTTY === true ? process.stdout.getColorDepth() : 1
+    // The background doesn't change while hog runs, so a run asks the terminal at most once.
+    let background: Promise<Background | undefined> | undefined
+    const terminalBackground = (): Promise<Background | undefined> =>
+        (background ??= queryTerminalBackground(process.env.COLORFGBG))
     return {
         env: process.env,
         platform: process.platform,
@@ -346,7 +360,9 @@ export function processRuntime(): Runtime {
         stdinIsTTY: process.stdin.isTTY === true,
         stdoutIsTTY: process.stdout.isTTY === true,
         stdoutHasColors: process.stdout.isTTY === true && process.stdout.hasColors(),
+        stdoutColorDepth: colorDepth,
         stdoutColumns: process.stdout.columns || undefined,
+        terminalBackground,
         writeStdout: (text) => {
             process.stdout.write(text)
         },
@@ -354,7 +370,7 @@ export function processRuntime(): Runtime {
             process.stderr.write(text)
         },
         fetch: (input, options) => {
-            const { timeoutMs, skipRateLimit: _skipRateLimit, ...init } = options ?? {}
+            const { timeoutMs, skipRateLimit: _skipRateLimit, posthogApi: _posthogApi, ...init } = options ?? {}
             return globalThis.fetch(
                 input,
                 timeoutMs === undefined ? init : { ...init, signal: AbortSignal.timeout(timeoutMs) }
@@ -428,7 +444,7 @@ export function processRuntime(): Runtime {
                 return false
             }
         },
-        prompts: clackPrompts(),
+        prompts: clackPrompts(colorDepth, terminalBackground),
         secrets: bunSecrets(FROM_SOURCE ? 'com.posthog.hog.dev' : 'com.posthog.hog'),
         telemetryToken: DEFAULT_TELEMETRY_TOKEN,
         sendTelemetryInBackground: async (body) => {

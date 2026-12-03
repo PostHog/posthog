@@ -151,7 +151,15 @@ class ClickHouseBytesLimitExceeded(ValidationError):
 class ClickHouseQueryTimeOut(APIException):
     user_safe = True
     status_code = 504
+    default_code = "query_timeout"
     default_detail = "Query has hit the max execution time before completing. See our docs for how to improve your query performance. You may need to materialize."
+
+
+class ClickHouseUDFTimeOut(ClickHouseQueryTimeOut):
+    # The funnel functions (aggregate_funnel_*) run in a fixed pool of external processes.
+    default_detail = (
+        "The funnel calculation timed out. Shorten the date range or remove some steps, then run the query again."
+    )
 
 
 class ClickHouseQueryMemoryLimitExceeded(APIException):

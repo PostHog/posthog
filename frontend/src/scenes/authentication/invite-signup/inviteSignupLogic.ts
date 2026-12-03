@@ -9,6 +9,8 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 import { ValidatedPasswordResult, validatePassword } from 'lib/components/PasswordStrength'
 import { getRelativeNextPath } from 'lib/utils/url'
+import { signupGenericError } from 'scenes/authentication/auth/signupLogic'
+import { radarSignalsFields, startRadarSignalsFor } from 'scenes/authentication/shared/radarSignalsLoader'
 import { getPasskeyErrorMessage } from 'scenes/settings/user/passkeys/utils'
 import type { RegistrationBeginResponse } from 'scenes/settings/user/passkeySettingsLogic'
 import { urls } from 'scenes/urls'
@@ -340,6 +342,8 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                         submitPayload.challenge_nonce = values.challengeNonce
                     }
 
+                    Object.assign(submitPayload, await radarSignalsFields(values.invite.radar_client_id))
+
                     const nextUrl = getRelativeNextPath(router.values.searchParams['next'], location)
                     if (nextUrl) {
                         submitPayload.next_url = nextUrl
@@ -365,7 +369,8 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                     // so one existing now was created by this submit — send them to login, not a
                     // misleading signup error.
                     const targetEmail = values.invite?.target_email
-                    if ((error.status === undefined || error.status >= 500) && targetEmail) {
+                    const isUnexpected = error.status === undefined || error.status >= 500
+                    if (isUnexpected && targetEmail) {
                         try {
                             // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
                             await api.create('api/signup/precheck', { email: targetEmail })
@@ -379,13 +384,18 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
                     }
 
                     actions.resetChallenge()
-                    posthog.captureException(e)
-                    actions.setSignupManualErrors({
-                        generic: {
-                            code: error.code,
-                            detail: error.detail,
-                        },
-                    })
+                    // A 4xx is input validation (e.g. a breached password) the form already shows
+                    if (isUnexpected) {
+                        posthog.captureException(e)
+                    } else {
+                        posthog.capture('invite signup rejected', {
+                            status: error.status,
+                            error_code: error.code,
+                            error_attr: error.attr,
+                            error_detail: error.detail,
+                        })
+                    }
+                    actions.setSignupManualErrors({ generic: signupGenericError(e) })
                     throw e
                 }
             },
@@ -423,6 +433,7 @@ export const inviteSignupLogic = kea<inviteSignupLogicType>([
             }
         },
         prevalidateInviteSuccess: ({ invite }) => {
+            startRadarSignalsFor(invite?.radar_client_id)
             if (invite?.first_name) {
                 actions.setSignupValue('first_name', invite.first_name)
             }

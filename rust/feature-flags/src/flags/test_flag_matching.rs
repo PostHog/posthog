@@ -5001,6 +5001,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_realtime_cohort_membership_from_provider_matches_flag_on_including_cohort() {
+        let context = TestContext::new(None).await;
+        let cohort_cache = Arc::new(CohortCacheManager::new(
+            context.non_persons_reader.clone(),
+            None,
+            None,
+        ));
+        let team = context.insert_new_team(None).await.unwrap();
+
+        let realtime_cohort = context
+            .insert_cohort_with_type_and_condition_type(
+                team.id,
+                Some("Realtime Cohort".to_string()),
+                plan_cohort_filters("enterprise"),
+                false,
+                Some(CohortType::Realtime),
+                Some(Utc::now()),
+                None,
+                Some(behavioral_condition_type()),
+                None,
+            )
+            .await
+            .unwrap();
+        let wrapper_cohort = context
+            .insert_cohort(
+                team.id,
+                Some("Wrapper Cohort".to_string()),
+                json!({
+                    "properties": {
+                        "type": "AND",
+                        "values": [{
+                            "type": "AND",
+                            "values": [
+                                {"key": "plan", "type": "person", "value": ["free"], "operator": "exact"},
+                                {"key": "id", "type": "cohort", "value": realtime_cohort.id}
+                            ]
+                        }]
+                    }
+                }),
+                false,
+            )
+            .await
+            .unwrap();
+
+        let distinct_id = "realtime_nested_member_user".to_string();
+        context
+            .insert_person(team.id, distinct_id.clone(), Some(json!({"plan": "free"})))
+            .await
+            .unwrap();
+
+        let flag = flag_targeting_cohort(team.id, wrapper_cohort.id);
+
+        let provider = Arc::new(FixedMembershipProvider::new(HashMap::from([(
+            realtime_cohort.id,
+            true,
+        )])));
+        let mut matcher = FeatureFlagMatcher::new(
+            distinct_id.clone(),
+            None,
+            team.id,
+            context.create_postgres_router(),
+            cohort_cache,
+            empty_group_type_cache(),
+            None,
+        )
+        .with_cohort_membership_provider(provider.clone())
+        .with_realtime_cohort_evaluation(true);
+
+        matcher
+            .prepare_flag_evaluation_state(&[&flag])
+            .await
+            .unwrap();
+
+        let result = matcher.get_match(&flag, None, None, None, &None).unwrap();
+
+        assert!(
+            result.matches,
+            "The wrapper should read the provider's membership for the realtime cohort it includes"
+        );
+        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn test_realtime_cohort_provider_error_degrades_to_non_member() {
         let context = TestContext::new(None).await;
         let cohort_cache = Arc::new(CohortCacheManager::new(
@@ -5260,6 +5343,108 @@ mod tests {
 
         assert!(!result.matches);
         assert_eq!(result.reason, FeatureFlagMatchReason::NoConditionMatch);
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum NullIsSetTarget {
+        PersonFilter,
+        DetailedAnalysis,
+        PersonPropertyCohort,
+        V2Predicate,
+    }
+
+    #[rstest::rstest]
+    #[case::person_filter_on(NullIsSetTarget::PersonFilter, true, false)]
+    #[case::person_filter_off(NullIsSetTarget::PersonFilter, false, true)]
+    #[case::detailed_analysis_on(NullIsSetTarget::DetailedAnalysis, true, false)]
+    #[case::detailed_analysis_off(NullIsSetTarget::DetailedAnalysis, false, true)]
+    #[case::cohort_on(NullIsSetTarget::PersonPropertyCohort, true, false)]
+    #[case::cohort_off(NullIsSetTarget::PersonPropertyCohort, false, true)]
+    #[case::v2_on(NullIsSetTarget::V2Predicate, true, false)]
+    #[case::v2_off(NullIsSetTarget::V2Predicate, false, true)]
+    #[tokio::test]
+    async fn test_is_set_on_null_person_property_follows_null_counts_as_not_set(
+        #[case] target: NullIsSetTarget,
+        #[case] null_counts_as_not_set: bool,
+        #[case] expected_enabled: bool,
+    ) {
+        let context = TestContext::new(None).await;
+        let team = context.insert_new_team(None).await.unwrap();
+        let distinct_id = Uuid::new_v4().to_string();
+        context
+            .insert_person(team.id, distinct_id.clone(), Some(json!({"plan": null})))
+            .await
+            .unwrap();
+
+        let is_set_on_plan =
+            json!([{"key": "plan", "type": "person", "operator": "is_set", "value": "is_set"}]);
+        let flag = match target {
+            NullIsSetTarget::PersonFilter | NullIsSetTarget::DetailedAnalysis => {
+                person_property_flag(1, team.id, "null_is_set", "plan", OperatorType::IsSet)
+            }
+            NullIsSetTarget::PersonPropertyCohort => {
+                let cohort = context
+                    .insert_cohort(
+                        team.id,
+                        Some("Plan is set".to_string()),
+                        json!({
+                            "properties": {
+                                "type": "OR",
+                                "values": [{"type": "AND", "values": is_set_on_plan}]
+                            }
+                        }),
+                        false,
+                    )
+                    .await
+                    .unwrap();
+                flag_targeting_cohort(team.id, cohort.id)
+            }
+            NullIsSetTarget::V2Predicate => v2_person_flag(team.id, "null_is_set", is_set_on_plan),
+        };
+
+        let cohort_cache = Arc::new(CohortCacheManager::new(
+            context.non_persons_reader.clone(),
+            None,
+            None,
+        ));
+        let detailed_analysis = matches!(target, NullIsSetTarget::DetailedAnalysis);
+        let mut matcher = FeatureFlagMatcher::new(
+            distinct_id,
+            None,
+            team.id,
+            context.create_postgres_router(),
+            cohort_cache,
+            empty_group_type_cache(),
+            None,
+        )
+        .with_null_counts_as_not_set(null_counts_as_not_set)
+        .with_detailed_analysis(detailed_analysis);
+
+        let response = matcher
+            .evaluate_all_feature_flags(
+                flag_list_with_metadata(vec![flag.clone()]),
+                None,
+                None,
+                None,
+                Uuid::new_v4(),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+
+        let details = &response.flags[&flag.key];
+        assert!(!details.failed, "{target:?} must evaluate, not fail");
+        assert_eq!(details.enabled, expected_enabled, "{target:?}");
+        if detailed_analysis {
+            let conditions = details.conditions.as_ref().expect("analysis conditions");
+            let plan = conditions[0]
+                .properties
+                .iter()
+                .find(|p| p.key == "plan")
+                .unwrap();
+            assert_eq!(plan.matched, expected_enabled);
+        }
     }
 
     #[tokio::test]

@@ -48,7 +48,7 @@ async fn parse(
         }
     };
     let Some(team) = team else {
-        tracing::warn!(token_with_no_team = %token, "team_not_found");
+        tracing::warn!("team_not_found");
         count_dropped("team_not_found");
         return Ok(drop("team_not_found"));
     };

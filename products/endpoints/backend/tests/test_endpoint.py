@@ -56,6 +56,7 @@ class TestEndpoint(ClickhouseTestMixin, APIBaseTest):
             "explain": None,
             "filters": None,
             "kind": "HogQLQuery",
+            "limit": None,
             "modifiers": None,
             "name": None,
             "offset": None,
@@ -353,6 +354,7 @@ class TestEndpoint(ClickhouseTestMixin, APIBaseTest):
             "explain": None,
             "filters": None,
             "kind": "HogQLQuery",
+            "limit": None,
             "modifiers": None,
             "name": None,
             "offset": None,
@@ -1373,6 +1375,19 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(sorted(response_data["tags"]), ["alpha", "beta"])
         self.assertEqual(Tag.objects.filter(team_id=self.team.id).count(), 2)
 
+        logs = list(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="Endpoint", item_id=response_data["id"]).values(
+                "activity", "detail"
+            )
+        )
+        self.assertEqual([log["activity"] for log in logs], ["created"], logs)
+        detail = logs[0]["detail"]
+        assert detail is not None
+        self.assertEqual(
+            [(c["field"], c["after"]) for c in detail["changes"]],
+            [("tags", ["alpha", "beta"])],
+        )
+
     def test_create_without_tags_returns_empty_list(self):
         response_data = self._create("ep_no_tags")
         self.assertEqual(response_data["tags"], [])
@@ -1388,6 +1403,35 @@ class TestEndpointTags(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(status.HTTP_200_OK, response.status_code, response.json())
         self.assertEqual(response.json()["tags"], ["gamma"])
+
+        logs = list(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="Endpoint", activity="updated").values("detail")
+        )
+        self.assertEqual(len(logs), 1, logs)
+        detail = logs[0]["detail"]
+        assert detail is not None
+        self.assertEqual(
+            [(c["field"], c["before"], c["after"]) for c in detail["changes"]],
+            [("tags", ["alpha", "beta"], ["gamma"])],
+        )
+
+    def test_tag_merge_is_logged_on_the_endpoint(self):
+        from posthog.models import Tag
+        from posthog.tag_management import merge_tags
+
+        endpoint_id = self._create("ep_merge", tags=["alpha"])["id"]
+        target = Tag.objects.create(team=self.team, name="beta")
+        source = Tag.objects.get(team=self.team, name="alpha")
+        ActivityLog.objects.all().delete()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            merge_tags(self.team.id, source.id, target.id, self.user)
+
+        changes: list[tuple[str, object, object]] = []
+        for log in ActivityLog.objects.filter(scope="Endpoint", item_id=endpoint_id):
+            assert log.detail is not None
+            changes.extend((c["field"], c["before"], c["after"]) for c in log.detail["changes"])
+        self.assertCountEqual(changes, [("tag", "alpha", None), ("tag", None, "beta")])
 
     def test_patch_with_empty_list_clears_tags(self):
         from posthog.models import Tag

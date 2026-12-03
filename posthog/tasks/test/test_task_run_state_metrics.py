@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, ClassVar, Optional
 
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -8,8 +9,10 @@ from django.db import OperationalError, ProgrammingError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
+import requests_mock
 from parameterized import parameterized
 from prometheus_client import CollectorRegistry
+from temporalio.client import WorkflowExecutionStatus
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.models import Organization, Team
@@ -321,7 +324,13 @@ class TestCaptureTaskStatusShadowMetrics(TestCase):
         context.__enter__ = MagicMock(return_value=registry)
         context.__exit__ = MagicMock(return_value=False)
 
-        with patch("posthog.tasks.tasks.pushed_metrics_registry", return_value=context):
+        with (
+            patch("posthog.tasks.tasks.pushed_metrics_registry", return_value=context),
+            patch("posthog.temporal.common.client.sync_connect") as connect,
+        ):
+            connect.return_value.get_workflow_handle.return_value.describe = AsyncMock(
+                return_value=SimpleNamespace(status=WorkflowExecutionStatus.RUNNING)
+            )
             capture_task_status_shadow_metrics()
 
         labels = {"stored_status": "queued", "derived_status": "running"}
@@ -332,7 +341,7 @@ class TestCaptureTaskStatusShadowMetrics(TestCase):
         task.refresh_from_db()
         assert task.status == Task.Status.RUNNING
 
-    def test_ends_a_quiet_run_of_a_profile_the_sweep_enforces(self) -> None:
+    def test_ends_a_quiet_run_whose_workflow_is_gone(self) -> None:
         Task = apps.get_model("tasks", "Task")
         TaskRun = apps.get_model("tasks", "TaskRun")
         organization = Organization.objects.create(name="Test Org")
@@ -351,10 +360,6 @@ class TestCaptureTaskStatusShadowMetrics(TestCase):
 
         with (
             patch("posthog.tasks.tasks.pushed_metrics_registry", return_value=context),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={"user": "enforce"},
-            ),
             patch("posthog.temporal.common.client.sync_connect") as connect,
         ):
             connect.return_value.get_workflow_handle.return_value.describe = AsyncMock(
@@ -366,7 +371,11 @@ class TestCaptureTaskStatusShadowMetrics(TestCase):
         assert run.status == TaskRun.Status.FAILED
         assert registry.get_sample_value("posthog_tasks_stale_live_runs_swept", {"profile": "user"}) == 1
 
-    @override_settings(SANDBOX_AI_GATEWAY_URL="https://gateway.example.com", SANDBOX_AI_GATEWAY_MINT_KEY="phs_test")
+    @override_settings(
+        SANDBOX_AI_GATEWAY_URL="https://gateway.example.com",
+        SANDBOX_AI_GATEWAY_WORKER_URL="http://localhost:18080",
+        SANDBOX_AI_GATEWAY_MINT_KEY="phs_test",
+    )
     def test_revokes_the_gateway_tokens_of_a_run_that_ended(self) -> None:
         Task = apps.get_model("tasks", "Task")
         TaskRun = apps.get_model("tasks", "TaskRun")
@@ -389,18 +398,11 @@ class TestCaptureTaskStatusShadowMetrics(TestCase):
 
         with (
             patch("posthog.tasks.tasks.pushed_metrics_registry", return_value=context),
-            patch(
-                "products.tasks.backend.stale_runs.posthoganalytics.get_feature_flag_payload",
-                return_value={"user": "enforce"},
-            ),
-            patch(
-                "products.tasks.backend.temporal.process_task.ai_gateway_token.requests.post",
-                return_value=MagicMock(status_code=200),
-            ),
+            requests_mock.Mocker() as gateway,
         ):
+            gateway.post("http://localhost:18080/v1/tokens/revoke", status_code=200)
             capture_task_status_shadow_metrics()
 
         run.refresh_from_db()
         assert "gateway_token_hashes" not in run.state
-        labels = {"profile": "user", "outcome": "revoked"}
-        assert registry.get_sample_value("posthog_tasks_ended_run_gateway_tokens", labels) == 1
+        assert registry.get_sample_value("posthog_tasks_ended_run_gateway_tokens", {"profile": "user"}) == 1

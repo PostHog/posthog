@@ -16,8 +16,15 @@ interface SidebarRowProps {
     action?: JSX.Element | null
     /** Keeps the action shown without a hover, for a state the row must always show, like a star. */
     actionVisible?: boolean
+    hideTitle?: boolean
     dataAttr?: string
     onClick?: () => void
+}
+
+function allowPlaceDrag(event: React.MouseEvent<HTMLElement> | React.PointerEvent<HTMLElement>): void {
+    if (event.button === 0 && event.currentTarget.closest('[data-places-drag]')) {
+        event.stopPropagation()
+    }
 }
 
 export function SidebarRowIcon({ icon }: { icon: JSX.Element }): JSX.Element {
@@ -42,48 +49,40 @@ export function SidebarRow({
     variant,
     action,
     actionVisible = false,
+    hideTitle = false,
     dataAttr,
     onClick,
 }: SidebarRowProps): JSX.Element {
     return (
-        <div className="group/row relative flex min-w-0 items-center">
+        <div
+            onMouseDownCapture={allowPlaceDrag}
+            onPointerDownCapture={allowPlaceDrag}
+            className={cn(
+                'SidebarRow group/row relative flex min-w-0 items-center',
+                action && 'SidebarRow--hasAction',
+                actionVisible && 'SidebarRow--actionVisible'
+            )}
+        >
             <SidebarOption
                 value={value}
                 to={to}
                 active={active}
                 variant={variant}
-                title={label}
+                title={hideTitle ? undefined : label}
                 data-attr={dataAttr}
                 // Capture-phase, so Cmd/Ctrl-clicks count too: the link's own handler returns
                 // for those before it calls onClick. Middle-clicks only fire auxclick.
                 onClickCapture={onClick}
                 onAuxClick={(event) => event.button === 1 && onClick?.()}
-                className={cn(action && 'pr-8')}
+                className="SidebarRow__option"
             >
                 {icon && <SidebarRowIcon icon={icon} />}
                 <span className="min-w-0 flex-1 truncate">{label}</span>
                 {meta && (
-                    <span
-                        className={cn(
-                            'shrink-0 text-xs font-normal text-muted-foreground',
-                            // The hover action takes the meta's place at the end of the row.
-                            action && 'group-hover/row:invisible group-focus-within/row:invisible'
-                        )}
-                    >
-                        {meta}
-                    </span>
+                    <span className="SidebarRow__meta shrink-0 text-xs font-normal text-muted-foreground">{meta}</span>
                 )}
             </SidebarOption>
-            {action && (
-                <span
-                    className={cn(
-                        'absolute right-1 flex items-center transition-opacity',
-                        !actionVisible && 'opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100'
-                    )}
-                >
-                    {action}
-                </span>
-            )}
+            {action && <span className="SidebarRow__action absolute right-1 flex items-center">{action}</span>}
         </div>
     )
 }

@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto'
 
 import { mapErrorToAuthResponse, withoutStepUpChallenge } from '@/lib/auth-errors'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { readClientConversation, type ClientConversation } from '@/lib/client-conversation'
 import { isLegacyDialectOnlyClient } from '@/lib/client-detection'
 import { MCP_SERVER_NAME, MCP_SERVER_VERSION } from '@/lib/constants'
 import { McpSessionResetRequiredError, SESSION_RESET_REQUIRED_REASON } from '@/lib/errors'
@@ -39,6 +40,7 @@ import {
     STATELESS_PROTOCOL_VERSION,
     validateModernRequest,
 } from '@/lib/stateless-protocol'
+import { getServedSkillFeatureFlags } from '@/skills/served-skills'
 
 import { trackInitEvent } from './analytics'
 import { OmnibusSkillsCache } from './cache/OmnibusSkillsCache'
@@ -47,7 +49,8 @@ import { getEnv, MCP_EXEC_SKILLS_FEATURE_FLAG } from './constants'
 import { GuidanceEngine } from './guidance/engine'
 import { InstructionsBuilder } from './instructions'
 import { InterviewRecruitment, InterviewRequestError } from './interview-recruitment'
-import { initDurationSeconds, initTotal } from './metrics'
+import { carriesContextHandle } from './mcp-context'
+import { initDurationSeconds, initStepDurationSeconds, initTotal } from './metrics'
 import { RequestStateResolver, type ResolvedState } from './request-state-resolver'
 import { ResourceCatalog } from './resource-catalog'
 import { SkillCatalogService } from './skill-catalog-service'
@@ -121,6 +124,13 @@ function echoedConversationId(request: JSONRPCRequest): string | undefined {
     return id && SDK_CONVERSATION_ID.test(id) ? id : undefined
 }
 
+function metaClientConversation(request: JSONRPCRequest, props: RequestProperties): ClientConversation | undefined {
+    return readClientConversation(
+        { userAgent: props.clientUserAgent, clientName: props.mcpClientName },
+        request.params?._meta
+    )
+}
+
 type JsonRpcResultResponse = { jsonrpc: typeof JSONRPC_VERSION; id: number | string; result: unknown }
 type JsonRpcErrorResponse = {
     jsonrpc: typeof JSONRPC_VERSION
@@ -167,7 +177,10 @@ class McpDispatcher {
         this.catalog = catalog
         const omnibusSkills = env.POSTHOG_MCP_OMNIBUS_SKILLS === 'off' ? undefined : new OmnibusSkillsCache(redis)
         this.resourceCatalog = new ResourceCatalog(env, redis, omnibusSkills)
-        this.stateResolver = new RequestStateResolver(catalog, redis, env)
+        // A context-mill skill names its flag in its header, so the set of flags changes with the loaded release.
+        this.stateResolver = new RequestStateResolver(catalog, redis, env, () =>
+            getServedSkillFeatureFlags(this.skillCatalogService.getServedSkills())
+        )
         this.instructionsBuilder = new InstructionsBuilder(GUIDELINES)
         this.skillCatalogService = new SkillCatalogService(redis, {
             archiveUrl: env.POSTHOG_MCP_SKILLS_URL,
@@ -286,9 +299,10 @@ class McpDispatcher {
 
         if (!props.mcpSessionId && requests.length === 1 && requests[0]!.method === Method.ToolsCall) {
             props.mcpConversationId = echoedConversationId(requests[0]!) ?? props.mcpConversationId
+            props.clientConversation = metaClientConversation(requests[0]!, props)
         }
 
-        const carriedContextHandle = Boolean(props.mcpSessionId || props.mcpConversationId)
+        const carriedContextHandle = carriesContextHandle(props)
         const sessionlessBatch = wasArray && !props.mcpSessionId
         const lookups = sessionlessBatch ? new StateLookupCache() : undefined
         const needsState = !sessionlessBatch && requests.some((r) => TRACKED_METHODS.has(r.method))
@@ -378,6 +392,7 @@ class McpDispatcher {
                 const itemProps = { ...props }
                 if (request.method === Method.ToolsCall) {
                     itemProps.mcpConversationId = echoedConversationId(request) ?? props.mcpConversationId
+                    itemProps.clientConversation = metaClientConversation(request, props)
                 }
                 let itemState: ResolvedState | undefined
                 try {
@@ -396,7 +411,7 @@ class McpDispatcher {
                     itemProps,
                     withoutStepUp(itemState),
                     getPublicUrl(req).origin,
-                    Boolean(itemProps.mcpSessionId || itemProps.mcpConversationId)
+                    carriesContextHandle(itemProps)
                 )
             })
         )
@@ -611,6 +626,9 @@ class McpDispatcher {
             const instructions = this.instructionsBuilder.build(state)
 
             initDurationSeconds.observe(props.requestStartTime ? (Date.now() - props.requestStartTime) / 1000 : 0)
+            for (const [step, seconds] of Object.entries(state.stepSeconds)) {
+                initStepDurationSeconds.observe({ step }, seconds)
+            }
             initTotal.inc({ status: 'success' })
 
             void trackInitEvent(state)

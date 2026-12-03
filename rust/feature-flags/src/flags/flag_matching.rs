@@ -45,6 +45,7 @@ use crate::properties::property_models::{PropertyFilter, PropertyType};
 use crate::rayon_dispatcher::RayonDispatcher;
 use crate::utils::deadline::before_deadline;
 use crate::utils::graph_utils::PrecomputedDependencyGraph;
+use crate::utils::token_log::redact_secret_keys;
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -484,6 +485,7 @@ pub struct FeatureFlagMatcher {
     /// When false, realtime cohorts are treated as non-members.
     enable_realtime_cohort_evaluation: bool,
     use_explicit_exact_matching: bool,
+    null_counts_as_not_set: bool,
     membership_stamp_policy: MembershipStampPolicy,
     /// Cohort definitions preloaded from the flags hypercache.
     /// When present, scoped to only the cohorts referenced by flags (including transitive deps),
@@ -644,7 +646,7 @@ impl HashKeyOverrideLookup {
                         Err(e) => {
                             error!(
                                     "Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}",
-                                    self.team_id, self.distinct_id, e
+                                    self.team_id, redact_secret_keys(&self.distinct_id), e
                                 );
                             (None, true)
                         }
@@ -710,7 +712,7 @@ impl HashKeyOverrideLookup {
     /// Returns a tuple containing:
     /// - Option<HashMap<String, String>>: The hash key overrides if successfully retrieved, None if there was an error
     /// - bool: Whether there was an error during processing (true = error occurred)
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn process_hash_key_override(
         &self,
         hash_key: String,
@@ -732,7 +734,7 @@ impl HashKeyOverrideLookup {
             Err(e) => {
                 error!(
                     "Failed to check if hash key override should be written for team {} distinct_id {}: {:?}",
-                    self.team_id, self.distinct_id, e
+                    self.team_id, redact_secret_keys(&self.distinct_id), e
                 );
                 inc(
                     FLAG_EVALUATION_ERROR_COUNTER,
@@ -749,7 +751,7 @@ impl HashKeyOverrideLookup {
             if self.skip_writes {
                 tracing::debug!(
                     team_id = self.team_id,
-                    distinct_id = %self.distinct_id,
+                    distinct_id = %redact_secret_keys(&self.distinct_id),
                     "SKIP_WRITES: skipping hash key override write to PostgreSQL"
                 );
             } else {
@@ -766,7 +768,7 @@ impl HashKeyOverrideLookup {
                 )
                 .await
                 {
-                    error!("Failed to set feature flag hash key overrides for team {} distinct_id {} hash_key {}: {:?}", self.team_id, self.distinct_id, hash_key, e);
+                    error!("Failed to set feature flag hash key overrides for team {} distinct_id {} hash_key {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), redact_secret_keys(&hash_key), e);
                     inc(
                         FLAG_EVALUATION_ERROR_COUNTER,
                         &[("reason".to_string(), e.evaluation_error_code())],
@@ -817,7 +819,7 @@ impl HashKeyOverrideLookup {
         {
             Ok(overrides) => (Some(overrides), false),
             Err(e) => {
-                error!("Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}", self.team_id, self.distinct_id, e);
+                error!("Failed to get feature flag hash key overrides for team {} distinct_id {}: {:?}", self.team_id, redact_secret_keys(&self.distinct_id), e);
                 inc(
                     FLAG_EVALUATION_ERROR_COUNTER,
                     &[("reason".to_string(), e.evaluation_error_code())],
@@ -858,6 +860,7 @@ impl FeatureFlagMatcher {
             filtered_out_flag_ids: HashSet::new(),
             enable_realtime_cohort_evaluation: false,
             use_explicit_exact_matching: false,
+            null_counts_as_not_set: false,
             membership_stamp_policy: MembershipStampPolicy::default(),
             preloaded_cohorts: None,
             detailed_analysis: false,
@@ -920,6 +923,16 @@ impl FeatureFlagMatcher {
         self
     }
 
+    pub fn with_null_counts_as_not_set(mut self, enable: bool) -> Self {
+        self.null_counts_as_not_set = enable;
+        self
+    }
+
+    fn property_matching_context(&self) -> PropertyMatchingContext {
+        PropertyMatchingContext::new(self.timezone, self.use_explicit_exact_matching)
+            .with_null_counts_as_not_set(self.null_counts_as_not_set)
+    }
+
     pub fn with_membership_stamp_policy(mut self, policy: MembershipStampPolicy) -> Self {
         self.membership_stamp_policy = policy;
         self
@@ -959,7 +972,7 @@ impl FeatureFlagMatcher {
     /// ## Returns
     ///
     /// * `FlagsResponse` - The result containing flag evaluations and any errors.
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id, flags_len = feature_flags.flags.len()))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id), flags_len = feature_flags.flags.len()))]
     #[allow(clippy::too_many_arguments)]
     pub async fn evaluate_all_feature_flags(
         &mut self,
@@ -1145,7 +1158,7 @@ impl FeatureFlagMatcher {
             target_properties,
             cohorts,
             cached_matches,
-            PropertyMatchingContext::new(self.timezone, self.use_explicit_exact_matching),
+            self.property_matching_context(),
         )
     }
 
@@ -1375,7 +1388,7 @@ impl FeatureFlagMatcher {
 
     /// Prepares evaluation state for flags that require database properties.
     /// Returns true if there were errors during preparation.
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn prepare_evaluation_state_if_needed(
         &mut self,
         flags: &[&FeatureFlag],
@@ -1449,7 +1462,9 @@ impl FeatureFlagMatcher {
 
         error!(
             "Error preparing flag evaluation state for team {} distinct_id {}: {:?}",
-            self.team_id, self.distinct_id, error
+            self.team_id,
+            redact_secret_keys(&self.distinct_id),
+            error
         );
 
         let reason = error.evaluation_error_code();
@@ -1469,7 +1484,7 @@ impl FeatureFlagMatcher {
     /// Sequential: borrows flags by reference (zero-copy).
     /// Parallel: moves owned flags into a rayon task via oneshot channel.
     #[allow(clippy::too_many_arguments)]
-    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %self.distinct_id))]
+    #[instrument(skip_all, fields(team_id = %self.team_id, distinct_id = %redact_secret_keys(&self.distinct_id)))]
     async fn evaluate_flags_in_level(
         &mut self,
         flags: Vec<FeatureFlag>,
@@ -1611,10 +1626,7 @@ impl FeatureFlagMatcher {
                         Some(&self.flag_evaluation_state.flag_evaluation_results),
                         Some(&self.flag_evaluation_state.failed_flag_ids),
                         Some(&cohort_matches),
-                        PropertyMatchingContext::new(
-                            self.timezone,
-                            self.use_explicit_exact_matching,
-                        ),
+                        self.property_matching_context(),
                     )
                 } else {
                     FlagDetails::create(flag, flag_match)
@@ -1628,7 +1640,7 @@ impl FeatureFlagMatcher {
                 match e {
                     FlagError::DependencyNotFound(dependency_type, dependency_id) => warn!(
                         "Feature flag '{}' targeting deleted {} with id {} for distinct_id '{}': {:?}",
-                        flag.key, dependency_type, dependency_id, self.distinct_id, e
+                        flag.key, dependency_type, dependency_id, redact_secret_keys(&self.distinct_id), e
                     ),
                     // The failed dependency already logged its own error.
                     FlagError::DependencyFailed(dependency_id) => debug!(
@@ -1642,7 +1654,7 @@ impl FeatureFlagMatcher {
                     ),
                     _ => error!(
                         "Error evaluating feature flag '{}' for distinct_id '{}': {:?}",
-                        flag.key, self.distinct_id, e
+                        flag.key, redact_secret_keys(&self.distinct_id), e
                     ),
                 }
 
@@ -2296,6 +2308,7 @@ impl FeatureFlagMatcher {
             properties,
             timezone: self.timezone,
             use_explicit_exact_matching: self.use_explicit_exact_matching,
+            null_counts_as_not_set: self.null_counts_as_not_set,
             now: self.now,
         })?;
         // `/flags?v=2` reports these v1 reasons; `/flags?v=4` reports the evaluator's own code.
@@ -2463,10 +2476,7 @@ impl FeatureFlagMatcher {
                         filter,
                         props,
                         partial_props,
-                        PropertyMatchingContext::new(
-                            self.timezone,
-                            self.use_explicit_exact_matching,
-                        ),
+                        self.property_matching_context(),
                     )
                     .unwrap_or(false)
                     {
@@ -3149,7 +3159,9 @@ impl FeatureFlagMatcher {
             Err(e) => {
                 error!(
                     "Error fetching properties for team {} distinct_id {}: {:?}",
-                    self.team_id, self.distinct_id, e
+                    self.team_id,
+                    redact_secret_keys(&self.distinct_id),
+                    e
                 );
                 db_fetch_timer.label("outcome", "error").fin();
                 return Err(e);

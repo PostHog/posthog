@@ -1,15 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, relative, resolve } from 'node:path'
 import { z } from 'zod'
 
 import { readJson } from '../src/testing'
 import type { Artifact } from '../src/updates/manifest'
+import { NoticeSchema } from '../src/updates/notices'
 import { archiveName, rustTarget, shippedBinaries, TARGETS } from '../src/updates/targets'
 import { buildManifest, sha256Sums, wrapperPackageJson } from './artifacts'
+import noticesFile from './notices.generated.json' with { type: 'json' }
 
 const launcher = createRequire(import.meta.url)('./npm/hog.cjs') as {
     targetId: (platform: string, arch: string, musl: boolean) => string | undefined
@@ -75,9 +77,9 @@ const IS_LATEST = join(import.meta.dir, 'is-latest.ts')
 // The publishing job promotes only on "true", so anything it can't compare must fail instead of answering.
 describe('is-latest', () => {
     test.each([
-        ['an older latest', '{"version":"0.1.0-alpha.2"}', 0, 'true'],
-        ['the same version', '{"version":"0.1.0-alpha.3"}', 0, 'true'],
-        ['a newer latest', '{"version":"0.2.0"}', 0, 'false'],
+        ['an older latest', '{"version":"1.1.0-alpha.2"}', 0, 'true'],
+        ['the same version', '{"version":"1.1.0-alpha.3"}', 0, 'true'],
+        ['a newer latest', '{"version":"1.2.0"}', 0, 'false'],
         ['a manifest with no version', '{}', 1, ''],
         ['a version that is not semver', '{"version":"latest"}', 1, ''],
         ['a file that is not JSON', '<Error><Code>AccessDenied</Code></Error>', 1, ''],
@@ -85,7 +87,7 @@ describe('is-latest', () => {
         const path = join(await mkdtemp(join(tmpdir(), 'hog-latest-')), 'manifest.json')
         await writeFile(path, manifest)
 
-        const child = Bun.spawnSync([process.execPath, IS_LATEST, '--version', '0.1.0-alpha.3', '--current', path])
+        const child = Bun.spawnSync([process.execPath, IS_LATEST, '--version', '1.1.0-alpha.3', '--current', path])
 
         expect(child.exitCode).toBe(exitCode)
         expect(child.stdout.toString().trim()).toBe(stdout)
@@ -221,20 +223,20 @@ function receiptPath(release: FakeRelease): string {
 
 describe.skipIf(process.platform === 'win32' || !here)('install.sh', () => {
     test('installs the latest release and records the install', async () => {
-        const release = await fakeRelease('0.1.0-alpha.3', 'bucket')
+        const release = await fakeRelease('1.1.0-alpha.3', 'bucket')
 
         const result = await install(release)
 
         expect(result.stderr).toBe('')
         expect(result.exitCode).toBe(0)
-        expect(result.stdout).toContain(`Installed hog 0.1.0-alpha.3 to ${release.installDir}/hog.`)
+        expect(result.stdout).toContain(`Installed hog 1.1.0-alpha.3 to ${release.installDir}/hog.`)
         expect(result.stdout).toContain(`export PATH="${release.installDir}:$PATH"`)
-        expect(await readFile(join(release.installDir, 'hog-worker'), 'utf8')).toContain('echo worker 0.1.0-alpha.3')
+        expect(await readFile(join(release.installDir, 'hog-worker'), 'utf8')).toContain('echo worker 1.1.0-alpha.3')
         expect((await stat(join(release.installDir, 'hog-worker'))).mode & 0o111).toBe(0o111)
         expect(await Bun.file(receiptPath(release)).json()).toEqual({
             method: 'script',
             install_dir: release.installDir,
-            version: '0.1.0-alpha.3',
+            version: '1.1.0-alpha.3',
             target: here,
         })
     })
@@ -336,7 +338,7 @@ test('install.sh closes its PowerShell comment exactly once, after the sh code',
 test.skipIf(!Bun.which('npm'))('the npm launcher package installs the hog command', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'hog-npm-'))
     await mkdir(join(folder, 'bin'))
-    await writeFile(join(folder, 'package.json'), JSON.stringify(wrapperPackageJson('0.1.0-alpha.1')))
+    await writeFile(join(folder, 'package.json'), JSON.stringify(wrapperPackageJson('1.1.0-alpha.1')))
     await writeFile(join(folder, 'bin', 'hog.cjs'), await readFile(join(import.meta.dir, 'npm', 'hog.cjs')))
 
     const pack = Bun.spawnSync(['npm', 'pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: folder })
@@ -344,7 +346,7 @@ test.skipIf(!Bun.which('npm'))('the npm launcher package installs the hog comman
     expect(pack.exitCode).toBe(0)
     const [tarball] = readJson(pack.stdout.toString(), PackOutput)
     expect(tarball!.files.map((file) => file.path).sort()).toEqual(['bin/hog.cjs', 'package.json'])
-    expect(wrapperPackageJson('0.1.0-alpha.1').bin).toEqual({ hog: 'bin/hog.cjs' })
+    expect(wrapperPackageJson('1.1.0-alpha.1').bin).toEqual({ hog: 'bin/hog.cjs' })
     expect((await readFile(join(folder, 'bin', 'hog.cjs'), 'utf8')).startsWith('#!/usr/bin/env node\n')).toBe(true)
 })
 
@@ -403,3 +405,57 @@ test.skipIf(!Bun.which('zip') || !Bun.which('unzip'))(
         expect(await readFile(join(out, 'hog.rb'), 'utf8')).toContain('bin.install Dir["*"]')
     }
 )
+
+describe('release notices', () => {
+    test('every notice CLI_NOTICES generates reaches hogs as written', () => {
+        expect(z.array(NoticeSchema).parse(noticesFile.notices)).toEqual(noticesFile.notices)
+    })
+})
+
+const HOG = resolve(import.meta.dir, '..')
+// Runtime imports only, because `import type` is erased. A `type` name inside braces still loads the module.
+const RUNTIME_IMPORT = /^\s*(?:import|export)\s+(?!type\b)(?:[^'"]*?\sfrom\s+)?['"]([^'"]+)['"]/gm
+
+function runtimeImports(entry: string): { files: string[]; packages: string[] } {
+    const files = new Set<string>()
+    const packages = new Set<string>()
+    const visit = (file: string): void => {
+        if (files.has(file)) {
+            return
+        }
+        files.add(file)
+        if (!file.endsWith('.ts')) {
+            return
+        }
+        for (const [, specifier] of readFileSync(file, 'utf8').matchAll(RUNTIME_IMPORT)) {
+            if (specifier!.startsWith('node:')) {
+                continue
+            }
+            const base = specifier!.startsWith('@/')
+                ? join(HOG, 'src', specifier!.slice(2))
+                : specifier!.startsWith('.')
+                  ? resolve(dirname(file), specifier!)
+                  : undefined
+            if (base === undefined) {
+                packages.add(specifier!)
+                continue
+            }
+            const found = [base, `${base}.ts`, join(base, 'index.ts')].find(
+                (path) => existsSync(path) && statSync(path).isFile()
+            )
+            visit(found ?? base)
+        }
+    }
+    visit(entry)
+    return { files: [...files].map((file) => relative(HOG, file)).sort(), packages: [...packages].sort() }
+}
+
+describe('the publish job', () => {
+    // release-hog.yml's publish job checks out only these folders and installs no packages.
+    test('can load release/package.ts from what it checks out', () => {
+        const { files, packages } = runtimeImports(join(HOG, 'release/package.ts'))
+
+        expect(packages).toEqual([])
+        expect(files.filter((file) => !file.startsWith('release/') && !file.startsWith('src/updates/'))).toEqual([])
+    })
+})

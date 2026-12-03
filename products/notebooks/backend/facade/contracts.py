@@ -17,6 +17,73 @@ from uuid import UUID
 
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppBlockSource:
+    id: str
+    kind: str
+    title: str = ""
+    variable: str = ""
+    node_id: str = ""
+    display: str = ""
+    input_kind: str = ""
+    table_columns: list[str] = field(default_factory=list)
+    option_column: str = ""
+    end_variable: str = ""
+
+    @property
+    def needs_query_choices(self) -> bool:
+        return self.kind == "input" and self.input_kind == "query_select"
+
+    @property
+    def needs_result(self) -> bool:
+        return (self.kind == "cell" and self.display != "source") or self.needs_query_choices
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppCellDependencies:
+    node_id: str
+    dataframe: str
+    upstream: list[str]
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppReleaseReview:
+    has_previous: bool
+    problems: list[str]
+    results_as_of: datetime | None
+    dependencies: list[AppCellDependencies] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppRelease:
+    revision: int
+    published_at: datetime | None
+    results_as_of: datetime | None
+    title: str
+    markdown: str
+    layout: dict[str, Any]
+    variables: list[dict[str, Any]]
+    has_previous: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppWidgetSlot:
+    node_id: str
+    version_id: UUID
+    slot: str
+    run_id: UUID | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppViewerQuery:
+    node_id: str
+    query: str
+    matches_defaults: bool
+    widget_slots: list[AppWidgetSlot] = field(default_factory=list)
+
 
 class NotebookRunBusy(Exception):
     """Raised when the notebook already has a cell running.
@@ -110,6 +177,7 @@ class NotebookActivitySummary:
 class NotebookUserInfo:
     """The creator/modifier of a notebook — raw user values, mirroring UserBasicSerializer's input."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
