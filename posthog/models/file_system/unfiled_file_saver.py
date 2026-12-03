@@ -9,7 +9,6 @@ from posthog.models.file_system.file_system import FileSystem, escape_path, spli
 from posthog.models.file_system.file_system_mixin import FileSystemSyncMixin
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cohorts.backend.models.cohort import Cohort
@@ -19,13 +18,12 @@ from products.notebooks.backend.models import Notebook
 from products.product_analytics.backend.facade.models import Insight
 from products.surveys.backend.models import Survey
 
-# Sealed products add their own models with `register_mixin_model` (actions, canvas, dashboards, experiments).
+# Sealed products add their own models with `register_mixin_model` (actions, canvas, dashboards, experiments, session replay).
 MIXIN_MODELS: dict[str, type[FileSystemSyncMixin]] = {
     "feature_flag": FeatureFlag,
     "insight": Insight,
     "notebook": Notebook,
     "early_access_feature": EarlyAccessFeature,
-    "session_recording_playlist": SessionRecordingPlaylist,
     "cohort": Cohort,
     "hog_function": HogFunction,
     "survey": Survey,
