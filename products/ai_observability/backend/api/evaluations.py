@@ -1,6 +1,6 @@
 import hashlib
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC
 from typing import TYPE_CHECKING, Any, cast
 
 from django.core.cache import cache
@@ -11,7 +11,6 @@ from django.http import Http404
 import structlog
 import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
-from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_field
 from rest_framework import exceptions, serializers, viewsets
 from rest_framework.decorators import action
@@ -1112,36 +1111,22 @@ class HogEvaluationOutputType(models.TextChoices):
 
 
 OVERVIEW_CACHE_SECONDS = 300
-
-
-@extend_schema_field(OpenApiTypes.STR)
-class _DateOrDateTimeField(serializers.Field):
-    """A `YYYY-MM-DD` date for whole days, or an ISO 8601 datetime for an exact instant."""
-
-    def to_internal_value(self, data: Any) -> date | datetime:
-        if not isinstance(data, str):
-            self.fail("invalid")
-        try:
-            return date.fromisoformat(data) if len(data) == 10 else datetime.fromisoformat(data)
-        except ValueError:
-            self.fail("invalid")
-
-    def to_representation(self, value: date | datetime) -> str:
-        return value.isoformat()
-
-    default_error_messages = {"invalid": "Enter a date (YYYY-MM-DD) or an ISO 8601 datetime."}
+# Raise it when the overview payload changes shape, so a deploy never serves an entry cached in the old shape.
+OVERVIEW_CACHE_VERSION = 2
 
 
 class EvaluationsOverviewPeriodSerializer(serializers.Serializer):
-    date_from = _DateOrDateTimeField(
+    date_from = serializers.CharField(
         required=False,
-        help_text="Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. "
-        "Defaults to 13 days before `date_to`.",
+        help_text="Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or "
+        "a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the "
+        "exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is "
+        "refused as too long. Defaults to 13 days before `date_to`.",
     )
-    date_to = _DateOrDateTimeField(
+    date_to = serializers.CharField(
         required=False,
-        help_text="End of the period: a date includes that whole day, a datetime is an exclusive instant. "
-        "Defaults to today.",
+        help_text="End of the period: a date or a relative date includes that whole day, a datetime is an exclusive "
+        "instant. Defaults to today.",
     )
     refresh = serializers.BooleanField(
         required=False,
@@ -1918,7 +1903,7 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         try:
             return facade.evaluations_period(self.team, query.get("date_from"), query.get("date_to"))
         except facade.InvalidPeriodError as error:
-            raise serializers.ValidationError({error.field: str(error)} if error.field else str(error))
+            raise serializers.ValidationError({error.field: str(error)} if error.field else str(error), code=error.code)
 
     def _cached_overview_read(
         self,
@@ -1954,7 +1939,10 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         query_serializer=EvaluationsOverviewQuerySerializer,
         responses={
             200: OpenApiResponse(response=contracts.EvaluationsOverview),
-            400: OpenApiResponse(description="The period is malformed, empty, longer than 91 days or out of range."),
+            400: OpenApiResponse(
+                description="The period is malformed, empty or out of range, or all time or longer than 91 days, "
+                "which carry the code `period_too_long`."
+            ),
             429: OpenApiResponse(description="Too many queries are running for the project or organization."),
         },
     )
@@ -1972,7 +1960,7 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         evaluation_ids = [str(evaluation_id) for evaluation_id in queryset.values_list("id", flat=True)]
         return self._cached_overview_read(
             request,
-            "overview",
+            f"overview/{OVERVIEW_CACHE_VERSION}",
             evaluation_ids,
             period,
             lambda: facade.get_evaluations_overview(self.team, cast("User", request.user), evaluation_ids, period),

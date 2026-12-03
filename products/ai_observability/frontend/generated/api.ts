@@ -122,6 +122,7 @@ import type {
     LLMPromptSetLabelApi,
     LLMProviderKeyApi,
     LLMProxyModelInfoApi,
+    LatestClusterRunApi,
     LlmAnalyticsClusteringJobsListParams,
     LlmAnalyticsEvaluationReportsListParams,
     LlmAnalyticsEvaluationReportsRunsListParams,
@@ -296,6 +297,24 @@ export const llmAnalyticsPersonalSpendList = async (
     options?: RequestInit
 ): Promise<PersonalSpendAnalysisResponseApi[]> => {
     return apiMutator<PersonalSpendAnalysisResponseApi[]>(getLlmAnalyticsPersonalSpendListUrl(params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getAiObservabilityClusterRunsLatestRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/ai_observability/cluster_runs/latest/`
+}
+
+/**
+ * The newest scheduled run of the project's default traces clustering job, with its largest clusters, or
+ * why there is none.
+ */
+export const aiObservabilityClusterRunsLatestRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<LatestClusterRunApi> => {
+    return apiMutator<LatestClusterRunApi>(getAiObservabilityClusterRunsLatestRetrieveUrl(projectId), {
         ...options,
         method: 'GET',
     })

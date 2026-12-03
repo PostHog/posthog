@@ -10,7 +10,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": ["newer", "tie-a", "tie-b", "older"],
-        "expected_counts": { "total": 4, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 4, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "oldest first by first event with the trace id breaking ties",
@@ -23,7 +23,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "order": "oldest_first" },
         "expected_trace_ids": ["older", "tie-a", "tie-b", "newer"],
-        "expected_counts": { "total": 4, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 4, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a trace that started before the window but has an event inside it sits at its first event",
@@ -36,7 +36,7 @@
         ],
         "selection": { "date_from": 0, "date_to": 60 },
         "expected_trace_ids": ["inside", "early-start"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a trace with an empty trace id is skipped",
@@ -46,7 +46,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": ["kept"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a property filter picks traces without moving them",
@@ -77,7 +77,7 @@
             "properties": [{ "key": "customer_tier", "value": "gold", "operator": "exact", "type": "event" }]
         },
         "expected_trace_ids": ["matched-first", "matched-later"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "an incomplete property filter selects like no filter at all",
@@ -96,7 +96,7 @@
             "properties": [{ "key": "", "value": "gold", "operator": "exact", "type": "event" }]
         },
         "expected_trace_ids": ["tagged", "plain"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "an incomplete property filter does not narrow a search",
@@ -121,7 +121,7 @@
             "properties": [{ "key": "", "value": "gold", "operator": "exact", "type": "event" }]
         },
         "expected_trace_ids": ["found"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "two property filters must both match one event",
@@ -154,7 +154,7 @@
             ]
         },
         "expected_trace_ids": ["same-event"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "the test account filters apply when the switch is on",
@@ -172,7 +172,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "filter_test_accounts": true },
         "expected_trace_ids": ["customer"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "the test account filters do not apply when the switch is off",
@@ -190,7 +190,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "filter_test_accounts": false },
         "expected_trace_ids": ["internal", "customer"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "the test account filters follow the project default when the selection leaves the switch unset",
@@ -209,7 +209,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": ["customer"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a support impersonated trace is hidden by default",
@@ -224,7 +224,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": ["own"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a support impersonated trace shows when support traces are included",
@@ -239,7 +239,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "include_support_traces": true },
         "expected_trace_ids": ["impersonated", "own"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "the errors quick filter keeps failed traces while the counts cover the whole selection",
@@ -257,7 +257,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "quick_filter": "errors" },
         "expected_trace_ids": ["failed"],
-        "expected_counts": { "total": 3, "errors": 1, "feedback": 1 }
+        "expected_counts": { "total": 3, "errors": 1, "feedback": 1, "slow": 0, "needs_review": 1 }
     },
     {
         "name": "the feedback quick filter keeps traces with a feedback or metric event",
@@ -270,7 +270,149 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "quick_filter": "feedback" },
         "expected_trace_ids": ["with-metric", "with-feedback"],
-        "expected_counts": { "total": 3, "errors": 0, "feedback": 2 }
+        "expected_counts": { "total": 3, "errors": 0, "feedback": 2, "slow": 0, "needs_review": 0 }
+    },
+    {
+        "name": "the slow quick filter keeps traces that took ten seconds or more",
+        "events": [
+            { "event": "$ai_generation", "trace_id": "slow", "minutes": 0, "properties": { "$ai_latency": 12 } },
+            { "event": "$ai_generation", "trace_id": "fast", "minutes": 1, "properties": { "$ai_latency": 3 } }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "slow" },
+        "expected_trace_ids": ["slow"],
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 1, "needs_review": 1 }
+    },
+    {
+        "name": "a trace that took exactly ten seconds is slow",
+        "events": [
+            { "event": "$ai_trace", "trace_id": "ten-seconds", "minutes": 0, "properties": { "$ai_latency": 10.0 } }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "slow" },
+        "expected_trace_ids": ["ten-seconds"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 1, "needs_review": 1 }
+    },
+    {
+        "name": "a trace without a root event is slow when its generations add up to ten seconds",
+        "events": [
+            { "event": "$ai_generation", "trace_id": "summed", "minutes": 0, "properties": { "$ai_latency": 6 } },
+            { "event": "$ai_generation", "trace_id": "summed", "minutes": 1, "properties": { "$ai_latency": 5 } }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "slow" },
+        "expected_trace_ids": ["summed"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 1, "needs_review": 1 }
+    },
+    {
+        "name": "a trace that reports no latency is not slow",
+        "events": [{ "event": "$ai_generation", "trace_id": "untimed", "minutes": 0 }],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "slow" },
+        "expected_trace_ids": [],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
+    },
+    {
+        "name": "the needs review quick filter keeps traces that failed or were slow",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-fast",
+                "minutes": 0,
+                "properties": { "$ai_latency": 1, "$ai_is_error": true }
+            },
+            { "event": "$ai_generation", "trace_id": "slow-clean", "minutes": 1, "properties": { "$ai_latency": 12 } },
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-slow",
+                "minutes": 2,
+                "properties": { "$ai_latency": 15, "$ai_is_error": true }
+            },
+            { "event": "$ai_generation", "trace_id": "clean-fast", "minutes": 3, "properties": { "$ai_latency": 2 } }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "needs_review" },
+        "expected_trace_ids": ["errored-slow", "slow-clean", "errored-fast"],
+        "expected_counts": { "total": 4, "errors": 2, "feedback": 0, "slow": 2, "needs_review": 3 }
+    },
+    {
+        "name": "the needs review quick filter leaves out traces with a saved review",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-reviewed",
+                "minutes": 0,
+                "properties": { "$ai_is_error": true }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "slow-reviewed",
+                "minutes": 1,
+                "properties": { "$ai_latency": 12 }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-open",
+                "minutes": 2,
+                "properties": { "$ai_is_error": true }
+            },
+            { "event": "$ai_generation", "trace_id": "slow-open", "minutes": 3, "properties": { "$ai_latency": 12 } }
+        ],
+        "reviewed_trace_ids": ["errored-reviewed", "slow-reviewed"],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "needs_review" },
+        "expected_trace_ids": ["slow-open", "errored-open"],
+        "expected_counts": { "total": 4, "errors": 2, "feedback": 0, "slow": 2, "needs_review": 2 }
+    },
+    {
+        "name": "the errors quick filter keeps a failed trace with a saved review",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-reviewed",
+                "minutes": 0,
+                "properties": { "$ai_is_error": true }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "slow-reviewed",
+                "minutes": 1,
+                "properties": { "$ai_latency": 12 }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-open",
+                "minutes": 2,
+                "properties": { "$ai_is_error": true }
+            },
+            { "event": "$ai_generation", "trace_id": "slow-open", "minutes": 3, "properties": { "$ai_latency": 12 } }
+        ],
+        "reviewed_trace_ids": ["errored-reviewed", "slow-reviewed"],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "errors" },
+        "expected_trace_ids": ["errored-open", "errored-reviewed"],
+        "expected_counts": { "total": 4, "errors": 2, "feedback": 0, "slow": 2, "needs_review": 2 }
+    },
+    {
+        "name": "the slow quick filter keeps a slow trace with a saved review",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-reviewed",
+                "minutes": 0,
+                "properties": { "$ai_is_error": true }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "slow-reviewed",
+                "minutes": 1,
+                "properties": { "$ai_latency": 12 }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "errored-open",
+                "minutes": 2,
+                "properties": { "$ai_is_error": true }
+            },
+            { "event": "$ai_generation", "trace_id": "slow-open", "minutes": 3, "properties": { "$ai_latency": 12 } }
+        ],
+        "reviewed_trace_ids": ["errored-reviewed", "slow-reviewed"],
+        "selection": { "date_from": -60, "date_to": 60, "quick_filter": "slow" },
+        "expected_trace_ids": ["slow-open", "slow-reviewed"],
+        "expected_counts": { "total": 4, "errors": 2, "feedback": 0, "slow": 2, "needs_review": 2 }
     },
     {
         "name": "a search term matches generation input or output and combines with a filter on another event",
@@ -323,7 +465,7 @@
             "properties": [{ "key": "customer_tier", "value": "gold", "operator": "exact", "type": "event" }]
         },
         "expected_trace_ids": ["term-in-output", "term-in-input"],
-        "expected_counts": { "total": 2, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a search term matches percent and underscore literally",
@@ -343,7 +485,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "search": "50%_off" },
         "expected_trace_ids": ["literal"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a person scope keeps only that person's traces",
@@ -363,7 +505,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "person_id": "00000000-0000-4000-8000-00000000000a" },
         "expected_trace_ids": ["scoped-person"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a person scope keeps a trace whole, with the events other people sent",
@@ -396,7 +538,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "person_id": "00000000-0000-4000-8000-00000000000a" },
         "expected_trace_ids": ["person-only", "shared"],
-        "expected_counts": { "total": 2, "errors": 1, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 1, "feedback": 0, "slow": 0, "needs_review": 1 }
     },
     {
         "name": "an error scope keeps whole traces with a flagged event that failed with exactly that message",
@@ -435,7 +577,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "error": "Rate limit <N> reached" },
         "expected_trace_ids": ["matching-later", "matching"],
-        "expected_counts": { "total": 2, "errors": 2, "feedback": 0 }
+        "expected_counts": { "total": 2, "errors": 2, "feedback": 0, "slow": 0, "needs_review": 2 }
     },
     {
         "name": "a tool scope keeps whole traces with a generation that called the tool, reading spaces and empty parts in the list",
@@ -474,7 +616,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "tool": "run_query" },
         "expected_trace_ids": ["empty-parts", "plain", "spaced"],
-        "expected_counts": { "total": 3, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 3, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a tool scope matches a name holding a quote and a backslash as it was sent",
@@ -488,7 +630,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "tool": "read_\"file\"\\v2" },
         "expected_trace_ids": ["quoted"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a tool scope trims spaces only, so a name after a tab is another tool",
@@ -508,7 +650,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "tool": "\tfetch_page" },
         "expected_trace_ids": ["tabbed"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a failed tool scope reads the tool errors, not the tools called",
@@ -528,7 +670,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "failed_tool": "charge_card" },
         "expected_trace_ids": ["failed"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a group scope keeps only that group's traces",
@@ -554,7 +696,7 @@
         ],
         "selection": { "date_from": -60, "date_to": 60, "group": { "key": "org-a", "type_index": 1 } },
         "expected_trace_ids": ["scoped-group"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "a trace with only feedback events in range is neither listed nor counted",
@@ -566,14 +708,14 @@
         ],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": ["listed"],
-        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "an empty selection returns no traces and zero counts",
         "events": [],
         "selection": { "date_from": -60, "date_to": 60 },
         "expected_trace_ids": [],
-        "expected_counts": { "total": 0, "errors": 0, "feedback": 0 }
+        "expected_counts": { "total": 0, "errors": 0, "feedback": 0, "slow": 0, "needs_review": 0 }
     },
     {
         "name": "session scope keeps only that session's traces",

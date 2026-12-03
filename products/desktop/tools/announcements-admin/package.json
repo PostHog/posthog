@@ -13,7 +13,7 @@
     "@pierre/diffs": "^1.2.11",
     "@posthog/brand": "catalog:",
     "@posthog/shared": "workspace:*",
-    "posthog-js": "1.456.6",
+    "posthog-js": "1.456.7",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "zod": "^4.4.3"
@@ -21,8 +21,8 @@
   "devDependencies": {
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@vitejs/plugin-react": "^4.2.1",
+    "@vitejs/plugin-react": "catalog:",
     "typescript": "^5.9.3",
-    "vite": "^6.0.7"
+    "vite": "catalog:"
   }
 }

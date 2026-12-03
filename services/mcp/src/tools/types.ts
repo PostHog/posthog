@@ -97,7 +97,9 @@ export type State = {
     Record<PrefixedString<'businessKnowledgeContent'>, BusinessKnowledgeContent | undefined> &
     Record<PrefixedString<'businessKnowledgeContentFetchedAt'>, number | undefined> &
     Record<PrefixedString<'metricCatalog'>, MetricCatalogContent | undefined> &
-    Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined>
+    Record<PrefixedString<'metricCatalogFetchedAt'>, number | undefined> &
+    Record<PrefixedString<'inboxForYouCount'>, number | undefined> &
+    Record<PrefixedString<'inboxForYouCountFetchedAt'>, number | undefined>
 
 export type Env = {
     /**
@@ -171,6 +173,11 @@ export type Context = {
      * stateManager when not provided.
      */
     trackEvent: (event: AnalyticsEvent, properties?: Record<string, unknown>) => Promise<void>
+    /**
+     * Whether this request shows the Self-driving inbox line, so a tool hook can add inbox context in the same arm.
+     * Set by the request state resolver from `isInboxNudgeShown`; absent elsewhere, such as in the CLI.
+     */
+    inboxNudgeShown?: boolean
     /**
      * Which PostHog connection this context runs through, when it runs through one at all. Set only
      * by the forwarded context (see lib/connection-forwarding.ts); absent on a local call.

@@ -1,7 +1,11 @@
 # Outbound egress: rate limiting, observability, transport
 
 General-purpose controls for the calls PostHog makes _out_ to third-party APIs.
-A new outbound integration that needs rate limiting or egress telemetry belongs here as a `<domain>/` package (see [Adding a new egress domain](#adding-a-new-egress-domain)), never hand-rolled around `requests`.
+Every new third-party API that PostHog code calls belongs here as a `<domain>/` package (see [Adding a new egress domain](#adding-a-new-egress-domain)), whoever owns the credential, never hand-rolled around `requests`.
+A customer credential that several PostHog jobs use at the same time needs a gated domain, because pacing inside one job cannot see the others.
+Data warehouse sources are the exception: each vendor keeps its own client on the sources SDK, so a new source stays a vendor-only PR.
+A vendor uses a domain only through an SDK re-export, such as `slack_request`, when PostHog owns the credential or several jobs share its quota.
+The `/routing-outbound-api-calls` agent skill holds the full routing table.
 Three lanes, one per subpackage:
 
 - **`limiter/`**: shared, Redis-backed budgets so every worker process draws from one limit and PostHog stays inside an external API's rate limit, with priority lanes so bulk traffic can't starve critical traffic.
@@ -58,6 +62,8 @@ if not consume_github_installation_sync(installation_id, priority=Priority.BATCH
 `acquire` (async) and `consume_sync` (sync, for callers outside an event loop) both return `True` if the call fits the shared budget and `False` if it would exceed it.
 They are **non-blocking**: the caller decides what to do on `False`.
 Each domain wraps the key construction in a thin gate like the GitHub helper above.
+Hoglint's `core-package-surface` rule treats each domain's `limiter.py` as a public module, next to its `transport.py` and clients, so code outside egress imports the gate and pacing helpers from there without a ledger line.
+A domain's `observability.py` stays private.
 
 ### Pacing (for callers that can wait)
 
@@ -87,6 +93,7 @@ A budget is a `RatePolicy`: one or more `(count, period_seconds)` limits enforce
 Each domain registers its policy with `register_policy(domain, provider)`.
 A provider takes the full limiter key and runs at acquire time, so the budget follows settings changes and per-scope state rather than freezing at import.
 Most domains use `per_minute_and_hourly_policy`, which reads a per-minute and an hourly ceiling from settings.
+A domain with a documented limit over another window, such as a per-day quota, uses `per_minute_and_window_policy` and passes `window_seconds` (`86400` for a day) instead of writing its own provider.
 
 Where the provider publishes a limit, the budget stays under it, so the caller's reactive backoff absorbs drift (clock skew, multi-process races, traffic PostHog does not count).
 Where the provider publishes none, the budget is an operator ceiling on spend, meant to be raised in settings as real traffic grows.
@@ -105,6 +112,9 @@ A policy passes `reserve={}` only when no higher-priority traffic exists to prot
 A denied sheddable call raises the domain's `EgressBudgetExhausted` subclass.
 A denied `CRITICAL` call proceeds, and the API's own 429 is the backstop.
 
+A `<domain>_request` helper defaults to a sheddable lane, because a caller that passes no lane gets the default and a `CRITICAL` call is never shed.
+A caller that needs `CRITICAL` passes it explicitly. `test/test_domains.py` fails a helper whose `priority` defaults to `CRITICAL`.
+
 ### Backend
 
 A sliding-window counter over Redis holds the shared budget across worker processes: O(1) memory per key, self-expiring, no background grooming.
@@ -120,6 +130,8 @@ Request volume and the API's rate-limit headers land on one metric set, whicheve
 - **Counter** (for example `github_integration_api_requests_total`): request volume, always recorded, including errors, rate-limited responses, and transport exceptions that raise before a response. Labeled `<scope>, method, endpoint, status_code, source`.
 - **Gauges** (for example `github_integration_api_rate_limit_remaining`): last-observed budget headroom parsed from the API's response headers. Labeled `<scope>, resource`, with no `source`, because the budget is shared across sources. The gauges are optional: a domain declares only the ones its API reports, and parses only headers the API documents.
 - **Decisions** (`outbound_rate_limit_decisions_total`): one sample per limiter admission, labeled `domain, scope, source, priority, granted`. `scope` is the id segment of the limiter key, the same value the domain's request counter records, so a denial joins to the budget owner it hit. A policy opts in with `scope_in_metrics=True`, as the GitHub policies do; any other domain records an empty `scope`, so a key scoped per PostHog team adds no series per team.
+
+The recorder fills labels by position, so `EgressMetrics` refuses a counter or gauge that declares them in another order, or a gauge whose scope label differs from the counter's.
 
 Each domain keeps its own metric names, so existing dashboards stay valid.
 The `source` label (e.g. `integration`, `visual_review`, `warehouse`) carries per-subsystem attribution.
@@ -187,7 +199,7 @@ The `/routing-outbound-api-calls` agent skill names the reference domain to copy
 2. **Pick the identity** in the external API's id space (see [The one identity rule](#the-one-identity-rule)).
 3. **For a gated domain, add `limiter.py`.** Register a policy (usually `per_minute_and_hourly_policy`) and a thin gate that builds the `{domain}:{scope}:{id}` key. Keep the default reserve unless no higher lane exists; a flat policy needs a docstring reason and an entry in `test/test_domains.py`.
 4. **Add `observability.py`** with one `EgressObservability` and the domain's metric names. Declare a gauge and parse a header only when the API documents it.
-5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper.
+5. **Add `transport.py`** with the client subclass and a `<domain>_request` helper whose `priority` defaults to a sheddable lane. `test/test_domains.py` checks every module of a domain package, so a client in `client.py` gets the same checks. A new package under `posthog/egress/` that is not a domain goes into `_SHARED_PACKAGES` there.
 6. **Add `README.md`** with the sections the other domains use: Identity, Budget, Lanes and callers, Rate-limit headers, Auth, Sources. Sources links the vendor page behind each limit, cost, and header claim. `test/test_domains.py` fails without the README or its Sources section.
 7. **Test the real policy** for any claim about which lane sheds first. A test that patches the gate cannot see a missing reserve.
 
