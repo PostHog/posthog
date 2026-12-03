@@ -17,6 +17,7 @@ from django.utils import timezone
 import structlog
 from rest_framework.exceptions import ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.kafka_client.client import ClickhouseProducer
 from posthog.kafka_client.topics import (
     KAFKA_ERROR_TRACKING_FINGERPRINT_ISSUE_STATE,
@@ -165,7 +166,12 @@ class ErrorTrackingIssue(UUIDTModel):
 
             existing_source_issue_ids = list(locked_sources)
             reopened = _target_reopens_on_merge(target=target, sources=locked_sources.values())
-            latest = _latest_release_on_merge([target, *locked_sources.values()])
+            merged_issues = [target, *locked_sources.values()]
+            latest = _latest_release_on_merge(merged_issues)
+            last_received_at = max(
+                (issue.last_received_at for issue in merged_issues if issue.last_received_at is not None),
+                default=None,
+            )
 
             locked_source_fingerprints = list(
                 ErrorTrackingIssueFingerprintV2.objects.select_for_update()
@@ -193,6 +199,8 @@ class ErrorTrackingIssue(UUIDTModel):
 
             # Stamp the surviving row so deleting the latest source cannot move the cache watermark backward.
             target_updates: dict[str, object] = {"state_updated_at": timezone.now()}
+            if last_received_at != target.last_received_at:
+                target_updates["last_received_at"] = last_received_at
             if reopened:
                 target_updates["status"] = ErrorTrackingIssue.Status.ACTIVE
                 target_updates["resolved_at"] = None
@@ -208,6 +216,7 @@ class ErrorTrackingIssue(UUIDTModel):
             # the reopened notification without reading it back, and never reports a status a
             # concurrent write moved before the lock.
             self.status = ErrorTrackingIssue.Status.ACTIVE if reopened else target_status
+            self.last_received_at = last_received_at
             if reopened:
                 self.resolved_at = None
                 self.resolved_until = None
@@ -345,12 +354,13 @@ def _normalize_source_issue_ids(*, issue_ids: Sequence[str | UUID], target_issue
     return sorted(source_issue_ids, key=lambda issue_id: issue_id.hex)
 
 
-@dataclasses.dataclass(frozen=True)
+@frozen
 class _LockedMergeIssue:
     status: str
     resolved_until: str | None
     latest_release_id: UUID | None
     latest_release_created_at: datetime | None
+    last_received_at: datetime | None
 
 
 def _lock_merge_issues(
@@ -371,6 +381,7 @@ def _lock_merge_issues(
             resolved_until=issue.resolved_until,
             latest_release_id=issue.latest_release_id,
             latest_release_created_at=issue.latest_release_created_at,
+            last_received_at=issue.last_received_at,
         )
         for issue in ErrorTrackingIssue.objects.select_for_update()
         .filter(team_id=team_id, id__in=[target_issue_id, *source_issue_ids])

@@ -125,7 +125,6 @@ def _own_plan_state(
         # The flag is a network call, so the local plan checks run first.
         if state and is_slack_app_byos_enabled(integration, user.distinct_id, adapter=str(runtime_adapter)):
             if "codex_model_access" in state and _codex_apps_disabled(
-                integration,
                 user,
                 slack_workspace_id=slack_workspace_id,
                 thread_slack_user_ids=thread_slack_user_ids,
@@ -139,7 +138,6 @@ def _own_plan_state(
 
 
 def _codex_apps_disabled(
-    integration: Any,
     owner: Any,
     *,
     slack_workspace_id: str,
@@ -153,10 +151,6 @@ def _codex_apps_disabled(
     user is read, not the thread's mentioner: a handoff or a workflow thread splits the two, and the settings page
     saves the choice under the linked user.
     """
-    from products.slack_app.backend.feature_flags import is_slack_app_chatgpt_apps_setting_enabled  # noqa: PLC0415
-
-    if not is_slack_app_chatgpt_apps_setting_enabled(integration, owner.distinct_id):
-        return False
     owner_slack_user_id = linked_slack_user_id(user=owner, slack_team_id=slack_workspace_id)
     mode = resolve_chatgpt_apps_mode(slack_workspace_id, owner_slack_user_id)
     if mode == ChatGPTAppsMode.ALWAYS:
@@ -1716,7 +1710,6 @@ def _codex_apps_disabled_after_join(integration: Any, mapping: Any, slack_user_i
     """Whether the owner's ChatGPT apps must be off once this Slack user's message is in the thread."""
     owner = mapping.task.created_by
     return owner is not None and _codex_apps_disabled(
-        integration,
         owner,
         slack_workspace_id=mapping.slack_workspace_id,
         thread_slack_user_ids=(mapping.mentioning_slack_user_id, slack_user_id),
@@ -1778,17 +1771,13 @@ def _fresh_session_prompt(
     return f"{_FRESH_SESSION_NOTE}\n\n{update.block}\n\n{user_text}"
 
 
-def _tell_owner_chatgpt_apps_are_off(
-    integration: Any, slack: Any, channel: str, thread_ts: str, *, mapping: Any, task_run: Any
-) -> None:
+def _tell_owner_chatgpt_apps_are_off(slack: Any, channel: str, thread_ts: str, *, mapping: Any, task_run: Any) -> None:
     """Tell the plan owner, and nobody else in the thread, that a join turned their ChatGPT apps off.
 
     Sent once the thread's new run starts without the apps that `task_run`, the run it replaces, had. Only under
     `UNTIL_JOIN`: under `OFF` the thread never had the apps, and under `ALWAYS` it keeps them. Best-effort, because
     the runs are already safe without the notice.
     """
-    from products.slack_app.backend.feature_flags import is_slack_app_chatgpt_apps_setting_enabled  # noqa: PLC0415
-
     owner = mapping.task.created_by
     if owner is None or mapping.others_joined_at is None or not _live_run_has_chatgpt_apps(task_run):
         return
@@ -1797,8 +1786,6 @@ def _tell_owner_chatgpt_apps_are_off(
         if owner_slack_user_id is None:
             return
         if resolve_chatgpt_apps_mode(mapping.slack_workspace_id, owner_slack_user_id) != ChatGPTAppsMode.UNTIL_JOIN:
-            return
-        if not is_slack_app_chatgpt_apps_setting_enabled(integration, owner.distinct_id):
             return
         slack.client.chat_postEphemeral(
             channel=channel, user=owner_slack_user_id, thread_ts=thread_ts, text=_CHATGPT_APPS_OFF_NOTICE
@@ -2450,7 +2437,7 @@ def _resume_task_with_new_run(
         update_fields.append("last_forwarded_ts")
     mapping.save(update_fields=update_fields)
     if (new_run.state or {}).get("codex_apps_disabled"):
-        _tell_owner_chatgpt_apps_are_off(integration, slack, channel, thread_ts, mapping=mapping, task_run=previous_run)
+        _tell_owner_chatgpt_apps_are_off(slack, channel, thread_ts, mapping=mapping, task_run=previous_run)
 
     if user_message_ts:
         safe_react(slack.client, channel, user_message_ts, "eyes")

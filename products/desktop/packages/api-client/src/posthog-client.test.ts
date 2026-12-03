@@ -2353,6 +2353,7 @@ describe("PostHogAPIClient", () => {
 
       await expect(
         client.getSignalReports({
+          sort: "recommended",
           actionability: "immediately_actionable,requires_human_input",
           count_only: true,
         }),
@@ -2360,7 +2361,7 @@ describe("PostHogAPIClient", () => {
 
       const request = fetch.mock.calls[0]?.[0] as { url: URL };
       expect(request.url.toString()).toBe(
-        "http://localhost:8000/api/projects/123/signals/reports/?actionability=immediately_actionable%2Crequires_human_input&count_only=true",
+        "http://localhost:8000/api/projects/123/signals/reports/?sort=recommended&actionability=immediately_actionable%2Crequires_human_input&count_only=true",
       );
     });
   });

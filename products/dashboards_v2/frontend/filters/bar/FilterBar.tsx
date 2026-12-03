@@ -2,15 +2,17 @@ import './FilterBar.css'
 
 import { useLayoutEffect, useRef, useState } from 'react'
 
-import { IconChevronDown, IconFilter, IconLock } from '@posthog/icons'
+import { IconChevronDown, IconFilter, IconLock, IconPlus } from '@posthog/icons'
 import { Button, Popover, PopoverContent, PopoverTrigger, Separator, Text } from '@posthog/quill'
 
 import type { SavedFilter } from '../../dashboard/document/dashboardTypes'
 import type { FilterDefinition } from '../filterDefinition'
 import { activeFirst, clearedValue, filterValue } from '../filtersContext'
 import { findFilterKind } from '../filterSpec'
+import { type FilterPreset, isPresetFilter } from '../presets/filterPresets'
 import { AddFilterMenu } from './AddFilterMenu'
 import { FilterPill } from './FilterPill'
+import { FilterPresetMenu } from './FilterPresetMenu'
 
 export type FilterBarProps = {
     filters: SavedFilter[]
@@ -26,6 +28,8 @@ export type FilterBarProps = {
     canChangeLocked?: boolean
     /** Opens where locks are changed. Left out, the bar has no lock button. */
     onLockClick?: () => void
+    /** Named sets of values a viewer applies in one pick. Left out, the bar has no presets menu. */
+    presets?: FilterPreset[]
 }
 
 /**
@@ -43,12 +47,16 @@ export function FilterBar({
     onPlace,
     canChangeLocked,
     onLockClick,
+    presets,
 }: FilterBarProps): JSX.Element | null {
     const [open, setOpen] = useState(false)
     const [variablesOpen, setVariablesOpen] = useState(false)
     // A filter this bar just added stays on the bar with its picker open until it has a value. Undo or redo bringing
     // a filter back does not count as added here.
     const [pendingId, setPendingId] = useState<string | null>(null)
+    // A row pill renders before the bar learns it was just added, so it remounts once to open. The key keeps the
+    // suffix afterwards, so picking a value doesn't remount and close the menu mid-choice.
+    const [openedId, setOpenedId] = useState<string | null>(null)
     const addedHere = useRef(false)
     const knownIds = useRef(new Set(filters.map((filter) => filter.id)))
     useLayoutEffect(() => {
@@ -56,6 +64,7 @@ export function FilterBar({
             const added = filters.find((filter) => !knownIds.current.has(filter.id))
             if (added) {
                 setPendingId(added.id)
+                setOpenedId(added.id)
             }
         }
         knownIds.current = new Set(filters.map((filter) => filter.id))
@@ -71,14 +80,21 @@ export function FilterBar({
     // Clear all remounts the pills, so an editor holding drafts of the cleared value starts again from nothing.
     const [cleared, setCleared] = useState(0)
 
-    const isPinned = (filter: SavedFilter): boolean => !!findFilterKind(kinds, filter.type)?.pinned
-    const pinned = filters.filter(isPinned)
+    const isSplit = (filter: SavedFilter): boolean => !!findFilterKind(kinds, filter.type)?.splits
+    // A breakdown changes a chart's shape rather than narrowing it, so it sits in the row with the time range.
+    const isRowed = (filter: SavedFilter): boolean => !!findFilterKind(kinds, filter.type)?.pinned || isSplit(filter)
+    const pinned = filters.filter(isRowed)
+    const splitOptions = onAdd
+        ? kinds
+              .filter((kind) => kind.splits && !filters.some((filter) => filter.type === kind.type))
+              .flatMap((kind) => kind.addFilterOptions)
+        : []
     const isInput = (filter: SavedFilter): boolean => !!findFilterKind(kinds, filter.type)?.input
     const isOnBar = (filter: SavedFilter): boolean => (filter.placement ?? (isInput(filter) ? 'bar' : 'menu')) === 'bar'
     const variables = filters.filter(isInput)
-    const onBar = filters.filter((filter) => !isPinned(filter) && isOnBar(filter))
+    const onBar = filters.filter((filter) => !isRowed(filter) && isOnBar(filter))
     const offBar = variables.filter((filter) => !isOnBar(filter))
-    const pills = filters.filter((filter) => !isPinned(filter) && !isInput(filter) && !isOnBar(filter))
+    const pills = filters.filter((filter) => !isRowed(filter) && !isInput(filter) && !isOnBar(filter))
     const pending = pills.find((filter) => filter.id === pendingId && !pendingHasValue)
     // A filter with no value yet waits in the add menu, so the list shows only what narrows the panels.
     const hasValue = (filter: SavedFilter): boolean => filterValue(values, filter.id) !== undefined
@@ -90,19 +106,23 @@ export function FilterBar({
 
     const pill = (filter: SavedFilter): JSX.Element => (
         <FilterPill
-            key={`${filter.id}-${cleared}`}
+            key={`${filter.id}-${cleared}${isRowed(filter) && filter.id === openedId ? '-opened' : ''}`}
             filter={filter}
             kinds={kinds}
             value={filterValue(values, filter.id)}
             onChange={(value) => onValueChange(filter.id, value)}
             // A pinned filter, such as the time range, always shows, so it has nothing to remove.
-            onRemove={onRemove && !isPinned(filter) ? () => onRemove(filter.id) : undefined}
+            onRemove={
+                onRemove && !isPresetFilter(filter.id) && (isSplit(filter) || !isRowed(filter))
+                    ? () => onRemove(filter.id)
+                    : undefined
+            }
             placement={
-                onPlace && !isPinned(filter)
+                onPlace && !isRowed(filter) && !isPresetFilter(filter.id)
                     ? { pinned: isOnBar(filter), onChange: (next) => onPlace(filter.id, next ? 'bar' : 'menu') }
                     : undefined
             }
-            onUpdate={onUpdate && ((change) => onUpdate(filter.id, change))}
+            onUpdate={onUpdate && !isPresetFilter(filter.id) ? (change) => onUpdate(filter.id, change) : undefined}
             others={filters.filter((other) => other.id !== filter.id)}
             canChangeLocked={canChangeLocked}
             defaultOpen={filter.id === pendingId && !pendingHasValue}
@@ -122,7 +142,8 @@ export function FilterBar({
     )
     const addMenu = (
         <AddFilterMenu
-            filters={filters}
+            // A preset's filter isn't on the board, so an editor can still add one on its field.
+            filters={filters.filter((filter) => !isPresetFilter(filter.id))}
             kinds={kinds}
             onAdd={
                 onAdd &&
@@ -142,6 +163,31 @@ export function FilterBar({
         />
     )
 
+    const presetMenu = presets && presets.length > 0 && (
+        <FilterPresetMenu
+            presets={presets}
+            filters={filters}
+            kinds={kinds}
+            values={values}
+            onValueChange={onValueChange}
+            canChangeLocked={canChangeLocked}
+        />
+    )
+    const splitButtons = splitOptions.map((option) => (
+        <Button
+            key={option.label}
+            size="sm"
+            variant="outline"
+            data-attr="dashboard-v2-add-breakdown"
+            onClick={() => {
+                addedHere.current = true
+                onAdd?.(option.create())
+            }}
+        >
+            <IconPlus />
+            <span>{option.label}</span>
+        </Button>
+    ))
     const variablesButton = offBar.length > 0 && (
         <Popover open={variablesOpen} onOpenChange={setVariablesOpen}>
             <PopoverTrigger
@@ -167,25 +213,22 @@ export function FilterBar({
             <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
                 {lockButton}
                 {pinned.map(pill)}
+                {splitButtons}
                 {variablePills}
                 {pending && pill(pending)}
                 {addMenu}
+                {presetMenu}
             </div>
         )
     }
 
     const countLabel = listed.length === 1 ? '1 filter' : `${listed.length} filters`
-    const isBreakdown = (filter: SavedFilter): boolean => !!findFilterKind(kinds, filter.type)?.splits
-    // Headings say what each group does to the panels, since a breakdown splits them rather than narrowing them.
-    const groups = [
-        { title: 'Only show', items: listed.filter((filter) => !isBreakdown(filter)) },
-        { title: 'Break down by', items: listed.filter(isBreakdown) },
-    ].filter(({ items }) => items.length > 0)
     const withValue = listed.filter((filter) => !filter.locked || canChangeLocked)
     return (
         <div className="FilterBar" data-attr="dashboard-v2-filter-bar">
             {lockButton}
             {pinned.map(pill)}
+            {splitButtons}
             {variablePills}
             <Popover open={open} onOpenChange={setOpen}>
                 <PopoverTrigger
@@ -215,19 +258,13 @@ export function FilterBar({
                             </Button>
                         )}
                     </div>
-                    <div className="FilterBar__list">
-                        {groups.map(({ title, items }) => (
-                            <div key={title} className="FilterBar__group">
-                                {groups.length > 1 && <span className="FilterBar__groupTitle">{title}</span>}
-                                {items.map(pill)}
-                            </div>
-                        ))}
-                    </div>
+                    <div className="FilterBar__list">{listed.map(pill)}</div>
                     <Separator />
                     <div className="FilterBar__add">{addMenu}</div>
                 </PopoverContent>
             </Popover>
             {pending && pill(pending)}
+            {presetMenu}
         </div>
     )
 }

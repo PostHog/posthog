@@ -118,6 +118,7 @@ class ResourceType(StrEnum):
     # Query access checks resolve warehouse tables and views one object at a time.
     WAREHOUSE_TABLE = "warehouse_table"
     WAREHOUSE_VIEW = "warehouse_view"
+    PROPERTY_VALUES = "property_values"
     # The other API scopes. The current rules also read rules that name them.
     ACCESS_CONTROL = "access_control"
     APPROVALS = "approvals"
@@ -156,6 +157,7 @@ class ResourceType(StrEnum):
     LOOP = "loop"
     MCP_BUILTIN_AGENT = "mcp_builtin_agent"
     MCP_REGISTRY = "mcp_registry"
+    MESSAGING = "messaging"
     MESSAGING_PREFERENCE = "messaging_preference"
     OFFLINE_EVALUATION_INGESTION = "offline_evaluation_ingestion"
     ORGANIZATION_INTEGRATION = "organization_integration"

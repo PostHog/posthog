@@ -1,6 +1,7 @@
 import { z } from 'zod'
 
 import { SKILL_COMMANDS } from '@/core/skill-commands'
+import { withoutPosthogPrefix } from '@/core/text'
 import { INGESTION_HOSTS, regionOf } from '@/posthog/host'
 import { ProjectTokenSchema } from '@/posthog/tokens'
 
@@ -13,12 +14,18 @@ export const RULES_READ: SkillFile = { skill: INSTALL_SKILL, path: 'references/C
 
 const ProjectSchema = z.looseObject({ api_token: ProjectTokenSchema })
 
+// Most apps that already have PostHog were set up without hog, so nothing on this machine says which
+// project they send to. The person can approve another project than the app's, and the verify step
+// can't tell, because it counts every event in the approved project.
+const EXISTING_INSTALL =
+    " If the app already has PostHog, keep its code as it is. If the app's project token isn't `context.token`, don't change it: tell the user the app sends to a different PostHog project than the one they approved, ask which one the app should use, and end your turn."
+
 export function readCommand({ skill, path }: SkillFile): string {
-    const name = skill.replace(/^posthog:/, '')
+    const name = withoutPosthogPrefix(skill)
     return path === 'SKILL.md' ? SKILL_COMMANDS.read(name) : SKILL_COMMANDS.read(name, path)
 }
 
-async function fillInstallContext(run: SetupRun): Promise<void> {
+export async function fillInstallContext(run: SetupRun): Promise<void> {
     const [{ host }, api] = await Promise.all([run.requireLogin(), run.api()])
     const project = await api.get('', ProjectSchema)
     const region = regionOf(host)
@@ -29,10 +36,7 @@ async function fillInstallContext(run: SetupRun): Promise<void> {
 
 async function productReads(run: SetupRun): Promise<Product[]> {
     const products = await run.productsContext()
-    return products.filter(
-        (product) =>
-            product.chosen && product.id !== 'product-analytics' && product.command.startsWith('hog skills read ')
-    )
+    return products.filter((product) => product.chosen && product.id !== 'product-analytics')
 }
 
 function productNote(picked: readonly Product[]): string {
@@ -40,7 +44,7 @@ function productNote(picked: readonly Product[]): string {
         return ''
     }
     const skills = picked.map((product) => `${product.label} with \`${product.command}\``).join(', ')
-    return ` The user picked more products. Once PostHog is installed, read the skill for each one in full and set the product up in the app and in PostHog as it describes: ${skills}.`
+    return ` The user picked more products. Once PostHog is installed, read the skill for each one in full, or the skill its search finds, and set the product up in the app and in PostHog as it describes: ${skills}.`
 }
 
 // `hog skills read` records the reads. Both files count only when read whole.
@@ -58,11 +62,9 @@ export const install: Step = {
         }
 
         const picked = await productReads(run)
+        const installText = `Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${EXISTING_INSTALL}${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`
         if (read) {
-            return runNext(
-                'setup_install_pending',
-                `Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`
-            )
+            return runNext('setup_install_pending', installText)
         }
 
         return {
@@ -71,7 +73,7 @@ export const install: Step = {
                 kind: 'read',
                 read: [readCommand(SKILL_READ), readCommand(RULES_READ), ...picked.map((product) => product.command)],
                 command: SETUP_COMMAND,
-                instructions: `Run ${picked.length > 0 ? 'the first two commands' : 'both commands'} and read each file in full, without \`--lines\`. Install PostHog in this app as the skill describes, with \`context.token\` and \`context.apiHost\`.${productNote(picked)} Then run \`${SETUP_COMMAND}\`.`,
+                instructions: `Run ${picked.length > 0 ? 'the first two commands' : 'both commands'} and read each file in full, without \`--lines\`. ${installText}`,
             },
         }
     },
