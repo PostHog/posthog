@@ -40,13 +40,31 @@ from ee.api.agentic_provisioning.accounts import (
     resolve_pending_partner,
 )
 from ee.api.agentic_provisioning.analytics import capture_provisioning_event
-from ee.api.agentic_provisioning.constants import PENDING_AUTH_CACHE_PREFIX, SAFE_STATE_RE, provisioning_cache
+from ee.api.agentic_provisioning.constants import (
+    AUTH_CODE_CACHE_PREFIX,
+    PENDING_AUTH_CACHE_PREFIX,
+    SAFE_STATE_RE,
+    provisioning_cache,
+)
 from ee.api.agentic_provisioning.teams import ProjectCreationRefusedError, assert_user_can_create_project
 from ee.api.agentic_provisioning.tokens import user_can_access_team
 
 
 def _sanitize_state(state: str) -> str:
     return re.sub(r"[^A-Za-z0-9_\-]", "", state)
+
+
+def _claim_pending_auth_code(
+    pending: dict[str, Any], pending_key: str, *, user_id: int, org_id: str, team_id: int
+) -> str | None:
+    # Mint the auth code BEFORE deleting pending state so a cache hiccup
+    # between the two doesn't leave the user with no recovery path. Two concurrent
+    # approvals both mint, so only the one whose delete removes the state keeps its code.
+    code = mint_pending_auth_code(pending, user_id=user_id, org_id=org_id, team_id=team_id)
+    if provisioning_cache.delete(pending_key):
+        return code
+    provisioning_cache.delete(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+    return None
 
 
 def _partner_deactivated_redirect(pending_key: str) -> HttpResponseRedirect:
@@ -181,8 +199,12 @@ def agentic_authorize(request: Any) -> HttpResponseBase:
             capture_provisioning_event("authorize", "missing_callback")
             return HttpResponseRedirect(f"{settings.SITE_URL}?error=missing_callback")
 
-        code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(organization.id), team_id=team.id)
-        provisioning_cache.delete(pending_key)
+        code = _claim_pending_auth_code(
+            pending, pending_key, user_id=user.id, org_id=str(organization.id), team_id=team.id
+        )
+        if code is None:
+            capture_provisioning_event("authorize", "expired_state")
+            return HttpResponseRedirect(f"{settings.SITE_URL}?error=expired_or_invalid_state")
 
         capture_provisioning_event("authorize", "auto_redirect", team_id=team.id)
 
@@ -313,10 +335,12 @@ class AuthorizeConfirmView(APIView):
                 return _partner_team_refused_response(confirm_partner, refused)
             success_properties["partner_organization"] = "created" if created else "reused"
 
-        # Mint the auth code BEFORE deleting pending state so a cache hiccup
-        # between the two doesn't leave the user with no recovery path.
-        code = mint_pending_auth_code(pending, user_id=user.id, org_id=str(team.organization_id), team_id=team.id)
-        provisioning_cache.delete(pending_key)
+        code = _claim_pending_auth_code(
+            pending, pending_key, user_id=user.id, org_id=str(team.organization_id), team_id=team.id
+        )
+        if code is None:
+            capture_provisioning_event("authorize_confirm", "expired_state")
+            return Response({"error": "expired_or_invalid_state"}, status=400)
 
         params = urlencode({"code": code, "state": _sanitize_state(state)})
         redirect_url = f"{callback_url}?{params}"
