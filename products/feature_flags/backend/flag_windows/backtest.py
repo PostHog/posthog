@@ -264,7 +264,6 @@ def _successor(
     if change.direction != ExposureDirection.RAISES:
         return None
     # The rollback of the raise reverts what is left too, and the deadline of `rollback_within` counts from the raise.
-    # A deadline from the partial revert would make one rollout both an unnecessary alert and a missed bad case.
     return replace(_window(history, index, before, change, parameters), rollback=latest.rollback)
 
 
@@ -752,7 +751,6 @@ def summarize(
     by_match: dict[str, dict[str, Any]] = {}
     for name in (_match_name(match) for match in CONDITION_MATCHES):
         lead_times: list[float] = []
-        # The windows that raised an unnecessary alert, for a person to review.
         unnecessary: list[str] = []
         doubtful: list[_Case] = []
         unlabeled: list[_Case] = []
