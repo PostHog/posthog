@@ -1053,7 +1053,7 @@ export const productConfiguration: Record<string, any> = {
     WarehouseAccess: {
         name: 'Access',
         projectBased: true,
-        description: 'See the login that connects tools to your warehouse and reset its password.',
+        description: 'See and manage the logins that connect tools to your warehouse.',
         iconType: 'data_warehouse',
     },
     WarehouseConnect: {
