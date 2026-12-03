@@ -23,12 +23,14 @@ import { accessLevelSatisfied } from 'lib/utils/accessControlUtils'
 import { objectsEqual } from 'lib/utils/objects'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { todayPeopleRowLabel } from '~/layout/today/todayPeopleRows'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { AccessControlLevel, AccessControlResourceType, Breadcrumb, TeamType } from '~/types'
 import type { TeamPublicType } from '~/types'
 
+import { aiHandoffsLandingLogic, shouldOpenAiHandoffsFirst } from '../../aiHandoffsLandingLogic'
 import { assigneeSelectLogic } from '../../components/Assignee'
 import { encodeAssigneeEntry } from '../../components/Assignee/types'
 import { conversationsTicketsBulkUpdateStatusCreate, conversationsViewsRetrieve } from '../../generated/api'
@@ -1074,6 +1076,18 @@ export const supportTicketsSceneLogic = kea<supportTicketsSceneLogicType>([
         actions.ensureAssigneeTypesLoaded()
         const embedded = !!props.distinctIds?.length
         const { searchParams } = router.values
+        if (
+            !embedded &&
+            !props.key &&
+            shouldOpenAiHandoffsFirst({
+                available: aiHandoffsLandingLogic.values.available,
+                previousPathname: aiHandoffsLandingLogic.values.previousPathname,
+                hasSearchParams: Object.keys(searchParams).length > 0,
+            })
+        ) {
+            router.actions.replace(urls.supportAiHandoffs())
+            return
+        }
         // Show the page from the last visit, dimmed, while this one loads, rather than a skeleton.
         if (!embedded && values.lastPageForTeam) {
             actions.setTickets(values.lastPageForTeam.tickets)
