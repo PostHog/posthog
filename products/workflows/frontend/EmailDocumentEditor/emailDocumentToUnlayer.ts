@@ -1,6 +1,7 @@
 import type { JSONContent } from '@tiptap/core'
 
 import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
+import { safeVideoAttrs, videoSource, videoThumbnail } from './emailVideo'
 import {
     isEmptyCondition,
     oldEditorBlockHtml,
@@ -222,6 +223,25 @@ function dividerContent(node: JSONContent, outer: EmailSides): Content {
     }
 }
 
+/** The old editor's own video, so "Use old editor" keeps it editable there. */
+function videoContent(node: JSONContent, outer: EmailSides): Content {
+    const attrs = safeVideoAttrs(node.attrs)
+    const url = safeEmailLink(attrs.url)
+    const source = videoSource(url)
+    return {
+        type: 'video',
+        values: {
+            videoUrl: { url },
+            video: {
+                url,
+                ...(source ? { type: source.provider, videoId: source.id } : {}),
+                thumbnail: videoThumbnail(attrs),
+            },
+            containerPadding: sidesCss(addSides(styleOf(node).padding ?? DEFAULT_BLOCK_SIDES, outer)),
+        },
+    }
+}
+
 function textContent(node: JSONContent, page: EmailPageStyle, contentWidth: number, outer: EmailSides): Content | null {
     const style = styleOf(node)
     const { kind, html } = oldEditorBlockHtml(node, page, contentWidth)
@@ -262,6 +282,8 @@ function blockContentOf(
             return buttonContent(node, page, outer)
         case 'horizontalRule':
             return dividerContent(node, outer)
+        case 'emailVideo':
+            return videoContent(node, outer)
         case 'emailHtml':
             return {
                 type: 'html',

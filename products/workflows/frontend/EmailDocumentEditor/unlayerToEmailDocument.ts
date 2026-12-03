@@ -15,11 +15,11 @@ import {
 } from './emailDocument'
 import { buildEmailExtensions } from './emailExtensions'
 import { parseLiquidOutput } from './emailVariables'
+import { isProviderThumbnail } from './emailVideo'
 import { isTextOfHtml } from './htmlToEmailText'
 import { renderEmailHtml } from './renderEmailHtml'
 
 const UNSUPPORTED_CONTENT: Record<string, string> = {
-    video: 'videos',
     timer: 'countdown timers',
     table: 'tables',
     carousel: 'carousels',
@@ -670,6 +670,24 @@ function socialIconsHtml(values: Record<string, any>): string {
     return `<div style="text-align:${side};font-size:0;line-height:0"><!--[if mso]><table role="presentation" align="${side}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->${cells}<!--[if mso]></td></tr></table><![endif]--></div>`
 }
 
+/**
+ * The old editor's video as this editor's own. Its thumbnail already has a play button drawn on it, so this editor
+ * doesn't add another, unless the thumbnail comes straight from the provider.
+ */
+function videoBlock(values: Record<string, any>): JSONContent {
+    const thumbnail = String(values.video?.thumbnail ?? '')
+    return {
+        type: 'emailVideo',
+        attrs: {
+            url: linkUrl(values.action) || String(values.video?.url ?? values.videoUrl?.url ?? ''),
+            thumbnail,
+            playButton: !thumbnail || isProviderThumbnail(thumbnail),
+            alt: 'Video',
+            emailStyle: compact({ textAlign: 'center', padding: containerPadding(values) }),
+        },
+    }
+}
+
 function hexColor(value: unknown, fallback: string): string {
     return /^#[0-9a-f]{3,8}$/i.test(String(value ?? '')) ? String(value) : fallback
 }
@@ -1222,6 +1240,8 @@ function convertContentBlocksWithoutPhone(
             ]
         case 'menu':
             return menuBlocks(values)
+        case 'video':
+            return [videoBlock(values)]
         case 'custom':
             if (content.slug === 'unsubscribe_link') {
                 // The block exports its content bare, so it takes the email app's size and line height.

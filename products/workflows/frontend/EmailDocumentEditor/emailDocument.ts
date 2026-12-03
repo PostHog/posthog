@@ -8,6 +8,12 @@ export const EMAIL_DOCUMENT_VERSION = 1
  */
 export const EMAIL_DOCUMENT_SECTION_VERSION = 2
 
+/**
+ * Written only for a document with a video, for the same reason: an older editor drops the block it can't read. 3 and
+ * 4 are taken by social icons and menus.
+ */
+export const EMAIL_DOCUMENT_VIDEO_VERSION = 5
+
 /** pinned: stored in saved designs, renaming orphans every document saved under the old key */
 export const EMAIL_DOCUMENT_DESIGN_KEY = 'emailDocument'
 
@@ -349,6 +355,18 @@ export function hasSection(node: JSONContent): boolean {
     return node.type === 'emailSection' || (node.content ?? []).some(hasSection)
 }
 
+function hasVideo(node: JSONContent): boolean {
+    return node.type === 'emailVideo' || (node.content ?? []).some(hasVideo)
+}
+
+/** The oldest version that can hold everything in the document, so older editors open every other email as before. */
+export function emailDocumentVersion(doc: JSONContent): number {
+    if (hasVideo(doc)) {
+        return EMAIL_DOCUMENT_VIDEO_VERSION
+    }
+    return hasSection(doc) ? EMAIL_DOCUMENT_SECTION_VERSION : EMAIL_DOCUMENT_VERSION
+}
+
 /** Every web font stylesheet the email needs, on the page or on a block. */
 export function emailFontUrls(doc: JSONContent): string[] {
     const urls = new Set<string>()
@@ -395,7 +413,9 @@ export function emailDocumentFromValue(value: { html?: string | null; design?: D
     if (
         !candidate ||
         typeof candidate !== 'object' ||
-        ![EMAIL_DOCUMENT_VERSION, EMAIL_DOCUMENT_SECTION_VERSION].includes(candidate.version) ||
+        ![EMAIL_DOCUMENT_VERSION, EMAIL_DOCUMENT_SECTION_VERSION, EMAIL_DOCUMENT_VIDEO_VERSION].includes(
+            candidate.version
+        ) ||
         !candidate.doc
     ) {
         return { document: null, stale: false }

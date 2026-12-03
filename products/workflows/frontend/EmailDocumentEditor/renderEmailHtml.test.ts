@@ -87,6 +87,55 @@ describe('renderEmailHtml', () => {
         expect(withVariable).toContain('{{ person.name }}')
     })
 
+    it.each([
+        'https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=30s',
+        'https://youtu.be/aqz-KE-bpKQ',
+        'https://youtube.com/shorts/aqz-KE-bpKQ',
+    ])(
+        'sends a YouTube video at %s as its preview under a play button, linked, with Outlook getting a VML shape',
+        (url) => {
+            const video = doc({ type: 'emailVideo', attrs: { url, alt: 'A "big" bunny', emailStyle: { width: 400 } } })
+
+            const html = renderEmailHtml(video)
+
+            expect(html).toContain(`background="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"`)
+            expect(html).toContain('height="225"')
+            expect(html).toContain('/static/email/video/play.png" alt="A &quot;big&quot; bunny"')
+            expect(html).toContain(`<a href="${url.replace(/&/g, '&amp;')}" target="_blank" style="display:block`)
+            expect(html).toContain(
+                '<v:fill type="frame" aspect="atleast" src="https://i.ytimg.com/vi/aqz-KE-bpKQ/hqdefault.jpg"'
+            )
+            expect(html).toContain('.ph-video td { height: auto !important;')
+            expect(renderEmailText(video)).toEqual(`A "big" bunny (${url})`)
+        }
+    )
+
+    it.each([
+        { name: 'a Vimeo link with no thumbnail', attrs: { url: 'https://vimeo.com/76979871' } },
+        {
+            name: 'a thumbnail that is not an image link',
+            attrs: { url: 'https://youtu.be/aqz-KE-bpKQ', thumbnail: 'javascript:alert(1)' },
+        },
+    ])('leaves out a video with $name, in the html and the plain text', ({ attrs }) => {
+        const video = doc(paragraph('Intro'), { type: 'emailVideo', attrs })
+
+        expect(renderEmailHtml(video)).not.toContain('<a href')
+        expect(renderEmailText(video)).toEqual('Intro')
+    })
+
+    it('sends a thumbnail that has its own play button as a linked image, and drops an unsafe video link', () => {
+        const html = renderEmailHtml(
+            doc({
+                type: 'emailVideo',
+                attrs: { url: 'javascript:alert(1)', thumbnail: 'https://example.com/thumb.png', playButton: false },
+            })
+        )
+
+        expect(html).toContain('<img src="https://example.com/thumb.png" alt=""')
+        expect(html).not.toContain('javascript:')
+        expect(html).not.toContain('play.png')
+    })
+
     it('colors a spacer, ignoring a color that could break out of the attribute', () => {
         const spacer = (backgroundColor: string): JSONContent => ({
             type: 'emailSpacer',

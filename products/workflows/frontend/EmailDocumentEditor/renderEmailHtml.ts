@@ -15,6 +15,7 @@ import {
     isEmailDocEmpty,
     resolvePageStyle,
 } from './emailDocument'
+import { VIDEO_PLAY_BUTTON_SIZE, playButtonUrl, safeVideoAttrs, videoThumbnail } from './emailVideo'
 import { changesLiquidValue, htmlToEmailText } from './htmlToEmailText'
 import { encodeLiquidQuotes } from './liquidQuotes'
 
@@ -299,6 +300,9 @@ export function safeEmailDoc(node: JSONContent): JSONContent {
     }
     if (attrs && node.type === 'emailSpacer' && 'backgroundColor' in attrs) {
         attrs.backgroundColor = safeColor(attrs.backgroundColor) || null
+    }
+    if (attrs && node.type === 'emailVideo') {
+        Object.assign(attrs, safeVideoAttrs(attrs))
     }
     return {
         ...node,
@@ -598,6 +602,72 @@ function renderImage(node: JSONContent, ctx: RenderContext): string {
     return blockCell({ ...style, borderRadius: undefined, borderWidth: undefined }, inner, NO_SIDES)
 }
 
+const VIDEO_CLASS = 'ph-video'
+
+/**
+ * A video is its thumbnail linked to the video, since email apps can't play one. The play button sits on top of the
+ * thumbnail as the cell's background, and Outlook on Windows, which ignores backgrounds, gets a VML shape instead.
+ */
+function renderVideo(node: JSONContent, ctx: RenderContext): string {
+    const style = styleOf(node)
+    const attrs = safeVideoAttrs(node.attrs)
+    const thumbnail = safeImage(videoThumbnail(attrs))
+    if (!thumbnail) {
+        return ''
+    }
+    const padding = style.padding ?? DEFAULT_BLOCK_SIDES
+    const available = Math.max(1, ctx.contentWidth - px(padding.left) - px(padding.right))
+    const width = Math.min(px(style.width, available) || available, available)
+    const align = style.textAlign ?? 'center'
+    const href = safeEmailLink(attrs.url)
+    const linked = (inner: string, linkCss = ''): string =>
+        href
+            ? `<a href="${escapeAttribute(href)}" target="_blank"${linkCss ? ` style="${linkCss}"` : ''}>${inner}</a>`
+            : inner
+    let inner: string
+    if (!attrs.playButton) {
+        const imageCss = css({
+            display: 'block',
+            width: '100%',
+            'max-width': `${width}px`,
+            height: 'auto',
+            border: 0,
+            outline: 'none',
+            'text-decoration': 'none',
+            'margin-left': align === 'left' ? undefined : 'auto',
+            'margin-right': align === 'center' ? 'auto' : undefined,
+        })
+        inner = linked(
+            `<img src="${escapeAttribute(thumbnail)}" alt="${escapeAttribute(attrs.alt)}" width="${width}" style="${imageCss}" />`
+        )
+    } else {
+        const height = Math.round((width * 9) / 16)
+        const size = VIDEO_PLAY_BUTTON_SIZE
+        const source = escapeAttribute(thumbnail)
+        const play = `<img src="${escapeAttribute(playButtonUrl())}" alt="${escapeAttribute(attrs.alt || 'Play video')}" width="${size}" height="${size}" style="display:inline-block;border:0;outline:none;text-decoration:none;width:${size}px;height:${size}px" />`
+        const cellCss = css({
+            height: `${height}px`,
+            'background-color': '#000000',
+            'background-image': `url('${source.replace(/'/g, '%27')}')`,
+            'background-size': 'cover',
+            'background-position': 'center center',
+            'background-repeat': 'no-repeat',
+            'text-align': 'center',
+            // The old editor's page styles set every cell to the top.
+            'vertical-align': 'middle',
+        })
+        // A phone narrows the video, so its height follows the width there instead of staying fixed.
+        const phoneHeight = `.${VIDEO_CLASS} td { height: auto !important; padding: calc(28.125% - ${size / 2}px) 0 !important; }`
+        if (ctx.phoneRules && !ctx.phoneRules.includes(phoneHeight)) {
+            ctx.phoneRules.push(phoneHeight)
+        }
+        const table = `<table class="${VIDEO_CLASS}" role="presentation" width="${width}" align="${align}" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:${width}px"><tr><td background="${source}" bgcolor="#000000" width="${width}" height="${height}" valign="middle" align="center" style="${cellCss}">${play}</td></tr></table>`
+        const outlook = `<v:rect xmlns:v="urn:schemas-microsoft-com:vml" fill="true" stroke="false"${href ? ` href="${escapeAttribute(href)}"` : ''} style="width:${width}px;height:${height}px;"><v:fill type="frame" aspect="atleast" src="${source}" color="#000000" /><v:textbox inset="0,0,0,0" style="v-text-anchor:middle"><div style="text-align:center">${play}</div></v:textbox></v:rect>`
+        inner = `<!--[if mso]>${outlook}<![endif]--><!--[if !mso]><!-->${linked(table, 'display:block;text-decoration:none')}<!--<![endif]-->`
+    }
+    return blockCell({ ...style, textAlign: align, borderRadius: undefined, borderWidth: undefined }, inner)
+}
+
 function buttonHoverClass(style: EmailBlockStyle, background: string, color: string, ctx: RenderContext): string {
     const hoverBackground = safeColor(style.hoverBackgroundColor)
     const hoverColor = safeColor(style.hoverColor)
@@ -860,6 +930,8 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
             return renderImage(node, ctx)
         case 'emailButton':
             return renderButton(node, ctx)
+        case 'emailVideo':
+            return renderVideo(node, ctx)
         case 'emailColumns':
             return renderColumns(node, ctx)
         case 'emailSection':
@@ -1201,6 +1273,11 @@ function blockText(node: JSONContent): string {
                 return `${href} ${label}`
             }
             return href && label ? `${label}: ${href}` : label
+        }
+        case 'emailVideo': {
+            const video = safeVideoAttrs(node.attrs)
+            const href = safeImage(videoThumbnail(video)) ? safeEmailLink(video.url) : ''
+            return href ? withLinkAddress(video.alt || 'Watch the video', href) : ''
         }
         case 'emailColumns':
             return (node.content ?? []).map(visibleText).filter(Boolean).join('\n\n')

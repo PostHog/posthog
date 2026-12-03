@@ -230,6 +230,16 @@
         );
     }
 
+    .email-canvas-video-frame {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        aspect-ratio: 16 / 9;
+        background-color: #000;
+        background-position: center;
+        background-size: cover;
+    }
+
     .email-canvas-image img {
         display: inline-block;
         max-width: 100%;

@@ -9,6 +9,7 @@ import { unlayerToEmailDocument } from './unlayerToEmailDocument'
 
 jest.mock('./components/EmailHtmlBlockView', () => ({ EmailHtmlBlockView: () => null }))
 jest.mock('./components/EmailImageBlockView', () => ({ EmailImageBlockView: () => null }))
+jest.mock('./components/EmailVideoBlockView', () => ({ EmailVideoBlockView: () => null }))
 jest.mock('./components/EmailVariableChip', () => ({ EmailVariableChip: () => null }))
 
 describe('emailEditorAdapter', () => {
@@ -18,6 +19,11 @@ describe('emailEditorAdapter', () => {
             'with a section is not read by an editor from before sections, which would open it empty',
             { type: 'emailSection', content: [{ type: 'paragraph' }] },
             2,
+        ],
+        [
+            'with a video is not read by an editor from before videos, which would drop it',
+            { type: 'emailVideo', attrs: { url: 'https://youtu.be/aqz-KE-bpKQ' } },
+            5,
         ],
     ])('a document %s', (_, block, version) => {
         const doc = { type: 'doc', content: [{ type: 'horizontalRule' }, block] }
