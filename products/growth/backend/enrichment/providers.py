@@ -10,6 +10,7 @@ import dataclasses
 from typing import Any, Optional
 
 from posthog.dataclasses import frozen
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
 
@@ -109,13 +110,16 @@ class HarmonicEnrichmentProvider(EnrichmentProvider):
     async def _with_parent_company(
         self, client: AsyncHarmonicClient, company: dict[str, Any], fields: EnrichmentFields
     ) -> EnrichmentFields:
-        """Best-effort parent-company resolution: never fails the lookup, just leaves the fields unset."""
+        """Best-effort parent-company resolution: a failed lookup leaves the fields unset. A shed call
+        propagates instead, so a BATCH caller retries rather than storing the company without its parent."""
         urn = _parent_company_urn(company)
         if urn is None:
             return fields
 
         try:
             parent = await client.get_company_by_urn(urn)
+        except HarmonicEgressBudgetExhausted:
+            raise
         except Exception as e:
             capture_exception(e)
             return fields

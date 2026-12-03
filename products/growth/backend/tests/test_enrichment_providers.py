@@ -1,6 +1,7 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
 
 from products.growth.backend.enrichment.providers import EnrichmentProvider, HarmonicEnrichmentProvider, ProviderLookup
@@ -123,6 +124,20 @@ async def test_enrich_by_domain_tolerates_failed_parent_resolution(client_kwargs
     assert lookup.fields.parent_company is None
     assert lookup.fields.parent_company_domain is None
     assert mock_capture.call_count == expected_captures
+
+
+@pytest.mark.asyncio
+async def test_enrich_by_domain_lets_a_shed_parent_lookup_propagate():
+    company = {
+        "companyType": "STARTUP",
+        "relatedCompanies": {"acquiredBy": {"companyUrn": "urn:harmonic:company:111"}},
+    }
+    cm, _client = _fake_harmonic_client(company, parent_side_effect=HarmonicEgressBudgetExhausted("shed"))
+    with (
+        patch("products.growth.backend.enrichment.providers.AsyncHarmonicClient", return_value=cm),
+        pytest.raises(HarmonicEgressBudgetExhausted),
+    ):
+        await HarmonicEnrichmentProvider(priority=Priority.BATCH).enrich_by_domain("posthog.com")
 
 
 @pytest.mark.asyncio
