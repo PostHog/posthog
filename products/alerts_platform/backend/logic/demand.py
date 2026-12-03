@@ -1,11 +1,13 @@
 import math
 import datetime as dt
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from itertools import chain
 
 from django.conf import settings
 
 from products.alerts_platform.backend.facade.contracts import AlertBatchKey, AlertDemand, SourceKind
+from products.alerts_platform.backend.facade.enums import PlatformAlertKind
 from products.alerts_platform.backend.logic.platform_lifecycle import due_q, slot_of, suppressed
 from products.alerts_platform.backend.models import PlatformAlertConfiguration
 
@@ -46,14 +48,17 @@ def discover_demand(cutoff: str, limits_by_source: Mapping[SourceKind, int] | No
     never_checked = due.filter(next_check_at__isnull=True).order_by("next_check_at", "id")
     overdue = due.filter(next_check_at__lte=cutoff_time).order_by("next_check_at", "id")
     rows = chain.from_iterable(
-        query.values_list("source_kind", "team_id", "next_check_at").iterator() for query in (never_checked, overdue)
+        query.values_list("source_kind", "team_id", "next_check_at", "alert_kind").iterator()
+        for query in (never_checked, overdue)
     )
 
     # A count rather than the ids, so memory grows with distinct keys and not with alert count.
     due_count_by_key: dict[SourceKind, dict[AlertBatchKey, int]] = {}
-    for raw_source, team_id, next_check_at in rows:
+    for raw_source, team_id, next_check_at, alert_kind in rows:
         source = SourceKind(raw_source)
-        key = AlertBatchKey(team_id=team_id, slot=slot_of(next_check_at, cutoff_time))
+        key = AlertBatchKey(
+            team_id=team_id, slot=slot_of(next_check_at, cutoff_time), alert_kind=PlatformAlertKind(alert_kind)
+        )
         counts = due_count_by_key.setdefault(source, {})
         counts[key] = counts.get(key, 0) + 1
 
@@ -84,4 +89,4 @@ def _chunked(source: SourceKind, key: AlertBatchKey, due_count: int) -> Iterator
         yield key
         return
     for chunk in range(chunks):
-        yield AlertBatchKey(team_id=key.team_id, slot=key.slot, chunk=chunk, chunks=chunks)
+        yield replace(key, chunk=chunk, chunks=chunks)

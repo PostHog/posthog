@@ -161,7 +161,6 @@ class ResendImportProvider(ImportProvider):
     label = ImportProviderKey.RESEND.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-resend-import"
     image_source = EmailImageSource(
         key="resend",
         label="Resend",

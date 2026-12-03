@@ -381,7 +381,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         provider = next((provider for provider in self._providers() if provider.key == data["provider"]), None)
         if provider is None:
             raise ValidationError(f"Unknown import provider: {data['provider']}.")
-        # A step whose feature flag is off isn't offered. `start_provider_import` doesn't know the flags.
         if unknown := sorted(set(data["steps"]) - {step.key for step in provider.steps}):
             raise ValidationError(f"{provider.label} has no step named {', '.join(unknown)}.")
         try:
@@ -393,8 +392,6 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 request.user.id,
                 data.get("settings"),
                 template_image_access(
-                    str(self.team.uuid),
-                    str(self.team.organization_id),
                     can_upload=lambda: can_upload_media(team_id=self.team_id, user_id=request.user.id, scopes=scopes),
                 ),
             )
@@ -456,7 +453,7 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return Response(DomainSetupCheckSerializer(check).data)
 
     def _providers(self) -> Sequence[ImportProviderOption]:
-        return list_import_providers(str(self.team.uuid), str(self.team.organization_id))
+        return list_import_providers()
 
     def _require_project_access(self, level: Literal["viewer", "editor"]) -> None:
         # Runs cover the whole project, not one workflow. Without this check, access to a single workflow would be
