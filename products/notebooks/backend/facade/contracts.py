@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
 from posthog.constants import UserType
@@ -75,6 +76,35 @@ class AppWidgetSlot:
     version_id: UUID
     slot: str
     run_id: UUID | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class ActiveAppViewGrant:
+    recipient_uuid: UUID
+    email: str
+    revision: int
+    expires_at: datetime
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppViewGrantResult:
+    url: str | None
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppOutputTab:
+    title: str
+    blocks: list[dict[str, JsonValue]]
+
+
+@dataclass(frozen=True, kw_only=True)
+class AppOutput:
+    title: str
+    description: str | None
+    revision: int
+    published_at: datetime
+    tabs: list[AppOutputTab]
 
 
 @dataclass(frozen=True, kw_only=True)
