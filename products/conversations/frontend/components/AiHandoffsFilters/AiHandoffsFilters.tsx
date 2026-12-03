@@ -1,7 +1,7 @@
 import { useActions, useValues } from 'kea'
 
 import { IconRefresh } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonInputSelect, LemonSegmentedButton, LemonSelect } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonInputSelect, LemonSelect } from '@posthog/lemon-ui'
 
 import {
     AI_HANDOFF_REASONS,
@@ -37,20 +37,6 @@ export function AiHandoffsFilters(): JSX.Element {
     return (
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-                <LemonSegmentedButton<AiHandoffReasonFilter>
-                    size="small"
-                    value={reasonFilter}
-                    onChange={setReasonFilter}
-                    options={[
-                        { value: 'all', label: withCount('All', counts?.total), 'data-attr': 'ai-handoffs-reason-all' },
-                        ...AI_HANDOFF_REASONS.map((reason) => ({
-                            value: reason,
-                            label: withCount(aiHandoffReasonLabel[reason], counts?.[reason]),
-                            tooltip: aiHandoffReasonDescription[reason],
-                            'data-attr': `ai-handoffs-reason-${reason}`,
-                        })),
-                    ]}
-                />
                 <LemonInput
                     type="search"
                     placeholder="Search by ticket #, name, email, or message..."
@@ -60,6 +46,20 @@ export function AiHandoffsFilters(): JSX.Element {
                     className="min-w-64"
                     // Matches MAX_SEARCH_LENGTH in ticket_filters.py. The backend ignores longer searches.
                     maxLength={200}
+                />
+                <LemonSelect<AiHandoffReasonFilter>
+                    size="small"
+                    value={reasonFilter}
+                    onChange={setReasonFilter}
+                    options={[
+                        { value: 'all', label: withCount('All handoffs', counts?.total) },
+                        ...AI_HANDOFF_REASONS.map((reason) => ({
+                            value: reason,
+                            label: withCount(aiHandoffReasonLabel[reason], counts?.[reason]),
+                            tooltip: aiHandoffReasonDescription[reason],
+                        })),
+                    ]}
+                    data-attr="ai-handoffs-reason-filter"
                 />
                 <LemonSelect<AiHandoffAssigneeFilter>
                     size="small"
