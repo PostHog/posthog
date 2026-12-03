@@ -204,6 +204,8 @@ def _run_mode(materialize_result: MaterializeViewResult | None) -> str:
         return UNKNOWN_RUN_MODE
     if materialize_result.incremental:
         return DataModelingJobRunMode.INCREMENTAL.value
+    if materialize_result.snapshot:
+        return DataModelingJobRunMode.SNAPSHOT.value
     return DataModelingJobRunMode.FULL_REFRESH.value
 
 

@@ -471,6 +471,8 @@ class MaterializeViewResult:
     # Whether this run upserted a window rather than rebuilding. Defaulted so old workflow
     # histories decode without it.
     incremental: bool = False
+    # Whether this run recorded a snapshot of the rows into the model's history. Only labels metrics.
+    snapshot: bool = False
     # Whether this run staged row projections for a person/group-target warehouse property, which is
     # what the workflow gates the person-property child on. Defaulted to the skip value so an old
     # history decodes without it and never fires that child during replay.
@@ -2459,6 +2461,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
             saved_query_id=str(objects.saved_query.id),
             quality_audit=quality_audit,
             incremental=plan.incremental and not (windows is not None and windows.rebuilds),
+            snapshot=snapshot is not None,
             person_property_sync_enabled=person_property_sink is not None,
             person_property_complete_table_read=person_property_complete_table_read,
             account_property_sync_enabled=account_property_sync_enabled,
