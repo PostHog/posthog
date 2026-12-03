@@ -92,6 +92,8 @@ class _Sample:
     ordered: bool
     # Runs the same read on the shadow backend.
     repeat: Callable[[StorageBackend], object] = field(repr=False)
+    # True when the result had too many rows to copy. The job only counts `skipped_large` after the flag gate.
+    too_large: bool = False
 
 
 def shadow_service_backend() -> ServiceBackend:
@@ -326,7 +328,9 @@ class ShadowReadBackend:
         expected = _guarded("snapshot", lambda: _snapshot(result), default=_FAILED)
         if expected is _FAILED:
             return
-        if expected is _TOO_LARGE:
+        too_large = expected is _TOO_LARGE
+        if too_large and cached is not None:
+            # The cached flag value already holds these kinds, so the count comes after the flag gate.
             _guarded("skipped_large", lambda: _count_each(_counted_kinds(cached, kinds), ShadowOutcome.SKIPPED_LARGE))
             return
         sample = _Sample(
@@ -334,9 +338,10 @@ class ShadowReadBackend:
             team_id=team_id,
             kinds=kinds,
             every_kind_required=every_kind_required,
-            expected=expected,
+            expected=() if too_large else expected,
             ordered=operation != "get_many",
             repeat=repeat,
+            too_large=too_large,
         )
         _guarded(
             "submit",
@@ -375,6 +380,9 @@ class ShadowReadBackend:
         if not enrolled or (sample.every_kind_required and dual_write_off):
             return
         if self._rand() * 100 >= settings.sample_percent:
+            return
+        if sample.too_large:
+            _count_each(enrolled, ShadowOutcome.SKIPPED_LARGE)
             return
 
         lossy = _lossy_kinds(sample.expected, enrolled)
@@ -469,9 +477,7 @@ def _admitted_by(settings: rollout.ShadowReadSettings, kinds: frozenset[str], ev
     return all(included) if every_kind_required else any(included)
 
 
-def _counted_kinds(cached: rollout.ShadowReadSettings | None, kinds: frozenset[str]) -> frozenset[str]:
-    if cached is None:
-        return kinds
+def _counted_kinds(cached: rollout.ShadowReadSettings, kinds: frozenset[str]) -> frozenset[str]:
     return frozenset(kind for kind in kinds if cached.includes(kind))
 
 

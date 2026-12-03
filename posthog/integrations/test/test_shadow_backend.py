@@ -383,15 +383,36 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         assert (_sample("slack", "excluded_lossy_number") - before, self.shadow.calls) == (1, [])
 
-    def test_a_large_result_counts_skipped_large_and_enqueues_nothing(self) -> None:
+    @parameterized.expand(
+        [
+            ("cache_hit", ["slack"], ["slack"], ["*"], 1, 0),
+            ("cache_miss_flag_on", None, ["slack"], ["*"], 1, 0),
+            ("cache_miss_flag_off", None, ["github"], ["*"], 0, 0),
+            ("cache_miss_dual_write_off", None, ["slack"], ["github"], 0, 1),
+        ]
+    )
+    def test_a_large_result_counts_skipped_large_only_after_the_flag_gate(
+        self,
+        _name: str,
+        cached_kinds: list[str] | None,
+        shadow_kinds: list[str],
+        dual_write_kinds: list[str],
+        skipped_large: int,
+        dual_write_off: int,
+    ) -> None:
         for index in range(51):
             self._row(f"T{index}")
-        before = _sample("slack", "skipped_large")
+        if cached_kinds is not None:
+            self._prime_shadow_cache(cached_kinds)
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": shadow_kinds}
+        self.payloads[rollout.DUAL_WRITE_FLAG] = {"kinds": dual_write_kinds}
+        before = (_sample("slack", "skipped_large"), _sample("slack", "dual_write_off"))
 
         self.backend.list(SLACK, RowFilter(team_id=self.team.id))
         self.worker.drain()
 
-        assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
+        counted = (_sample("slack", "skipped_large") - before[0], _sample("slack", "dual_write_off") - before[1])
+        assert (counted, self.shadow.calls) == ((skipped_large, dual_write_off), [])
 
     def test_a_full_queue_counts_dropped_queue_full(self) -> None:
         self.worker = ShadowWorker(queue_size=1, autostart=False)
