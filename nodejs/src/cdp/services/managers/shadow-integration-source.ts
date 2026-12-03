@@ -60,7 +60,7 @@ export type ShadowFlagEvaluationInputs = {
 
 /**
  * The same inputs that `posthog/integrations/rollout.py` gives the dual-write flag, plus a `region`
- * person property when the region is set. Team ids clash across regions, so flag conditions target organization ids.
+ * person property. Team ids clash across regions, so flag conditions target organization ids.
  */
 export function shadowFlagEvaluationInputs(team: ShadowTeamIdentity, region: string): ShadowFlagEvaluationInputs {
     const teamId = String(team.id)
@@ -105,7 +105,6 @@ function parsePayloadObject(payload: unknown): Record<string, unknown> | null {
         : null
 }
 
-/** The kinds and the sample percent of a flag payload. A malformed payload gives no kinds. */
 export function parseFlagPayload(payload: unknown): ParsedPayload {
     const object = parsePayloadObject(payload)
     if (object === null) {
@@ -139,7 +138,6 @@ export type TeamShadowGate = { shadow: ParsedPayload; dualWriteKinds: ReadonlySe
 
 const GATE_OFF: TeamShadowGate = { shadow: NO_KINDS, dualWriteKinds: new Set() }
 
-/** A map that keeps at most `maxEntries` keys and drops the oldest insertion first. */
 class BoundedMap<K, V> {
     private entries = new Map<K, V>()
 
@@ -166,7 +164,6 @@ class BoundedMap<K, V> {
     }
 }
 
-/** Admits each key at most once per interval. The oldest key goes out when the map is full. */
 export class ShadowRowLimiter {
     private admittedAt: BoundedMap<string, number>
 
@@ -193,7 +190,6 @@ export class ShadowRowLimiter {
     }
 }
 
-/** A token bucket that refills continuously at `tokensPerMinute`, up to `capacity`. */
 export class ShadowTokenBucket {
     private tokens: number
     private updatedAt: number
@@ -228,7 +224,6 @@ export type ShadowIntegrationSourceOptions = {
     now?: () => number
     random?: () => number
     randomBytes?: (size: number) => Buffer
-    /** Throw for an unknown outcome instead of counting `error`. On by default in tests. */
     strictOutcomes?: boolean
 }
 

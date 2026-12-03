@@ -663,7 +663,7 @@ describe('ShadowTokenBucket', () => {
         let now = 0
         const bucket = new ShadowTokenBucket(() => now)
         while (bucket.take()) {
-            // Empty the burst.
+            continue
         }
         now += elapsed
 

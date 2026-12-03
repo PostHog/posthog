@@ -25,7 +25,6 @@ export type ShadowReadOutcome = (typeof SHADOW_READ_OUTCOMES)[number]
 
 const OUTCOME_SET: ReadonlySet<string> = new Set(SHADOW_READ_OUTCOMES)
 
-/** Throws for an unknown outcome when `strict`, and gives `error` otherwise. */
 export function toShadowReadOutcome(value: string, strict: boolean): ShadowReadOutcome {
     if (OUTCOME_SET.has(value)) {
         return value as ShadowReadOutcome
@@ -36,7 +35,6 @@ export function toShadowReadOutcome(value: string, strict: boolean): ShadowReadO
     return 'error'
 }
 
-// The service returns this code for a row whose stored secret it cannot decrypt.
 const UNREADABLE_SECRET_CODE = 'unreadable_secret'
 // `resolve` never returns these keys, so their absence on the service side is expected.
 const ALWAYS_HIDDEN_KEYS: ReadonlySet<string> = new Set(['refresh_token'])
