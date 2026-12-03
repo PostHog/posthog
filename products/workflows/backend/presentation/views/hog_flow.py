@@ -4138,8 +4138,13 @@ class HogFlowSummarySerializer(HogFlowMinimalSerializer):
         read_only_fields = fields
 
 
-def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team) -> None:
+def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team, actions: list[dict]) -> None:
     # Publishing an A/B test creates and launches an experiment, so the caller needs the access Experiments asks for.
+    if not any(
+        action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" not in (action.get("config") or {})
+        for action in actions
+    ):
+        return
     request = context.get("request")
     scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["experiment:write"]):
@@ -4761,11 +4766,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             user_save = getattr(self.context.get("view"), "action", None) in WORKFLOW_SAVE_ACTIONS
             if activating or ("actions" in data and user_save and not self.context.get("stages_draft")):
                 _refuse_unusable_email_senders(actions, team_id=get_team().id)
-            if any(
-                action.get("type") == AB_TEST_ACTION_TYPE and "experiment_id" not in (action.get("config") or {})
-                for action in actions
-            ):
-                _refuse_launch_without_experiment_access(self.context, get_team())
+            _refuse_launch_without_experiment_access(self.context, get_team(), actions)
 
         # The trigger is derived from the actions. We can trust the action level validation and pull it out
         trigger_actions = [action for action in actions if action.get("type") == "trigger"]
