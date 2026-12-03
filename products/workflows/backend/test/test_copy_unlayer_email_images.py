@@ -1,5 +1,8 @@
 import io
+import os
 import json
+import shutil
+import tempfile
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -333,3 +336,47 @@ class TestCopyUnlayerEmailImages(BaseTest):
         shared.refresh_from_db()
         assert BANNER not in json.dumps(own.actions)
         assert shared.actions == actions
+
+    def test_revert_points_emails_back_at_unlayer_and_keeps_later_edits(self) -> None:
+        design = {"body": {"rows": [{"values": {"backgroundImage": {"url": SANDBOX}}}]}, "src": {"url": BANNER}}
+        html = _unlayer_html(BANNER) + _unlayer_html(SANDBOX)
+        flow = self._flow(self.team, html, design)
+        template = create_message_template_for_test(
+            team_id=self.team.id, name="t", content={"email": {"html": _unlayer_html(BANNER), "design": design}}
+        )
+        theirs = self._flow(self.other_team, html, design)
+        report = self._tmp_report()
+
+        self._run("--report", report)
+        flow.refresh_from_db()
+        flow.actions[0]["config"]["inputs"]["email"]["value"]["subject"] = "Edited after the run"
+        flow.save()
+        migrated = flow.actions
+
+        call_command("copy_unlayer_email_images", "--revert", report, "--dry-run")
+        flow.refresh_from_db()
+        assert flow.actions == migrated
+
+        call_command("copy_unlayer_email_images", "--revert", report)
+
+        flow.refresh_from_db()
+        value = flow.actions[0]["config"]["inputs"]["email"]["value"]
+        assert (value["html"], value["design"], value["subject"]) == (html, design, "Edited after the run")
+        assert (flow.draft or {})["actions"][0]["config"]["inputs"]["email"]["value"]["html"] == html
+        assert (get_template_email_content(self.team.id, template) or {})["html"] == _unlayer_html(BANNER)
+        theirs.refresh_from_db()
+        assert theirs.actions[0]["config"]["inputs"]["email"]["value"]["html"] == html
+
+    def test_revert_refuses_a_report_that_would_write_another_address_into_emails(self) -> None:
+        report = self._tmp_report()
+        with open(report, "w") as file:
+            entry = {"team_id": self.team.id, "kind": "image", "status": "copied"}
+            file.write(json.dumps({**entry, "source": "https://evil.example.com/x.png", "media_url": COPY}) + "\n")
+
+        with self.assertRaises(CommandError):
+            call_command("copy_unlayer_email_images", "--revert", report)
+
+    def _tmp_report(self) -> str:
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        return os.path.join(directory, "report.jsonl")

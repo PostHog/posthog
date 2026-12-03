@@ -317,6 +317,55 @@ def copy_team_images(
     return report
 
 
+def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> list[RowOutcome]:
+    """Point the team's stored emails back at Unlayer. `copies` maps each copy's address to the Unlayer address it
+    replaced, as a run's report lists them.
+
+    A run never changes anything on Unlayer, so those addresses still serve the same files. Edits made since the run
+    are kept, and the copies stay in the media library."""
+    outcomes: list[RowOutcome] = []
+    if not copies:
+        return outcomes
+    team_ids = [team.pk]
+    # A copy's address ends in its id, so one address can't be the start of another.
+    pattern = re.compile("|".join(re.escape(url) for url in sorted(copies, key=len, reverse=True)))
+
+    def restore(blob: Any) -> tuple[Any, int]:
+        count = 0
+
+        def walk(value: Any) -> Any:
+            nonlocal count
+            if isinstance(value, str):
+                new_value, replaced = pattern.subn(lambda match: copies[match.group(0)], value)
+                count += replaced
+                return new_value
+            if isinstance(value, list):
+                return [walk(item) for item in value]
+            if isinstance(value, dict):
+                return {key: walk(item) for key, item in value.items()}
+            return value
+
+        new_blob = walk(blob)
+        return (new_blob, count) if count else (blob, 0)
+
+    with defer_hog_flow_reloads():
+        for target in TARGETS:
+            for row_id in find_row_ids(target, media_base_url(), team_ids=team_ids):
+                outcome = RowOutcome(target=target, row_id=str(row_id), status="unchanged")
+                try:
+                    outcome.rewritten = rewrite_row(target, row_id, restore, team_ids=team_ids, dry_run=dry_run)
+                except ObjectDoesNotExist:
+                    outcome.status = "deleted"
+                except Exception as error:
+                    logger.exception("workflows.unlayer_images.revert_failed", target=target, row_id=str(row_id))
+                    outcome.status = "error"
+                    outcome.error = type(error).__name__
+                if outcome.rewritten:
+                    outcome.status = "would_rewrite" if dry_run else "rewritten"
+                outcomes.append(outcome)
+    return outcomes
+
+
 def _copy(
     team: Team,
     key: str,

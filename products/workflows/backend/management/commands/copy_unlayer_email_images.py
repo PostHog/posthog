@@ -13,7 +13,9 @@ from products.workflows.backend.services.unlayer_images import (
     RateLimiter,
     TeamReport,
     copy_team_images,
+    find_source_keys,
     media_base_url,
+    revert_team_images,
     team_ids_with_unlayer_images,
 )
 
@@ -43,11 +45,22 @@ class Command(BaseCommand):
             help="Leave a team with more images than this untouched and report it (default 1000)",
         )
         parser.add_argument("--report", type=str, help="Write one JSON line per image and row to this file")
+        parser.add_argument(
+            "--revert",
+            type=str,
+            metavar="REPORT",
+            help="Point emails back at Unlayer, using the --report file of an earlier run (all its teams, or --team-id)",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         team_ids: list[int] | None = options.get("team_id")
         all_teams: bool = options["all_teams"]
         dry_run: bool = options["dry_run"]
+        if options.get("revert"):
+            if all_teams:
+                raise CommandError("--revert takes the teams from its report, or --team-id, not --all-teams")
+            self._revert(options["revert"], team_ids=team_ids, dry_run=dry_run)
+            return
         if not team_ids and not all_teams:
             raise CommandError("Pass --team-id <id> [<id> ...], or --all-teams")
         if team_ids and all_teams:
@@ -134,6 +147,42 @@ class Command(BaseCommand):
         if failures:
             # Everything that failed keeps its Unlayer address, which still works. A later run picks it up.
             raise CommandError(f"{failures} failure(s) that a later run may fix - see above, then run again")
+        self.stdout.write(self.style.SUCCESS("Done"))
+
+    def _revert(self, report_path: str, *, team_ids: list[int] | None, dry_run: bool) -> None:
+        copies_by_team: dict[int, dict[str, str]] = {}
+        with open(report_path) as report_file:
+            for line in report_file:
+                entry = json.loads(line)
+                if entry.get("kind") != "image" or entry.get("status") not in ("copied", "reused"):
+                    continue
+                if team_ids and entry["team_id"] not in team_ids:
+                    continue
+                source, copy = entry.get("source") or "", entry.get("media_url") or ""
+                # A report is a plain file anyone could edit, so only an Unlayer address goes back into emails.
+                if find_source_keys(source) != [source] or not copy.startswith(media_base_url() + "/"):
+                    raise CommandError(f"{report_path} has an image entry that isn't a copy of an Unlayer image")
+                copies_by_team.setdefault(entry["team_id"], {})[copy] = source
+
+        if dry_run:
+            self.stdout.write(self.style.WARNING("DRY RUN - nothing is reverted"))
+        self.stdout.write(f"{len(copies_by_team)} team(s) to revert")
+        failures = 0
+        for team_id, copies in sorted(copies_by_team.items()):
+            team = Team.objects.filter(pk=team_id).first()
+            if team is None:
+                self.stdout.write(self.style.ERROR(f"team {team_id}: not found"))
+                failures += 1
+                continue
+            rows = revert_team_images(team, copies, dry_run=dry_run)
+            failures += sum(1 for row in rows if row.status == "error")
+            changed = [row for row in rows if row.rewritten]
+            self.stdout.write(
+                f"team {team_id}: {len(changed)} row(s) {'would be ' if dry_run else ''}reverted, "
+                f"{sum(row.rewritten for row in changed)} address(es) back on Unlayer"
+            )
+        if failures:
+            raise CommandError(f"{failures} failure(s) - see above, then run again")
         self.stdout.write(self.style.SUCCESS("Done"))
 
 
