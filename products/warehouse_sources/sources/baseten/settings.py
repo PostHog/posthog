@@ -7,8 +7,9 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # Baseten's management API returns full arrays for its entity list endpoints (no server-side
 # `updated_since` filter on any of them), so those tables sync as a full refresh. A few endpoints
 # (users, model_apis, audit_logs) use cursor+limit pagination; the rest are single unpaginated
-# requests, and a few are fan-out children fetched once per parent resource. audit_logs alone has a
-# server-side time filter (`start_epoch_millis`), so it alone syncs incrementally.
+# requests, and a few are fan-out children fetched once per parent resource (training_job_checkpoints
+# two levels deep). audit_logs alone has a server-side time filter (`start_epoch_millis`), so it alone
+# syncs incrementally.
 
 # The usage summary rejects ranges that start before this date.
 BILLING_USAGE_EARLIEST_DATE = datetime.date(2026, 1, 1)
@@ -41,6 +42,8 @@ class BasetenEndpointConfig:
     fan_out_parent: Optional[str] = None
     fan_out_path_param: str = "parent_id"  # placeholder name in `path`
     fan_out_parent_field: str = "id"  # field read off the parent row to fill the placeholder
+    # Further `{placeholder}` -> parent field bindings, for paths that need more than one parent id.
+    fan_out_extra_path_params: dict[str, str] = field(default_factory=dict)
     # Parent field -> child column: copies parent context onto each child row so the linkage column
     # is always present (and the composite primary key stays unique table-wide).
     fan_out_include_parent_fields: Optional[dict[str, str]] = None
@@ -93,6 +96,17 @@ BASETEN_ENDPOINTS: dict[str, BasetenEndpointConfig] = {
         fan_out_path_param="chain_id",
         fan_out_include_parent_fields={"id": "chain_id"},
     ),
+    "chain_environments": BasetenEndpointConfig(
+        name="chain_environments",
+        path="/v1/chains/{chain_id}/environments",
+        data_key="environments",
+        # Environment names repeat across chains, so key on the chain too.
+        primary_keys=["chain_id", "name"],
+        partition_key="created_at",
+        fan_out_parent="chains",
+        fan_out_path_param="chain_id",
+        fan_out_include_parent_fields={"id": "chain_id"},
+    ),
     "training_projects": BasetenEndpointConfig(
         name="training_projects",
         path="/v1/training_projects",
@@ -107,6 +121,18 @@ BASETEN_ENDPOINTS: dict[str, BasetenEndpointConfig] = {
         fan_out_parent="training_projects",
         fan_out_path_param="training_project_id",
         fan_out_include_parent_fields={"id": "training_project_id"},
+    ),
+    "training_job_checkpoints": BasetenEndpointConfig(
+        name="training_job_checkpoints",
+        path="/v1/training_projects/{training_project_id}/jobs/{training_job_id}/checkpoints",
+        data_key="checkpoints",
+        # The docs do not say checkpoint ids are unique across jobs.
+        primary_keys=["training_job_id", "checkpoint_id"],
+        partition_key="created_at",
+        fan_out_parent="training_jobs",
+        fan_out_path_param="training_job_id",
+        fan_out_extra_path_params={"training_project_id": "training_project_id"},
+        fan_out_include_parent_fields={"id": "training_job_id", "training_project_id": "training_project_id"},
     ),
     "users": BasetenEndpointConfig(
         name="users",

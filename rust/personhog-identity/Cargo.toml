@@ -10,6 +10,7 @@ personhog-coordination = { path = "../personhog-coordination" }
 personhog-proto = { path = "../personhog-proto" }
 assignment-coordination = { path = "../common/assignment-coordination" }
 common-database = { path = "../common/database" }
+common-log-redaction = { path = "../common/log-redaction" }
 common-ingestion-warnings = { path = "../common/ingestion_warnings" }
 common-alloc = { path = "../common/alloc" }
 common-kafka = { path = "../common/kafka" }

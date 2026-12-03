@@ -5969,7 +5969,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 status.HTTP_400_BAD_REQUEST,
                 "behavioral_cohort_found",
-                "isn't a realtime cohort, so feature flags can't target it. Open the cohort's page to see why it isn't realtime.",
+                "isn't a real-time cohort, so feature flags can't target it. Open the cohort's page to see why it isn't real-time.",
             ),
             (
                 "realtime_backfilled_flag_off",
@@ -5987,7 +5987,7 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
                 True,
                 status.HTTP_400_BAD_REQUEST,
                 "realtime_cohort_not_ready",
-                "Realtime is off for cohort",
+                "Real-time is off for cohort",
             ),
         ]
     )
