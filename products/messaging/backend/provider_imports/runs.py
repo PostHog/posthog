@@ -117,7 +117,7 @@ def start_run(
     """
     provider = get_provider(provider_key)
     ordered_steps = _order_steps(provider, steps)
-    resolved_settings = _resolve_settings(provider, settings or {})
+    resolved_settings = resolve_settings(provider, settings or {})
 
     _fail_stale_runs(team_id)
     if _runs(team_id).filter(provider=provider.key, status__in=ACTIVE_IMPORT_STATUSES).exists():
@@ -421,7 +421,7 @@ def _order_steps(provider: ImportProvider, steps: list[str]) -> list[str]:
     return [key for key in known if key in steps and key not in replaced]
 
 
-def _resolve_settings(provider: ImportProvider, settings: Mapping[str, str]) -> dict[str, str]:
+def resolve_settings(provider: ImportProvider, settings: Mapping[str, str]) -> dict[str, str]:
     specs = {spec.key: spec for spec in provider.settings}
     if unknown := sorted(set(settings) - set(specs)):
         raise InvalidImportSettings(f"{provider.label} has no setting named {', '.join(unknown)}.")
