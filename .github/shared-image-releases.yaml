@@ -23,6 +23,8 @@ filters:
         - posthog/exceptions.py
         - posthog/run_mode.py
         - posthog/logging/exceptions.py
+        - posthog/helpers/url_scrubbing.py
+        - common/log-scrubbing/credentials.txt
         - 'posthog/db_backends/**'
         - posthog/dbrouter.py
         - posthog/person_db_router.py
