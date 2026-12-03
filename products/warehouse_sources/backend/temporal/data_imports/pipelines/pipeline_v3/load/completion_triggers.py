@@ -1,5 +1,6 @@
 """Fire-and-forget Temporal starts after a run completes: DuckLake registration, post-import and the schedule resume."""
 
+import time
 import uuid
 
 from django.conf import settings
@@ -14,7 +15,11 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 from posthog.exceptions_capture import capture_exception
 
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.metrics import (
+    DUCKLAKE_REGISTRATION_SKIPPED_TOTAL,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
+from products.warehouse_sources.backend.temporal.data_imports.schema_flags import is_team_flag_enabled
 
 logger = structlog.get_logger(__name__)
 
@@ -78,18 +83,39 @@ def resume_schedule_after_run(export_signal: ExportSignalMessage) -> None:
         capture_exception(e)
 
 
+# Kill switch for skipping the start. Off starts every registration, as the shadow did.
+DUCKLAKE_REGISTRATION_SKIP_FLAG = "warehouse-skip-ducklake-registration-without-access"
+
+# Every final batch asks, and this deployment has no local flag definitions, so each answer is a flags API
+# call. A team's answer is kept for a few minutes: access changes rarely, and the workflow gate still decides.
+_REGISTRATION_CHECK_TTL_SECONDS = 300
+_registration_checks: dict[int, tuple[float, bool | None, bool]] = {}
+
+
 def _ducklake_registration_allowed(team_id: int) -> bool | None:
-    """Shadow of the registration gate's first condition, logged with the start. None when it cannot answer."""
+    """The registration gate's first condition. None when it cannot answer."""
     try:
         from posthog.models import Team
 
         from products.managed_warehouse.backend.facade.access import data_imports_registration_allowed
 
         organization_id = Team.objects.only("organization_id").get(id=team_id).organization_id
-        return data_imports_registration_allowed(str(organization_id))
+        return data_imports_registration_allowed(str(organization_id), only_evaluate_locally=False)
     except Exception:
         logger.warning("ducklake_registration_precheck_failed", team_id=team_id, exc_info=True)
         return None
+
+
+def _ducklake_registration_check(team_id: int) -> tuple[bool | None, bool]:
+    """The team's answer to the gate's first condition, and whether a definite no skips the start."""
+    now = time.monotonic()
+    cached = _registration_checks.get(team_id)
+    if cached is not None and now - cached[0] < _REGISTRATION_CHECK_TTL_SECONDS:
+        return cached[1], cached[2]
+    allowed = _ducklake_registration_allowed(team_id)
+    skip = allowed is False and is_team_flag_enabled(team_id, DUCKLAKE_REGISTRATION_SKIP_FLAG)
+    _registration_checks[team_id] = (now, allowed, skip)
+    return allowed, skip
 
 
 def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, prepared_queryable_folder: str) -> None:
@@ -108,6 +134,11 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
         # registration entirely — a deliberate gap until that cadence is worked out.
         # scd2_append writes go to the _cdc companion, which the registration's staleness
         # check discards anyway.
+        return
+
+    registration_allowed, skip = _ducklake_registration_check(export_signal.team_id)
+    if skip:
+        DUCKLAKE_REGISTRATION_SKIPPED_TOTAL.inc()
         return
 
     try:
@@ -146,8 +177,6 @@ def trigger_ducklake_register_data_imports(export_signal: ExportSignalMessage, p
             )
 
         async_to_sync(_start)()
-        # After the start, so a deployment that cannot start workflows pays nothing for the shadow.
-        registration_allowed = _ducklake_registration_allowed(export_signal.team_id)
         logger.info(
             "ducklake_registration_workflow_started",
             team_id=export_signal.team_id,

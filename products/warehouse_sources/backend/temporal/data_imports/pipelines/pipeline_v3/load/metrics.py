@@ -12,6 +12,11 @@ DELTA_ROWS_WRITTEN_TOTAL = Counter(
     "Total rows written to Delta Lake",
 )
 
+DUCKLAKE_REGISTRATION_SKIPPED_TOTAL = Counter(
+    "warehouse_load_ducklake_registration_skipped_total",
+    "DuckLake registration starts skipped because the organization has no managed warehouse",
+)
+
 IDEMPOTENCY_HIT_TOTAL = Counter(
     "warehouse_load_idempotency_hit_total",
     "Total idempotency cache hits (batch already processed)",
