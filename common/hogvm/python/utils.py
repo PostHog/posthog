@@ -26,19 +26,32 @@ class HogVMException(Exception):
     pass
 
 
+_MAX_ERROR_INT_BITS = 1024
+
+
+def _format_error_message(message: object) -> str:
+    if isinstance(message, str):
+        return message
+    if message is None or isinstance(message, bool | float):
+        return str(message)
+    if isinstance(message, int) and message.bit_length() <= _MAX_ERROR_INT_BITS:
+        return str(message)
+    return f"<{type(message).__name__}>"
+
+
 class UncaughtHogVMException(HogVMException):
     type: str
-    message: str
+    message: object
     payload: Any
 
-    def __init__(self, type, message, payload):
+    def __init__(self, type: str, message: object, payload: object) -> None:
         super().__init__(message)
         self.type = type
         self.message = message
         self.payload = payload
 
-    def __str__(self):
-        msg = self.message.replace("'", "\\'")
+    def __str__(self) -> str:
+        msg = _format_error_message(self.message).replace("'", "\\'")
         return f"{self.type}('{msg}')"
 
 

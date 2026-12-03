@@ -134,7 +134,19 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         }
         assert page.counts == ErrorListCounts(total=2, increasing=1, decreasing=0, max_occurrences=12)
         assert page.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
+        assert page.last_bucket_partial is True
         assert page.nothing_captured is False
+
+    @parameterized.expand(
+        [
+            ("ends_inside_the_last_bucket", at(150), True),
+            ("ends_on_the_last_microsecond_of_the_last_bucket", _bucket(3) - timedelta(microseconds=1), False),
+        ]
+    )
+    def test_list_flags_whether_the_last_bucket_is_partial(self, _name: str, end: datetime, expected: bool) -> None:
+        self.selection = TraceSelection(window=TraceWindow(start=at(0), end=end))
+
+        assert self._list().last_bucket_partial is expected
 
     @parameterized.expand([("first_page", 0, True), ("later_page", 50, False)])
     def test_nothing_captured_when_the_only_error_is_past_the_lookback(
@@ -154,6 +166,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         assert detail.item == self._list().page.results[0]
         assert detail.item.series == [2, 8, 2]
         assert detail.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
+        assert detail.last_bucket_partial is True
         assert detail.previous_series == [1, 3, 1]
 
     def test_get_error_keeps_every_previous_occurrence_on_the_range_buckets(self) -> None:
@@ -387,6 +400,7 @@ class TestToolsFacade(ClickhouseTestMixin, BaseTest):
         }
         assert page.counts == ToolListCounts(total=2, failing=1, max_calls=3)
         assert page.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
+        assert page.last_bucket_partial is True
         assert page.nothing_captured is False
 
     def _trace_shares(self, *names: str) -> list[float]:
@@ -542,6 +556,7 @@ class TestToolsFacade(ClickhouseTestMixin, BaseTest):
         assert detail.item == self._list().page.results[0]
         assert detail.item.series == [2, 1, 0]
         assert detail.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
+        assert detail.last_bucket_partial is True
         assert detail.previous_series == [1, 1, 0]
 
     @parameterized.expand(

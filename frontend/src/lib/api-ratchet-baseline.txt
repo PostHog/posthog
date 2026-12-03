@@ -27,7 +27,6 @@ batchExportRuns projects/{}/batch_exports/{}/runs
 batchExports projects/{}/batch_exports
 cohorts projects/{}/cohorts
 cohortsAddPersonsToStatic projects/{}/cohorts/{}/add_persons_to_static_cohort
-cohortsCalculationHistory projects/{}/cohorts/{}/calculation_history
 cohortsDetail projects/{}/cohorts/{}
 cohortsDetailPersons projects/{}/cohorts/{}/persons
 cohortsRemovePersonFromStatic projects/{}/cohorts/{}/remove_person_from_static_cohort
@@ -158,7 +157,6 @@ integrationClickUpWorkspaces projects/{}/integrations/{}/clickup_workspaces
 integrationEmail projects/{}/integrations/{}/email
 integrationEmailVerify projects/{}/integrations/{}/email/verify
 integrationGitHubBranches projects/{}/integrations/{}/github_branches
-integrationGitHubRepositories projects/{}/integrations/{}/github_repos
 integrationGoogleAdsAccounts projects/{}/integrations/{}/google_accessible_accounts
 integrationGoogleAdsConversionActions projects/{}/integrations/{}/google_conversion_actions
 integrationJiraProjects projects/{}/integrations/{}/jira_projects
@@ -195,7 +193,6 @@ notebooks projects/{}/notebooks
 organizationFeatureFlagKeys organizations/{}/feature_flags/keys
 organizationFeatureFlags organizations/{}/feature_flags/{}
 organizationMember organizations/{}/members/{}
-organizationMemberScopedApiKeys organizations/{}/members/{}/scoped_api_keys
 organizationMembers organizations/{}/members
 person projects/{}/persons/{}
 personActivity projects/{}/persons/activity

@@ -4,6 +4,7 @@ import { AccessControlLevel } from '~/types'
 
 import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
+    colorThemeIdSchema,
     contentPanelPartsSchema,
     contentPanelSchema,
     sharedPanelSchema,
@@ -17,6 +18,13 @@ import {
  * still opens. Parsing strips those fields, so load the document as given once it is valid, and the fields survive the
  * next save. `validateDashboard` reports them as warnings, so a misspelled field in a hand-written dashboard still shows.
  */
+
+/**
+ * The most rows a content tile, or the height a person gives a section, can have, so one tile in a hostile document
+ * cannot stretch the page without end. A section's own height is not capped, because it is worked out from its tiles.
+ * `validateDashboard` reports a taller one. The schemas accept it, so a board saved with one still loads.
+ */
+export const MAX_TILE_ROWS = 50
 
 export const tilePlaceSchema = z.object({
     x: z.int().nonnegative(),
@@ -72,11 +80,14 @@ export const linkTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
     color: tabColorSchema,
-    /** A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. */
+    /**
+     * A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. The
+     * browser drops tabs and newlines before it reads a URL, so `/\t/host` would leave the site.
+     */
     href: z
         .string()
         .refine(
-            (href) => /^\/(?![/\\])/.test(href) || /^https?:\/\//i.test(href),
+            (href) => /^(\/(?![/\\])|https?:\/\/)/i.test(href.replace(/[\t\n\r]/g, '')),
             'A link tab goes to a PostHog path or an http(s) URL'
         ),
 })
@@ -94,6 +105,11 @@ export const dashboardFilterSchema = z.object({
     label: z.string().optional(),
     config: z.unknown(),
     locked: z.boolean().optional(),
+    /**
+     * Where the filter's control shows: `bar` gives it its own pill in the row of filters under the title, `menu` folds
+     * it into a dropdown. Left out, variables go on the bar and other filters in the menu.
+     */
+    placement: z.enum(['bar', 'menu']).optional(),
     value: z.unknown().optional(),
 })
 
@@ -121,6 +137,8 @@ export const dashboardSchema = z.object({
      */
     showFilterBar: z.boolean().optional(),
     filters: z.array(dashboardFilterSchema).optional(),
+    /** The saved color theme every chart draws with, unless its tile or section picks its own. */
+    colorTheme: colorThemeIdSchema.optional(),
     tabs: z.array(dashboardTabSchema).refine((tabs) => tabs.some((tab) => 'tiles' in tab), ONE_GRID_TAB),
 })
 

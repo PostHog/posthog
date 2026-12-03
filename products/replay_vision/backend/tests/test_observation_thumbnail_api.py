@@ -1,6 +1,7 @@
+from contextlib import AbstractContextManager
 from datetime import timedelta
 
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.http import HttpResponse
 from django.utils import timezone
@@ -15,6 +16,17 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
 from products.replay_vision.backend.tests.helpers import _VisionAPITestCase
+
+# The tests never write the object, so they need the redirect path. Under DEBUG a presigned URL on
+# localhost makes the export serve the bytes itself, so the stub uses a host that is not localhost.
+_PRESIGNED_URL = "https://storage.example.com/presigned"
+
+
+def _presign() -> AbstractContextManager[MagicMock]:
+    return patch(
+        "products.exports.backend.models.exported_asset.object_storage.get_presigned_url",
+        return_value=_PRESIGNED_URL,
+    )
 
 
 class TestObservationThumbnail(_VisionAPITestCase):
@@ -67,9 +79,11 @@ class TestObservationThumbnail(_VisionAPITestCase):
     def test_it_serves_the_image(self) -> None:
         self._add_thumbnail(rendered=True)
 
-        response = self.client.get(self._url())
+        with _presign():
+            response = self.client.get(self._url())
 
-        assert response.status_code in (200, 302)
+        assert response.status_code == 302
+        assert response.headers["Location"] == _PRESIGNED_URL
         # The redirect target is signed for an hour, so a cache longer than that would outlive it.
         assert response.headers["Cache-Control"] == "private, max-age=600"
 
@@ -108,7 +122,11 @@ class TestObservationThumbnail(_VisionAPITestCase):
     def test_a_chapter_frame_is_served_only_for_its_chapter(self) -> None:
         self._add_thumbnail(rendered=True, kind=ReplayObservationMedia.Kind.CHAPTER, position=1)
 
-        assert self.client.get(self._url(), {"chapter": 1}).status_code in (200, 302)
+        with _presign():
+            response = self.client.get(self._url(), {"chapter": 1})
+
+        assert response.status_code == 302
+        assert response.headers["Location"] == _PRESIGNED_URL
         assert self.client.get(self._url(), {"chapter": 2}).status_code == 404
         assert self.client.get(self._url()).status_code == 404
 

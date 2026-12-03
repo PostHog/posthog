@@ -15,7 +15,7 @@ loses a field surfaces at the facade boundary instead of further down the caller
 from dataclasses import field
 from datetime import date, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import JsonValue
@@ -86,6 +86,8 @@ class SeriesValuesBlocker(StrEnum):
     MULTIPLE_SERIES = "multiple_series"
     ALL_TIME_RANGE = "all_time_range"
     BREAKDOWN = "breakdown"
+    COMPARE = "compare"
+    TOTAL_VALUE = "total_value"
     OTHER_AGGREGATE = "other_aggregate"
     OTHER_INTERVAL = "other_interval"
     SAMPLING = "sampling"
@@ -99,6 +101,11 @@ class SeriesValuesBlocker(StrEnum):
     DATE_RANGE_TOO_LONG = "date_range_too_long"
     NOT_READY = "not_ready"
     CAPACITY = "capacity"
+    NOT_TRUSTED = "not_trusted"
+    NOT_SETTLED = "not_settled"
+    UNKNOWN_OUTCOME = "unknown_outcome"
+    MODIFIERS = "modifiers"
+    SERVE_FAILED = "serve_failed"
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,15 @@ class SeriesValuesUnavailable:
     """Why stored Trends values cannot serve a query."""
 
     reason: SeriesValuesBlocker
+
+
+SeriesValuesMode = Literal["served", "shadow", "live"]
+
+
+@dataclass(frozen=True)
+class SeriesValuesOutcome:
+    mode: SeriesValuesMode
+    reason: SeriesValuesBlocker | None = None
 
 
 @dataclass(frozen=True)

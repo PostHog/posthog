@@ -184,9 +184,9 @@ jobs:
                         - '!products/*/backend/**/conftest.py'
                       # Source outside services/mcp/ that the MCP build compiles: the quill
                       # packages the UI apps render with, the chart transforms and generated
-                      # API types those UI apps import, and the insight fixtures the tests
-                      # load. Directory-wide on purpose, so a relative import inside the
-                      # tree comes along.
+                      # API types those UI apps import, and the insight fixtures and docs
+                      # snippet builder the tests load. Directory-wide on purpose, so a
+                      # relative import inside the tree comes along.
                       #
                       # Its own filter because it reaches a different set of jobs: `build`
                       # (whose tsgo pass is stricter than the frontend tsconfig, so the
@@ -200,6 +200,7 @@ jobs:
                         - 'products/*/frontend/generated/**'
                         - 'products/webmcp/frontend/**'
                         - 'frontend/src/mocks/fixtures/**'
+                        - 'docs/onboarding/product-analytics/_snippets/**'
     build:
         name: Build Package
         runs-on: ubuntu-24.04
@@ -309,6 +310,7 @@ jobs:
                       /frontend/src/queries/
                       /frontend/src/taxonomy/
                       /frontend/src/mocks/fixtures/
+                      /docs/onboarding/product-analytics/_snippets/
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
@@ -499,7 +501,7 @@ jobs:
             DISABLE_SECURE_SSL_REDIRECT: 'True'
             CLICKHOUSE_LOGS_CLUSTER_SECURE: 'False'
             CELERY_METRICS_PORT: 8999
-            POSTHOG_FEATURE_FLAGS_FORCE_ENABLED: 'logs-alerting,dashboard-widgets,product-business-knowledge,billing-alerts'
+            POSTHOG_FEATURE_FLAGS_FORCE_ENABLED: 'logs-alerting,dashboard-widgets,billing-alerts'
             # Required for the feature_flags test_evaluation endpoint, which authenticates
             # historical-flag override requests to the Rust flags service. Any non-empty
             # value is fine for CI — the Rust service in the test stack accepts it.
@@ -1194,7 +1196,7 @@ jobs:
     mcp_tests:
         needs: [changes, build, unit-tests, integration-tests, handle-snapshots]
         name: MCP Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

@@ -73,12 +73,25 @@ class ImportStepSpec:
     total_from: tuple[str, ...] = ()
     # Creates or updates people, and each of those counts as an event on the bill.
     counts_as_events: bool = False
-    # Hides the step, and refuses to start it, unless this flag is on for the team.
-    feature_flag: str | None = None
-    # Added to the provider's `not_imported` while the flag hides the step.
-    hidden_note: str = ""
     # Added to the provider's `next_steps` while the step is shown.
     next_steps: tuple[str, ...] = ()
+    # Left unselected until the person picks it, because it changes more than what PostHog stores about the import.
+    opt_in: bool = False
+    # A step this one does everything of. Selecting both runs only this one.
+    replaces: str | None = None
+
+
+@frozen
+class DomainSetupCheck:
+    """What the domain setup step would add, given the organization's limit on domains waiting for verification."""
+
+    # In the order the step adds them. Domains another project in the organization already has don't use a slot.
+    fits: tuple[str, ...]
+    wont_fit: tuple[str, ...]
+    unverified_slots_left: int
+    unverified_limit: int
+    # False when the check ran out of time before it read every domain, so `fits` and `wont_fit` may be short.
+    checked_all: bool = True
 
 
 @frozen
@@ -118,6 +131,8 @@ class ImportContext:
     settings: Mapping[str, str] = field(default_factory=dict)
     completed_steps: tuple[str, ...] = ()
     images: TemplateImages = field(default_factory=TemplateImages)
+    # Category id by imported category key, from this team's earlier imports from the same tool, newest first.
+    category_matches: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 ImportItemStatus = Literal["created", "skipped", "failed", "listed"]
@@ -162,6 +177,8 @@ class SavedPage:
     # Fails the step after the page's own writes commit, and leaves the step's progress as it was.
     error: str | None = None
     skipped: bool = False
+    # Imported category key -> the existing category it was matched to. Saved on the step for later imports.
+    category_matches: Mapping[str, str] = field(default_factory=dict)
 
 
 @frozen
@@ -184,8 +201,6 @@ class ImportProvider(ABC):
     retains_credentials: ClassVar[bool] = True
     # A new run continues each failed step of the run before it, when a step's checkpoint stays valid between runs.
     resumes_after_failure: ClassVar[bool] = False
-    # Hides the provider unless this flag is on for the team.
-    feature_flag: ClassVar[str | None] = None
     api_key_label: ClassVar[str] = "API key"
     api_key_help: ClassVar[str] = ""
     api_key_url: ClassVar[str | None] = None
@@ -193,8 +208,6 @@ class ImportProvider(ABC):
     not_imported: ClassVar[str] = ""
     # What the person does once the import has finished, in order.
     next_steps: ClassVar[tuple[str, ...]] = ()
-    # The step in `next_steps` that asks for images to be uploaded by hand. Hidden while imports copy them.
-    hosted_images_next_step: ClassVar[str | None] = None
     settings: ClassVar[tuple[ImportSettingSpec, ...]] = ()
     # Where the tool hosts images uploaded to it. None for a tool whose emails only show images hosted elsewhere.
     image_source: ClassVar[EmailImageSource | None] = None
@@ -223,6 +236,11 @@ class ImportProvider(ABC):
         not run for a provider with `retains_credentials = False`.
         """
         raise NotImplementedError(f"{self.key} keeps its credentials on the run.")
+
+    def check_domain_setup(self, team_id: int, organization_id: str, api_key: str | None) -> DomainSetupCheck:
+        """Say which domains the domain setup step would add. Raises the ImportCredentials* errors like
+        `check_credentials`, and ImportProviderUnavailable."""
+        raise UnknownImportStep(f"{self.label} can't add sending domains.")
 
     @abstractmethod
     def run_step(self, step: str, context: ImportContext, checkpoint: StepCheckpoint | None) -> Iterator[ImportPage]:
