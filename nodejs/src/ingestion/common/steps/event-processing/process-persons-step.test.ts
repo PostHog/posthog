@@ -23,9 +23,6 @@ describe('createProcessPersonsStep with the personhog store', () => {
 
     const options: EventPipelineRunnerOptions = {
         SKIP_UPDATE_EVENT_AND_PROPERTIES_STEP: false,
-        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 100,
-        PERSON_MERGE_ASYNC_ENABLED: false,
-        PERSON_MERGE_SYNC_BATCH_SIZE: 1,
         PERSON_MERGE_FOLD_ENABLED: false,
         PERSON_MERGE_FOLD_TEAM_ALLOWLIST: '*',
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,

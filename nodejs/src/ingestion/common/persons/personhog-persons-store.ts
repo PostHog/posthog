@@ -26,7 +26,7 @@ import { NoRowsUpdatedError } from '~/common/utils/utils'
 import { BatchWritingStoreFlushStats } from '~/ingestion/common/stores/batch-writing-store'
 import { InternalPerson, ValueMatcher } from '~/types'
 
-import { MergeMode, PersonMergeCallFailedError, PersonMergeNotAppliedError } from './person-merge-types'
+import { PersonMergeCallFailedError, PersonMergeNotAppliedError } from './person-merge-types'
 import { EventOps, foldOps, projectEventOps } from './person-update'
 import { mergeOpIdFromRequest } from './person-uuid'
 import {
@@ -99,8 +99,7 @@ export const personhogStoreSamePersonMergeCounter = new Counter({
 export interface PersonhogPersonsStoreOptions {
     /** Bounds concurrent RPC fan-out. */
     maxConcurrentUpdates: number
-    /** The saga's per-source move guard for SYNC mode, which carries no limit of its own. */
-    syncMergeMoveLimit: number
+    mergeMoveLimit: number
     /** The injected repository's per-request timeout; the flush's lane wait derives from it. */
     requestTimeoutMs: number
     mergeTimeoutMs: number
@@ -118,7 +117,7 @@ export interface PersonhogPersonsStoreOptions {
 
 const DEFAULT_OPTIONS: PersonhogPersonsStoreOptions = {
     maxConcurrentUpdates: 10,
-    syncMergeMoveLimit: 10_000,
+    mergeMoveLimit: 10_000,
     requestTimeoutMs: 3_000,
     mergeTimeoutMs: 35_000,
     flushTransientRetryBudgetMs: 10_000,
@@ -130,11 +129,6 @@ const CALLER_TAG = 'ingestion/personhog-store'
 type ResolveSite = 'prefetch' | 'fetch_for_checking' | 'fetch_for_update' | 'merge_participants' | 'redirect_survivor'
 
 type CacheFillOutcome = 'cached_found' | 'cached_absent' | 'filled' | 'already_resolved' | 'stale_generation'
-
-/** SYNC uses the store's limit; other modes carry their own, validated at startup. */
-function moveLimitFor(mergeMode: MergeMode, syncMergeMoveLimit: number): number {
-    return mergeMode.type === 'SYNC' ? syncMergeMoveLimit : mergeMode.limit
-}
 
 /** The event name stamped on creation calls; per-event names are consumed at fold time. */
 export const CREATE_EVENT_NAME = '$create_person'
@@ -282,9 +276,9 @@ export class PersonhogPersonsStore implements PersonsStore {
         this.settlesSamePersonMerges = buildIntegerMatcher(this.options.settleSamePersonMergesTeamAllowlist, true)
         // A bad limit would fail every merge, or strand claimed lanes when
         // pLimit rejects it mid-flush; startup is where both fail usefully.
-        if (!Number.isInteger(this.options.syncMergeMoveLimit) || this.options.syncMergeMoveLimit < 1) {
+        if (!Number.isInteger(this.options.mergeMoveLimit) || this.options.mergeMoveLimit < 1) {
             throw new Error(
-                `PERSONHOG_SYNC_MERGE_MOVE_LIMIT must be an integer >= 1, got ${this.options.syncMergeMoveLimit}`
+                `PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT must be an integer >= 1, got ${this.options.mergeMoveLimit}`
             )
         }
         if (!Number.isInteger(this.options.maxConcurrentUpdates) || this.options.maxConcurrentUpdates < 1) {
@@ -807,7 +801,7 @@ export class PersonhogPersonsStore implements PersonsStore {
      */
     async mergePersons(request: MergePersonsRequest): Promise<MergePersonsResult> {
         const { teamId } = request
-        const moveLimit = moveLimitFor(request.mergeMode, this.options.syncMergeMoveLimit)
+        const moveLimit = this.options.mergeMoveLimit
         const opId = mergeOpIdFromRequest(
             teamId,
             request.eventUuid,
@@ -1053,6 +1047,7 @@ export class PersonhogPersonsStore implements PersonsStore {
             results: request.sources.map((source) => ({
                 sourceDistinctId: source.distinctId,
                 outcome: 'noop_same_person',
+                sourcePersonId: null,
                 settled: true,
             })),
         }

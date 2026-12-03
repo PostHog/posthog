@@ -312,6 +312,8 @@ async mergeDistinctIds(
 2. **Both persons exist**: Merge them (move all distinct_ids, merge properties, delete source person)
 3. **Neither exists**: Create a new person with both distinct_ids
 
+**Merge limit**: One merge moves at most `PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT` distinct_ids from the source person (10,000 by default). Above the limit nothing is merged, the event goes to the dead-letter queue, and the project gets a `merge_move_limit_exceeded` ingestion warning.
+
 **When are overrides created?**
 
 An override is needed when events exist in ClickHouse with a person_id that's now incorrect (because of a merge). The `version` field in `posthog_persondistinctid` controls this:

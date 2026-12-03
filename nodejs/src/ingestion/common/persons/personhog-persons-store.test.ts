@@ -15,11 +15,7 @@ import { InternalPerson, Team } from '~/types'
 import { PersonContext } from './person-context'
 import { PersonEventProcessor } from './person-event-processor'
 import { PersonMergeService } from './person-merge-service'
-import {
-    PersonMergeCallFailedError,
-    PersonMergeNotAppliedError,
-    createDefaultSyncMergeMode,
-} from './person-merge-types'
+import { PersonMergeCallFailedError, PersonMergeNotAppliedError } from './person-merge-types'
 import { PersonPropertyService } from './person-property-service'
 import { EventOps, extractEventOps } from './person-update'
 import { mergeOpIdFromRequest } from './person-uuid'
@@ -143,11 +139,11 @@ describe('PersonhogPersonsStore', () => {
         )
     })
 
-    it.each([0, -1, 1.5])('refuses a sync merge move limit of %p at construction', (syncMergeMoveLimit) => {
+    it.each([0, -1, 1.5])('refuses a merge move limit of %p at construction', (mergeMoveLimit) => {
         // Below 1 the saga skips every merge; a non-integer throws a RangeError
         // inside BigInt() at merge time. Both lose merges deployment-wide.
-        expect(() => new PersonhogPersonsStore(repository, { syncMergeMoveLimit })).toThrow(
-            'PERSONHOG_SYNC_MERGE_MOVE_LIMIT must be an integer >= 1'
+        expect(() => new PersonhogPersonsStore(repository, { mergeMoveLimit })).toThrow(
+            'PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT must be an integer >= 1'
         )
     })
 
@@ -548,7 +544,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({ $set: { plan: 'pro' } }, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -754,7 +749,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({ $set: { plan: 'pro' } }, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
             expect(result.survivor?.properties).toEqual({ plan: 'merged' })
@@ -783,11 +777,8 @@ describe('PersonhogPersonsStore', () => {
             expect(repository.resolvePersonsByDistinctIds).toHaveBeenCalledTimes(1)
         })
 
-        it.each([
-            [{ type: 'LIMIT' as const, limit: 123 }, 123],
-            [{ type: 'ASYNC' as const, limit: 456 }, 456],
-        ])('mode %o carries its own limit as the saga move limit', async (mergeMode, expectedMoveLimit) => {
-            const bound = new BatchBoundPersonsStore(store, 0)
+        it('sends the configured move limit to the saga', async () => {
+            const bound = new BatchBoundPersonsStore(new PersonhogPersonsStore(repository, { mergeMoveLimit: 123 }), 0)
             await bound.mergePersons({
                 teamId: 1,
                 targetDistinctId: 'd1',
@@ -795,11 +786,10 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode,
                 createdAtMs: 3_600_000,
             })
             expect(repository.mergePersons).toHaveBeenCalledWith(
-                expect.objectContaining({ moveLimit: expectedMoveLimit }),
+                expect.objectContaining({ moveLimit: 123 }),
                 expect.any(String)
             )
         })
@@ -822,7 +812,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
             repository.resolvePersonsByDistinctIds.mockClear()
@@ -857,7 +846,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
             repository.resolvePersonsByDistinctIds.mockClear()
@@ -887,7 +875,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
             repository.resolvePersonsByDistinctIds.mockClear()
@@ -997,7 +984,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({ $set: { plan: 'pro' } }, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -1063,7 +1049,12 @@ describe('PersonhogPersonsStore', () => {
             expect(repository.mergePersons).not.toHaveBeenCalled()
             expect(result.survivor).toMatchObject({ id: '7', properties: { plan: 'leader' } })
             expect(result.results).toEqual(
-                sources.map((sourceDistinctId) => ({ sourceDistinctId, outcome: 'noop_same_person', settled: true }))
+                sources.map((sourceDistinctId) => ({
+                    sourceDistinctId,
+                    outcome: 'noop_same_person',
+                    sourcePersonId: null,
+                    settled: true,
+                }))
             )
             expect(await actions()).toEqual({ settled: 1 })
             expect(edgeOf('1:d1')).toBeUndefined()
@@ -1141,8 +1132,7 @@ describe('PersonhogPersonsStore', () => {
                     'd1',
                     DateTime.fromMillis(3_600_000, { zone: 'utc' }),
                     { queueMessages: jest.fn().mockResolvedValue(undefined) } as never,
-                    bound,
-                    createDefaultSyncMergeMode()
+                    bound
                 )
                 const processor = new PersonEventProcessor(
                     context,
@@ -1629,7 +1619,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -1838,7 +1827,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2281,7 +2269,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid,
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
             const settle = (survivor: InternalPerson, sourceDistinctId: string, sourcePersonId: string) => {
@@ -2391,7 +2378,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2632,7 +2618,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2717,7 +2702,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2826,7 +2810,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2933,7 +2916,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -2964,7 +2946,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -3004,7 +2985,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'not-a-uuid-at-all',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
 
@@ -3061,7 +3041,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
 
@@ -3101,7 +3080,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
 
@@ -3307,7 +3285,6 @@ describe('PersonhogPersonsStore', () => {
                 eventOps: ops({}, '$identify'),
                 eventUuid: 'event-uuid',
                 allowIdentifiedSources: false,
-                mergeMode: createDefaultSyncMergeMode(),
                 createdAtMs: 3_600_000,
             })
 
@@ -3856,7 +3833,6 @@ describe('PersonhogPersonsStore', () => {
             eventOps: ops({}, '$identify'),
             eventUuid: 'event-uuid',
             allowIdentifiedSources: false,
-            mergeMode: createDefaultSyncMergeMode(),
             createdAtMs: 3_600_000,
         })
         const sagaOpId = (): string => mergeOpIdFromRequest(1, 'event-uuid', 'd1', ['anon-1'], 10_000)

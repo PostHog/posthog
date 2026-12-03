@@ -1,10 +1,10 @@
 import { DateTime } from 'luxon'
 
+import { MergeSagaResult } from '~/common/personhog/identity'
 import { BatchWritingStore } from '~/ingestion/common/stores/batch-writing-store'
 import { Properties } from '~/plugin-scaffold'
 import { InternalPerson } from '~/types'
 
-import { MergeMode } from './person-merge-types'
 import { EventOps } from './person-update'
 
 export interface CreatePersonRequest {
@@ -26,51 +26,6 @@ export interface CreatePersonResult {
 export interface MergePersonsSource {
     distinctId: string
     eventUuid: string
-}
-
-/** Per-source merge verdicts. The PersonHog store never returns 'skipped_race' or 'failed_*'. */
-export type MergePersonsOutcome =
-    | 'merged'
-    | 'noop_same_person'
-    | 'attached'
-    | 'skipped_illegal'
-    | 'skipped_already_identified'
-    | 'skipped_conflict'
-    | 'skipped_move_limit'
-    /**
-     * Definitively refused before destroying anything; the recorded
-     * verdict replays on every retry, so the pair settles as a lost merge.
-     */
-    | 'skipped_refused'
-    | 'skipped_race'
-    | 'failed_source_not_found'
-    | 'failed_target_not_found'
-    | 'failed_source_has_distinct_ids'
-    | 'error'
-    /**
-     * A verdict this build cannot name, from a backend running ahead;
-     * distinct from 'error' because the merge may well have happened.
-     */
-    | 'unknown'
-
-export interface MergePersonsSourceResult {
-    sourceDistinctId: string
-    outcome: MergePersonsOutcome
-    /**
-     * The backend's durability statement: false means a retry under the
-     * same op id may change the answer. Absent is settled.
-     */
-    settled?: boolean
-    /** The source person the verdict speaks about. The PersonHog store never sets it. */
-    sourcePersonUuid?: string
-    /**
-     * The source person this verdict destroyed, present only on a merged
-     * source. Merging away is permanent, so a caller may reconcile cached
-     * state against it without re-reading, including entries cached under
-     * distinct ids the request never named. Absent or null on every other
-     * verdict.
-     */
-    sourcePersonId?: string | null
 }
 
 export interface MergePersonsRequest {
@@ -98,11 +53,6 @@ export interface MergePersonsRequest {
     /** $merge_dangerously legally merges already-identified sources; $identify does not. */
     allowIdentifiedSources: boolean
     /**
-     * The caller's move policy, from the same config the processor's
-     * over-limit handling reads; the store bounds its moves by it.
-     */
-    mergeMode: MergeMode
-    /**
      * Merge event created_at, epoch millis; consulted only where a person
      * is born from the request. Otherwise the survivor keeps the earliest
      * created_at among the merged persons.
@@ -115,16 +65,9 @@ export function isFoldRequest(request: MergePersonsRequest): boolean {
     return request.sources.length > 1 || request.triggerSourceDistinctId !== undefined
 }
 
-export type MergeFoldAbortReason = 'limit' | 'conflict' | 'refused' | 'deadlock' | 'error'
+export type MergeFoldAbortReason = 'limit' | 'conflict' | 'refused' | 'error'
 
-export interface MergePersonsResult {
-    /** The surviving person; null when the merge settled without one. */
-    survivor: InternalPerson | null
-    results: MergePersonsSourceResult[]
-    /** Post-commit ClickHouse production the caller may chain on. The PersonHog store never sets it. */
-    kafkaAck?: Promise<void>
-    /** Whether the caller still needs its follow-up property update; absent means true. The PersonHog store never sets it. */
-    survivorNeedsUpdate?: boolean
+export interface MergePersonsResult extends MergeSagaResult {
     /** Multi-source only: the fold did not apply and the caller falls back to per-event merges. */
     foldAborted?: MergeFoldAbortReason
 }

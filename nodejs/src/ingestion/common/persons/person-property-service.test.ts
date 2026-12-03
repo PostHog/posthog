@@ -6,7 +6,6 @@ import { PluginEvent } from '~/plugin-scaffold'
 import { InternalPerson, Team } from '~/types'
 
 import { PersonContext } from './person-context'
-import { createDefaultSyncMergeMode } from './person-merge-types'
 import { PersonPropertyService } from './person-property-service'
 
 jest.mock('~/ingestion/common/ingestion-warnings', () => ({
@@ -35,15 +34,7 @@ describe('PersonPropertyService', () => {
             properties: { $set: { plan: 'set' }, $set_once: { plan: 'once', first: 'x' } },
         } as unknown as PluginEvent
         service = new PersonPropertyService(
-            new PersonContext(
-                event,
-                { id: 123 } as Team,
-                'test-distinct-id',
-                timestamp,
-                outputs,
-                store as never,
-                createDefaultSyncMergeMode()
-            )
+            new PersonContext(event, { id: 123 } as Team, 'test-distinct-id', timestamp, outputs, store as never)
         )
     })
 

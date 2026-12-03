@@ -902,8 +902,8 @@ impl MergeDriver {
         }
 
         // The move-limit guard: a source with more distinct ids than the
-        // caller's limit is skipped, not chunked; the caller applies its
-        // merge-mode policy to the skip. The inner LIMIT stops each
+        // caller's limit is skipped, not chunked; the caller decides
+        // what becomes of the event. The inner LIMIT stops each
         // candidate's scan at limit+1 rows, so an oversized person cannot
         // blow the statement timeout.
         let candidate_ids: Vec<i64> = claim_persons.iter().map(|(id, _, _)| *id).collect();

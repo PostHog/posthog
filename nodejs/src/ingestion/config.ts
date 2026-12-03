@@ -6,7 +6,6 @@ import {
     KAFKA_CLICKHOUSE_TOPHOG,
     KAFKA_EVENTS_JSON,
     KAFKA_EVENTS_PLUGIN_INGESTION,
-    KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
     KAFKA_EVENTS_PLUGIN_INGESTION_DLQ,
     KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
     KAFKA_GROUPS,
@@ -166,13 +165,8 @@ export type IngestionConsumerConfig = {
     PERSON_PROPERTIES_UPDATE_ALL: boolean
 
     // Person merge config
+    // The most distinct ids one merge may move from a source person; a larger merge is dead-lettered with a warning.
     PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: number
-    PERSON_MERGE_ASYNC_TOPIC: string
-    PERSON_MERGE_ASYNC_ENABLED: boolean
-    PERSON_MERGE_SYNC_BATCH_SIZE: number
-    // The saga's per-source move guard in SYNC mode; an over-limit source
-    // comes back skipped_move_limit for the merge-mode policy.
-    PERSONHOG_SYNC_MERGE_MOVE_LIMIT: number
     PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: boolean
     // Teams for which the personhog store answers a merge whose target and sources already resolve
     // to one person, without the identity MergePersons call. The event's person update still runs.
@@ -344,11 +338,7 @@ export function getDefaultIngestionConsumerConfig(): IngestionConsumerConfig {
         PERSON_PROPERTIES_UPDATE_ALL: false,
 
         // Person merge config
-        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 0,
-        PERSON_MERGE_ASYNC_TOPIC: '',
-        PERSON_MERGE_ASYNC_ENABLED: false,
-        PERSON_MERGE_SYNC_BATCH_SIZE: 0,
-        PERSONHOG_SYNC_MERGE_MOVE_LIMIT: 10_000,
+        PERSON_MERGE_MOVE_DISTINCT_ID_LIMIT: 10_000,
         PERSONHOG_IDENTITY_EMITS_MERGE_WARNINGS: false,
         PERSONHOG_SETTLE_SAME_PERSON_MERGES_TEAM_ALLOWLIST: '',
         PERSON_MERGE_RESEND_WAIT_MS: 20_000,
@@ -493,9 +483,6 @@ export type IngestionOutputsConfig = {
     INGESTION_OUTPUT_OVERFLOW_TOPIC: string
     INGESTION_OUTPUT_OVERFLOW_PRODUCER: ProducerName
 
-    INGESTION_OUTPUT_ASYNC_TOPIC: string
-    INGESTION_OUTPUT_ASYNC_PRODUCER: ProducerName
-
     INGESTION_OUTPUT_GROUPS_TOPIC: string
     INGESTION_OUTPUT_GROUPS_PRODUCER: ProducerName
 
@@ -541,8 +528,6 @@ export function getDefaultIngestionOutputsConfig(): IngestionOutputsConfig {
         INGESTION_OUTPUT_DLQ_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_OVERFLOW_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_OVERFLOW,
         INGESTION_OUTPUT_OVERFLOW_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
-        INGESTION_OUTPUT_ASYNC_TOPIC: KAFKA_EVENTS_PLUGIN_INGESTION_ASYNC,
-        INGESTION_OUTPUT_ASYNC_PRODUCER: INGESTION_UPSTREAM_PRODUCER,
         INGESTION_OUTPUT_GROUPS_TOPIC: KAFKA_GROUPS,
         INGESTION_OUTPUT_GROUPS_PRODUCER: INGESTION_DOWNSTREAM_PRODUCER,
         INGESTION_OUTPUT_APP_METRICS_TOPIC: KAFKA_APP_METRICS_2,
