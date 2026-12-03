@@ -1,11 +1,11 @@
 import { useActions, useValues } from 'kea'
 
-import * as chartPng from '@posthog/brand/hoggies/png/chart'
+import * as ideaPng from '@posthog/brand/hoggies/png/idea'
 import { IconPlus, IconSparkles } from '@posthog/icons'
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@posthog/quill'
 
 import { pngHoggie } from 'lib/brand/hoggies'
 import { AccessControlAction } from 'lib/components/AccessControlAction'
-import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import {
     reportDashboardEmptyAddChartClicked,
@@ -21,7 +21,7 @@ import { AccessControlLevel, AccessControlResourceType, DashboardType, SidePanel
 import { addInsightToDashboardLogic } from './addInsightToDashboardModalLogic'
 import { DashboardLoadingState } from './components/DashboardLoadingState/DashboardLoadingState'
 
-const HedgehogChart = pngHoggie(chartPng)
+const HedgehogIdea = pngHoggie(ideaPng)
 
 function DashboardEmptyActions({
     canEdit,
@@ -41,7 +41,7 @@ function DashboardEmptyActions({
     }
 
     return (
-        <div className="flex flex-wrap items-center justify-center gap-2 @min-[48rem]/main-content:justify-start">
+        <div className="flex flex-wrap items-center justify-center gap-2">
             <AccessControlAction
                 resourceType={AccessControlResourceType.Dashboard}
                 minAccessLevel={AccessControlLevel.Editor}
@@ -94,17 +94,15 @@ function EmptyDashboardContent({ canEdit }: { canEdit: boolean }): JSX.Element {
         (dataProcessingApprovalDisabledReason ?? 'Approve AI data processing to use PostHog AI')
 
     return (
-        <ProductIntroduction
-            thingName="insight"
-            titleOverride="Every great dashboard starts with one tile"
-            description={canEdit ? '' : 'Tiles show up here once someone adds them.'}
-            isEmpty={true}
-            customHog={HedgehogChart}
-            hogLayout="responsive"
-            useMainContentContainerQueries={true}
-            className="mt-2 mb-2 py-4 @min-[48rem]/main-content:py-14"
-            contentClassName="[&>div:last-child]:!mt-4"
-            actionElementOverride={
+        <Empty className="border-none py-16" data-attr="dashboard-empty-state">
+            <EmptyHeader>
+                <EmptyMedia>
+                    <HedgehogIdea size="8rem" />
+                </EmptyMedia>
+                <EmptyTitle>Every great dashboard starts with one tile</EmptyTitle>
+                {!canEdit && <EmptyDescription>Tiles show up here once someone adds them.</EmptyDescription>}
+            </EmptyHeader>
+            <EmptyContent>
                 <DashboardEmptyActions
                     canEdit={canEdit}
                     dashboard={dashboard}
@@ -112,8 +110,8 @@ function EmptyDashboardContent({ canEdit }: { canEdit: boolean }): JSX.Element {
                     onAddInsight={showAddInsightToDashboardModal}
                     onStartWithAi={() => openSidePanel(SidePanelTab.Max)}
                 />
-            }
-        />
+            </EmptyContent>
+        </Empty>
     )
 }
 
