@@ -3,6 +3,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import time_machine
 from posthog.test.base import BaseTest, NonAtomicBaseTest
@@ -557,7 +558,11 @@ def _create_dashboard(team: Team, label: str) -> Dashboard:
 
 def _create_dashboard_v2_board(team: Team, label: str) -> str:
     user = User.objects.create(email=f"board_{label}@example.com")
-    spec = {"version": 2, "title": f"board_{label}", "tabs": [{"id": "main", "title": "Main", "tiles": []}]}
+    spec: dict[str, Any] = {
+        "version": 2,
+        "title": f"board_{label}",
+        "tabs": [{"id": "main", "title": "Main", "tiles": []}],
+    }
     with team_scope(team.pk):
         return str(dashboards_api.create_board(team.pk, user.pk, spec).id)
 
