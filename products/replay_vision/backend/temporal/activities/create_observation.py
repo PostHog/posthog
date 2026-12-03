@@ -3,7 +3,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import F
+from django.db.models import F, Subquery
 from django.db.models.lookups import LessThanOrEqual
 from django.utils import timezone
 
@@ -30,7 +30,6 @@ from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.models.replay_scanner_backfill import BackfillStatus, ReplayScannerBackfill
 from products.replay_vision.backend.models.replay_vision_admission_budget import (
     ReplayVisionAdmissionBudget,
-    copy_admission_budget_to_scanner,
     write_scanner_admission_budget,
 )
 from products.replay_vision.backend.models.replay_vision_org_admission_budget import ReplayVisionOrgAdmissionBudget
@@ -139,23 +138,25 @@ def create_observation_activity(inputs: CreateObservationInputs) -> CreateObserv
             )
 
 
-def _try_cached_admission(scanner_pk: UUID, cost: int, period: BillingPeriod, credit_limit: int) -> bool:
-    """One conditional UPDATE admits `cost` against the cached budget row, with no aggregates.
+def _try_cached_admission(scanner_pk: UUID, cost: int, period: BillingPeriod) -> bool:
+    """One conditional UPDATE admits `cost` against the cached budget row; no aggregates, no scanner lock.
 
-    `credit_limit` is the scanner's live limit, so a limit a person lowers refuses at once rather than at
-    the next refresh. False means the row is missing or stale, the period rolled, the limit changed, or
-    the headroom ran out; the locked refresh resolves which.
+    Concurrent UPDATEs serialize on the row for one statement each, and Postgres re-evaluates the
+    WHERE against the latest committed row after a lock wait, so two racing admissions cannot both
+    spend the last headroom. The same statement reads the scanner's live limit, so a limit a person
+    lowers refuses at once rather than at the next refresh. False means the row is missing or stale,
+    the period rolled, the limit changed, the headroom ran out, or the cap was lifted; the locked
+    refresh resolves which.
     """
     fresh_after = timezone.now() - ADMISSION_BUDGET_TTL
+    live_limit = Subquery(ReplayScanner.all_origins.filter(pk=scanner_pk).values("credit_limit")[:1])
     admitted = ReplayVisionAdmissionBudget.objects.filter(
-        LessThanOrEqual(F("credits_used") + F("credits_since_refresh") + cost, credit_limit),
+        LessThanOrEqual(F("credits_used") + F("credits_since_refresh") + cost, live_limit),
         scanner_id=scanner_pk,
         period_start=period.start,
         refreshed_at__gte=fresh_after,
-        credit_limit=credit_limit,
+        credit_limit=live_limit,
     ).update(credits_since_refresh=F("credits_since_refresh") + cost)
-    if admitted:
-        copy_admission_budget_to_scanner(scanner_pk)
     return bool(admitted)
 
 
@@ -167,13 +168,15 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     The admitting UPDATE and the observation INSERT share the caller's transaction, so a failed
     insert rolls its admission back.
     """
+    if _try_cached_admission(scanner.pk, cost, period):
+        return None
     locked = (
-        # Taken before the budget row, so admissions serialize with previous-release pods that admit on the scanner columns.
-        # A contended lock times out into the OperationalError handler below and retries on the
-        # activity's backoff. By-pk via all_origins, so a capped inline scanner locks its row rather
-        # than skipping enforcement.
+        # Serializes refreshes, so only one of them can create the budget row.
+        # A contended refresh times out into the OperationalError handler below and retries on the
+        # activity's backoff, and the retry usually lands on the winner's warm cache. By-pk via
+        # all_origins, so a capped inline scanner locks its row rather than skipping enforcement.
         # NO KEY UPDATE, so an insert's foreign-key check on this row does not wait behind it while that
-        # insert's transaction holds the org row this admission waits for next.
+        # insert's transaction holds the org row this refresh waits for next.
         ReplayScanner.all_origins.select_for_update(of=("self",), no_key=True)
         .filter(pk=scanner.pk)
         .only("pk", "credit_limit")
@@ -182,9 +185,7 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     if locked is None or locked.credit_limit is None:
         # Uncapped (or deleted) by the time the lock resolved; nothing to enforce.
         return None
-    if _try_cached_admission(scanner.pk, cost, period, locked.credit_limit):
-        return None
-    # A fast admission that holds only the budget row lock must commit before the aggregates read its row.
+    # A fast admission holds only the budget row lock, so it must commit before the aggregates read its row.
     ReplayVisionAdmissionBudget.objects.select_for_update().filter(scanner_id=scanner.pk).only("pk").first()
     # The org admission enforces a free-only ceiling, so this cache holds the scanner's own spend only.
     budget = compute_scanner_budget(scanner, period, include_free_credits=False)
@@ -194,12 +195,6 @@ def _admit_within_cap(scanner: ReplayScanner, cost: int, period: BillingPeriod) 
     # commit, so this refresh either saw its committed in-flight row in the aggregates or timed
     # out against it — no admission can be uncommitted here with its increment surviving.
     credits_since_refresh = cost if admitted else 0
-    ReplayScanner.all_origins.filter(pk=scanner.pk).update(
-        admission_budget_used=budget.credits_used,
-        admission_budget_refreshed_at=refreshed_at,
-        admission_budget_period_start=period.start,
-        admission_credits_since_refresh=credits_since_refresh,
-    )
     write_scanner_admission_budget(
         scanner_id=scanner.pk,
         organization_id=scanner.team.organization_id,
