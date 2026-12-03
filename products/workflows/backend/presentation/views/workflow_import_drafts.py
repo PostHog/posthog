@@ -279,7 +279,7 @@ class _CohortCreation:
             return _not_converted(
                 label,
                 "No cohort condition matches these rules exactly: " + "; ".join(translated.untranslated) + ". "
-                "Create a realtime cohort for it by hand, then use that cohort in the workflow.",
+                "Create a real-time cohort for it by hand, then use that cohort in the workflow.",
             )
 
         if self.blocked:
@@ -295,7 +295,7 @@ class _CohortCreation:
                 status=SegmentCohortStatus.WOULD_CREATE,
                 note=ImportNote(
                     level=WorkflowImportNoteLevel.APPROXIMATED,
-                    message=f'Importing for real creates the realtime cohort "{_cohort_name(segment_id, segment)}" '
+                    message=f'Importing for real creates the real-time cohort "{_cohort_name(segment_id, segment)}" '
                     f"from the rules of Customer.io segment {label}, and uses it wherever this automation checks "
                     "the segment.",
                 ),
@@ -325,7 +325,7 @@ class _CohortCreation:
             cohort_id=created.id,
             note=ImportNote(
                 level=WorkflowImportNoteLevel.APPROXIMATED,
-                message=f'Created the realtime cohort "{created.name}" ({created.id}) from the rules of Customer.io '
+                message=f'Created the real-time cohort "{created.name}" ({created.id}) from the rules of Customer.io '
                 f"segment {label}. Check its conditions before enabling.",
             ),
         )

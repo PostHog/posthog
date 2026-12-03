@@ -125,7 +125,7 @@ function rowContent(realtime: CohortRealtimeReadinessApi): RowContent | null {
                     ),
                     tooltip: (
                         <div>
-                            {`Real-time is off for this cohort, so feature flags can't target it. Real-time cohorts on your plan can look back at most ${realtime.history_limit_days} days, and its criteria look back further. Shorten the time range in its criteria to turn real-time on.`}
+                            {`Real-time is off for this cohort, so feature flags can't target it. ${unpreparableReasonSentence(realtime)}`}
                         </div>
                     ),
                     reason: unpreparableReasonSentence(realtime),

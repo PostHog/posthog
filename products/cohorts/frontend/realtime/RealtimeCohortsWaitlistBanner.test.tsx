@@ -157,7 +157,7 @@ describe('RealtimeCohortsWaitlistBanner', () => {
         render(<RealtimeCohortsWaitlistBanner />)
 
         expect(mockLoadEarlyAccessFeatures).toHaveBeenCalled()
-        expect(screen.getByText('Realtime cohorts are in beta')).toBeInTheDocument()
+        expect(screen.getByText('Real-time cohorts are in beta')).toBeInTheDocument()
         expect(screen.getByText(/Joining turns on the beta for everyone in this project/)).toBeInTheDocument()
         expect(screen.getByTestId('viewed-realtime-cohorts-beta-opt-in-banner-shown')).toBeInTheDocument()
         expect(screen.getByText('Learn more').closest('a')).toHaveAttribute('href', REALTIME_COHORTS_DOCS_URL)

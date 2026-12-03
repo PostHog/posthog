@@ -54,8 +54,7 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
                 return (
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                         <span>
-                            Feature flags can't target {name}.{' '}
-                            <span>{`Real-time cohorts on your plan can look back at most ${realtime.history_limit_days} days, and its criteria look back further. Shorten the time range in its criteria to turn real-time on.`}</span>
+                            Feature flags can't target {name}. <span>{unpreparable}</span>
                         </span>
                         <RealtimePlanLimitsLink limit="history_days" location="flag_editor" />
                     </div>
@@ -65,7 +64,7 @@ export function CohortFlagTargetingNoticeRow({ cohortId }: { cohortId: number })
                 return (
                     <span>
                         Feature flags can't target {name}.{' '}
-                        <span>{unpreparable ?? "Realtime can't be turned on for it."}</span>
+                        <span>{unpreparable ?? "Real-time can't be turned on for it."}</span>
                     </span>
                 )
             }

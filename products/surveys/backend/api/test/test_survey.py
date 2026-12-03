@@ -1858,7 +1858,7 @@ class TestSurvey(APIBaseTest):
                 datetime(2026, 1, 1, tzinfo=UTC),
                 "Cohort 'Weekly visitors' isn't ready for surveys yet. Preparing a cohort usually takes under 30 "
                 "minutes. Open the cohort to see whether PostHog is still preparing it, and try again once it shows "
-                "as realtime.",
+                "as real-time.",
             ),
         ]
     )
