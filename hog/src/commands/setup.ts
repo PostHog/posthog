@@ -42,7 +42,8 @@ const OPTIONS = {
     },
     reviewed: {
         type: 'boolean',
-        description: 'You checked your changes against the install rules and fixed any that break one',
+        description:
+            'You checked your changes against the install rules and fixed any that break one. Counts only once `hog setup` asks for the review',
     },
 } as const satisfies Record<string, OptionSpec>
 

@@ -14,6 +14,7 @@ export interface EmailDomainStepsProps {
     domainLogicKey: string
     onDomainCreated: EmailDomainWizardLogicProps['onCreated']
     readyNextStep?: JSX.Element
+    readyOffersImport?: boolean
     existingOpensNewTab?: boolean
 }
 
@@ -21,6 +22,7 @@ export function EmailDomainSteps({
     domainLogicKey,
     onDomainCreated,
     readyNextStep,
+    readyOffersImport,
     existingOpensNewTab,
 }: EmailDomainStepsProps): JSX.Element {
     const { phase } = useValues(emailDomainLogic)
@@ -48,6 +50,6 @@ export function EmailDomainSteps({
         case 'verifying':
             return <VerifyingStep />
         case 'ready':
-            return <ReadyStep nextStep={readyNextStep} />
+            return <ReadyStep nextStep={readyNextStep} offersImport={readyOffersImport} />
     }
 }
