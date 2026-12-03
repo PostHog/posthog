@@ -1,8 +1,12 @@
+import sys
 import json
+import types
 import hashlib
 import threading
+import importlib.util
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
 import pytest
@@ -214,3 +218,31 @@ def test_live_model_refuses_to_load_a_tampered_model_onnx(tmp_path: Path) -> Non
     with patch.object(model, "ONNX_CACHE_DIR", model_dir), patch.dict(model._model_cache, clear=True):
         with pytest.raises(ModelIntegrityError, match="model.onnx"):
             model._load_model()
+
+
+def _load_download_script() -> types.ModuleType:
+    path = Path(__file__).resolve().parents[5] / "bin" / "download-sentiment-model"
+    loader = SourceFileLoader("download_sentiment_model", str(path))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    assert spec is not None
+    script = importlib.util.module_from_spec(spec)
+    loader.exec_module(script)
+    return script
+
+
+def test_dev_download_refuses_files_that_differ_from_the_pinned_hashes(tmp_path: Path) -> None:
+    script = _load_download_script()
+    cache_dir = tmp_path / "cache"
+
+    def tampered_download(repo_id: str, filename: str, *, revision: str, local_dir: Path) -> str:
+        path = Path(local_dir) / filename
+        path.write_bytes(b"crafted weights")
+        return str(path)
+
+    hub = types.ModuleType("huggingface_hub")
+    hub.hf_hub_download = tampered_download  # type: ignore[attr-defined]
+    with patch.object(script, "CACHE_DIR", cache_dir), patch.dict(sys.modules, {"huggingface_hub": hub}):
+        with pytest.raises(SystemExit, match="HASH MISMATCH"):
+            script.main()
+
+    assert not (cache_dir / MANIFEST_FILE).exists()
