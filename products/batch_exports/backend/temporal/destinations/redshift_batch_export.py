@@ -629,13 +629,17 @@ class RedshiftClient(PostgreSQLClient):
                             "longer than the length defined in the table",
                         )
                     ):
-                        try:
-                            column = msg_detail.split("length of the data column ", 1)[1].split(" ")[0]
-                        except Exception:
-                            column = "unknown"
-
+                        column = _string_limit_column(msg_detail, parquet_fields)
                         raise StringLimitExceededError(column, table_name, schema_name)
                     raise
+
+
+def _string_limit_column(msg_detail: str, parquet_fields: list[str]) -> str | None:
+    # The detail is free-form server text that is not redacted, and the column name reaches the run's
+    # latest_error. Only a name from the fields of the COPY is used.
+    _, _, rest = msg_detail.partition("length of the data column ")
+    candidate = rest.split(" ", 1)[0].strip("'\"`,.:")
+    return candidate if candidate in parquet_fields else None
 
 
 def _redact(message: str, secrets: list[str]) -> str:

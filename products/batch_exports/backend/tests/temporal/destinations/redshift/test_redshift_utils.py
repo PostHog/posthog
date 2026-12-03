@@ -44,6 +44,7 @@ from products.batch_exports.backend.temporal.destinations.redshift_batch_export 
     _get_s3_bucket_aws_credentials,
     _get_table_schemas,
     _resolve_copy_authorization,
+    _string_limit_column,
     check_and_raise_redshift_copy_error,
     is_s3_read_access_denied,
     upload_manifest_file,
@@ -575,3 +576,16 @@ async def test_copy_redacts_aws_keys_echoed_in_error_message(
             )
 
     assert str(exc_info.value) == "S3 error, context: *** *** ***"
+
+
+@pytest.mark.parametrize(
+    "msg_detail,expected",
+    [
+        ("Spectrum Scan Error: The length of the data column properties is longer than ...", "properties"),
+        ("Spectrum Scan Error: The length of the data column 'properties' is longer than ...", "properties"),
+        ("Spectrum Scan Error: The length of the data column AKIAFAKEKEYID is longer than ...", None),
+        ("Spectrum Scan Error: no column reported", None),
+    ],
+)
+def test_string_limit_column_only_names_copied_fields(msg_detail, expected):
+    assert _string_limit_column(msg_detail, ["uuid", "event", "properties"]) == expected
