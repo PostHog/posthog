@@ -291,15 +291,15 @@ describe('resolvePersonRoutingKey', () => {
         ['ReleaseFence', ConsistencyLevel.UNSPECIFIED],
         ['FoldPersonDocument', ConsistencyLevel.UNSPECIFIED],
         ['GetPerson', ConsistencyLevel.STRONG],
-    ])('returns the key for leader-bound %s', (method, consistency) => {
+        ['GetPerson', ConsistencyLevel.EVENTUAL],
+    ])('returns the key for %s at consistency %s, which the router sends by person', (method, consistency) => {
         expect(resolvePersonRoutingKey(method, { ...routingKey, readOptions: { consistency } })).toEqual(routingKey)
     })
 
     it.each([
-        ['GetPerson', ConsistencyLevel.EVENTUAL],
         ['GetPersons', ConsistencyLevel.STRONG],
         ['GetPersonsByDistinctIds', ConsistencyLevel.UNSPECIFIED],
-    ])('returns null for replica-bound %s', (method, consistency) => {
+    ])('returns null for %s at consistency %s, which any replica answers', (method, consistency) => {
         expect(resolvePersonRoutingKey(method, { ...routingKey, readOptions: { consistency } })).toBeNull()
     })
 })

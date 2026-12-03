@@ -34,6 +34,9 @@ type TestPerson = {
     properties: Record<string, any>
     distinctIds: string[]
     leader?: Record<string, any> | ConnectError
+    follower?: Record<string, any>
+    version?: number
+    followerVersion?: number
     strongReads?: number
 }
 
@@ -44,12 +47,15 @@ function makeProtoPerson(p: TestPerson) {
         teamId: BigInt(p.teamId),
         properties: jsonBytes(p.properties),
         createdAt: BigInt(DateTime.fromISO('2024-01-01T00:00:00Z', { zone: 'utc' }).toMillis()),
-        version: 1n,
+        version: BigInt(p.version ?? 1),
         isIdentified: true,
     })
 }
 
-function createTestPersonHogPersonReadRepository(persons: TestPerson[]): PersonHogPersonReadRepository {
+function createTestPersonHogPersonReadRepository(
+    persons: TestPerson[],
+    personByIdConsistency: 'strong' | 'eventual' = 'strong'
+): PersonHogPersonReadRepository {
     const transport = createRouterTransport(({ service }) => {
         service(PersonHogService, {
             getPersonsByDistinctIds: (req) => {
@@ -106,19 +112,23 @@ function createTestPersonHogPersonReadRepository(persons: TestPerson[]): PersonH
                 if (strong) {
                     match.strongReads = (match.strongReads ?? 0) + 1
                 }
-                const leader = strong ? match.leader : undefined
-                if (leader instanceof ConnectError) {
-                    throw leader
+                const answer = strong ? match.leader : match.follower
+                if (answer instanceof ConnectError) {
+                    throw answer
                 }
                 return create(GetPersonResponseSchema, {
-                    person: makeProtoPerson({ ...match, properties: leader ?? match.properties }),
+                    person: makeProtoPerson({
+                        ...match,
+                        properties: answer ?? match.properties,
+                        version: strong ? match.version : (match.followerVersion ?? match.version),
+                    }),
                 })
             },
         })
     })
 
     const client = PersonHogClient.fromTransport(transport)
-    return new PersonHogPersonReadRepository(client, 'test')
+    return new PersonHogPersonReadRepository(client, 'test', personByIdConsistency)
 }
 
 const TEAM_1 = 1
@@ -425,6 +435,55 @@ describe('PersonsManagerService', () => {
 
             await lookup('phone')
             expect(person.strongReads).toBe(2)
+        })
+
+        it('asks a follower again for a required property it did not have', async () => {
+            const person: TestPerson = { ...NEW_USER, properties: { plan: 'free' }, follower: { plan: 'free' } }
+            const followerRepo = createTestPersonHogPersonReadRepository([person], 'eventual')
+            const manager = new PersonsManagerService(
+                mockTeamManager,
+                followerRepo,
+                'http://localhost:8000',
+                followerRepo
+            )
+            const lookup = (): ReturnType<PersonsManagerService['getCyclotronPerson']> =>
+                manager.getCyclotronPerson(TEAM_1, 'new_user', 'distinct_id', { requiredProperties: ['email'] })
+
+            await lookup()
+            person.follower = { plan: 'free', email: 'new@example.com' }
+            const later = await lookup()
+
+            expect(later?.properties).toEqual({ plan: 'free', email: 'new@example.com' })
+        })
+
+        it('takes a follower answer only when it is not older than the person it has', async () => {
+            const person: TestPerson = {
+                ...NEW_USER,
+                properties: { plan: 'free' },
+                version: 2,
+                follower: { plan: 'free', token: 'removed' },
+                followerVersion: 1,
+            }
+            const followerRepo = createTestPersonHogPersonReadRepository([person], 'eventual')
+            const manager = new PersonsManagerService(
+                mockTeamManager,
+                followerRepo,
+                'http://localhost:8000',
+                followerRepo
+            )
+            const lookup = async (): Promise<Record<string, any> | undefined> =>
+                (await manager.getCyclotronPerson(TEAM_1, 'new_user', 'distinct_id', { requiredProperties: ['email'] }))
+                    ?.properties
+
+            expect(await lookup()).toEqual({ plan: 'free' })
+
+            person.follower = { plan: 'paid' }
+            person.followerVersion = 4
+            expect(await lookup()).toEqual({ plan: 'paid' })
+
+            person.follower = { plan: 'trial' }
+            person.followerVersion = 3
+            expect(await lookup()).toEqual({ plan: 'paid' })
         })
 
         it('reads a stub from the leader again after the leader had nothing for it', async () => {

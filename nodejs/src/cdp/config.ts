@@ -83,6 +83,10 @@ export type CdpConfig = ClickhouseConfig & {
     // needs max_prepared_statements above 0.
     CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: boolean
 
+    // Re-reads a person whose replica copy may be behind through the PERSONHOG_ADDR router, which sends the read
+    // to a changelog follower. Takes the place of the leader read that PERSONHOG_LEADER_ADDR turns on.
+    CDP_PERSON_FRESH_READS: boolean
+
     CDP_CYCLOTRON_BATCH_DELAY_MS: number
     CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: number
     CDP_CYCLOTRON_BOUNDED_POLLS: boolean
@@ -429,6 +433,7 @@ export function getDefaultCdpConfig(): CdpConfig {
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP: false,
         CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS: false,
 
+        CDP_PERSON_FRESH_READS: false,
         CDP_CYCLOTRON_BATCH_DELAY_MS: 50,
         CDP_CYCLOTRON_BATCH_DELAY_MAX_MS: 0,
         CDP_CYCLOTRON_BOUNDED_POLLS: false,

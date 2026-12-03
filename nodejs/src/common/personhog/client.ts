@@ -118,25 +118,29 @@ export function resolveConsistencyHeader(message: unknown): 'strong' | 'eventual
     return readOptions?.consistency === ConsistencyLevel.STRONG ? 'strong' : 'eventual'
 }
 
-/** Methods the router always forwards to the owning partition's leader. */
-const LEADER_ROUTED_METHODS = new Set(['UpdatePersonProperties', 'FencePerson', 'ReleaseFence', 'FoldPersonDocument'])
+/**
+ * Methods the router sends to the owner of the person's partition: the leader for a write
+ * or a strong `GetPerson`, a changelog follower for an eventual `GetPerson`.
+ */
+const PERSON_ROUTED_METHODS = new Set([
+    'UpdatePersonProperties',
+    'FencePerson',
+    'ReleaseFence',
+    'FoldPersonDocument',
+    'GetPerson',
+])
 
 /**
- * The person routing key for a leader-bound call, or null when the call is
- * replica-bound. The router hashes this key out of the request headers and
- * never decodes the body, so a leader-bound call that omits it is rejected
- * with InvalidArgument rather than routed. Replica-bound reads must travel
- * without the key, which is why `GetPerson` carries it only under strong
- * consistency, the one case the router sends to a leader.
+ * The person routing key for a call the router sends by person, or null for any other
+ * call. The router hashes this key out of the request headers and never decodes the body,
+ * so a leader-bound call that omits it is rejected with InvalidArgument rather than
+ * routed. An eventual `GetPerson` that omits it is answered from Postgres by any replica.
  */
 export function resolvePersonRoutingKey(
     methodName: string,
     message: unknown
 ): { teamId: bigint; personId: bigint } | null {
-    const leaderBound =
-        LEADER_ROUTED_METHODS.has(methodName) ||
-        (methodName === 'GetPerson' && resolveConsistencyHeader(message) === 'strong')
-    if (!leaderBound) {
+    if (!PERSON_ROUTED_METHODS.has(methodName)) {
         return null
     }
     const { teamId, personId } = message as { teamId: bigint; personId: bigint }

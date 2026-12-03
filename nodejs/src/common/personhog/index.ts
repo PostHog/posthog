@@ -1,10 +1,11 @@
 import type { CommonConfig } from '~/common/config'
 import { GroupRepository } from '~/common/groups/repositories/group-repository.interface'
-import { PersonRepository } from '~/common/persons/repositories/person-repository'
+import { ConsistentPersonReader, PersonRepository } from '~/common/persons/repositories/person-repository'
 import { logger } from '~/common/utils/logger'
 
 import { PersonHogClient, parseRolloutTeamIds } from './client'
 import { PersonHogGroupRepository } from './personhog-group-repository'
+import { PersonHogPersonReadRepository } from './personhog-person-read-repository'
 import { PersonHogPersonRepository } from './personhog-person-repository'
 
 export { PersonHogClient } from './client'
@@ -17,6 +18,7 @@ export type PersonHogConfig = Pick<
     CommonConfig,
     | 'PERSONHOG_ENABLED'
     | 'PERSONHOG_ADDR'
+    | 'PERSONHOG_LEADER_ADDR'
     | 'PERSONHOG_IDENTITY_ADDR'
     | 'PERSONHOG_GROUPS_ROLLOUT_PERCENTAGE'
     | 'PERSONHOG_GROUPS_ROLLOUT_TEAM_IDS'
@@ -70,6 +72,27 @@ export function createPersonHogClient(
         initialStreamWindowBytes: config.PERSONHOG_INITIAL_STREAM_WINDOW_BYTES,
         initialConnectionWindowBytes: config.PERSONHOG_INITIAL_CONNECTION_WINDOW_BYTES,
     })
+}
+
+/**
+ * The reader a caller re-reads a person from when the replica's copy may be behind, or none
+ * when the deployment asks for no such read. `throughFollowers` reads on `client`, whose
+ * router sends the read to a changelog follower; without it the read goes to the leader
+ * router at `PERSONHOG_LEADER_ADDR`.
+ */
+export function createConsistentPersonReader(
+    config: PersonHogConfig,
+    client: PersonHogClient,
+    clientLabel: string,
+    throughFollowers: boolean
+): ConsistentPersonReader | undefined {
+    if (throughFollowers) {
+        return new PersonHogPersonReadRepository(client, clientLabel, 'eventual')
+    }
+    // Its own client name keeps the connection metrics of the two routers apart.
+    const leaderLabel = `${clientLabel}-leader`
+    const leaderClient = createPersonHogClient(config, { addr: config.PERSONHOG_LEADER_ADDR, clientName: leaderLabel })
+    return leaderClient ? new PersonHogPersonReadRepository(leaderClient, leaderLabel) : undefined
 }
 
 export function buildGroupRepository(

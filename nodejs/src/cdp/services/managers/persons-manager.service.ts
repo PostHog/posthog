@@ -42,6 +42,7 @@ export type PersonManagerPerson = {
     // Required properties that the leader did not have either, so each is asked for once per entry.
     absent_on_leader?: Set<string>
     properties: Record<string, any>
+    version: number
     team_id: number
     // Populated by fetchPersonsByPersonIds when the person has at least one distinct_id
     distinct_id?: string
@@ -161,14 +162,20 @@ export class PersonsManagerService {
 
         try {
             const consistent = await this.readFromLeader(this.consistentPersonReader, person)
-            consistentReadsCounter.inc({ reason, outcome: consistent ? 'found' : 'not_found' })
-            if (consistent) {
+            // A follower can be behind the replica, and its older properties must not replace newer ones.
+            const isOlder = consistent !== null && consistent.version < person.version
+            consistentReadsCounter.inc({ reason, outcome: isOlder ? 'older' : consistent ? 'found' : 'not_found' })
+            if (consistent && !isOlder) {
                 // `person` is the cached entry, so a later lookup does not go back to older properties.
                 person.properties = consistent.properties
+                person.version = consistent.version
             }
-            for (const key of options?.requiredProperties ?? []) {
-                if (!(key in person.properties)) {
-                    ;(person.absent_on_leader ??= new Set()).add(key)
+            // A follower can be behind the leader, so a property it lacks is asked for again.
+            if (this.consistentPersonReader.readsLeader) {
+                for (const key of options?.requiredProperties ?? []) {
+                    if (!(key in person.properties)) {
+                        ;(person.absent_on_leader ??= new Set()).add(key)
+                    }
                 }
             }
         } catch (error) {
@@ -220,6 +227,7 @@ export class PersonsManagerService {
                 id: row.uuid,
                 int_id: row.id,
                 properties: row.properties,
+                version: row.version,
                 team_id: row.team_id,
                 distinct_id: row.distinct_id,
             }
@@ -279,6 +287,7 @@ export class PersonsManagerService {
                 id: row.uuid,
                 int_id: row.id,
                 properties: row.properties,
+                version: row.version,
                 team_id: row.team_id,
                 distinct_id: distinctIdByTeamAndIntId.get(`${row.team_id}:${row.id}`),
             }
