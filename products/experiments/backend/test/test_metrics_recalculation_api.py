@@ -228,6 +228,24 @@ class TestMetricsRecalculationAPI(APIBaseTest):
                 "stale_refresh",
                 ExperimentMetricsRecalculation.Trigger.API,
             ),
+            (
+                "personal_api_key_manual_retry",
+                _personal_api_key_headers,
+                "manual_retry",
+                ExperimentMetricsRecalculation.Trigger.API_RETRY,
+            ),
+            (
+                "personal_api_key_metric_config_change",
+                _personal_api_key_headers,
+                "metric_config_change",
+                ExperimentMetricsRecalculation.Trigger.API_RETRY,
+            ),
+            (
+                "personal_api_key_heal_latest_run",
+                _personal_api_key_headers,
+                "heal_latest_run",
+                ExperimentMetricsRecalculation.Trigger.API_RETRY,
+            ),
         ]
     )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")

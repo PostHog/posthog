@@ -55,6 +55,25 @@ _RATE_LIMITED_TRIGGERS = frozenset(
     }
 )
 
+_API_RETRY_REQUEST_TRIGGERS = frozenset(
+    {
+        ExperimentMetricsRecalculation.Trigger.METRIC_CONFIG_CHANGE,
+        ExperimentMetricsRecalculation.Trigger.MANUAL_RETRY,
+        ExperimentMetricsRecalculation.Trigger.HEAL_LATEST_RUN,
+    }
+)
+
+
+def api_client_trigger(requested_trigger: str) -> str:
+    """The trigger recorded for a request that does not use a web session.
+
+    A window-reusing request keeps its reuse as api_retry; every other request is recorded as api.
+    """
+    if requested_trigger in _API_RETRY_REQUEST_TRIGGERS:
+        return ExperimentMetricsRecalculation.Trigger.API_RETRY
+    return ExperimentMetricsRecalculation.Trigger.API
+
+
 # A run scans every event from the start date to now, so the oldest experiments make the most expensive
 # ClickHouse queries. request_recalculation records them as rejected runs and starts no workflow.
 RECALCULATION_MAX_EXPERIMENT_AGE = timedelta(days=180)

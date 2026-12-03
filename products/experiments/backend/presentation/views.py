@@ -78,7 +78,7 @@ from products.experiments.backend.facade import (
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
-    RECALCULATION_TRIGGER_API,
+    api_client_recalculation_trigger,
     get_experiment_health,
     get_latest_recalculation,
     get_recalculation_run,
@@ -1721,8 +1721,8 @@ class EnterpriseExperimentsViewSet(
         Returns 201 with the new pending recalculation, or 200 with the active one if a recalculation is
         already pending or in progress for this experiment. An experiment that started too long ago gets 201 with
         a run that is already failed: every metric carries the `recalculation_window_too_long` error in
-        `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger, or any request
-        authenticated with an API key or OAuth token, within five minutes after the latest completed run finished
+        `metric_errors`, no workflow starts, and a retry gets the same answer. A manual trigger, or a request
+        authenticated with an API key or OAuth token that is not a retry, within five minutes after the latest completed run finished
         returns 429 with a Retry-After header. While recalculations are
         paused for the instance, a request with no active run returns 503 with a Retry-After header. The response payload intentionally does not
         include the `results` array — at POST time the workflow has just been queued and no per-metric
@@ -1736,7 +1736,7 @@ class EnterpriseExperimentsViewSet(
         if request.headers.get("x-posthog-client") == "mcp":
             trigger = RECALCULATION_TRIGGER_AGENT_MCP
         elif not isinstance(request.successful_authenticator, SessionAuthentication):
-            trigger = RECALCULATION_TRIGGER_API
+            trigger = api_client_recalculation_trigger(request_serializer.validated_data["trigger"])
         else:
             trigger = request_serializer.validated_data["trigger"]
 
