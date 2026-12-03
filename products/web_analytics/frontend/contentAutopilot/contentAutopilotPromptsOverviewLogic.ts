@@ -20,13 +20,10 @@ import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
 import { ContentAutopilotWorkspaceTab, contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
-import {
-    ContentAutopilotPromptsError,
-    contentAutopilotPromptsLogic,
-    promptsErrorFrom,
-} from './contentAutopilotPromptsLogic'
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { type PromptVisibilityMetric, statsWindowDates } from './promptReport'
 import { PromptSetWindow, promptSetSourcesQuery, promptSetVisibilityQuery } from './promptReportQueries'
+import { ContentAutopilotPromptsError, promptsErrorFrom } from './promptsError'
 import { promptsOverviewHasChecks } from './promptsOverview'
 import { type TopicQuadrantGroup, topicQuadrants } from './topicQuadrant'
 import { sameTopic } from './utils'

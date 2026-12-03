@@ -27,13 +27,14 @@ from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEOPromptCoverageBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog, run_stats
+from products.aeo.backend import brand, catalog, prompt_coverage, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -606,6 +607,237 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert sorted(row["prompt"] for row in response["results"]) == expected
         assert response["count"] == len(expected)
+
+    def _record_coverage_set(self) -> dict[str, str]:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            for name, domain, status_ in [("Acme", "acme.co.uk", "confirmed"), ("Rival", "rival.io", "suggested")]:
+                AEOBrand.objects.create(
+                    team=self.team, name=name, domain=domain, kind="competitor", status=status_, source="manual"
+                )
+        # Another project tracks the same competitor and confirms Rival. Neither may change this project's list.
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        with team_scope(other_team.pk):
+            for domain in ["acme.co.uk", "rival.io"]:
+                AEOBrand.objects.create(
+                    team=other_team, name=domain, domain=domain, kind="competitor", status="confirmed", source="manual"
+                )
+        texts = [
+            "competitors only?",
+            "shared?",
+            "own?",
+            "neither?",
+            "rival only?",
+            "competitors only long ago?",
+            "never checked?",
+        ]
+        ids = self._import_prompts([{"prompt": text} for text in texts])
+        self._record_check(ids["competitors only?"], "exa-answer", minutes_ago=10, answer_text="Acme is popular.")
+        self._record_check(
+            ids["competitors only?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out."
+        )
+        self._record_check(ids["shared?"], "exa-answer", minutes_ago=10, answer_text="Example beats Acme.")
+        self._record_check(ids["shared?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
+        self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
+        self._record_check(ids["own?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
+        self._record_check(ids["own?"], "claude-web-search", minutes_ago=20, check_failed=True)
+        self._record_check(ids["neither?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
+        # Rival is only suggested while Acme is confirmed, so it isn't a tracked competitor.
+        self._record_check(ids["rival only?"], "exa-answer", minutes_ago=10, answer_text="Rival is fine.")
+        self._record_check(
+            ids["competitors only long ago?"], "exa-answer", minutes_ago=60 * 24 * 40, answer_text="Acme wins."
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            ("competitors_only", {"coverage": "competitors_only"}, ["competitors only?"]),
+            ("shared", {"coverage": "shared"}, ["shared?"]),
+            ("own_only", {"coverage": "own_only"}, ["own?"]),
+            ("own_named", {"coverage": "own_named"}, ["own?", "shared?"]),
+            ("neither", {"coverage": "neither"}, ["neither?", "rival only?"]),
+            (
+                "competitors_only_longer_window",
+                {"coverage": "competitors_only", "date_from": "-60d"},
+                ["competitors only long ago?", "competitors only?"],
+            ),
+            ("competitors_only_one_engine", {"coverage": "competitors_only", "engine": "claude-web-search"}, []),
+            ("competitor_brand", {"brand": "acme.co.uk"}, ["competitors only?", "shared?"]),
+            ("own_brand", {"brand": "example.com"}, ["own?", "shared?"]),
+            ("untracked_brand", {"brand": "rival.io"}, ["rival only?"]),
+            ("brand_outside_the_catalog", {"brand": "unknown.org"}, []),
+            ("brand_and_coverage", {"brand": "acme.co.uk", "coverage": "shared"}, ["shared?"]),
+        ]
+    )
+    def test_list_filters_on_who_the_answers_named(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        self._record_coverage_set()
+
+        response = self.client.get(self.url, query).json()
+
+        assert sorted(row["prompt"] for row in response["results"]) == expected
+        assert response["count"] == len(expected)
+        # Only a caller that shows the brands asks for them, so the others skip the reads.
+        assert [row["brand_coverage"] for row in response["results"]] == [None] * len(expected)
+
+    def test_competitors_only_counts_the_competitors_the_rankings_derive_until_the_catalog_has_some(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.co.uk", kind="unknown", status="suggested", source="citations"
+            )
+        ids = self._import_prompts([{"prompt": "competitors only?"}, {"prompt": "own?"}])
+        self._record_check(
+            ids["competitors only?"],
+            "exa-answer",
+            minutes_ago=10,
+            answer_text="Acme is popular.",
+            cited_urls=["https://acme.co.uk/"],
+        )
+        self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
+
+        competitors_only = self.client.get(
+            self.url, {"coverage": "competitors_only", "include_brand_coverage": "true"}
+        ).json()["results"]
+
+        assert [
+            (row["prompt"], [mention["domain"] for mention in row["brand_coverage"]["brands"]])
+            for row in competitors_only
+        ] == [("competitors only?", ["acme.co.uk"])]
+        rankings = self.client.get(f"/api/projects/{self.team.id}/aeo_prompts/rankings/", {"branded": "all"}).json()
+        assert [brand["domain"] for brand in rankings["brands"] if not brand["is_target"]] == ["acme.co.uk"]
+
+    def test_brand_filter_finds_a_catalog_brand_on_a_publisher_subdomain(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team,
+                name="Hacker News",
+                domain="news.ycombinator.com",
+                kind="competitor",
+                status="confirmed",
+                source="manual",
+            )
+        ids = self._import_prompts([{"prompt": "forum?"}, {"prompt": "other?"}])
+        self._record_check(ids["forum?"], "exa-answer", minutes_ago=10, answer_text="Hacker News is popular.")
+        self._record_check(ids["other?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
+
+        response = self.client.get(self.url, {"brand": "news.ycombinator.com"}).json()
+
+        assert [row["prompt"] for row in response["results"]] == ["forum?"]
+
+    @parameterized.expand(
+        [
+            ("competitors_only_with_brands", "competitors_only", True, ["competitors only?"], 1),
+            ("own_named", "own_named", False, ["own?", "shared?"], 0),
+            ("own_named_with_brands", "own_named", True, ["own?", "shared?"], 1),
+        ]
+    )
+    def test_a_coverage_page_resolves_the_tracked_competitors_at_most_once(
+        self, _name: str, coverage: str, with_brands: bool, expected: list[str], resolves: int
+    ) -> None:
+        self._record_coverage_set()
+
+        with patch.object(
+            prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
+        ) as ranked_competitors:
+            response = self.client.get(
+                self.url, {"coverage": coverage, **({"include_brand_coverage": "true"} if with_brands else {})}
+            )
+
+        assert sorted(row["prompt"] for row in response.json()["results"]) == expected
+        # The own brand alone needs no competitors, so only a page that shows the brands resolves them.
+        assert ranked_competitors.call_count == resolves
+
+    @parameterized.expand(
+        [
+            ("coverage", {"coverage": "competitors_only"}, True),
+            ("brand", {"brand": "acme.co.uk"}, True),
+            ("brand_coverage", {"include_brand_coverage": "true"}, True),
+            ("plain_page", {}, False),
+        ]
+    )
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_coverage_reads_are_throttled_for_the_session_authenticated_ui(
+        self, _name: str, query: dict[str, str], throttled: bool, _rate_limit_enabled: MagicMock
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
+            statuses = [self.client.get(self.url, query).status_code for _ in range(3)]
+
+        assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
+        assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
+
+    @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
+    def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
+        sql = getattr(prompt_coverage, statement).format(having="bool_or(competitor_named)")
+        params: dict[str, Any] = {
+            "team_id": self.team.pk,
+            "since": timezone.now() - dt.timedelta(days=30),
+            "until": timezone.now(),
+            "engine": None,
+            "brand_ids": [uuid.uuid4()],
+            "prompt_ids": None,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(f"EXPLAIN {sql}", params)
+            plan = "\n".join(row[0] for row in cursor.fetchall())
+
+        # A correlated subquery over the brand rows runs once per answered check, so the read grows with the
+        # answered checks times the brand rows in the window.
+        assert "SubPlan" not in plan
+
+    @parameterized.expand(
+        [
+            (
+                "with_own_brand",
+                {},
+                {
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
+                    "shared?": (0.5, [("example.com", 0.5), ("acme.co.uk", 0.5)]),
+                    "own?": (0.5, [("example.com", 0.5)]),
+                    "neither?": (0.0, []),
+                },
+            ),
+            (
+                "exclude_own_brand",
+                {"exclude_own_brand": "true"},
+                {
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
+                    "shared?": (0.5, [("acme.co.uk", 0.5)]),
+                    "own?": (0.0, []),
+                    "neither?": (0.0, []),
+                },
+            ),
+        ]
+    )
+    def test_list_carries_the_tracked_brands_each_prompt_named(
+        self, _name: str, query: dict[str, str], expected: dict[str, tuple[float, list[tuple[str, float]]]]
+    ) -> None:
+        self._record_coverage_set()
+
+        listed = {
+            row["prompt"]: row
+            for row in self.client.get(self.url, {"limit": "100", "include_brand_coverage": "true", **query}).json()[
+                "results"
+            ]
+        }
+
+        assert {
+            prompt: (
+                listed[prompt]["brand_coverage"]["relevancy"],
+                [(mention["domain"], mention["share"]) for mention in listed[prompt]["brand_coverage"]["brands"]],
+            )
+            for prompt in expected
+        } == expected
+        assert listed["shared?"]["brand_coverage"]["own_mentioned"] is True
+        assert listed["shared?"]["brand_coverage"]["competitor_mentioned"] is True
+        assert listed["own?"]["brand_coverage"]["answers"] == 2
+        assert listed["competitors only long ago?"]["brand_coverage"] is None
+        assert listed["never checked?"]["brand_coverage"] is None
 
     @parameterized.expand(
         [
