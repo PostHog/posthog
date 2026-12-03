@@ -706,6 +706,16 @@ def test_pin_parent_table_version_refuses_a_version_it_cannot_vouch_for(
         assert pin_parent_table_version(newest, checkpointed + version_offset) is None
 
 
+def test_pin_parent_table_version_refuses_a_version_whose_log_is_gone(tmp_path: Path) -> None:
+    uri, checkpointed, newest = _table_with_a_later_commit(tmp_path)
+    deltalake.DeltaTable(uri).create_checkpoint()
+    # The commit after the checkpointed version stays, so the history check still passes.
+    (Path(uri) / "_delta_log" / f"{checkpointed:020d}.json").unlink()
+
+    with patch.object(warehouse_parent, "delta_storage_options", return_value={}):
+        assert pin_parent_table_version(newest, checkpointed) is None
+
+
 def test_parent_table_id_survives_writes_but_not_a_rebuild(tmp_path: Path) -> None:
     uri, checkpointed, newest = _table_with_a_later_commit(tmp_path)
 
