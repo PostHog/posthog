@@ -121,13 +121,13 @@ export function groupForYou<Row extends { report: Parameters<typeof isForYouRepo
 export function inboxListGroups<Row extends { report: Parameters<typeof isForYouReport>[0] }>(
     rows: Row[],
     {
-        todayRailNav,
+        quillUi,
         scope,
         hasActiveFilters,
         currentUserUuid,
-    }: { todayRailNav: boolean; scope: InboxScope; hasActiveFilters: boolean; currentUserUuid: string | null }
+    }: { quillUi: boolean; scope: InboxScope; hasActiveFilters: boolean; currentUserUuid: string | null }
 ): { forYou: Row[]; others: Row[] } {
-    return todayRailNav && scope === INBOX_SCOPE_ENTIRE_PROJECT && !hasActiveFilters
+    return quillUi && scope === INBOX_SCOPE_ENTIRE_PROJECT && !hasActiveFilters
         ? groupForYou(rows, currentUserUuid)
         : { forYou: [], others: rows }
 }

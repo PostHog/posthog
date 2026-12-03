@@ -36,6 +36,7 @@ import {
     SignalReportPriority,
     SignalSourceProduct,
 } from '../types'
+import { isSelfDrivingQuillUi } from '../utils/selfDrivingQuillUi'
 
 /** A teammate who can be scoped to / suggested as a reviewer. Matches the `available_reviewers` API row. */
 export interface InboxReviewerOption {
@@ -1034,7 +1035,7 @@ export const inboxFiltersLogic = kea<inboxFiltersLogicType>([
         ],
         allReportsByDefault: [
             (s) => [s.featureFlags],
-            (featureFlags: FeatureFlagsSet): boolean => !!featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV],
+            (featureFlags: FeatureFlagsSet): boolean => isSelfDrivingQuillUi(featureFlags),
         ],
         timeWindowAvailable: [
             (s) => [s.featureFlags],

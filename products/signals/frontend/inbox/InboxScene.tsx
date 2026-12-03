@@ -7,6 +7,7 @@ import { LemonButton, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { cn } from 'lib/utils/css-classes'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
@@ -37,6 +38,7 @@ import { inboxSceneLogic } from './inboxSceneLogic'
 import { inboxOnboardingLogic } from './logics/inboxOnboardingLogic'
 import { scoutFleetLogic } from './logics/scoutFleetLogic'
 import { INBOX_TAB_DESCRIPTION, InboxTabKey, SignalReport } from './types'
+import { reportSelfDrivingQuillUiExposure, useSelfDrivingQuillUi } from './utils/selfDrivingQuillUi'
 
 export const scene: SceneExport = {
     component: InboxScene,
@@ -103,7 +105,7 @@ function InboxListView(): JSX.Element {
     // Self-driving isn't set up and the inbox is empty: the welcome page replaces the whole list
     // view, tab bar included, so the onboarding is the whole story – just run the one command.
     const onboarding = onboardingMode === 'takeover'
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     // The takeover verdict is still settling: commit to neither UI. Rendering the tab bar here is
     // what caused the normal inbox to flash in and get replaced by the welcome page.
     const pending = onboardingMode === 'pending'
@@ -124,10 +126,10 @@ function InboxListView(): JSX.Element {
 
     return (
         <div className="flex flex-col min-h-0 flex-1 min-w-0">
-            {!onboarding && !pending && todayRailNav && <QuillInboxHeader />}
+            {!onboarding && !pending && quillUi && <QuillInboxHeader />}
             {/* The Home pane links each inbox page itself, and its title row keeps Triage at every width. */}
             {/* pl-5 (20px) aligns the first tab label with the SceneTitleSection description above. */}
-            {!onboarding && !pending && !todayRailNav && !scoutsInAutomate && !homePaneHidesTabs && (
+            {!onboarding && !pending && !quillUi && !scoutsInAutomate && !homePaneHidesTabs && (
                 <div className="flex items-center gap-2 border-b border-primary pl-5 pr-6 shrink-0">
                     <InboxTabBar />
                     {/* Pairs with the header Triage button, which hides below the same @2xl/inbox width. */}
@@ -223,6 +225,8 @@ function InboxRunsPanel(): JSX.Element {
 
 export function InboxScene(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
+    const { featureFlags, receivedFeatureFlags } = useValues(featureFlagLogic)
     const {
         activeTab,
         selectedReportId,
@@ -280,6 +284,13 @@ export function InboxScene(): JSX.Element {
         }
     }, [isScratchpadOpen])
 
+    // Exposure waits for the loaded flags, because the first report of a flag is the only one sent.
+    useEffect(() => {
+        if (receivedFeatureFlags) {
+            reportSelfDrivingQuillUiExposure(featureFlags)
+        }
+    }, [featureFlags, receivedFeatureFlags])
+
     // The panels and triage cover a selected scout, so the scout page shows only when none of them is open.
     const scoutDetailSkillName =
         !isTriageOpen && !isFindingsOpen && !isScratchpadOpen && !isRunsOpen ? selectedScoutSkillName : null
@@ -291,7 +302,7 @@ export function InboxScene(): JSX.Element {
         <SceneContent className="@container/inbox gap-y-0 border-b-0 flex-1 min-h-0">
             <div className={showDetail ? 'hidden' : 'flex flex-col gap-y-4 flex-1 min-h-0'}>
                 {/* The Quill list header carries the title, so the scene title would say it twice. */}
-                {!(todayRailNav && tabUnlocked) && (
+                {!(quillUi && tabUnlocked) && (
                     <SceneTitleSection
                         name={titleName}
                         // The description explains the active tab so new users can orient themselves.

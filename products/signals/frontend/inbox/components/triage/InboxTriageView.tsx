@@ -6,7 +6,6 @@ import { IconArrowLeft, IconCheckCircle } from '@posthog/icons'
 import { LemonButton, LemonSkeleton, Link, Tooltip } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { HotkeyInterface, useKeyboardHotkeys } from 'lib/hooks/useKeyboardHotkeys'
 import { useKeyHeld } from 'lib/hooks/useKeyHeld'
 import { KeyboardShortcut } from 'lib/lemon-ui/KeyboardShortcut/KeyboardShortcut'
@@ -25,6 +24,7 @@ import {
     displayConventionalCommitTitle,
     parseConventionalCommitTitle,
 } from '../../utils/reportPresentation'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { SignalReportPriorityBadge } from '../badges/SignalReportPriorityBadge'
 import { ConventionalCommitScopeTag, InboxCardSourceMeta } from '../cards/ReportCard'
 import { ImplementButton } from '../detail/ImplementButton'
@@ -249,7 +249,7 @@ export function TriageCard({ report, expanded }: { report: SignalReport; expande
  * bottom lists them.
  */
 export function InboxTriageView(): JSX.Element {
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const { user } = useValues(userLogic)
     const {
         reports,
@@ -305,7 +305,7 @@ export function InboxTriageView(): JSX.Element {
             u: {
                 action: outsideDialogs((event) => {
                     const intent = claimKeyIntent(event, IS_MAC, {
-                        canClaim: todayRailNav,
+                        canClaim: quillUi,
                         canUnclaim: true,
                     })
                     if (!intent) {
@@ -315,7 +315,7 @@ export function InboxTriageView(): JSX.Element {
                     event.preventDefault()
                     if (intent === 'claim') {
                         claimCurrent()
-                    } else if (todayRailNav && isClaimedByMe) {
+                    } else if (quillUi && isClaimedByMe) {
                         unclaimCurrent()
                     } else {
                         unassignCurrent()
@@ -324,7 +324,7 @@ export function InboxTriageView(): JSX.Element {
                 willHandleEvent: true,
             },
             // The Quill view frees the command chord for the claim, so removing yourself gets its own key.
-            x: { action: outsideDialogs(() => unassignCurrent()), disabled: !todayRailNav },
+            x: { action: outsideDialogs(() => unassignCurrent()), disabled: !quillUi },
             r: { action: outsideDialogs(() => resolveCurrent()) },
             c: { action: outsideDialogs(() => createPrForCurrent()) },
             escape: {
@@ -349,7 +349,7 @@ export function InboxTriageView(): JSX.Element {
             claimCurrent,
             unclaimCurrent,
             isClaimedByMe,
-            todayRailNav,
+            quillUi,
             createPrForCurrent,
             openCurrent,
         ]
@@ -365,7 +365,7 @@ export function InboxTriageView(): JSX.Element {
         }
     }, [isLoaded, reports.length])
 
-    if (todayRailNav) {
+    if (quillUi) {
         return <QuillInboxTriageView />
     }
 

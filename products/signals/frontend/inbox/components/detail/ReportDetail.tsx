@@ -34,6 +34,7 @@ import {
     safeHttpUrl,
 } from '../../utils/reportPresentation'
 import { prMonitoringWindowExpiredReason, reportPullRequests } from '../../utils/reportPullRequests'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { ReportTagChips } from '../badges/ReportTagChips'
 import { SignalReportActionabilityBadge } from '../badges/SignalReportActionabilityBadge'
 import { SignalReportBillingBadge } from '../badges/SignalReportBillingBadge'
@@ -49,6 +50,7 @@ import { PrCommentsSection } from './PrCommentsSection'
 import { PullRequestDiffPending, PullRequestDiffStat, PullRequestDiffStatSkeleton } from './PullRequestDiffPanel'
 import { PullRequestFilesChanged } from './PullRequestFilesChanged'
 import { QuillReportDetail } from './QuillReportDetail'
+import { QuillReportDetailHeader } from './QuillReportDetailHeader'
 import { QuillReportFilesChangedLine } from './QuillReportFilesChangedLine'
 import { QuillReportFullReportLine } from './QuillReportFullReportLine'
 import { ReportActivitySection } from './ReportActivitySection'
@@ -366,6 +368,7 @@ export function InboxDetailFrame({
         typeof rawBack === 'string' && rawBack.startsWith('/') && !rawBack.startsWith('//') ? rawBack : null
     const back = backOverride ? { name: inboxReportBackLabel(backOverride), path: backOverride } : undefined
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const logicProps = { reportId: report.id, report }
     const {
         reportSignals,
@@ -787,7 +790,7 @@ export function InboxDetailFrame({
         onToggleEvidenceRail: onToggleRail,
         backOverride: back,
     }
-    if (todayRailNav) {
+    if (quillUi) {
         const bound = (content: ReactNode): JSX.Element => (
             <BindLogic logic={inboxReportDetailLogic} props={logicProps}>
                 {content}
@@ -842,7 +845,12 @@ export function InboxDetailFrame({
         )
     }
 
-    return (
+    return todayRailNav ? (
+        <>
+            <QuillReportDetailHeader {...toolbar} name={displayTitle} />
+            <div className={`${DETAIL_PAGE_CLASS} pt-4`}>{overviewBody}</div>
+        </>
+    ) : (
         <div className={DETAIL_PAGE_CLASS}>
             <ReportDetailToolbar {...toolbar} />
             {overviewBody}

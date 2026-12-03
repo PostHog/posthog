@@ -8,6 +8,7 @@ import { membersLogic } from '~/models/membersLogic'
 import { inboxReportDetailLogic } from '../../logics/inboxReportDetailLogic'
 import { SignalReport } from '../../types'
 import { reportNotesFromArtefacts } from '../../utils/reportNotes'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { QuillReportNotesSection } from './QuillReportNotesSection'
 import { ReportNoteComposer } from './ReportNoteComposer'
 import { ReportNoteRow } from './ReportNoteRow'
@@ -18,7 +19,7 @@ import { ReportNoteRow } from './ReportNoteRow'
  */
 export function ReportNotesSection({ report }: { report: SignalReport }): JSX.Element {
     const { reportArtefacts } = useValues(inboxReportDetailLogic({ reportId: report.id, report }))
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const notes = reportNotesFromArtefacts(reportArtefacts ?? [])
     const mentionsEnabled = useFeatureFlag('SIGNALS_REPORT_NOTE_MENTIONS')
     const { ensureAllMembersLoaded } = useActions(membersLogic)
@@ -30,7 +31,7 @@ export function ReportNotesSection({ report }: { report: SignalReport }): JSX.El
         }
     }, [mentionsEnabled, ensureAllMembersLoaded])
 
-    if (todayRailNav) {
+    if (quillUi) {
         return <QuillReportNotesSection report={report} notes={notes} />
     }
 

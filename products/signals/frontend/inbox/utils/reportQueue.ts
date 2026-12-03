@@ -1,4 +1,3 @@
-import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { userLogic } from 'scenes/userLogic'
 
@@ -7,6 +6,7 @@ import { INBOX_REPORT_SECTION_LIST_PARAMS, reportListLogic } from '../logics/rep
 import { INBOX_REPORT_SECTION_KEYS, InboxReportSectionKey, SignalReport } from '../types'
 import { mergeReportRows, selectedFlatListSections } from './flatReportList'
 import { inboxListGroups } from './reportFacts'
+import { isSelfDrivingQuillUi } from './selfDrivingQuillUi'
 
 export interface InboxReportQueue {
     position: number
@@ -57,7 +57,7 @@ export function inboxReportQueue(reportId: string): InboxReportQueue | null {
         filterValues.activeSortDirection
     )
     const groups = inboxListGroups(rows, {
-        todayRailNav: !!featureFlagLogic.findMounted()?.values.featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV],
+        quillUi: isSelfDrivingQuillUi(featureFlagLogic.findMounted()?.values.featureFlags ?? {}),
         scope: filterValues.activeScope,
         hasActiveFilters: filterValues.hasActiveFilters,
         currentUserUuid: user?.uuid ?? null,

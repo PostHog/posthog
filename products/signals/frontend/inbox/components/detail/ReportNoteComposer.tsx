@@ -10,6 +10,7 @@ import { EVERY_SCOUT, reportNoteTargetOptions, reportNotesLogic } from '../../lo
 import { scoutNoteWriteDisabledReason } from '../../logics/scoutNotesLogic'
 import { SignalReport } from '../../types'
 import { reportNoteMaxChars } from '../../utils/reportNotes'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { ScoutNoteComposer } from '../config/scouts/ScoutNoteComposer'
 import { QuillReportNoteAddButton } from './QuillReportNoteAddButton'
 import { QuillReportNoteComposer } from './QuillReportNoteComposer'
@@ -40,7 +41,7 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
     // when the person is allowed to send one.
     const [sendToScouts, setSendToScouts] = useState(!!reportScoutName && !steerDisabledReason)
     const [skillName, setSkillName] = useState(reportScoutName ?? EVERY_SCOUT)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const placeholder = 'e.g. this checkout flow is being replaced next month'
     const targetOptions = reportNoteTargetOptions(scoutNamesBySkill, reportScoutName)
 
@@ -55,7 +56,7 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
         }
     }
 
-    if (todayRailNav) {
+    if (quillUi) {
         return (
             <QuillReportNoteComposer
                 text={text}
@@ -140,11 +141,11 @@ function OpenComposer({ report, onClose }: { report: SignalReport; onClose: () =
 
 export function ReportNoteComposer({ report }: { report: SignalReport }): JSX.Element {
     const [open, setOpen] = useState(false)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     if (open) {
         return <OpenComposer report={report} onClose={() => setOpen(false)} />
     }
-    if (todayRailNav) {
+    if (quillUi) {
         return <QuillReportNoteAddButton onClick={() => setOpen(true)} />
     }
     return (

@@ -266,6 +266,7 @@ const mainContentContainer: Decorator = (Story) => (
 const quillFlags = {
     ...meta.parameters?.featureFlags,
     [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+    [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
     [FEATURE_FLAGS.INBOX_TIME_WINDOW]: true,
     [FEATURE_FLAGS.INBOX_SOURCE_FILTER]: true,
 }

@@ -29,6 +29,7 @@ import {
 import { mergeReportRows, selectedFlatListSections } from '../../utils/flatReportList'
 import { inboxListGroups } from '../../utils/reportFacts'
 import { rankingSortScore } from '../../utils/reportOrdering'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { CardSkeleton } from '../cards/CardSkeleton'
 import { ReportCard } from '../cards/ReportCard'
 import { ReportContextMenu } from '../cards/ReportContextMenu'
@@ -296,7 +297,7 @@ export function ReportsTab(): JSX.Element {
     const { savedState, firstReportProgress } = useValues(inboxSetupLogic)
     const { isStaff } = useValues(inboxSceneLogic)
     const { selectedReportIds } = useValues(inboxBulkActionsLogic)
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const { user } = useValues(userLogic)
     // The row context menus dispatch to this logic and unmount when a menu closes; pinning it here
     // keeps an in-flight create-PR listener alive past the click that closed the menu.
@@ -347,7 +348,7 @@ export function ReportsTab(): JSX.Element {
     // The Quill list shows the reports for the person as their own group, and only when the whole project is
     // in the list. The rows take that order here, so range selection and impressions follow what is on screen.
     const groups = inboxListGroups(mergedRows, {
-        todayRailNav,
+        quillUi,
         scope,
         hasActiveFilters,
         currentUserUuid: user?.uuid ?? null,
@@ -464,7 +465,7 @@ export function ReportsTab(): JSX.Element {
         </>
     )
 
-    if (todayRailNav) {
+    if (quillUi) {
         return (
             <QuillReportsList
                 state={quillListState({

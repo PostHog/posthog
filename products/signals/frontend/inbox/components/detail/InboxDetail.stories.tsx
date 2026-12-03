@@ -678,6 +678,7 @@ const mainContentContainer: Decorator = (Story) => (
 const quillReportFlags = {
     ...meta.parameters?.featureFlags,
     [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+    [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
     [FEATURE_FLAGS.SIGNALS_REPORT_NOTES]: true,
     [FEATURE_FLAGS.SIGNALS_REPORT_METRICS]: true,
     [FEATURE_FLAGS.SIGNALS_REPORT_MONITORING]: true,

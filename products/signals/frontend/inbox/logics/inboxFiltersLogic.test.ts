@@ -392,6 +392,7 @@ describe('inboxFiltersLogic', () => {
             before()
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.TODAY_RAIL_NAV], {
                 [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+                [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: 'test',
             })
             await expectLogic(logic).toFinishAllListeners()
 

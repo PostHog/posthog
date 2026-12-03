@@ -1,22 +1,22 @@
 import { LemonTag, ProfilePicture } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 
 import { SignalReportArtefact } from '../../types'
+import { useSelfDrivingQuillUi } from '../../utils/selfDrivingQuillUi'
 import { artefactAttributionLabel, NoteContent, ScoutNoteLeftContent } from './artefactTypes'
 import { QuillReportNoteRow } from './QuillReportNoteRow'
 import { ScoutNoteAudience } from './ScoutNoteAudience'
 import { ScoutNoteStatus } from './ScoutNoteStatus'
 
 export function ReportNoteRow({ reportId, note }: { reportId: string; note: SignalReportArtefact }): JSX.Element {
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const quillUi = useSelfDrivingQuillUi()
     const scoutNote = note.type === 'scout_note_left' ? (note.content as ScoutNoteLeftContent) : null
     const text = scoutNote ? scoutNote.note : (note.content as NoteContent).note
     const author = artefactAttributionLabel(note) ?? 'Someone'
 
-    if (todayRailNav) {
+    if (quillUi) {
         return <QuillReportNoteRow reportId={reportId} note={note} author={author} text={text} scoutNote={scoutNote} />
     }
 

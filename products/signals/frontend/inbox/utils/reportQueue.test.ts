@@ -45,8 +45,8 @@ describe('reportQueuePosition', () => {
 
     test.each([
         ['leads with the For you group in the Quill list', true, { position: 2, previousId: 'b', nextId: 'c' }],
-        ['keeps the merged order in the legacy list', false, { position: 1, previousId: null, nextId: 'b' }],
-    ])('%s', async (_name, todayRailNav, expected) => {
+        ['keeps the merged order in the control arm', false, { position: 1, previousId: null, nextId: 'b' }],
+    ])('%s', async (_name, quillUi, expected) => {
         const reports = [makeReport('a'), makeReport('b', true), makeReport('c')]
         useMocks({
             get: {
@@ -56,7 +56,10 @@ describe('reportQueuePosition', () => {
         })
         initKeaTests()
         featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: todayRailNav })
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
+            [FEATURE_FLAGS.SELF_DRIVING_QUILL_UI]: quillUi ? 'test' : 'control',
+        })
         inboxFiltersLogic.mount()
         inboxFiltersLogic.actions.setScope(INBOX_SCOPE_ENTIRE_PROJECT)
         const lists = INBOX_REPORT_SECTION_KEYS.map((sectionKey) => reportListLogic(sectionListLogicProps(sectionKey)))
