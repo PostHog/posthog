@@ -17,6 +17,7 @@ from products.workflows.backend.facade.contracts import (
 )
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
+from products.workflows.backend.services.broadcast_shape import require_broadcast_shape
 from products.workflows.backend.services.hog_flow_writes import field_values
 from products.workflows.backend.services.workflow_proposals import unstage_proposals_for_flow
 
@@ -68,7 +69,15 @@ def restore_revision(
             and locked.draft_updated_at != expected_draft_updated_at
         ):
             raise WorkflowDraftChanged()
-        locked.draft = dict(revision.content)
+        restored = dict(revision.content)
+        require_broadcast_shape(
+            team_id=locked.team_id,
+            origin_product=locked.origin_product,
+            actions=restored.get("actions"),
+            edges=restored.get("edges"),
+            previous=(locked.actions, locked.edges),
+        )
+        locked.draft = restored
         locked.draft_updated_at = timezone.now()
         unstage_proposals_for_flow(locked)
         # Revision snapshots carry no secrets (they're stripped before snapshotting), so the
