@@ -33,12 +33,7 @@ import {
 } from './taxonomy'
 import { useTaxonomy } from './useTaxonomy'
 
-/**
- * How the picker looks. Each is an experiment to compare, not a setting a person changes.
- * - `sections`: tabs for All and each kind, the top rows of each kind on All, a coverage bar on each row.
- * - `compact`: the same, one line per row and narrow enough for a small popover.
- * - `split`: `sections` with a pane beside the list that shows the row under the pointer and its top values.
- */
+/** Looks to compare while the design settles, not a setting a person changes. */
 export type TaxonomyPickerVariant = 'sections' | 'compact' | 'split'
 
 export type TaxonomyPickerProps = {
@@ -48,11 +43,9 @@ export type TaxonomyPickerProps = {
     placeholder?: string
     /** Keeps lists apart between projects. Lists with the same namespace are shared between pickers. */
     namespace?: string
-    /** Where to remember recent picks. Left out, nothing is remembered. */
     recentStorageKey?: string
     /** Top values for the details pane of the `split` variant. Left out, the pane shows the row alone. */
     loadValues?: TaxonomyValuesLoader
-    /** Opens on this kind's tab rather than All. */
     startKind?: string
 }
 
@@ -105,7 +98,6 @@ function writeRecent(storageKey: string | undefined, recent: Record<string, stri
 
 type Group = { id: string; kind: TaxonomyKind; title?: string; items: TaxonomyItem[]; more?: number }
 
-/** A property and its share of recent events, as a small bar and a percentage. */
 export function Coverage({ share, shareOf }: { share: number; shareOf?: string }): JSX.Element {
     return (
         <span
@@ -418,7 +410,6 @@ export function TaxonomyPicker({
 
 const valuesCache = new Map<string, TaxonomyValue[]>()
 
-/** The pane beside the list: what the row under the pointer holds. Waits for the pointer to rest before loading. */
 function Details({
     pick,
     kind,

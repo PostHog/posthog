@@ -12,16 +12,12 @@ import {
 export type PropertySearch = {
     label: string
     load: (search: string, signal: AbortSignal) => Promise<FeaturedProperty[]>
-    /**
-     * Lists properties by kind, the ones in use first with how often each is set, in place of one flat search. Each
-     * kind's id is the source its properties filter on.
-     */
+    /** Each kind's id is the source its properties filter on. */
     taxonomy?: {
         kinds: TaxonomyKind[]
         /** Read when the picker opens, so a host can switch looks without a reload. */
         variant?: () => TaxonomyPickerVariant
         values?: TaxonomyValuesLoader
-        /** Keeps one project's lists and recent picks apart from another's. */
         namespace?: () => string
     }
 }

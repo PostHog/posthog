@@ -10,11 +10,7 @@ import { getCoreFilterDefinition } from '~/taxonomy/helpers'
 import type { TaxonomyPickerVariant } from '../pickers/TaxonomyPicker'
 import type { TaxonomyItem, TaxonomyKind, TaxonomyValueType, TaxonomyValuesLoader } from '../pickers/taxonomy'
 
-/**
- * Which properties to suggest, and how often each is set. A sample of recent events says which keys are in use and
- * on what share of events, the property definitions add the ones not seen lately and each one's type. Sampling keeps
- * the query cheap on a busy project: it reads a capped number of rows, never the whole window.
- */
+/** Sampling keeps the query cheap on a busy project: it reads a capped number of rows, never the whole window. */
 
 type Source = 'event' | 'person'
 
@@ -51,7 +47,6 @@ function typeOf(propertyType: string | null | undefined): TaxonomyValueType | un
     return propertyType && VALUE_TYPES.has(propertyType) ? (propertyType as TaxonomyValueType) : undefined
 }
 
-/** The keys set on a sample of recent events, with the share of the sample that has each. */
 async function sampleKeys(source: Source, signal: AbortSignal): Promise<{ key: string; share: number }[]> {
     const { column, window, rows } = SAMPLE[source]
     const sample = `SELECT ${column} AS p FROM events WHERE timestamp >= now() - INTERVAL ${window} LIMIT ${rows}`
@@ -135,7 +130,6 @@ function propertyKind(source: Source): TaxonomyKind {
 
 export const PROPERTY_KINDS: TaxonomyKind[] = [propertyKind('event'), propertyKind('person')]
 
-/** The commonest recent values of an event property. Person properties have none to suggest yet. */
 export const loadPropertyValues: TaxonomyValuesLoader = async ({ kind, item }, signal) => {
     if (kind !== 'event') {
         return []
@@ -147,10 +141,7 @@ export const loadPropertyValues: TaxonomyValuesLoader = async ({ kind, item }, s
 const VARIANT_STORAGE_KEY = 'dashboards-v2-picker-variant'
 const VARIANTS: TaxonomyPickerVariant[] = ['sections', 'compact', 'split']
 
-/**
- * The picker's look while we compare them. Set `dashboards-v2-picker-variant` in local storage to `compact` or
- * `split` to try another; anything else gets `sections`.
- */
+/** Set `dashboards-v2-picker-variant` in local storage to `compact` or `split` to compare looks. */
 export function pickerVariant(): TaxonomyPickerVariant {
     try {
         const stored = localStorage.getItem(VARIANT_STORAGE_KEY) as TaxonomyPickerVariant | null

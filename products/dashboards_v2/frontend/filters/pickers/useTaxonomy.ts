@@ -8,10 +8,7 @@ const FRESH_MS = 5 * 60_000
 
 type Cached = { items: TaxonomyItem[]; at: number }
 
-/**
- * Lists kept between openings of the picker, so a second look is instant. Keyed by the host's cache key, the kind
- * and the search. Only answers are kept, never failures.
- */
+/** Kept between openings so a second look is instant. Failures are never cached. */
 const cache = new Map<string, Cached>()
 const inFlight = new Map<string, Promise<TaxonomyItem[]>>()
 
@@ -19,7 +16,6 @@ function cacheKeyOf(namespace: string, kind: string, search: string): string {
     return `${namespace}\u0000${kind}\u0000${search}`
 }
 
-/** Loads once per key at a time, so two pickers or a quick reopen share one request. */
 function loadShared(key: string, kind: TaxonomyKind, search: string, signal: AbortSignal): Promise<TaxonomyItem[]> {
     let pending = inFlight.get(key)
     if (!pending) {
@@ -41,11 +37,8 @@ function loadShared(key: string, kind: TaxonomyKind, search: string, signal: Abo
 }
 
 export type KindState = {
-    /** The kind's suggestions, loaded with no search. */
     suggested: TaxonomyItem[]
-    /** What the server found for the current search. Empty with no search. */
     searched: TaxonomyItem[]
-    /** Nothing to show yet. */
     loading: boolean
     /** A server search for the current text is running. Local matches already show. */
     searching: boolean
@@ -54,7 +47,6 @@ export type KindState = {
 
 type Lists = { key: string; items: TaxonomyItem[]; failed: boolean }[]
 
-/** Each kind's list for `search`, in the kinds' order. Shows a cached list at once and refreshes a stale one. */
 function useKindLists(
     namespace: string,
     kinds: TaxonomyKind[],
@@ -115,10 +107,6 @@ function useDebounced<T>(value: T, delayMs: number): T {
     return debounced
 }
 
-/**
- * Every kind's suggestions, loaded together as soon as the picker opens, and a server search per kind once typing
- * pauses. The local list filters as the person types, so matches show before the server answers.
- */
 export function useTaxonomy(
     kinds: TaxonomyKind[],
     search: string,
@@ -142,7 +130,6 @@ export function useTaxonomy(
     return { states, retry }
 }
 
-/** For tests: forget every cached list. */
 export function clearTaxonomyCache(): void {
     cache.clear()
     inFlight.clear()
