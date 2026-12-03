@@ -133,7 +133,6 @@ impl IssueLinker {
         // - Cross-batch `issue_id` cache (inside `resolve_via_id_cache`): keeps the
         //   `(team_id, fingerprint) -> issue_id` mapping warm across batches and
         //   skips the expensive fingerprint JOIN on warm fingerprints.
-        // Each event's own release is then applied in `apply_event_release`.
         let input_for_load = input.clone();
         let ctx_for_load = ctx.clone();
         let mut loaded: LoadedIssue = ctx
@@ -230,9 +229,8 @@ async fn resolve_via_id_cache_once(
         .ok_or(UnhandledError::IssueDisappeared)
 }
 
-// Loads the issue by id (fast PK lookup) and records its receipt when one is due. Returns `None`
-// if the cached id is dangling (issue was deleted), so the caller can invalidate and fall back to
-// a full resolve.
+// Loads the issue by id and records its receipt when one is due. `None` means the cached id is
+// dangling, so the caller can invalidate it and fall back to a full resolve.
 async fn load_by_id(
     context: &AppContext,
     team_id: i32,
@@ -306,11 +304,9 @@ async fn write_release(
             );
             Utc::now()
         });
-    // A reopen changes the issue's status, so it takes a team slot like the other status writes.
-    // Recording a release leaves the status alone. A refused slot would return the event and mark
-    // the team hot, so that write takes its connection outside the cap and keeps only the deadline.
-    // A resolve that lands after the batch loaded the issue can turn that write into a reopen,
-    // which then runs without a slot.
+    // Only a reopen takes a team slot, like the other status writes. A refused slot would return
+    // the event and mark the team hot, which recording a release does not justify. A resolve that
+    // lands after the batch load can still make this write a reopen, which then has no slot.
     let slots = match check {
         ReleaseCheck::Reopen => context.team_db_slots.as_deref(),
         _ => None,

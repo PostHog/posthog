@@ -41,7 +41,6 @@ pub struct LinkingStage {
     pub batch_issue_cache: Cache<(TeamId, String), LoadedIssue>,
     pub budget_deadline: Option<Instant>,
     pub limits: ConnectionLimits,
-    // The newest copy of each issue this batch wrote, and the release writes that moved it.
     pub batch_issue_state: BatchIssueState,
 }
 

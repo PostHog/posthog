@@ -15,17 +15,11 @@ use crate::{
 
 /// The newest copy of each issue that one batch has written.
 ///
-/// Events of a fingerprint share the issue loaded once for the batch, and the batch's release writes
-/// move that issue on. This type owns those moves:
-///
-/// - `current` returns the newest copy this batch wrote, or the loaded copy before any write.
-/// - `apply_write` runs a write at most once per issue and release. Concurrent callers of the same
-///   pair share one write. A failed write is not remembered, so the next caller retries it.
+/// - `apply_write` runs a write at most once per issue and release. Concurrent callers share one
+///   write, and a failed write is not remembered, so the next caller retries it.
 /// - A write that finishes late never replaces a newer copy. Copies are ordered by the latest
-///   release they record, which ingestion only moves forward, and on the same release by the reopen,
-///   which ingestion never undoes.
-/// - Every caller gets `current` once the write is done, not the copy that write returned, so no
-///   caller reads a copy that another write of the batch has already superseded.
+///   release they record, then by the reopen, because ingestion moves neither back.
+/// - Every caller gets `current` after its write, so none keeps a copy another write replaced.
 #[derive(Clone)]
 pub struct BatchIssueState {
     writes: Cache<(Uuid, Option<Uuid>), ()>,
