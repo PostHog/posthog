@@ -284,6 +284,9 @@ class TestScenariosYaml(SimpleTestCase):
             assert load_scenarios(path).scenarios == scenarios
 
 
+GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
+
+
 class TestGenerateCommand(SimpleTestCase):
     def setUp(self) -> None:
         directory = tempfile.TemporaryDirectory()
@@ -309,7 +312,7 @@ class TestGenerateCommand(SimpleTestCase):
             ("out_in_the_public_repository", {"POSTHOG_PERSONAL_API_KEY": API_KEY}, {"out": Path(settings.BASE_DIR) / "scenarios.yaml"}, "--out is inside this repository"),
         ]
     )  # fmt: skip
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_bad_input_fails_before_any_request(
         self, _name: str, env: dict[str, str], options: dict[str, object], message: str
     ) -> None:
@@ -320,6 +323,14 @@ class TestGenerateCommand(SimpleTestCase):
         assert API_KEY not in str(raised.exception)
         assert "hunter2" not in str(raised.exception)
 
+    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
+    def test_without_a_gateway_the_command_fails_before_any_request(self) -> None:
+        with (
+            mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
+            self.assertRaisesMessage(CommandError, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+        ):
+            self._run(host="https://unreachable.invalid")
+
     @parameterized.expand(
         [
             ("a_symlink_in_the_repository_to_a_private_path", "--out is inside this repository"),
@@ -327,7 +338,7 @@ class TestGenerateCommand(SimpleTestCase):
             ("a_directory_that_cannot_be_searched", "permission denied"),
         ]
     )
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_out_is_judged_by_the_entry_written_not_what_it_points_to(self, name: str, message: str) -> None:
         directory = self.directory / "directory"
         directory.mkdir()
@@ -360,7 +371,7 @@ class TestGenerateCommand(SimpleTestCase):
         ):
             return self._run(**options)
 
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_a_run_writes_private_scenarios_the_runner_loads_once_reviewed(self) -> None:
         out = self.directory / "out.yaml"
 
@@ -374,7 +385,7 @@ class TestGenerateCommand(SimpleTestCase):
         assert (scenario.id, scenario.intent, scenario.expected_tools) == ("t-ok-1", DRAFT.intent, ("t",))
         assert printed.splitlines() == [f"wrote 1 scenarios to {out}", "skipped 0 calls"]
 
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_a_rerun_replaces_the_file_so_an_earlier_reader_never_sees_the_new_drafts(self) -> None:
         out = self.directory / "out.yaml"
         out.write_text("from an earlier run")
@@ -387,7 +398,7 @@ class TestGenerateCommand(SimpleTestCase):
         assert stat.S_IMODE(out.stat().st_mode) == 0o600
         assert DRAFT.intent in out.read_text()
 
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_a_symlink_put_at_the_path_while_drafting_is_replaced_not_followed(self) -> None:
         out, elsewhere = self.directory / "out.yaml", self.directory / "elsewhere.yaml"
 
@@ -401,7 +412,7 @@ class TestGenerateCommand(SimpleTestCase):
         assert DRAFT.intent in out.read_text()
         assert not elsewhere.exists()
 
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_a_run_that_keeps_nothing_writes_nothing_and_says_why(self) -> None:
         with self.assertRaises(CommandError) as raised:
             self._run_with(_fixed(TaskDraft(usable=False, intent="", success_criteria="")))
@@ -416,7 +427,7 @@ class TestGenerateCommand(SimpleTestCase):
             ("an_unknown_model", anthropic.NotFoundError, 404),
         ]
     )
-    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    @override_settings(**GATEWAY)
     def test_a_request_the_provider_rejects_stops_the_run_with_the_reason(
         self, _name: str, error: type[anthropic.APIStatusError], status: int
     ) -> None:

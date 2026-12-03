@@ -3,10 +3,14 @@
 The PostHog key comes from ``POSTHOG_PERSONAL_API_KEY`` (it needs the ``query:read`` scope) so it
 never appears in the process list.
 
-The recorded intents and arguments are sent to the model provider, so run this only on a project
-whose data may go there. A generated file is derived from real usage, so ``--out`` must be outside
-this public repository. Each intent is text an MCP client recorded: ``run_mcp_evals`` refuses the
-file until someone has read it and set ``reviewed: true``.
+The recorded intents and arguments are sent to the model provider through the AI gateway, which
+records each request in the project that owns its credential, so run this only on a project whose
+data may go to both. Outside the dev stack, set ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1``
+and ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``.
+
+A generated file is derived from real usage, so ``--out`` must be outside this public repository.
+Each intent is text an MCP client recorded: ``run_mcp_evals`` refuses the file until someone has
+read it and set ``reviewed: true``.
 """
 
 import os
@@ -20,7 +24,8 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 import httpx
-import anthropic
+
+from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_anthropic_client
 
 from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     DEFAULT_DRAFT_MODEL,
@@ -67,8 +72,10 @@ class Command(BaseCommand):
         if not (key.isascii() and key.isprintable()):
             # Checked here so the HTTP client never rejects it, because its error would quote the value.
             raise CommandError(f"{KEY_ENV} contains a control character")
-        if not settings.ANTHROPIC_API_KEY:
-            raise CommandError("ANTHROPIC_API_KEY is not set")
+        try:
+            model_client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage="eval_scenario_draft")
+        except GatewayNotConfiguredError as unset:
+            raise CommandError(str(unset)) from None
         for name in ("days", "limit", "concurrency"):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name} must be a positive integer")
@@ -92,9 +99,7 @@ class Command(BaseCommand):
         if not calls:
             raise CommandError("no recorded calls matched; widen --days or relax --property")
 
-        drafter = make_drafter(
-            anthropic.AsyncAnthropic(api_key=settings.ANTHROPIC_API_KEY), cast(str, options["model"])
-        )
+        drafter = make_drafter(model_client, cast(str, options["model"]))
         try:
             result = asyncio.run(generate_scenarios(calls, drafter, cast(int, options["concurrency"])))
         except ModelRejected as rejection:

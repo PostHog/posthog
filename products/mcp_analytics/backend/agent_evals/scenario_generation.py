@@ -211,7 +211,7 @@ async def draft_scenario(call: RecordedCall, number: int, drafter: Drafter) -> S
         return "invalid"
     except REJECTIONS as rejection:
         raise ModelRejected(
-            f"the model provider rejected the request (HTTP {rejection.status_code}); check the API key and --model"
+            f"the model provider rejected the request (HTTP {rejection.status_code}); check AI_GATEWAY_API_KEY and --model"
         ) from None
     except Exception as error:
         # One failed model call must not discard the drafts already paid for in the rest of the run.
