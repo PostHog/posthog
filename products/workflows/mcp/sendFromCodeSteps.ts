@@ -8,7 +8,7 @@ export function hostFacts(host: string, appHost: string | null): string[] {
     if (appHost === null) {
         return [`- PostHog host: ${host}`]
     }
-    const insecureGo = appHost.startsWith('http:') ? ['  In Go, also set AllowInsecureAppHost: true.'] : []
+    const insecureGo = appHost.startsWith('http:') ? ['  Go: also AllowInsecureAppHost: true.'] : []
     if (appHost === host) {
         return [`- PostHog host and app host, ${appHostNames}: ${host}`, ...insecureGo]
     }
@@ -27,9 +27,9 @@ export const CREATE_CLIENT_STEP =
 export const NODE_LOCAL_EVALUATION_NOTE = 'Node.js: also enableLocalEvaluation: false, as the key cannot read flags.'
 
 export const IDEMPOTENCY_KEY_FIELD =
-    'a new idempotency key per email, at most 255 characters, such as welcome:<sign-up id>'
+    'a new idempotency key per email (up to 255 characters), such as welcome:<sign-up id>'
 
 export const RETRY_STEP =
-    'No retry loop: PostHog retries delivery after it accepts a send. On no answer or a retryable error, resend within 7 days with the same idempotency key.'
+    'No retry loop. On no answer or a retryable error, resend once within 7 days with the same idempotency key.'
 
-export const HANDLE_ERROR_STEP = 'Handle the returned error without failing the request that triggered the send.'
+export const HANDLE_ERROR_STEP = 'Handle the returned error without failing the triggering request.'

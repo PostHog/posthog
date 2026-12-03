@@ -297,37 +297,48 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
+    const codeSendFromSandbox = { fromTemplate: false, fromRequested: true, fromTestSender: true }
+    const templateSendFromSandbox = { fromTemplate: true, fromRequested: false, fromTestSender: true }
+
     it.each([
         [
             'a long origin',
-            `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`,
-            [`AppHost: https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`],
+            `https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`,
+            PROJECT_TOKEN,
+            codeSendFromSandbox,
+            [`AppHost: https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`, PROJECT_TOKEN],
         ],
         [
             'the longest origin a hostname allows',
             `https://${LONGEST_HOSTNAME}:65535`,
-            ['the origin of the key link below'],
+            PROJECT_TOKEN,
+            codeSendFromSandbox,
+            ["AppHost: the key link's origin", "the key link's origin/api/projects/42/", PROJECT_TOKEN],
         ],
         [
-            'the longest http origin a hostname allows',
+            'the longest http origin and project token',
             `http://${LONGEST_HOSTNAME}:65535`,
-            ['the origin of the key link below', 'AllowInsecureAppHost: true'],
+            'phc_'.padEnd(200, 'x'),
+            templateSendFromSandbox,
+            ['AllowInsecureAppHost: true', 'PostHog project token: shown in the project settings'],
         ],
-    ])('stays under the guidance text cap on a self-hosted app with %s', (_case, origin, kept) => {
-        const send = { fromTemplate: true, fromRequested: true, fromTestSender: true }
+    ])(
+        'keeps every step under the guidance text cap on a self-hosted app with %s',
+        (_case, origin, apiToken, send, kept) => {
+            const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken })
 
-        const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken: PROJECT_TOKEN })
-
-        expect(notice.length).toBeLessThanOrEqual(2000)
-        for (const fact of [
-            `${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`,
-            PROJECT_TOKEN,
-            'templateId/TemplateID',
-            ...kept,
-        ]) {
-            expect(notice).toContain(fact)
+            expect(notice.length).toBeLessThanOrEqual(2000)
+            for (const fact of [
+                `${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`,
+                'Deno or Supabase Edge',
+                'Authorization: Bearer <key>, Idempotency-Key',
+                'posthog-go',
+                ...kept,
+            ]) {
+                expect(notice).toContain(fact)
+            }
         }
-    })
+    )
 
     it.each([
         ['the flag is off', { toolFeatureFlags: {} }, undefined, 'flag_off'],

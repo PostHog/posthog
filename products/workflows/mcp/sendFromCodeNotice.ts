@@ -53,31 +53,30 @@ export function queuedSend(
     }
 }
 
-function notice(send: QueuedSend, project: SendProject, withFetch: boolean, hostByLink: boolean): string {
+const KEY_LINK_ORIGIN = "the key link's origin"
+
+function notice(send: QueuedSend, project: SendProject, compact: boolean, tokenInSettings: boolean): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
-    const handOff = "offer to move this send into the user's server code with a project secret API key."
+    const sendOrigin = compact ? KEY_LINK_ORIGIN : appOrigin
+    const handOff = "offer to move this send into the user's server code."
     return [
         send.fromTestSender
             ? `The test sender only reaches the user's organization. First verify a sending domain with the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}), then ${handOff}`
             : `PostHog queued this email with the user's personal PostHog access. Now ${handOff}`,
         'Facts',
         ...(send.fromTestSender && send.fromRequested
-            ? ['- The test sender ignored your from address. Use one on the verified domain.']
+            ? ['- The test sender ignored your from address. Use the verified domain.']
             : []),
         ...hostFacts(host, host === appOrigin ? appOrigin : null).map((line) =>
-            hostByLink ? line.replace(appOrigin, 'the origin of the key link below') : line
+            compact ? line.replace(appOrigin, KEY_LINK_ORIGIN) : line
         ),
-        `- PostHog project token: ${project.apiToken ?? 'shown in the project settings'}`,
+        `- PostHog project token: ${(!tokenInSettings && project.apiToken) || 'shown in the project settings'}`,
         SECRET_KEY_FACT,
-        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or send it to a browser.`,
+        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Keep it out of git and browsers.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        ...(withFetch
-            ? [
-                  `   Deno or Supabase Edge: fetch POST JSON to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
-              ]
-            : []),
+        `   Deno or Supabase Edge: fetch POST JSON to ${sendOrigin}/api/projects/${project.id}/messaging/send/email/ with headers Content-Type: application/json, Authorization: Bearer <key>, Idempotency-Key.`,
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         send.fromTemplate
@@ -90,11 +89,11 @@ function notice(send: QueuedSend, project: SendProject, withFetch: boolean, host
 }
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
-    for (const withFetch of [true, false]) {
-        const text = notice(send, project, withFetch, false)
+    for (const compact of [false, true]) {
+        const text = notice(send, project, compact, false)
         if (text.length <= MAX_NOTICE_LENGTH) {
             return text
         }
     }
-    return notice(send, project, false, true)
+    return notice(send, project, true, true)
 }
