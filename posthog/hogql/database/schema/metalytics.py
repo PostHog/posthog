@@ -17,6 +17,7 @@ from posthog.hogql.database.scoped_lazy_table import ScopedLazyTable
 from posthog.hogql.parser import parse_select
 from posthog.hogql.visitor import clone_expr
 
+from posthog.constants import AvailableFeature
 from posthog.scopes.catalog import APIScopeObject
 
 if TYPE_CHECKING:
@@ -342,6 +343,8 @@ class _MetalyticsTable(ScopedLazyTable):
 
 metalytics: _MetalyticsTable = _MetalyticsTable(
     access_scope="activity_log",
+    # The metalytics panel sits behind the audit logs paywall, as `system.activity_logs` does.
+    required_feature_on_cloud=AvailableFeature.AUDIT_LOGS,
     description=(
         "Views of objects such as dashboards, insights and feature flags by members of the organization: one or more "
         "rows per object, user and hour. Holds only the views of objects you may view. Rows are kept for 90 days."

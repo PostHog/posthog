@@ -95,6 +95,7 @@ A child table drops the creator exemption by default, because its rows carry no 
 A child table that must keep it overrides `PostgresTable.creator_owned_object_ids`: `system.data_modeling_jobs` returns the views the reader created, so the creator of a denied view still sees its jobs.
 
 `system.metalytics` holds who viewed which object, for objects of many resources.
+On Cloud it needs the audit logs entitlement, as `system.activity_logs` does.
 For each resource whose rules narrow what the reader may view, it keeps only the views of objects that resource's system table returns to the reader.
 When no system table lists the object by the id the view holds, or the reader may read no such table, it drops the views of that kind of object.
 Canvas views always go through `system.canvases`, because a canvas's space decides who sees it.

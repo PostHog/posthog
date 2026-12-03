@@ -1,4 +1,5 @@
 from posthog.test.base import NonAtomicBaseTest, run_clickhouse_statement_in_parallel
+from unittest.mock import patch
 
 from parameterized import parameterized
 
@@ -6,6 +7,7 @@ from posthog.schema import HogQLQuery
 
 from posthog.hogql import ast
 from posthog.hogql.database.schema.app_metrics2 import METALYTICS_APP_SOURCE
+from posthog.hogql.errors import QueryError
 from posthog.hogql.query import execute_hogql_query
 
 from posthog.auth import ProjectSecretAPIKeyUser
@@ -169,6 +171,20 @@ class TestMetalytics(NonAtomicBaseTest):
         )
 
         assert sorted(row[0] for row in response.results) == sorted(self.instance_ids[key] for key in visible)
+
+    @parameterized.expand([("with the audit logs plan", True), ("without the audit logs plan", False)])
+    def test_metalytics_on_cloud_needs_the_audit_logs_plan(self, _name: str, entitled: bool) -> None:
+        features = [AvailableFeature.ACCESS_CONTROL, *([AvailableFeature.AUDIT_LOGS] if entitled else [])]
+        self.organization.available_product_features = [{"key": feature, "name": feature} for feature in features]
+        self.organization.save()
+
+        with patch("posthog.cloud_utils.is_cloud", return_value=True):
+            if entitled:
+                response = execute_hogql_query("SELECT count() FROM system.metalytics", team=self.team, user=self.user)
+                assert response.results == [(len(self.instance_ids) - 1,)]
+            else:
+                with self.assertRaises(QueryError):
+                    execute_hogql_query("SELECT count() FROM system.metalytics", team=self.team, user=self.user)
 
     @parameterized.expand(
         [

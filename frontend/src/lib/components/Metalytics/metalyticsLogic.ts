@@ -3,16 +3,19 @@ import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 
 import api from 'lib/api'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic, FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { hogql } from 'lib/utils/hogql'
 import { sceneLogic } from 'scenes/sceneLogic'
 import { teamLogic } from 'scenes/teamLogic'
+import { userLogic } from 'scenes/userLogic'
 
 import { sidePanelContextLogic } from '~/layout/navigation-3000/sidepanel/sidePanelContextLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
 import { sceneLayoutLogic } from '~/layout/scenes/sceneLayoutLogic'
 import { membersLogic } from '~/models/membersLogic'
-import { ActivityScope, SidePanelTab } from '~/types'
+import { ActivityScope, AvailableFeature, SidePanelTab } from '~/types'
 
 import type { OrganizationMemberType } from '../../../types'
 
@@ -24,6 +27,8 @@ export interface metalyticsLogicValues {
     selectedTab: SidePanelTab | null // sidePanelStateLogic
     sidePanelOpen: boolean // sidePanelStateLogic
     currentProjectId: number | string // teamLogic
+    featureFlags: FeatureFlagsSet // featureFlagLogic
+    hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean // userLogic
     instanceId: string | null
     recentUserMembers: OrganizationMemberType[]
     recentUsers: string[]
@@ -87,7 +92,9 @@ export interface metalyticsLogicMeta {
             scope: string | undefined,
             scenePanelOpen: boolean,
             sidePanelOpen: boolean,
-            selectedTab: SidePanelTab | null
+            selectedTab: SidePanelTab | null,
+            featureFlags: FeatureFlagsSet,
+            hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean
         ) => string | null
         recentUserMembers: (recentUsers: string[], members: OrganizationMemberType[] | null) => OrganizationMemberType[]
     }
@@ -114,6 +121,10 @@ export const metalyticsLogic = kea<metalyticsLogicType>([
             ['scenePanelOpen'],
             sidePanelStateLogic,
             ['sidePanelOpen', 'selectedTab'],
+            featureFlagLogic,
+            ['featureFlags'],
+            userLogic,
+            ['hasAvailableFeature'],
         ],
     })),
 
@@ -186,19 +197,34 @@ export const metalyticsLogic = kea<metalyticsLogicType>([
         ],
 
         statsInstanceId: [
-            (s) => [s.instanceId, s.scope, s.scenePanelOpen, s.sidePanelOpen, s.selectedTab],
+            (s) => [
+                s.instanceId,
+                s.scope,
+                s.scenePanelOpen,
+                s.sidePanelOpen,
+                s.selectedTab,
+                s.featureFlags,
+                s.hasAvailableFeature,
+            ],
             (
                 instanceId: string | null,
                 scope: string | undefined,
                 scenePanelOpen: boolean,
                 sidePanelOpen: boolean,
-                selectedTab: SidePanelTab | null
-            ): string | null =>
-                scope !== ActivityScope.INSIGHT ||
-                scenePanelOpen ||
-                (sidePanelOpen && selectedTab === SidePanelTab.Activity)
+                selectedTab: SidePanelTab | null,
+                featureFlags: FeatureFlagsSet,
+                hasAvailableFeature: (feature: AvailableFeature, currentUsage?: number) => boolean
+            ): string | null => {
+                // The statistics show only behind the flag, and the table behind them needs the audit logs plan.
+                if (!featureFlags[FEATURE_FLAGS.METALYTICS] || !hasAvailableFeature(AvailableFeature.AUDIT_LOGS)) {
+                    return null
+                }
+                return scope !== ActivityScope.INSIGHT ||
+                    scenePanelOpen ||
+                    (sidePanelOpen && selectedTab === SidePanelTab.Activity)
                     ? instanceId
-                    : null,
+                    : null
+            },
         ],
         recentUserMembers: [
             (s) => [s.recentUsers, s.members],
