@@ -14,6 +14,7 @@ TIMEOUT_SECONDS_DEFAULT = 600
 
 
 class Command(BaseCommand):
+    requires_system_checks: list[str] = []
     help = (
         "DEBUG only: start a local Tasks cloud run, or read a run's conversation, as JSON lines. "
         "`hogli tasks:run` and `hogli tasks:logs` wrap it."
