@@ -51,7 +51,7 @@ _COOKIE_REST = re.compile(
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
-_QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
+_QUOTE = r"\s*+(?:[bB]?\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
 _WORD_START = r"(?:(?<=%[0-9A-Fa-f]{2})|(?<![A-Za-z0-9_]))"
 

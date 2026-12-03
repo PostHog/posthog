@@ -21,7 +21,12 @@ from posthog.helpers.url_scrubbing import REDACTED, scrub_log_event, scrub_log_t
 CASES_DIR = Path(__file__).parents[3] / "common" / "log-scrubbing"
 SHARED_CASES = json.loads((CASES_DIR / "cases.json").read_text())
 PENDING_RUST_CASES = json.loads((CASES_DIR / "cases-pending-rust.json").read_text())
-TEXT_CASES = [*SHARED_CASES["text"], *PENDING_RUST_CASES["text"]]
+TEXT_CASES = [
+    *SHARED_CASES["text"],
+    *PENDING_RUST_CASES["text"],
+    ["password=b'fake-secret-value' ok", "password=b'[REDACTED]' ok"],
+    ['token: B"fake0token0value0x1" ok', 'token: B"[REDACTED]" ok'],
+]
 FIELD_CASES = [*SHARED_CASES["fields"], *PENDING_RUST_CASES["fields"]]
 
 
