@@ -30,6 +30,7 @@ _FAILURE_FIELDS = ["exception", "exception_type", "failure_type"]
 
 
 def _load(asset_id: int) -> ExportedAsset:
+    # nosemgrep: idor-lookup-without-team -- the id comes from the render workflow's input, never a request
     return ExportedAsset.objects.select_related("team__organization", "created_by").get(pk=asset_id)
 
 
@@ -75,6 +76,7 @@ def complete_asset_render(
     close_old_connections()
     # Row lock serializes the JSONB read-modify-write against prep_session_video_asset_activity.
     with transaction.atomic():
+        # nosemgrep: idor-lookup-without-team -- the id comes from the render workflow's input, never a request
         asset = (
             ExportedAsset.objects.select_related("team__organization", "created_by")
             .select_for_update(of=("self",))
