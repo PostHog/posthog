@@ -1,7 +1,7 @@
 import datetime as dt
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, partial
 from typing import Any, Final, Literal, TypedDict, cast, overload
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -1047,8 +1047,8 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             team_id=self.context["get_team"]().id, user=request.user if request is not None else None, filters=filters
         )
 
-    def _changes_reads_or_recipients(self, attrs: dict) -> bool:
-        if self.instance is None:
+    def _changes_reads_or_recipients(self, attrs: dict, stored: Mapping[str, Any] | None) -> bool:
+        if stored is None or self.instance is None:
             return True
         runtime = None
         for name, value in attrs.items():
@@ -1058,17 +1058,29 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 # These live on the platform row. Compare both as the API shows them, since a client can leave
                 # out a setting that has a default.
                 runtime = runtime or _platform_runtime_of([self.instance]).get(self.instance.id)
-                stored = (
+                stored_runtime = (
                     self.fields[name].to_representation(getattr(runtime, name))
                     if runtime is not None
                     else _PLATFORM_RUNTIME_FIELDS[name]
                 )
                 sent = self.fields[name].to_representation(value) if value is not None else None
-                if (sent or None) != (stored or None):
+                if (sent or None) != (stored_runtime or None):
                     return True
-            elif value != getattr(self.instance, name, None):
+            elif value != stored.get(name):
                 return True
         return False
+
+    def _starts_reading(self, attrs: dict, stored: Mapping[str, Any] | None) -> bool:
+        if stored is None:
+            return True
+        enabling = attrs.get("enabled", stored["enabled"]) and not stored["enabled"]
+        return enabling or self._changes_reads_or_recipients(attrs, stored)
+
+    def _require_access_to_locked(self, attrs: dict, locked: Mapping[str, Any]) -> None:
+        # validate() decided from a snapshot taken before the lock, which a concurrent edit can have moved.
+        if self._starts_reading(attrs, locked):
+            self._require_pipeline_log_access(attrs.get("filters", locked["filters"] or {}))
+            self._require_pipeline_log_access(locked["filters"] or {})
 
     def validate(self, attrs: dict) -> dict:
         filters = attrs.get("filters", getattr(self.instance, "filters", None) or {})
@@ -1082,13 +1094,13 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
         if effective_enabled or filters:
             _validate_filters(filters)
         # The threshold counts as reading, because moving it and watching the state shows the hidden counts.
-        starts_reading = (
-            self.instance is None
-            or (effective_enabled and not self.instance.enabled)
-            or self._changes_reads_or_recipients(attrs)
+        self._reading_attrs = dict(attrs)
+        stored = (
+            None
+            if self.instance is None
+            else {name: getattr(self.instance, name, None) for name in {*attrs, "enabled", "filters"}}
         )
-        self._starts_reading = starts_reading
-        if starts_reading:
+        if self._starts_reading(attrs, stored):
             self._require_pipeline_log_access(filters)
             if self.instance is not None:
                 self._require_pipeline_log_access(self.instance.filters or {})
@@ -1264,11 +1276,7 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
                 send_resolved=send_resolved,
                 snooze_until=cast(datetime | None, snooze_data) if snooze_changed else None,
                 snooze_changed=snooze_changed,
-                # The checks in validate() read a snapshot taken before the lock, which a concurrent edit
-                # can have moved onto pipeline logs.
-                authorize_stored_filters=self._require_pipeline_log_access
-                if getattr(self, "_starts_reading", True)
-                else None,
+                authorize_locked=partial(self._require_access_to_locked, self._reading_attrs),
             )
         )
         if updated is None:
@@ -2182,6 +2190,7 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
         with transaction.atomic():
             alert = self._get_locked_alert()
+            self._require_pipeline_log_access(alert)
             groups = list_alert_destination_groups(
                 team_id=self.team_id,
                 alert_id=str(alert.id),
