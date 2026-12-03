@@ -12,6 +12,7 @@ import { SeriesLetter } from 'lib/components/SeriesGlyph'
 import { formatEventName } from 'lib/insights/entityFilterNames'
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { hexToRGBA } from 'lib/utils/colors'
+import { MathSettings } from 'lib/utils/mathSettings'
 import { capitalizeFirstLetter, midEllipsis } from 'lib/utils/strings'
 import { ResultSeries, getResultSeriesCustomName } from 'scenes/insights/utils/resultSeries'
 
@@ -63,17 +64,17 @@ interface MathTagProps {
     math: string | undefined
     mathProperty: string | undefined | null
     mathHogQL: string | undefined | null
-    mathPercentile: number | undefined | null
+    mathSettings: MathSettings | undefined
     mathGroupTypeIndex: number | null | undefined
 }
 
-function MathTag({ math, mathProperty, mathHogQL, mathPercentile, mathGroupTypeIndex }: MathTagProps): JSX.Element {
+function MathTag({ math, mathProperty, mathHogQL, mathSettings, mathGroupTypeIndex }: MathTagProps): JSX.Element {
     const { mathDefinitions } = useValues(mathsLogic)
     const { aggregationLabel } = useValues(groupsModel)
     const label = mathTagLabel({
         math,
         mathHogQL,
-        mathPercentile,
+        mathSettings,
         mathGroupTypeIndex,
         mathDefinitions,
         aggregationLabel,
@@ -192,7 +193,7 @@ export function InsightLabel({
                                     math={math?.math}
                                     mathProperty={math?.math_property}
                                     mathHogQL={math?.math_hogql}
-                                    mathPercentile={math?.math_percentile}
+                                    mathSettings={math ?? undefined}
                                     mathGroupTypeIndex={math?.math_group_type_index}
                                 />
                             </div>

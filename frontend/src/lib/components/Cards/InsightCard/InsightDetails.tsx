@@ -29,7 +29,7 @@ import { LemonTag } from 'lib/lemon-ui/LemonTag/LemonTag'
 import { Link } from 'lib/lemon-ui/Link'
 import { ProfilePicture } from 'lib/lemon-ui/ProfilePicture'
 import { dateFilterToText } from 'lib/utils/dateFilters'
-import { customPercentileName, isCustomPercentileMath } from 'lib/utils/mathSettings'
+import { mathNameFromSettings } from 'lib/utils/mathSettings'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { everyWarehouseSeriesReadsFlagCalls } from 'scenes/insights/filters/ActionFilter/flagCallsSeries'
 import { humanizePathsEventTypes, hasUnsupportedBreakdownForDataWarehouseTrends } from 'scenes/insights/utils'
@@ -271,11 +271,7 @@ function SeriesDisplay({
                                         </span>
                                     </>
                                 )}
-                                <b>
-                                    {isCustomPercentileMath(series.math)
-                                        ? customPercentileName(series.math_percentile)
-                                        : mathDefinition?.name.toLowerCase()}
-                                </b>
+                                <b>{mathNameFromSettings(series) ?? mathDefinition?.name.toLowerCase()}</b>
                             </>
                         )}
                     </>

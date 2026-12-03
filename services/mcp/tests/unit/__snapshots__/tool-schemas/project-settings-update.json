@@ -736,7 +736,8 @@
                                                     "p90",
                                                     "p95",
                                                     "p99",
-                                                    "custom_percentile"
+                                                    "custom_percentile",
+                                                    "trimmed_mean"
                                                 ],
                                                 "type": "string"
                                             },
@@ -750,7 +751,8 @@
                                                     "p90_count_per_actor",
                                                     "p95_count_per_actor",
                                                     "p99_count_per_actor",
-                                                    "custom_percentile_count_per_actor"
+                                                    "custom_percentile_count_per_actor",
+                                                    "trimmed_mean_count_per_actor"
                                                 ],
                                                 "type": "string"
                                             },
@@ -1056,6 +1058,28 @@
                                                 "type": "null"
                                             }
                                         ]
+                                    },
+                                    "math_trim_lower_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging."
+                                    },
+                                    "math_trim_upper_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging."
                                     },
                                     "name": {
                                         "type": "string"
@@ -1819,7 +1843,8 @@
                                                     "p90",
                                                     "p95",
                                                     "p99",
-                                                    "custom_percentile"
+                                                    "custom_percentile",
+                                                    "trimmed_mean"
                                                 ],
                                                 "type": "string"
                                             },
@@ -1833,7 +1858,8 @@
                                                     "p90_count_per_actor",
                                                     "p95_count_per_actor",
                                                     "p99_count_per_actor",
-                                                    "custom_percentile_count_per_actor"
+                                                    "custom_percentile_count_per_actor",
+                                                    "trimmed_mean_count_per_actor"
                                                 ],
                                                 "type": "string"
                                             },
@@ -2139,6 +2165,28 @@
                                                 "type": "null"
                                             }
                                         ]
+                                    },
+                                    "math_trim_lower_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging."
+                                    },
+                                    "math_trim_upper_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging."
                                     },
                                     "name": {
                                         "type": "string"
@@ -2905,7 +2953,8 @@
                                                     "p90",
                                                     "p95",
                                                     "p99",
-                                                    "custom_percentile"
+                                                    "custom_percentile",
+                                                    "trimmed_mean"
                                                 ],
                                                 "type": "string"
                                             },
@@ -2919,7 +2968,8 @@
                                                     "p90_count_per_actor",
                                                     "p95_count_per_actor",
                                                     "p99_count_per_actor",
-                                                    "custom_percentile_count_per_actor"
+                                                    "custom_percentile_count_per_actor",
+                                                    "trimmed_mean_count_per_actor"
                                                 ],
                                                 "type": "string"
                                             },
@@ -3225,6 +3275,28 @@
                                                 "type": "null"
                                             }
                                         ]
+                                    },
+                                    "math_trim_lower_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging."
+                                    },
+                                    "math_trim_upper_percentile": {
+                                        "anyOf": [
+                                            {
+                                                "type": "number"
+                                            },
+                                            {
+                                                "type": "null"
+                                            }
+                                        ],
+                                        "description": "Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging."
                                     },
                                     "name": {
                                         "type": "string"

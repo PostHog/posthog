@@ -177,6 +177,41 @@ describe('summarizing insights', () => {
             expect(result).toEqual("purchase's price 80th percentile & viewed video count per user 99.9th percentile")
         })
 
+        it('summarizes trimmed mean series by the percentile range they keep', () => {
+            const query: TrendsQuery = {
+                kind: NodeKind.TrendsQuery,
+                series: [
+                    {
+                        kind: NodeKind.EventsNode,
+                        event: 'purchase',
+                        name: 'purchase',
+                        math: PropertyMathType.TrimmedMean,
+                        math_property: 'price',
+                        math_trim_lower_percentile: 5,
+                        math_trim_upper_percentile: 95,
+                    },
+                    {
+                        kind: NodeKind.EventsNode,
+                        event: 'viewed video',
+                        name: 'viewed video',
+                        math: CountPerActorMathType.TrimmedMean,
+                        math_trim_lower_percentile: 10,
+                        math_trim_upper_percentile: 90,
+                    },
+                ],
+            }
+
+            const result = summarizeInsight(
+                { kind: NodeKind.InsightVizNode, source: query } as InsightVizNode,
+                summaryContext
+            )
+
+            expect(result).toEqual(
+                "purchase's price trimmed mean (5th to 95th percentile) & " +
+                    'viewed video count per user trimmed mean (10th to 90th percentile)'
+            )
+        })
+
         it('summarizes a Trends insight with no series', () => {
             const query: TrendsQuery = {
                 kind: NodeKind.TrendsQuery,

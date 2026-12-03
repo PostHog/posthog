@@ -23,9 +23,12 @@ COUNT_PER_ACTOR_MATH_FUNCTIONS = {
 
 # Custom percentiles take their level from `math_percentile`, so they have no fixed function above
 CUSTOM_PERCENTILE_MATH_TYPES = ["custom_percentile", "custom_percentile_count_per_actor"]
+# Trimmed means take their percentile range from `math_trim_lower_percentile` and `math_trim_upper_percentile`
+TRIMMED_MEAN_MATH_TYPES = ["trimmed_mean", "trimmed_mean_count_per_actor"]
 
 ALL_SUPPORTED_MATH_FUNCTIONS = [
     *list(PROPERTY_MATH_FUNCTIONS.keys()),
     *list(COUNT_PER_ACTOR_MATH_FUNCTIONS.keys()),
     *CUSTOM_PERCENTILE_MATH_TYPES,
+    *TRIMMED_MEAN_MATH_TYPES,
 ]

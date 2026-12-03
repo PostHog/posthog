@@ -1593,7 +1593,8 @@ export namespace Schemas {
         | "p90"
         | "p95"
         | "p99"
-        | "custom_percentile";
+        | "custom_percentile"
+        | "trimmed_mean";
     export type CountPerActorMathType =
         | "avg_count_per_actor"
         | "min_count_per_actor"
@@ -1603,7 +1604,8 @@ export namespace Schemas {
         | "p90_count_per_actor"
         | "p95_count_per_actor"
         | "p99_count_per_actor"
-        | "custom_percentile_count_per_actor";
+        | "custom_percentile_count_per_actor"
+        | "trimmed_mean_count_per_actor";
     export type GroupMathType =
         | "unique_group"
         | "first_time_for_group"
@@ -1831,6 +1833,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -2033,6 +2037,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -2165,6 +2171,8 @@ export namespace Schemas {
         math_property: string | null;
         math_property_revenue_currency: RevenueCurrencyPropertyConfig | null;
         math_property_type: string | null;
+        math_trim_lower_percentile: number | null;
+        math_trim_upper_percentile: number | null;
         name: string | null;
         optionalInFunnel: boolean | null;
         orderBy: Array<string> | null;
@@ -2251,6 +2259,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         /**
          * Entities to combine in this group
@@ -2560,6 +2570,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         orderBy?: (Array<string> | null) | undefined;
@@ -2650,6 +2662,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -2809,6 +2823,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -3541,6 +3557,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -4013,6 +4031,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -6265,6 +6285,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         orderBy?: (Array<string> | null) | undefined;
@@ -6359,6 +6381,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -6455,6 +6479,8 @@ export namespace Schemas {
             | (RevenueCurrencyPropertyConfig | null)
             | undefined;
         math_property_type?: (string | null) | undefined;
+        math_trim_lower_percentile?: (number | null) | undefined;
+        math_trim_upper_percentile?: (number | null) | undefined;
         name?: (string | null) | undefined;
         optionalInFunnel?: (boolean | null) | undefined;
         properties?:
@@ -14158,6 +14184,14 @@ export namespace Schemas {
          * A conversion goal counted from an action.
          */
         math_property_type?: (string | null) | undefined;
+        /**
+         * A conversion goal counted from an action.
+         */
+        math_trim_lower_percentile?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from an action.
+         */
+        math_trim_upper_percentile?: (number | null) | undefined;
         name: string;
         /**
          * A conversion goal counted from an action.
@@ -14277,6 +14311,14 @@ export namespace Schemas {
          * A conversion goal counted from events.
          */
         math_property_type?: (string | null) | undefined;
+        /**
+         * A conversion goal counted from events.
+         */
+        math_trim_lower_percentile?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from events.
+         */
+        math_trim_upper_percentile?: (number | null) | undefined;
         name: string;
         /**
          * A conversion goal counted from events.
@@ -14385,6 +14427,14 @@ export namespace Schemas {
          * A conversion goal counted from a data warehouse table.
          */
         math_property_type?: (string | null) | undefined;
+        /**
+         * A conversion goal counted from a data warehouse table.
+         */
+        math_trim_lower_percentile?: (number | null) | undefined;
+        /**
+         * A conversion goal counted from a data warehouse table.
+         */
+        math_trim_upper_percentile?: (number | null) | undefined;
         name: string;
         /**
          * A conversion goal counted from a data warehouse table.

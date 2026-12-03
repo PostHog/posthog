@@ -1944,6 +1944,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95',
                                     'p99',
                                     'custom_percentile',
+                                    'trimmed_mean',
                                 ]),
                                 zod.enum([
                                     'avg_count_per_actor',
@@ -1955,6 +1956,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
                                     'custom_percentile_count_per_actor',
+                                    'trimmed_mean_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -2157,6 +2159,8 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             ])
                             .optional(),
                         math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                        math_trim_lower_percentile: zod.union([zod.number(), zod.null()]).optional(),
+                        math_trim_upper_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         name: zod.union([zod.string(), zod.null()]).optional(),
                         optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                         orderBy: zod.union([zod.array(zod.string()), zod.null()]).optional(),
@@ -5530,6 +5534,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95',
                                     'p99',
                                     'custom_percentile',
+                                    'trimmed_mean',
                                 ]),
                                 zod.enum([
                                     'avg_count_per_actor',
@@ -5541,6 +5546,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
                                     'custom_percentile_count_per_actor',
+                                    'trimmed_mean_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -5743,6 +5749,8 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             ])
                             .optional(),
                         math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                        math_trim_lower_percentile: zod.union([zod.number(), zod.null()]).optional(),
+                        math_trim_upper_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         name: zod.union([zod.string(), zod.null()]).optional(),
                         optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                         properties: zod
@@ -9118,6 +9126,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95',
                                     'p99',
                                     'custom_percentile',
+                                    'trimmed_mean',
                                 ]),
                                 zod.enum([
                                     'avg_count_per_actor',
@@ -9129,6 +9138,7 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                                     'p95_count_per_actor',
                                     'p99_count_per_actor',
                                     'custom_percentile_count_per_actor',
+                                    'trimmed_mean_count_per_actor',
                                 ]),
                                 zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                                 zod.enum([
@@ -9331,6 +9341,8 @@ export const MarketingAnalyticsConversionGoalsUpdatePartialUpdateBody = () => zo
                             ])
                             .optional(),
                         math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                        math_trim_lower_percentile: zod.union([zod.number(), zod.null()]).optional(),
+                        math_trim_upper_percentile: zod.union([zod.number(), zod.null()]).optional(),
                         name: zod.union([zod.string(), zod.null()]).optional(),
                         optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                         properties: zod
@@ -12929,6 +12941,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95',
                             'p99',
                             'custom_percentile',
+                            'trimmed_mean',
                         ]),
                         zod.enum([
                             'avg_count_per_actor',
@@ -12940,6 +12953,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95_count_per_actor',
                             'p99_count_per_actor',
                             'custom_percentile_count_per_actor',
+                            'trimmed_mean_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -13141,6 +13155,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     ])
                     .optional(),
                 math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                math_trim_lower_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                    ),
+                math_trim_upper_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                    ),
                 name: zod.union([zod.string(), zod.null()]).optional(),
                 optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                 orderBy: zod
@@ -16517,6 +16543,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95',
                             'p99',
                             'custom_percentile',
+                            'trimmed_mean',
                         ]),
                         zod.enum([
                             'avg_count_per_actor',
@@ -16528,6 +16555,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95_count_per_actor',
                             'p99_count_per_actor',
                             'custom_percentile_count_per_actor',
+                            'trimmed_mean_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -16729,6 +16757,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     ])
                     .optional(),
                 math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                math_trim_lower_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                    ),
+                math_trim_upper_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                    ),
                 name: zod.union([zod.string(), zod.null()]).optional(),
                 optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                 properties: zod
@@ -20104,6 +20144,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95',
                             'p99',
                             'custom_percentile',
+                            'trimmed_mean',
                         ]),
                         zod.enum([
                             'avg_count_per_actor',
@@ -20115,6 +20156,7 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                             'p95_count_per_actor',
                             'p99_count_per_actor',
                             'custom_percentile_count_per_actor',
+                            'trimmed_mean_count_per_actor',
                         ]),
                         zod.enum(['unique_group', 'first_time_for_group', 'first_matching_event_for_group']),
                         zod.enum([
@@ -20316,6 +20358,18 @@ export const MarketingAnalyticsConversionGoalsCreateCreateBody = () => zod.objec
                     ])
                     .optional(),
                 math_property_type: zod.union([zod.string(), zod.null()]).optional(),
+                math_trim_lower_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging.'
+                    ),
+                math_trim_upper_percentile: zod
+                    .union([zod.number(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging.'
+                    ),
                 name: zod.union([zod.string(), zod.null()]).optional(),
                 optionalInFunnel: zod.union([zod.boolean(), zod.null()]).optional(),
                 properties: zod

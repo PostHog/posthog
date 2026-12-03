@@ -100,6 +100,7 @@ from products.product_analytics.backend.hogql_queries.trends.series_with_extras 
 from products.product_analytics.backend.hogql_queries.trends.trend_validation_rules import (
     DisallowDaysOfWeekWithSmoothing,
     DisallowUnsupportedPropertyMathForHistogramBreakdown,
+    RequireBoundsForTrimmedMeanMath,
     RequirePercentileForCustomPercentileMath,
     RequirePropertyForPropertyMath,
     ValidateDataWarehouseBreakdown,
@@ -192,6 +193,8 @@ def _event_count_series(
         "math_group_type_index",
         "math_multiplier",
         "math_percentile",
+        "math_trim_lower_percentile",
+        "math_trim_upper_percentile",
     }
     update: dict[str, Any] = {"math": "total"}
     update.update({field: None for field in no_math if field in type(series).model_fields})
@@ -331,6 +334,7 @@ class TrendsQueryRunner(AnalyticsQueryRunner[TrendsQueryResponse]):
             DisallowUnsupportedPropertyMathForHistogramBreakdown(),
             RequirePropertyForPropertyMath(),
             RequirePercentileForCustomPercentileMath(),
+            RequireBoundsForTrimmedMeanMath(),
             DisallowDaysOfWeekWithSmoothing(),
         )
 

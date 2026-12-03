@@ -1194,7 +1194,8 @@
                                                     "p90",
                                                     "p95",
                                                     "p99",
-                                                    "custom_percentile"
+                                                    "custom_percentile",
+                                                    "trimmed_mean"
                                                 ],
                                                 "type": "string"
                                             },
@@ -1208,7 +1209,8 @@
                                                     "p90_count_per_actor",
                                                     "p95_count_per_actor",
                                                     "p99_count_per_actor",
-                                                    "custom_percentile_count_per_actor"
+                                                    "custom_percentile_count_per_actor",
+                                                    "trimmed_mean_count_per_actor"
                                                 ],
                                                 "type": "string"
                                             },
@@ -1866,7 +1868,8 @@
                                                     "p90",
                                                     "p95",
                                                     "p99",
-                                                    "custom_percentile"
+                                                    "custom_percentile",
+                                                    "trimmed_mean"
                                                 ],
                                                 "type": "string"
                                             },
@@ -1880,7 +1883,8 @@
                                                     "p90_count_per_actor",
                                                     "p95_count_per_actor",
                                                     "p99_count_per_actor",
-                                                    "custom_percentile_count_per_actor"
+                                                    "custom_percentile_count_per_actor",
+                                                    "trimmed_mean_count_per_actor"
                                                 ],
                                                 "type": "string"
                                             },

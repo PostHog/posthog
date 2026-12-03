@@ -921,6 +921,7 @@ class CountPerActorMathType(StrEnum):
     P95_COUNT_PER_ACTOR = "p95_count_per_actor"
     P99_COUNT_PER_ACTOR = "p99_count_per_actor"
     CUSTOM_PERCENTILE_COUNT_PER_ACTOR = "custom_percentile_count_per_actor"
+    TRIMMED_MEAN_COUNT_PER_ACTOR = "trimmed_mean_count_per_actor"
 
 
 class CurrencyCode(StrEnum):
@@ -3000,6 +3001,7 @@ class PropertyMathType(StrEnum):
     P95 = "p95"
     P99 = "p99"
     CUSTOM_PERCENTILE = "custom_percentile"
+    TRIMMED_MEAN = "trimmed_mean"
 
 
 class PropertyOperator(StrEnum):

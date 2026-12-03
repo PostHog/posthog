@@ -1213,6 +1213,10 @@ export interface EntityNode extends Node {
     math_hogql?: string
     /** Percentile from 0 to 100, used by the `custom_percentile` and `custom_percentile_count_per_actor` math types. */
     math_percentile?: number
+    /** Lowest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values below it are dropped before averaging. */
+    math_trim_lower_percentile?: number
+    /** Highest percentile from 0 to 100 kept by the `trimmed_mean` and `trimmed_mean_count_per_actor` math types. Values above it are dropped before averaging. */
+    math_trim_upper_percentile?: number
     math_group_type_index?: 0 | 1 | 2 | 3 | 4
     /** Properties configurable in the interface */
     properties?: AnyPropertyFilter[]

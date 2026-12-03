@@ -13,7 +13,13 @@ import { BaseMathType, ChartDisplayType, IntervalType } from '~/types'
 
 export type ResultSeriesMath = Pick<
     SeriesNode,
-    'math' | 'math_property' | 'math_hogql' | 'math_percentile' | 'math_group_type_index'
+    | 'math'
+    | 'math_property'
+    | 'math_hogql'
+    | 'math_percentile'
+    | 'math_trim_lower_percentile'
+    | 'math_trim_upper_percentile'
+    | 'math_group_type_index'
 >
 
 export interface ResultSeries {
@@ -161,6 +167,8 @@ function getRunnerMath(querySource: InsightQueryNode | null | undefined, node: S
         math_property: node.math_property,
         math_hogql: node.math_hogql,
         math_percentile: node.math_percentile,
+        math_trim_lower_percentile: node.math_trim_lower_percentile,
+        math_trim_upper_percentile: node.math_trim_upper_percentile,
         math_group_type_index: node.math_group_type_index,
     }
 }
