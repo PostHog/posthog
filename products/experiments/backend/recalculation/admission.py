@@ -56,10 +56,12 @@ _RATE_LIMITED_TRIGGERS = frozenset(
     }
 )
 
-# API clients also wait after a failed run, so a loop on metrics that keep failing cannot rerun their queries
-# back to back. Web retries after a failure stay immediate.
+# Token-authenticated clients also wait after a failed run, so a loop on metrics that keep failing cannot rerun
+# their queries back to back. agent_mcp is included because the MCP user agent is client controlled. Web retries
+# after a failure stay immediate.
 _FAILED_RUN_RATE_LIMITED_TRIGGERS = frozenset(
     {
+        ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
         ExperimentMetricsRecalculation.Trigger.API,
         ExperimentMetricsRecalculation.Trigger.API_RETRY,
     }

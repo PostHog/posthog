@@ -62,6 +62,10 @@ def _personal_api_key_headers(test: APIBaseTest) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _personal_api_key_mcp_headers(test: APIBaseTest) -> dict[str, str]:
+    return {**_personal_api_key_headers(test), "User-Agent": "posthog/mcp-server; version: 1.0.0"}
+
+
 _JOB_FIELDS = frozenset(
     {
         "id",
@@ -431,6 +435,7 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             ("personal_api_key_retry", _personal_api_key_headers, "manual_retry", "completed"),
             ("personal_api_key_retry_after_failed_run", _personal_api_key_headers, "manual_retry", "failed"),
             ("personal_api_key_manual_after_failed_run", _personal_api_key_headers, "manual", "failed"),
+            ("mcp_user_agent_after_failed_run", _personal_api_key_mcp_headers, "manual", "failed"),
         ]
     )
     @mock.patch("products.experiments.backend.organization_flags.feature_enabled_or_false", return_value=True)
