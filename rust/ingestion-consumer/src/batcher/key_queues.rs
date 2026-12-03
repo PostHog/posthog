@@ -134,10 +134,41 @@ struct Segment {
 }
 
 impl Segment {
+    fn new(class: RequestClass, now: Instant) -> Self {
+        Self {
+            class,
+            queued_at: now,
+            bytes: 0,
+            messages: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, messages: Vec<SerializedKafkaMessage>) {
+        self.bytes += payload_bytes(&messages);
+        self.messages.extend(messages);
+    }
+
     fn size(&self) -> ReadySize {
         ReadySize {
             messages: self.messages.len(),
             bytes: self.bytes,
+        }
+    }
+
+    fn retain(&mut self, keep: impl Fn(&SerializedKafkaMessage) -> bool) -> ReadySize {
+        let before = self.messages.len();
+        let mut dropped_bytes = 0;
+        self.messages.retain(|message| {
+            let kept = keep(message);
+            if !kept {
+                dropped_bytes += message.payload_bytes();
+            }
+            kept
+        });
+        self.bytes -= dropped_bytes;
+        ReadySize {
+            messages: before - self.messages.len(),
+            bytes: dropped_bytes,
         }
     }
 }
@@ -186,12 +217,7 @@ impl KeyState {
                 .back()
                 .is_some_and(|back| back.class == class && !cap.reached(back.size()));
             if !open {
-                self.segments.push_back(Segment {
-                    class,
-                    queued_at: now,
-                    bytes: 0,
-                    messages: Vec::new(),
-                });
+                self.segments.push_back(Segment::new(class, now));
             }
             let back = self.segments.back_mut().expect("an open back segment");
             for message in messages.by_ref() {
@@ -204,13 +230,21 @@ impl KeyState {
         }
     }
 
-    fn claim_front(&mut self) -> Segment {
+    fn claim_front(&mut self, routing_key: Arc<str>) -> ReadyRun {
         let segment = self.segments.pop_front().expect("a ready key has messages");
         self.claim = Some(Claim {
             assignment_epoch: segment.class.assignment_epoch,
             revoked: Vec::new(),
         });
-        segment
+        ReadyRun {
+            class: segment.class,
+            bytes: segment.bytes,
+            first_arrival: segment.queued_at,
+            run: KeyRun {
+                routing_key,
+                messages: segment.messages,
+            },
+        }
     }
 }
 
@@ -415,22 +449,14 @@ impl KeyQueues {
             .keys
             .get_mut(&key)
             .expect("next_ready returns ready keys");
-        let segment = state.claim_front();
-        let size = segment.size();
-        self.ready_sizes.replace(Some((segment.class, size)), None);
+        let run = state.claim_front(key);
+        let size = run.size();
+        self.ready_sizes.replace(Some((run.class, size)), None);
         debug_assert!(self.queued_messages >= size.messages);
         self.queued_messages = self.queued_messages.saturating_sub(size.messages);
         self.queued_bytes = self.queued_bytes.saturating_sub(size.bytes);
         self.claimed_keys += 1;
-        ReadyRun {
-            class: segment.class,
-            bytes: size.bytes,
-            first_arrival: segment.queued_at,
-            run: KeyRun {
-                routing_key: key,
-                messages: segment.messages,
-            },
-        }
+        run
     }
 
     pub fn settle(
@@ -470,15 +496,15 @@ impl KeyQueues {
             self.queued_bytes += bytes;
             // Ahead of later arrivals and under the run's epoch, so the replay
             // keeps offset order.
-            state.segments.push_front(Segment {
-                class: RequestClass {
+            let mut segment = Segment::new(
+                RequestClass {
                     assignment_epoch: claim.assignment_epoch,
                     replay: true,
                 },
-                queued_at: now,
-                bytes,
-                messages: requeued,
-            });
+                now,
+            );
+            segment.push(requeued);
+            state.segments.push_front(segment);
             if let Some(at) = retry_at.filter(|at| *at > now) {
                 state.retry_at = Some(at);
                 self.waiting_keys.insert((at, Arc::clone(routing_key)));
@@ -514,16 +540,10 @@ impl KeyQueues {
                 }
             }
             for segment in state.segments.iter_mut() {
-                let before = segment.messages.len();
-                segment.messages.retain(|message| {
-                    let keep = !revoked_set.contains(&(&*message.topic, message.partition));
-                    if !keep {
-                        segment.bytes -= message.payload_bytes();
-                        purged_bytes += message.payload_bytes();
-                    }
-                    keep
-                });
-                purged += before - segment.messages.len();
+                let dropped = segment
+                    .retain(|message| !revoked_set.contains(&(&*message.topic, message.partition)));
+                purged += dropped.messages;
+                purged_bytes += dropped.bytes;
             }
             state
                 .segments
