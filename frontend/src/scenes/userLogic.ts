@@ -36,11 +36,12 @@ export interface UserDetailsFormType {
 type DigestProjectSettingKey =
     | 'error_tracking_weekly_digest_project_enabled'
     | 'web_analytics_weekly_digest_project_enabled'
+    | 'messaging_failures_disabled'
 
 function updateDigestProjectSetting(
     key: DigestProjectSettingKey,
     teamId: number,
-    enabled: boolean,
+    value: boolean,
     values: { user: UserType | null },
     actions: { updateUser: (user: Partial<UserType>) => void }
 ): void {
@@ -50,7 +51,7 @@ function updateDigestProjectSetting(
     actions.updateUser({
         notification_settings: {
             ...values.user.notification_settings,
-            [key]: { ...values.user.notification_settings[key], [teamId]: enabled },
+            [key]: { ...values.user.notification_settings[key], [teamId]: value },
         },
     })
 }
@@ -58,7 +59,7 @@ function updateDigestProjectSetting(
 function updateDigestProjectSettings(
     key: DigestProjectSettingKey,
     teamIds: number[],
-    enabled: boolean,
+    value: boolean,
     values: { user: UserType | null },
     actions: { updateUser: (user: Partial<UserType>) => void }
 ): void {
@@ -67,7 +68,7 @@ function updateDigestProjectSettings(
     }
     const projectSettings: Record<string, boolean> = { ...values.user.notification_settings[key] }
     teamIds?.forEach((teamId) => {
-        projectSettings[teamId] = enabled
+        projectSettings[teamId] = value
     })
     actions.updateUser({
         notification_settings: { ...values.user.notification_settings, [key]: projectSettings } as NotificationSettings,
@@ -312,6 +313,20 @@ export interface userLogicActions {
         productKey: string
         value: boolean
     }
+    updateMessagingFailuresForAllTeams: (
+        teamIds: number[],
+        enabled: boolean
+    ) => {
+        enabled: boolean
+        teamIds: number[]
+    }
+    updateMessagingFailuresForTeam: (
+        teamId: number,
+        enabled: boolean
+    ) => {
+        enabled: boolean
+        teamId: number
+    }
     updateMemberJoinEmailForAllOrganizations: (
         organizationIds: string[],
         enabled: boolean
@@ -490,6 +505,8 @@ export const userLogic = kea<userLogicType>([
         updateETWeeklyDigestForAllTeams: (teamIds: number[], enabled: boolean) => ({ teamIds, enabled }),
         updateWAWeeklyDigestForTeam: (teamId: number, enabled: boolean) => ({ teamId, enabled }),
         updateWAWeeklyDigestForAllTeams: (teamIds: number[], enabled: boolean) => ({ teamIds, enabled }),
+        updateMessagingFailuresForTeam: (teamId: number, enabled: boolean) => ({ teamId, enabled }),
+        updateMessagingFailuresForAllTeams: (teamIds: number[], enabled: boolean) => ({ teamIds, enabled }),
         updateMemberJoinEmailForOrganization: (organizationId: string, enabled: boolean) => ({
             organizationId,
             enabled,
@@ -912,6 +929,12 @@ export const userLogic = kea<userLogicType>([
                 values,
                 actions
             )
+        },
+        updateMessagingFailuresForTeam: ({ teamId, enabled }) => {
+            updateDigestProjectSetting('messaging_failures_disabled', teamId, !enabled, values, actions)
+        },
+        updateMessagingFailuresForAllTeams: ({ teamIds, enabled }) => {
+            updateDigestProjectSettings('messaging_failures_disabled', teamIds, !enabled, values, actions)
         },
         updateMemberJoinEmailForOrganization: ({ organizationId, enabled }) => {
             if (!values.user?.notification_settings) {

@@ -266,6 +266,45 @@ describe('userLogic', () => {
         })
     })
 
+    describe('workflow failure emails', () => {
+        let updateUserSpy: jest.SpyInstance
+
+        beforeEach(() => {
+            updateUserSpy = jest.spyOn(userLogic.actions, 'updateUser')
+            useMocks({ patch: { '/api/users/@me/': [200, userWithLightTheme] } })
+            userLogic.actions.loadUserSuccess({
+                ...MOCK_DEFAULT_USER,
+                notification_settings: {
+                    ...MOCK_DEFAULT_USER.notification_settings,
+                    messaging_failures_disabled: { '3': true },
+                },
+            } as any)
+        })
+
+        afterEach(async () => {
+            await expectLogic(userLogic).toFinishAllListeners()
+            updateUserSpy.mockRestore()
+        })
+
+        it.each([
+            ['muting one project', () => userLogic.actions.updateMessagingFailuresForTeam(42, false), { '42': true }],
+            ['unmuting one project', () => userLogic.actions.updateMessagingFailuresForTeam(3, true), { '3': false }],
+            [
+                'muting every project',
+                () => userLogic.actions.updateMessagingFailuresForAllTeams([1, 2], false),
+                { '1': true, '2': true },
+            ],
+        ])('%s writes the muted project ids to messaging_failures_disabled', (_, toggle, changed) => {
+            toggle()
+
+            expect(updateUserSpy).toHaveBeenCalledWith({
+                notification_settings: expect.objectContaining({
+                    messaging_failures_disabled: { '3': true, ...changed },
+                }),
+            })
+        })
+    })
+
     describe('updateUser failure handling', () => {
         beforeEach(silenceKeaLoadersErrors)
         afterEach(resumeKeaLoadersErrors)

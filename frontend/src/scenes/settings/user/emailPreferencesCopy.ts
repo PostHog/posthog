@@ -20,3 +20,6 @@ export const APPROVALS_TOOLTIP = 'These switches apply to approval emails from a
 
 export const SECURITY_ALERTS_DESCRIPTION =
     'Account security notifications including password changes, 2FA, login activity, and personal API key exposure. These notifications cannot be disabled.'
+
+export const WORKFLOW_FAILURES_DESCRIPTION =
+    'Get a daily email that lists the workflows failing in each project you choose. The in-app notification has its own setting under In-app notifications.'

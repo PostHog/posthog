@@ -37,6 +37,16 @@ describe('<RealtimeNotificationPreferences />', () => {
         expect(screen.getAllByText('Comment mentions')).toHaveLength(2)
     })
 
+    it('labels the workflow failure type instead of showing its raw key', () => {
+        userLogic.actions.loadUserSuccess({
+            active_realtime_notification_types: ['messaging_workflow_failing'],
+            notification_settings: { realtime_notifications_disabled: {} },
+        } as any)
+        render(<RealtimeNotificationPreferences />)
+        expect(screen.getAllByText('Workflow failures')).toHaveLength(2)
+        expect(screen.queryByText('messaging_workflow_failing')).not.toBeInTheDocument()
+    })
+
     it('toggling a single type dispatches updateRealtimeNotificationForTeam', async () => {
         render(<RealtimeNotificationPreferences />)
         const checkbox = screen.getAllByLabelText(/Comment mentions/i)[0]

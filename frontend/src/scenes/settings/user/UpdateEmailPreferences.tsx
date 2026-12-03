@@ -30,6 +30,7 @@ import {
     PIPELINE_HINT,
     SECURITY_ALERTS_DESCRIPTION,
     WA_DIGEST_AUTO_PICK_NOTICE,
+    WORKFLOW_FAILURES_DESCRIPTION,
 } from './emailPreferencesCopy'
 import { NotificationCard } from './NotificationCard'
 import { PIPELINE_KIND_LABELS, pipelineNotificationsLogic } from './pipelineNotificationsLogic'
@@ -43,6 +44,7 @@ import { QuillPipelineNotificationSelector } from './QuillPipelineNotificationSe
 import { QuillProjectDigestSelector } from './QuillProjectDigestSelector'
 import { QuillSecurityAlertsSwitch } from './QuillSecurityAlertsSwitch'
 import { QuillUpdateEmailPreferences } from './QuillUpdateEmailPreferences'
+import { QuillWorkflowFailuresHeading } from './QuillWorkflowFailuresHeading'
 
 enum NotificationBlock {
     Security = 'security',
@@ -59,6 +61,7 @@ enum NotificationBlock {
     MaterializedViewSync = 'materialized-view-sync',
     AiEvaluationDisabled = 'ai-evaluation-disabled',
     WorkflowSuggestions = 'workflow-suggestions',
+    WorkflowFailures = 'workflow-failures',
 }
 
 const NOTIFICATION_BLOCK_ORDER = Object.values(NotificationBlock)
@@ -432,6 +435,8 @@ export function UpdateEmailPreferences(): JSX.Element {
         updateETWeeklyDigestForAllTeams,
         updateWAWeeklyDigestForTeam,
         updateWAWeeklyDigestForAllTeams,
+        updateMessagingFailuresForTeam,
+        updateMessagingFailuresForAllTeams,
         updateDataPipelineErrorThreshold,
     } = useActions(userLogic)
     const { currentOrganization, currentOrganizationLoading } = useValues(organizationLogic)
@@ -448,6 +453,7 @@ export function UpdateEmailPreferences(): JSX.Element {
         dataPipelineErrorThresholdValue
     )
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const messagingFailureNotices = useFeatureFlag('MESSAGING_FAILURE_NOTICES')
 
     const handleDataPipelineErrorThresholdChange = (value: number | undefined): void => {
         const numValue = value != null && !isNaN(value) ? value : 0
@@ -708,6 +714,27 @@ export function UpdateEmailPreferences(): JSX.Element {
                 />
             </NotificationCard>
         ),
+        [NotificationBlock.WorkflowFailures]: (
+            <NotificationCard lemonClassName="border rounded p-4 space-y-3">
+                {todayRailNav ? (
+                    <QuillWorkflowFailuresHeading />
+                ) : (
+                    <div className="space-y-2">
+                        <span className="font-medium">Workflow failures</span>
+                        <span className="text-muted text-sm block">{WORKFLOW_FAILURES_DESCRIPTION}</span>
+                    </div>
+                )}
+                <ProjectDigestSelector
+                    keyPrefix="workflow-failures"
+                    dataAttrPrefix="workflow_failures"
+                    setting="messaging_failures_disabled"
+                    inverse
+                    isTeamDisabled={(teamId) => !!user?.notification_settings.messaging_failures_disabled?.[teamId]}
+                    onToggleTeam={updateMessagingFailuresForTeam}
+                    onToggleAllTeams={updateMessagingFailuresForAllTeams}
+                />
+            </NotificationCard>
+        ),
         [NotificationBlock.MaterializedViewSync]: (
             <NotificationCard lemonClassName="border rounded p-4 space-y-3">
                 <SimpleSwitch
@@ -722,7 +749,9 @@ export function UpdateEmailPreferences(): JSX.Element {
     }
 
     const visibleBlocks = NOTIFICATION_BLOCK_ORDER.filter(
-        (block) => block !== NotificationBlock.Approvals || hasAvailableFeature(AvailableFeature.APPROVALS)
+        (block) =>
+            (block !== NotificationBlock.Approvals || hasAvailableFeature(AvailableFeature.APPROVALS)) &&
+            (block !== NotificationBlock.WorkflowFailures || messagingFailureNotices)
     )
     const highlightedBlock = highlight && visibleBlocks.includes(highlight) ? highlight : null
     const highlightRef = useRef<HTMLDivElement>(null)
