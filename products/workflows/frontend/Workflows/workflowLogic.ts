@@ -253,8 +253,8 @@ export const PERSON_DEPENDENT_ACTION_TYPES = new Set(['wait_until_condition', 'r
 // the backend's ROW_SCOPED_TRIGGER_TYPES, which is the authoritative check.
 export const ROW_SCOPED_TRIGGER_TYPES = new Set(['data-warehouse-table', 'data-warehouse-view', 'internal-event'])
 
-// An A/B test keys each arm on the person, so every run needs one. Keep in sync with the backend's
-// ab_test_trigger_has_person, which is the authoritative check.
+// An A/B test keys each arm on the person, so every run needs one. Saving doesn't check this on the
+// backend; publishing does.
 export function triggerAlwaysHasPerson(config: TriggerAction['config'] | undefined): boolean {
     if (config?.type === 'batch') {
         return [undefined, null, 'persons'].includes(config.filters?.audience_type)
