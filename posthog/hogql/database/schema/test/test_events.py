@@ -932,3 +932,59 @@ class TestEvents(ClickhouseTestMixin, APIBaseTest):
                 ast.Field(chain=["x"], type=ast.FieldType(name="x", table_type=node_types[0]))
             )
             assert check_expr_mock.call_count < 150
+
+    def test_subquery_column_aliases_preserve_enum_provenance(self) -> None:
+        _create_event(
+            event="$autocapture",
+            team=self.team,
+            distinct_id="d1",
+            timestamp="2026-01-01T00:00:00Z",
+            elements_chain='button.btn:text="Submit"',
+        )
+        _create_event(event="$pageview", team=self.team, distinct_id="d1", timestamp="2026-01-01T00:01:00Z")
+
+        cte_rename = execute_hogql_query(
+            """
+            WITH (SELECT elements_chain_elements FROM events ORDER BY event DESC LIMIT 1) AS x
+            SELECT y[1] FROM (SELECT x FROM events LIMIT 1) AS sub(y)
+            """,
+            team=self.team,
+        )
+        assert cte_rename.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in cte_rename.clickhouse
+        self.assertEqual(cte_rename.results, [("",)])
+
+        cte_same_name = execute_hogql_query(
+            """
+            WITH (SELECT elements_chain_elements FROM events ORDER BY event DESC LIMIT 1) AS x
+            SELECT x[1] FROM (SELECT x FROM events LIMIT 1) AS sub(x)
+            """,
+            team=self.team,
+        )
+        assert cte_same_name.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in cte_same_name.clickhouse
+        self.assertEqual(cte_same_name.results, [("",)])
+
+        shared_alias_type = execute_hogql_query(
+            "SELECT a[1], b[1] FROM (SELECT arrayDistinct(elements_chain_elements) AS a, a FROM events) AS sub(a, b)",
+            team=self.team,
+        )
+        assert shared_alias_type.clickhouse is not None
+        assert shared_alias_type.clickhouse.count("arrayMap(enum_item -> toString(enum_item),") == 2
+        self.assertCountEqual(shared_alias_type.results, [("button", "button"), ("", "")])
+
+        swapped_non_enum = execute_hogql_query(
+            "SELECT elements_chain_elements[1] FROM (SELECT [1, 2] AS y, elements_chain_elements FROM events) AS sub(elements_chain_elements, z)",
+            team=self.team,
+        )
+        assert swapped_non_enum.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," not in swapped_non_enum.clickhouse
+        self.assertEqual(swapped_non_enum.results, [(1,), (1,)])
+
+        swapped_enum = execute_hogql_query(
+            "SELECT elements_chain_texts[1] FROM (SELECT elements_chain_elements AS y, elements_chain_texts FROM events) AS sub(elements_chain_texts, z)",
+            team=self.team,
+        )
+        assert swapped_enum.clickhouse is not None
+        assert "arrayMap(enum_item -> toString(enum_item)," in swapped_enum.clickhouse
+        self.assertCountEqual(swapped_enum.results, [("button",), ("",)])

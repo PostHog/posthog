@@ -150,15 +150,28 @@ def _any_provenance(outcomes: Iterable[_ProvenanceResult]) -> _ProvenanceResult:
     )
 
 
-def _select_expr_alias(expr: ast.Expr, target_type: ast.Type | None, name: str) -> str | None:
-    if target_type is not None and expr.type is target_type:
-        return name
+def _select_expr_alias(expr: ast.Expr) -> str | None:
+    if isinstance(expr, ast.Alias):
+        return expr.alias
     if isinstance(expr.type, ast.FieldAliasType):
         return expr.type.alias
     if isinstance(expr.type, ast.FieldType | ast.ExpressionFieldType):
         return expr.type.name
-    if isinstance(expr, ast.Alias):
-        return expr.alias
+    return None
+
+
+def _fallback_select_expr_match(
+    select_query: ast.SelectQuery, query_type: ast.SelectQueryType, name: str
+) -> _SelectExprMatch | None:
+    if name not in query_type.columns:
+        return None
+    if len(query_type.columns) == len(select_query.select):
+        index = list(query_type.columns).index(name)
+        return _SelectExprMatch(index=index, expr=select_query.select[index])
+    target_type = query_type.columns[name]
+    for index, expr in enumerate(select_query.select):
+        if expr.type is target_type:
+            return _SelectExprMatch(index=index, expr=expr)
     return None
 
 
@@ -206,7 +219,13 @@ class _ScopeRegistrar(TraversingVisitor):
             self._in_lambda = previous
 
     def visit_alias(self, node: ast.Alias) -> None:
-        if not node.hidden and node.type is not None and not isinstance(node.type, ast.ArrayJoinAliasType):
+        if (
+            not node.hidden
+            and isinstance(node.type, ast.FieldAliasType)
+            and not isinstance(node.type, ast.ArrayJoinAliasType)
+            and node.type is not node.expr.type
+            and node.type.alias == node.alias
+        ):
             if self.env is not None:
                 self.tracker.record_alias(node.type, node.expr, self.env)
             else:
@@ -500,12 +519,11 @@ class EnumArrayTracker:
     def _find_select_expr_and_index(
         select_query: ast.SelectQuery, query_type: ast.SelectQueryType, name: str
     ) -> _SelectExprMatch | None:
-        target_type = query_type.columns.get(name)
         match: _SelectExprMatch | None = None
         match_visible = False
         match_is_alias = False
         for index, expr in enumerate(select_query.select):
-            if _select_expr_alias(expr, target_type, name) != name:
+            if _select_expr_alias(expr) != name:
                 continue
             is_hidden = isinstance(expr, ast.Alias) and expr.hidden
             is_defining_alias = isinstance(expr, ast.Alias) and not expr.hidden
@@ -513,7 +531,9 @@ class EnumArrayTracker:
                 match = _SelectExprMatch(index=index, expr=expr)
                 match_visible = not is_hidden
                 match_is_alias = is_defining_alias
-        return match
+        if match is not None:
+            return match
+        return _fallback_select_expr_match(select_query, query_type, name)
 
     def _check_subquery_column(
         self,
