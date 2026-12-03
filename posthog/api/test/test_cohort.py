@@ -10215,8 +10215,18 @@ class TestCohortRealtimeSwitch(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("never_joined", True, "This project hasn't joined the realtime cohorts beta."),
-            ("join_running", True, "Realtime cohorts are being set up for this project."),
+            (
+                "never_joined",
+                True,
+                "This project hasn't joined the realtime cohorts beta. A project member can join from Feature "
+                "previews in PostHog, or with a personal API key or OAuth token that has the cohort:write scope.",
+            ),
+            (
+                "join_running",
+                True,
+                "Realtime cohorts are being set up for this project. Try again in a few minutes.",
+            ),
+            ("turning_on_while_the_join_is_closed", True, "Realtime cohorts aren't available for this project."),
             (
                 "turning_off_in_a_project_that_never_joined",
                 False,
@@ -10235,7 +10245,9 @@ class TestCohortRealtimeSwitch(APIBaseTest):
     def test_switching_in_a_project_that_has_not_joined_says_what_to_do(
         self, name: str, enabled: bool, detail: str
     ) -> None:
-        self.enterContext(override_instance_config("REALTIME_COHORT_JOIN_OPEN", True))
+        self.enterContext(
+            override_instance_config("REALTIME_COHORT_JOIN_OPEN", name != "turning_on_while_the_join_is_closed")
+        )
         RealtimeCohortTeamAccess.objects.filter(team=self.team).delete()
         if name == "join_running":
             assert self.client.post(f"/api/projects/{self.team.id}/realtime_cohorts/join/").status_code == 200
@@ -10243,7 +10255,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
         response = self._switch(self._cohort(_REALTIME_PAGEVIEW_LEAF, enabled=not enabled), enabled)
 
         assert (response.status_code, response.json()["code"]) == (400, "realtime_unavailable")
-        assert response.json()["detail"].startswith(detail)
+        assert response.json()["detail"] == detail
 
     @parameterized.expand(
         [

@@ -3177,7 +3177,8 @@ def _realtime_unavailable_message(root_team_id: int, *, turning_on: bool) -> str
         join_state,
     )
 
-    # A join resumes realtime for every cohort that has it on, so it is no way to turn one off.
+    # A join changes no cohort's switch, but it starts realtime for every cohort whose switch is on. So telling a
+    # caller who is turning realtime off to join would do the opposite of what they asked.
     if turning_on:
         match join_state(root_team_id):
             case RealtimeCohortsJoinState.AVAILABLE:

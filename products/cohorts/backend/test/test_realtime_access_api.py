@@ -160,11 +160,12 @@ class TestRealtimeCohortsJoinAPI(APIBaseTest):
         [
             ("viewer", False, "app_session", 200),
             ("viewer", False, "write_api_key", 403),
+            ("editor", False, "write_api_key", 200),
             ("none", False, "app_session", 403),
             ("none", True, "app_session", 403),
         ]
     )
-    def test_a_member_needs_view_access_to_cohorts_to_join(
+    def test_a_member_joins_with_view_access_in_the_app_or_edit_access_with_a_token(
         self, access_level: str, one_cohort_shared: bool, caller: str, status: int
     ) -> None:
         self.organization.available_product_features = [
