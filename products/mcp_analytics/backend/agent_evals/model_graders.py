@@ -1,6 +1,5 @@
 import json
 import asyncio
-import dataclasses
 from collections.abc import Callable
 
 from django.conf import settings as django_settings
@@ -12,6 +11,7 @@ from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
 from posthog.egress.typesafe import JEV_LATEST
 from posthog.egress.typesafe.transport import typesafe_allowed
+from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_anthropic_client
 from posthog.llm.system_one import NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import DEFAULT_TIMEOUT_SECONDS, SystemOneClient, TypeSafeSystemOneClient
 
@@ -109,14 +109,15 @@ def make_jev(client: SystemOneClient) -> Grader:
 
 @frozen
 class GraderSettings:
-    anthropic_api_key: str = dataclasses.field(repr=False)
     judge_model: str = DEFAULT_JUDGE_MODEL
 
 
 def _build_judge(settings: GraderSettings) -> Grader:
-    if not settings.anthropic_api_key:
-        raise GraderUnavailable("judge needs ANTHROPIC_API_KEY")
-    return make_judge(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key), settings.judge_model)
+    try:
+        client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage="eval_judge")
+    except GatewayNotConfiguredError as unset:
+        raise GraderUnavailable(str(unset)) from None
+    return make_judge(client, settings.judge_model)
 
 
 def _build_jev(settings: GraderSettings) -> Grader:

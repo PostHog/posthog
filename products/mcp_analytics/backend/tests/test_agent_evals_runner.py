@@ -281,6 +281,18 @@ class TestToolAllowlist(SimpleTestCase):
         assert [outcome.is_error for outcome in outcomes] == [True, False]
 
 
+GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
+
+
+class TestRunCommandGateway(SimpleTestCase):
+    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
+    def test_without_a_gateway_the_command_fails_before_it_reads_or_contacts_anything(self) -> None:
+        with self.assertRaisesMessage(CommandError, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"):
+            call_command(
+                "run_mcp_evals", url="http://localhost:8787/mcp", scenarios=Path("gone.yaml"), out=Path("gone.json")
+            )
+
+
 class TestRunCommandTools(SimpleTestCase):
     @parameterized.expand(
         [
@@ -288,7 +300,7 @@ class TestRunCommandTools(SimpleTestCase):
             ("an_empty_name", [""], "--tool must name a tool"),
         ]
     )
-    @override_settings(ANTHROPIC_API_KEY="sk-ant-fake")
+    @override_settings(**GATEWAY)
     def test_a_bad_tool_fails_the_command_with_its_own_message(
         self, _name: str, tools: list[str], message: str
     ) -> None:

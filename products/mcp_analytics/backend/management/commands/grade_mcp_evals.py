@@ -1,6 +1,7 @@
 """Grade a saved ``run_mcp_evals`` report against the scenarios it ran, without running the agents again.
 
-The same trials can be graded again by other graders to compare them. ``jev`` sends the request,
+The same trials can be graded again by other graders to compare them. ``judge`` calls its model
+through the AI gateway, which ``run_mcp_evals`` says how to reach. ``jev`` sends the request,
 the success criteria and the agent's answer to a System One model. On TypeSafe, which is approved
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
 projects.
@@ -11,7 +12,6 @@ import asyncio
 from pathlib import Path
 from typing import cast
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from pydantic import TypeAdapter, ValidationError
@@ -76,7 +76,7 @@ class Command(BaseCommand):
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
 
         judge_model = cast(str, options["judge_model"])
-        grader_settings = GraderSettings(anthropic_api_key=settings.ANTHROPIC_API_KEY or "", judge_model=judge_model)
+        grader_settings = GraderSettings(judge_model=judge_model)
         graders: dict[str, Grader] = {}
         for name in names:
             try:

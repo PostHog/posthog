@@ -358,10 +358,10 @@ class TestGradeCommand(SimpleTestCase):
         with self.assertRaisesMessage(CommandError, "cannot read"):
             call_command("grade_mcp_evals", report=self.directory / "gone.json", out=self.directory / "graded.json")
 
-    @override_settings(ANTHROPIC_API_KEY=None)
+    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
     def test_by_default_jev_stays_off_and_a_grader_without_credentials_is_skipped(self) -> None:
         _, stderr = self._run(_report_json(SCENARIO.id))
 
         written = json.loads((self.directory / "graded.json").read_text())
-        assert stderr.strip() == "skipping grader judge: judge needs ANTHROPIC_API_KEY"
+        assert stderr.startswith("skipping grader judge: AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured")
         assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}
