@@ -683,9 +683,38 @@ export namespace Schemas {
       checked_at: string;
     }
 
+    export interface AEOPromptBrandMention {
+      /** Registrable domain of the brand, for example 'example.com'. */
+      domain: string;
+      /** Brand name. For the project's own brand, its names joined with commas. */
+      name: string;
+      /** Whether this is the project's own brand. The others are tracked competitors. */
+      is_own: boolean;
+      /** Share (0-1) of the prompt's answers in the window that named or cited the brand. */
+      share: number;
+    }
+
+    export interface AEOPromptBrandCoverage {
+      /** The tracked brands the answers named or cited, most named first. Leaves out the own brand when exclude_own_brand is true. */
+      brands: AEOPromptBrandMention[];
+      /** Answered checks of the prompt in the window. */
+      answers: number;
+      /** Whether any answer in the window named or cited the project's own brand. */
+      own_mentioned: boolean;
+      /** Whether any answer in the window named or cited a tracked competitor. */
+      competitor_mentioned: boolean;
+      /**
+         * Share (0-1) of the answers that named or cited any tracked brand, own or competitor. With exclude_own_brand, the share that named a competitor. Null without answers.
+         * @nullable
+         */
+      relevancy: number | null;
+    }
+
     export interface AEOPrompt {
       /** The most recent check for each answer engine that ran the prompt. Empty when the prompt never ran. */
       latest_checks: AEOPromptEngineCheck[];
+      /** Who the prompt's answers from date_from to date_to named: the own brand and the tracked competitors. Only the list fills it, with include_brand_coverage. Null when the prompt has no answer in the window, without include_brand_coverage, and on a single prompt. */
+      brand_coverage: AEOPromptBrandCoverage | null;
       /** Prompt id. */
       id: string;
       /** The question asked to the answer engines: the text of the current version. */
@@ -35258,6 +35287,11 @@ export namespace Schemas {
       memory_gb?: number;
     }
 
+    export interface CreateFeatureFlagReplicationLink {
+      /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+      target_project_id: number;
+    }
+
     /**
      * Typed configuration for a FileDownload batch-export destination.
      */
@@ -58970,6 +59004,24 @@ export namespace Schemas {
        * * `distinct_id` - User ID (default)
        * * `device_id` - Device ID */
       bucketing_identifier?: BucketingIdentifierEnum | null;
+    }
+
+    export interface ReplicationLinkProject {
+      /** ID of the project. */
+      id: number;
+      /** Name of the project. */
+      name: string;
+    }
+
+    export interface FeatureFlagReplicationLink {
+      /** ID of the link. */
+      readonly id: number;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
+      /** When the projects were linked. */
+      readonly created_at: string;
     }
 
     /**
@@ -122522,6 +122574,11 @@ export namespace Schemas {
       readonly spend_in_window_usd: number | null;
       /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
       readonly spend_limit_reached: boolean;
+      /**
+         * The earliest time this scout's spend in its window drops below its limit if it spends nothing more, so runs can start again. An estimate, because a run in progress can still add cost. Null when the scout is under its limit, has none, or spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_limit_resumes_at: string | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -146163,10 +146220,27 @@ export namespace Schemas {
      */
     active?: boolean | null;
     /**
+     * Only list prompts whose answers from date_from to date_to named or cited the catalog brand on this registrable domain, for example 'example.com'. One of the project's own domains stands for its own brand.
+     * @maxLength 253
+     * @nullable
+     */
+    brand?: string | null;
+    /**
      * Only list prompts whose current text names the brand (true) or does not (false). Omit to list both. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
      * @nullable
      */
     branded?: boolean | null;
+    /**
+     * Only list prompts by who their answers from date_from to date_to named: 'competitors_only' (a tracked competitor, never the own brand), 'own_named' (the own brand, with or without a competitor), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.
+     *
+     * * `competitors_only` - Competitors only
+     * * `own_named` - Own named
+     * * `shared` - Shared
+     * * `own_only` - Own only
+     * * `neither` - Neither
+     * @nullable
+     */
+    coverage?: AeoPromptsListCoverage;
     /**
      * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
      * @maxLength 32
@@ -146180,15 +146254,23 @@ export namespace Schemas {
      */
     date_to?: string | null;
     /**
-     * With needs_improvement, only read the answers of this engine, for example 'claude-web-search'. Ignored unless needs_improvement is true.
+     * Only read the answers of this engine, for example 'claude-web-search', for needs_improvement, coverage, brand and brand_coverage.
      * @maxLength 64
      * @nullable
      */
     engine?: string | null;
     /**
+     * Leave the project's own brand out of each prompt's brand_coverage, so its relevancy counts competitors only.
+     */
+    exclude_own_brand?: boolean;
+    /**
      * Also list archived prompts. Archived prompts are left out by default.
      */
     include_archived?: boolean;
+    /**
+     * Fill each prompt's brand_coverage: the tracked brands its answers from date_from to date_to named, and its relevancy. Left null by default, because it reads every answer of the page's prompts.
+     */
+    include_brand_coverage?: boolean;
     /**
      * Number of results to return per page.
      * @maximum 1000
@@ -146208,6 +146290,17 @@ export namespace Schemas {
      */
     topic?: string;
     };
+
+    export type AeoPromptsListCoverage = typeof AeoPromptsListCoverage[keyof typeof AeoPromptsListCoverage] | null;
+
+
+    export const AeoPromptsListCoverage = {
+      CompetitorsOnly: 'competitors_only',
+      OwnNamed: 'own_named',
+      Shared: 'shared',
+      OwnOnly: 'own_only',
+      Neither: 'neither',
+    } as const;
 
     export type AeoPromptsChecksParams = {
     /**
