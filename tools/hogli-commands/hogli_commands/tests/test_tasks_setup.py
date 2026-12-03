@@ -518,6 +518,10 @@ def test_plain_dry_run_output_is_stable_and_free_of_ansi(sandbox: Sandbox) -> No
         ("OBJECT_STORAGE_PUBLIC_ENDPOINT=https://abc.ngrok-free.app\n", True),
         ("OBJECT_STORAGE_PUBLIC_ENDPOINT=http://localhost:19000\n", False),
         ("SANDBOX_API_URL=https://abc.ngrok-free.app\n", False),
+        ("WEBHOOK_URL=https://abc.ngrok.io/hook\n", True),
+        ("NOTES=my-ngrok-account\n", False),
+        ("NGROK_AUTHTOKEN=2abcngrokxyz\n", False),
+        ("OBJECT_STORAGE_PUBLIC_ENDPOINT=https://ngrok.example.com\n", False),
     ],
 )
 def test_ngrok_values_are_commented_out(sandbox: Sandbox, line: str, disabled: bool) -> None:
@@ -526,6 +530,19 @@ def test_ngrok_values_are_commented_out(sandbox: Sandbox, line: str, disabled: b
     sandbox.run("--yes")
 
     assert (f"{_shared.DISABLE_MARKER}{line}" in sandbox.read(".env")) is disabled
+
+
+@pytest.mark.parametrize("args", [("--dry-run",), ("--dry-run", "--json")])
+def test_disable_rows_show_only_the_url_origin(sandbox: Sandbox, args: tuple[str, ...]) -> None:
+    sandbox.write(".env", _CONFIGURED + "WEBHOOK_URL=https://user:hunter2@abc.ngrok.app/hook?key=s3cret\n")
+
+    result = sandbox.run(*args)
+
+    assert ("https://abc.ngrok.app" in result.stdout, "hunter2" in result.stdout, "s3cret" in result.stdout) == (
+        True,
+        False,
+        False,
+    )
 
 
 def test_a_modal_toml_token_needs_no_env_keys(sandbox: Sandbox) -> None:
