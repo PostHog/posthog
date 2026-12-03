@@ -266,13 +266,21 @@ describe('a CIMD client shared by users in both regions', () => {
         expect(regions.regionsThatSaw(code)).toEqual(['eu'])
     })
 
-    it('retries a code in the other region when its browser later moved the flow record', async () => {
+    it('keeps a code its region rejects out of the other region', async () => {
         const connect = await startConnect('eu')
-        await authorize('us', await s256(connect.verifier), connect.browser)
 
-        await refreshTokenIssuedBy(await exchange(connect), 'eu')
+        const response = await tokenRequest(
+            {
+                grant_type: 'authorization_code',
+                code: connect.code,
+                redirect_uri: 'https://claude.ai/other-callback',
+                code_verifier: connect.verifier,
+            },
+            'form'
+        )
 
-        expect(regions.regionsThatSaw(connect.code)).toEqual(['us', 'eu'])
+        expect(response.status).toBe(400)
+        expect(regions.regionsThatSaw(connect.code)).toEqual(['eu'])
     })
 
     it('fails a code exchange when it cannot record the region of the refresh token', async () => {

@@ -73,8 +73,9 @@ Clients registered directly against a region keep their own `redirect_uri` and f
   earlier user's region before their code is exchanged.
 - A client the proxy holds no mapping for, such as a CIMD client, has no code route.
   The authorize step records its region under the flow's PKCE `code_challenge`, and the token request finds it by hashing its `code_verifier`.
-  Only the browser that started the flow can move that record (step 2). It may do so after the code is issued, so a code its region rejects is retried in the other region.
-  Each token response to such a client also records the region that issued its `refresh_token`, read from `posthog_region`, so a refresh goes only to that region.
+  Only the browser that started the flow can move that record (step 2).
+  Each token response to such a client also records the region that issued its `refresh_token`, read from `posthog_region`.
+  A code or refresh token with a record goes only to that region, even when that region rejects it.
   A code exchange whose record cannot be written fails with a 503 rather than hand out a refresh token with no record.
   A request with no record falls back to the paths below. There, the proxy tries a client without a mapping in US first and then EU.
 - Otherwise a KV hit on `client_id` is the fast path.

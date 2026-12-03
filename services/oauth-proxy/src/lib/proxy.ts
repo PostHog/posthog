@@ -150,6 +150,6 @@ export function preferClientError(first: Response, second: Response): Response {
     return isClientError(second) ? second : first
 }
 
-export function isClientError(response: Response): boolean {
+function isClientError(response: Response): boolean {
     return response.status >= 400 && response.status < 500
 }

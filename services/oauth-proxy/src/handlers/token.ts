@@ -13,7 +13,7 @@ import {
     putRegionSelection,
     resolveMappingRewrite,
 } from '@/lib/kv'
-import { isClientError, preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
+import { preferClientError, proxyPostWithClientId, proxyToRegion, tryBothRegions } from '@/lib/proxy'
 import { reissueIdTokenInResponse } from '@/lib/token-response'
 import { duplicateParamError, errorResponse, findDuplicateParam } from '@/lib/validation'
 
@@ -172,37 +172,23 @@ async function recordedRegion(kv: KVNamespace, params: TokenParams): Promise<Rec
     return null
 }
 
-/**
- * A flow's browser may move its PKCE record after the code is issued, so a code that region rejects
- * is retried in the other region. A refresh record comes only from the issuing region's own response,
- * so a refresh goes nowhere else.
- */
 async function proxyToRecordedRegion(
-    rebuild: () => Request,
+    request: Request,
     recorded: RecordedRegion,
     log: { grantType: string | null; clientIdPrefix: string }
 ): Promise<Response> {
-    const base = {
-        handler: 'token',
-        grant_type: log.grantType,
-        client_id_prefix: log.clientIdPrefix,
-        region_source: recorded.source,
-    }
-    const response = await proxyToRegion(rebuild(), recorded.region, '/oauth/token/')
-    console.info(JSON.stringify({ ...base, region: recorded.region, status: response.status }))
-    if (recorded.source !== 'pkce' || !isClientError(response)) {
-        return response
-    }
-
-    const other: Region = recorded.region === 'us' ? 'eu' : 'us'
-    try {
-        const retry = await proxyToRegion(rebuild(), other, '/oauth/token/')
-        console.info(JSON.stringify({ ...base, region: other, status: retry.status }))
-        return retry.ok ? retry : response
-    } catch {
-        console.warn(JSON.stringify({ ...base, region: other, error: 'retry_unreachable' }))
-        return response
-    }
+    const response = await proxyToRegion(request, recorded.region, '/oauth/token/')
+    console.info(
+        JSON.stringify({
+            handler: 'token',
+            grant_type: log.grantType,
+            client_id_prefix: log.clientIdPrefix,
+            region_source: recorded.source,
+            region: recorded.region,
+            status: response.status,
+        })
+    )
+    return response
 }
 
 async function routeToken(request: Request, kv: KVNamespace, body: string, params: TokenParams): Promise<Response> {
@@ -259,7 +245,7 @@ async function routeToken(request: Request, kv: KVNamespace, body: string, param
 
     const recorded = await recordedRegion(kv, params)
     if (recorded) {
-        return proxyToRecordedRegion(rebuild, recorded, { grantType, clientIdPrefix })
+        return proxyToRecordedRegion(rebuild(), recorded, { grantType, clientIdPrefix })
     }
 
     // Look up region by client_id (stored during the authorize step)
