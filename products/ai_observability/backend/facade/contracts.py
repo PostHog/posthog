@@ -1330,6 +1330,11 @@ class TraceMetricTile(Contract):
     )
 
 
+LAST_BUCKET_PARTIAL_DESCRIPTION: Final = (
+    "Whether the last bucket ends after the date range or after now, so its counts cover only part of it."
+)
+
+
 class TraceMetrics(Contract):
     date_from: datetime = Field(description="The start of the date range.")
     date_to: datetime = Field(description="The end of the date range.")
@@ -1340,6 +1345,7 @@ class TraceMetrics(Contract):
         description="The start of each hour or day of the date range in the project's time zone, oldest first, with "
         "no gaps."
     )
+    last_bucket_partial: bool = Field(description=LAST_BUCKET_PARTIAL_DESCRIPTION)
     tiles: list[TraceMetricTile] = Field(description="One tile for each metric.")
 
 
