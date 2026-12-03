@@ -4842,7 +4842,11 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         stored_flow = instance or self.context.get("instance")
         if stored_flow is not None:
             refuse_rewiring_launched_ab_tests(
-                stored_flow.actions, stored_flow.edges, actions, data.get("edges", stored_flow.edges), data["trigger"]
+                cast(list, stored_flow.actions),
+                cast(list, stored_flow.edges),
+                actions,
+                data.get("edges", stored_flow.edges),
+                data["trigger"],
             )
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
