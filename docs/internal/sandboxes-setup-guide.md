@@ -151,7 +151,7 @@ $ hogli tasks:funnel status
 Funnel
   ✓ tailscale  <laptop>.<tailnet>.ts.net
   ✓ forward    <devbox>
-  ✓ proxy      5 checks pass
+  ✓ stack      5 checks pass
   ✓ funnel     :443 -> 28011, :10000 -> 28012
   ✓ public     5 checks pass
 ```
