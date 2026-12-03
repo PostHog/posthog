@@ -286,3 +286,7 @@ class NoticeSkipReason(StrEnum):
     FLAG_OFF = "flag_off"
     DEDUPED = "deduped"
     NO_RECIPIENTS = "no_recipients"
+    # Recoveries kept closing the episode before the claim held it; nothing was sent, so the next check retries.
+    CONTENDED = "contended"
+    # The resource recovered after this failure was observed.
+    STALE = "stale"

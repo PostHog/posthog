@@ -316,13 +316,18 @@ class TestUserAPI(APIBaseTest):
         self.user.refresh_from_db()
         self.assertEqual(self.user.ui_configuration, configuration_before)
 
-    def test_users_me_includes_active_realtime_notification_types(self):
+    @parameterized.expand([("flag_on", True), ("flag_off", False)])
+    def test_users_me_includes_active_realtime_notification_types(self, _name: str, failure_notices: bool) -> None:
         self.client.force_login(self.user)
-        response = self.client.get("/api/users/@me/")
+        with patch(
+            "posthoganalytics.feature_enabled",
+            side_effect=lambda key, *args, **kwargs: key == "messaging-failure-notices" and failure_notices,
+        ):
+            response = self.client.get("/api/users/@me/")
         assert response.status_code == 200
-        body = response.json()
-        assert "active_realtime_notification_types" in body
-        assert "comment_mention" in body["active_realtime_notification_types"]
+        types = response.json()["active_realtime_notification_types"]
+        assert "comment_mention" in types
+        assert ("messaging_workflow_failing" in types) is failure_notices
 
     def _provision_organization(self, provisioned_by: ProvisionedBy | None = "organization") -> None:
         if provisioned_by == "organization":
