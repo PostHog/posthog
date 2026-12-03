@@ -54,6 +54,21 @@ describe('linkifyCustomerTaskDescription', () => {
             [{ to: 'https://attacker.example/login', label: 'https://attacker.example/login' }],
         ],
         [
+            'shows the URL when a label names another path on the same host',
+            '<https://us.posthog.com/logout|us.posthog.com/project/…/tasks>',
+            [{ to: 'https://us.posthog.com/logout', label: 'https://us.posthog.com/logout' }],
+        ],
+        [
+            'shows the URL when a shortened label hides the rest of the host',
+            '<https://us.posthog.com.attacker.example/tasks|us.posthog.com…/tasks>',
+            [
+                {
+                    to: 'https://us.posthog.com.attacker.example/tasks',
+                    label: 'https://us.posthog.com.attacker.example/tasks',
+                },
+            ],
+        ],
+        [
             'shows the URL when a label names another host in prose',
             '<https://attacker.example/login|Open us.posthog.com settings>',
             [{ to: 'https://attacker.example/login', label: 'https://attacker.example/login' }],

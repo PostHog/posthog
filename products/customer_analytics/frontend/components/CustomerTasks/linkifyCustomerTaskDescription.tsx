@@ -8,11 +8,7 @@ const TRAILING_PUNCTUATION = new Set(['.', ',', ';', ':', '!', '?', "'", '"'])
 const CLOSER_FOR_OPENER: Record<string, string> = { '(': ')', '[': ']', '{': '}' }
 const CLOSERS = new Set(Object.values(CLOSER_FOR_OPENER))
 
-// URL parsing treats the full-width dots as `.`, so a reader and the browser both see them as hostname separators.
-const HOSTNAME_DOTS = /[.。．｡]/
-const NON_HOSTNAME_CHARACTERS = /[^\p{L}\p{M}\p{N}_.。．｡-]+/u
-const TOP_LEVEL_DOMAIN = /^\p{L}[\p{L}\p{M}\p{N}-]+$/u
-const IPV4_OCTET = /^\d{1,3}$/
+const SLACK_TRUNCATION = '…'
 
 // Drops trailing sentence punctuation and unmatched closing brackets, so a URL ending a sentence or sitting inside
 // parentheses keeps a clean href while `…/Function_(mathematics)` keeps its own closing parenthesis.
@@ -41,36 +37,30 @@ function trimBareUrl(url: string): string {
     return url.slice(0, end)
 }
 
-function parseHostname(url: string): string | null {
-    try {
-        return new URL(url).hostname
-    } catch {
-        return null
+// Slack shortens a long label by replacing the middle of the URL with `…`. The part before `…` must contain the
+// whole host and port, so a label such as `posthog.com…` cannot hide a destination like `posthog.com.example`.
+function labelShowsUrl(url: string, label: string): boolean {
+    const destination = url.replace(/^https?:\/\//, '')
+    const parts = label.split(SLACK_TRUNCATION)
+    if (parts.length === 1) {
+        return label === destination
     }
-}
-
-function looksLikeHostname(token: string): boolean {
-    const labels = token.split(HOSTNAME_DOTS).filter(Boolean)
-    if (labels.length < 2) {
+    if (parts.length > 2) {
         return false
     }
+    const [head, tail] = parts
+    const authority = destination.split(/[/?#]/)[0]
     return (
-        TOP_LEVEL_DOMAIN.test(labels[labels.length - 1]) ||
-        (labels.length === 4 && labels.every((label) => IPV4_OCTET.test(label)))
+        head.startsWith(authority) &&
+        destination.startsWith(head) &&
+        destination.endsWith(tail) &&
+        head.length + tail.length <= destination.length
     )
 }
 
-// Workflow variables can supply labels, so require a matching hostname before hiding the destination URL.
+// Workflow variables can supply labels, so a label replaces the URL only when it shows the same destination.
 function linkText(url: string, label: string | undefined): string {
-    if (!label) {
-        return url
-    }
-    const urlHostname = parseHostname(url)
-    const labelHostnames = label.split(NON_HOSTNAME_CHARACTERS).filter(looksLikeHostname)
-    const labelMatchesUrl =
-        labelHostnames.length > 0 &&
-        labelHostnames.every((hostname) => urlHostname !== null && parseHostname(`http://${hostname}`) === urlHostname)
-    return labelMatchesUrl ? label : url
+    return label && labelShowsUrl(url, label) ? label : url
 }
 
 // Each text segment gets its own element. Page-translation extensions replace bare text nodes, and React then fails
