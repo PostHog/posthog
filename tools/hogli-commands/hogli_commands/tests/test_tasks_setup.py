@@ -717,6 +717,7 @@ def test_dry_run_never_runs_op(sandbox: Sandbox) -> None:
         (False, False, (), "y\n", False),
         (True, False, ("--json",), "y\n", False),
         (True, False, ("--non-interactive",), "y\n", False),
+        (True, False, ("--yes",), "y\n", False),
     ],
 )
 def test_setup_offers_to_start_the_funnel_only_when_it_can(
