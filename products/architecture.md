@@ -197,7 +197,7 @@ It leaves no import edge, so an import-graph check cannot see it.
 Hoglint's `get-model` rule therefore counts every reference from outside the owning product to any product's model, not only the allowance classes.
 Test modules stay out of scope, which is a blind spot, not permission.
 A core test fixture that reaches a model this way is not counted here and, with no import edge, not selected by snob when the model changes.
-Seed product rows through a facade write function, or through a `facade/testing.py` helper for fixture-only needs, instead; a test that reaches any other module past the facade is a `public-surface` finding.
+Seed product rows through a facade write function, or through a `facade/testing.py` helper for fixture-only needs, instead; a core test that reaches any other module past the facade is a `core-internals` finding, which blocks, and a product test that does so is a `public-surface` finding.
 Migrations stay out of scope too: a migration reaches a model through the historical registry, and that is the only way a migration can.
 Production code must not add one; the rule blocks a new one, like `model-crossings`.
 
@@ -414,7 +414,7 @@ If input and output shapes are identical, reuse the same dataclass.
 
 # 5. Facades: The Public Interface
 
-Each product exposes a facade via the `backend/facade/` package — the only place core and other products may import from (Hoglint's `public-surface` rule reports any other import).
+Each product exposes a facade via the `backend/facade/` package — the only place core and other products may import from. Hoglint's `core-internals` rule blocks a core import past the facade, `facade-bypass` blocks an import that goes around the facade's export of the same object, and `public-surface` reports other imports between products.
 `api.py` holds the data capabilities: functions that accept and return contracts.
 Capability submodules (`queries.py`, `max_tools.py`, `tasks.py`, …) exist only to re-export wiring implementations — see [Wiring couplings](#wiring-couplings) — and contain no logic of their own.
 `temporal.py` holds the product's Temporal declaration, and `temporal_client.py` and `temporal_workflow.py` hold named functions that start, signal or call its workflows — see [Temporal](#temporal).
@@ -590,9 +590,9 @@ No. Views only call facades, and facades only return frozen dataclasses. The pre
 
 `backend/management/commands/` is an entrypoint, the same as presentation and `tasks/`. A command reads its arguments, calls the facade, and writes its output through `self.stdout` and `self.stderr`. Do not put business logic in a command.
 
-Hoglint's `thin-commands` rule holds this: a command that imports its own product's `models`, `logic` or `tasks` past the facade is a finding. Dev seeders that the preset marks as test code are out of its scope.
+Hoglint's `thin-commands` rule holds this: a command that imports its own product's `models`, `logic` or `tasks` past the facade is a finding.
 
-A command sometimes needs a capability that the facade does not have. Add the necessary facade function. Do not import `logic` or `models` in the command.
+If the command is dev tooling (a seeder, a demo or smoke command, a DEBUG-only command, a bridge for a dev CLI) or a one-off backfill, it gets a reviewed line in the preset's dev tooling list, not a facade function. Add a facade function only for an operation the product offers to other code. Do not import `logic` or `models` in the command.
 
 # 8. Isolation Rules
 
@@ -670,6 +670,7 @@ The main boundary rules:
 `public-surface` only reports: a new import past another product's export often needs that team's facade work, so CI lists it for the team and does not block it, and the ledger keeps no line for it.
 It still blocks two things: a crossing that the ledger records as removed comes back, and a package with no crossing gets its first one.
 Core reaching into a product is `core-internals`, and an import that goes around an export of the same object is `facade-bypass`. Both block.
+A test's `patch()` target is judged like an import; a patch of a module in the test's own package, where the test looks the name up, is allowed.
 The other rules block. Their existing violations are debt in `hoglint.ledger`.
 The pre-commit hook runs `hoglint check --index` on the lines a commit changes, and CI runs `hoglint compare` against the parent commit, so a change cannot add new debt.
 Run `hoglint check` locally.
@@ -680,7 +681,7 @@ The level fails on what Hoglint cannot place for the watched set (`reached-watch
 > [!TIP]
 > Use the `isolating-product-facade-contracts` skill for the full migration workflow — it covers contracts, facades, caller migration, and boundary enforcement step by step.
 
-During migration, existing cross-product model imports stay, and `public-surface` reports them. The goal is to replace them with facade calls over time.
+During migration, core's existing imports of product internals are `core-internals` debt in `hoglint.ledger`, and a new one blocks. Existing imports between products stay, and `public-surface` reports them. The goal is to replace them with facade calls over time.
 
 ### Cross-product foreign keys
 
@@ -721,7 +722,7 @@ Hoglint derives them for every product that passes its Isolated level, and `hogl
 
 Other products depend on a product's **watched files only**. When none of them changed, downstream products don't need retesting.
 
-**Import boundaries** are reported by Hoglint's `public-surface` rule (see [What Hoglint enforces](#what-hoglint-enforces)). This ensures products don't accidentally import each other's internals, which would break the contract-based isolation model. See the `isolating-product-facade-contracts` skill for the migration workflow.
+**Import boundaries** are enforced by Hoglint's `core-internals` and `facade-bypass` rules, which block, and reported by its `public-surface` rule for imports between products (see [What Hoglint enforces](#what-hoglint-enforces)). This ensures products don't accidentally import each other's internals, which would break the contract-based isolation model. See the `isolating-product-facade-contracts` skill for the migration workflow.
 
 **Dependency rules for contract files (keep them pure):**
 
