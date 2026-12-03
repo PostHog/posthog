@@ -428,6 +428,7 @@ class PlatformAlertRuntime:
     grouping: Grouping
     labels: dict[str, str]
     annotations: dict[str, str]
+    send_resolved: bool
     # When each declarative client last read or wrote the alert, keyed by `ManagedClient` value.
     managed_via: dict[str, datetime] = field(default_factory=dict)
 

@@ -731,6 +731,7 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
             "managed_via",
         )
     )
@@ -750,9 +751,10 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             grouping=Grouping.from_stored(grouping),
             labels=labels,
             annotations=annotations,
+            send_resolved=send_resolved,
             managed_via=managed_clients.managed_via_of(managed_via),
         )
-        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, managed_via in rows
+        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, send_resolved, managed_via in rows
     }
 
 
