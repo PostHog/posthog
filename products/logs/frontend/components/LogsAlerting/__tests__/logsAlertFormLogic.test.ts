@@ -63,6 +63,7 @@ const MOCK_ALERT: LogsAlertConfigurationApi = {
     evaluation_periods: 2,
     datapoints_to_alarm: 1,
     cooldown_minutes: 10,
+    send_resolved: false,
     state: LogsAlertConfigurationStateEnumApi.NotFiring,
     check_interval_minutes: 5,
     next_check_at: null,
@@ -104,6 +105,7 @@ const VALID_FORM_VALUES: LogsAlertFormType = {
     evaluationPeriods: 1,
     datapointsToAlarm: 1,
     cooldownMinutes: 0,
+    sendResolved: false,
     scheduleRestriction: null,
     groupBy: 'none',
     maxInstances: 20,
@@ -130,6 +132,19 @@ describe('logsAlertFormLogic', () => {
             results: [],
             count: 0,
         })
+    })
+
+    it.each([
+        ['a new alert', null, false],
+        ['an alert the platform owns', { ...MOCK_ALERT, platform_owned: true }, false],
+        ['an alert the logs stack owns', MOCK_ALERT, true],
+    ])('disables the resolve toggle only when the logs stack owns the alert: %s', (_, alert, disabled) => {
+        const logic = logsAlertFormLogic({ alert })
+        logic.mount()
+
+        expect(Boolean(logic.values.sendResolvedDisabledReason)).toBe(disabled)
+
+        logic.unmount()
     })
 
     describe('errors validation', () => {
@@ -479,6 +494,7 @@ describe('logsAlertFormLogic', () => {
                     evaluation_periods: 1,
                     datapoints_to_alarm: 1,
                     cooldown_minutes: 0,
+                    send_resolved: false,
                 })
             )
         })
@@ -521,6 +537,7 @@ describe('logsAlertFormLogic', () => {
             expect(logic.values.alertForm.evaluationPeriods).toBe(MOCK_ALERT.evaluation_periods)
             expect(logic.values.alertForm.datapointsToAlarm).toBe(MOCK_ALERT.datapoints_to_alarm)
             expect(logic.values.alertForm.cooldownMinutes).toBe(MOCK_ALERT.cooldown_minutes)
+            expect(logic.values.alertForm.sendResolved).toBe(false)
         })
 
         it('shows error toast when partial update API throws', async () => {

@@ -1,4 +1,4 @@
-from products.warehouse_sources.sources.sdk import frozen, incremental_field
+from products.warehouse_sources.sources.sdk import IncrementalFieldType, frozen, incremental_field
 
 BASE_URL = "https://api.checklyhq.com"
 API_VERSION_V2 = "v2"
@@ -9,6 +9,20 @@ PAGE_SIZE = 100
 RESULT_HISTORY_SECONDS = 30 * 24 * 60 * 60
 ALERT_HISTORY_SECONDS = 30 * 24 * 60 * 60
 REPORT_HISTORY_DAYS = 90
+USAGE_PAGE_SIZE = 500
+USAGE_GROUP_BY = ("account", "usageTerm", "pricingRule", "checkType")
+USAGE_INCLUDE = ("runs", "monitorDays")
+USAGE_RUN_FIELDS = (
+    "totalRuns",
+    "finalRuns",
+    "retryRuns",
+    "cancelledRuns",
+    "degradedRuns",
+    "failedRuns",
+    "errorRuns",
+    "abortedRuns",
+    "overMaxResponseTimeRuns",
+)
 RESULT_FIELDS = (
     "id,name,checkId,created_at,startedAt,stoppedAt,hasFailures,hasErrors,isDegraded,"
     "isCancelled,overMaxResponseTime,runLocation,responseTime,checkRunId,attempts,resultType"
@@ -48,13 +62,24 @@ ENDPOINTS = {
         primary_keys=("incidentId", "id"),
         paginated=False,
     ),
+    "test_sessions": ChecklyEndpoint(path="/v1/test-sessions", cursor_paginated=True),
+    # v1 usage series is deprecated, so every version reads the v2 series.
+    "usage_series": ChecklyEndpoint(
+        path="/v2/usage/series",
+        primary_keys=("periodStart", "accountId", "usageTermsId", "pricingRuleKey", "checkType"),
+        cursor_paginated=True,
+    ),
 }
 INCREMENTAL_FIELDS = {
     "check_results": [incremental_field("created_at")],
     "check_alerts": [incremental_field("created_at")],
     "alert_notifications": [incremental_field("timestamp")],
     "check_reports": [incremental_field("bucketStart")],
+    "test_sessions": [incremental_field("created_at")],
+    "usage_series": [incremental_field("periodStart", IncrementalFieldType.Date)],
 }
+# Test sessions change status after they start, and Checkly can restate usage for recent days.
+INCREMENTAL_LOOKBACK_SECONDS = {"test_sessions": 24 * 60 * 60, "usage_series": 3 * 24 * 60 * 60}
 
 AUTH_ERRORS = {
     401: "Checkly rejected your API key. Create a new key and reconnect.",
