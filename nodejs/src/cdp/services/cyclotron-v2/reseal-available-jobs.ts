@@ -26,6 +26,7 @@ type Job = { id: string; teamId: number }
 const ring = (keys: string): EncryptedFields[] =>
     keys
         .split(',')
+        .map((key) => key.trim())
         .filter(Boolean)
         .map((key) => new EncryptedFields(key))
 
@@ -99,7 +100,7 @@ export type ResealReport = {
     after: Record<string, number>
 }
 
-// Covers due jobs as well as parked ones, so a dry run that reports no job on an older key means that key can go.
+// Covers due and claimed jobs too, so a dry run with no job on an older key means the queue no longer needs it.
 export async function resealAvailableJobs(
     pool: Pick<Pool, 'query'>,
     keys: { sealedStateKeys: string; saltKeys: string },
@@ -124,8 +125,8 @@ export async function resealAvailableJobs(
     const lastIdAtStart: string = newest[0]?.id ?? lastId
     for (;;) {
         const { rows } = await pool.query(
-            `SELECT id, team_id, state FROM cyclotron_jobs
-             WHERE status = 'available' AND state IS NOT NULL AND id > $1 AND id <= $3
+            `SELECT id, team_id, status, state FROM cyclotron_jobs
+             WHERE status IN ('available', 'running') AND state IS NOT NULL AND id > $1 AND id <= $3
              ORDER BY id LIMIT $2`,
             [lastId, batchSize, lastIdAtStart]
         )
@@ -137,6 +138,13 @@ export async function resealAvailableJobs(
             } catch {
                 // The error can quote decrypted state, so only the job id leaves this function.
                 report.unreadable.push(row.id)
+                continue
+            }
+            if (row.status === 'running') {
+                // The janitor can requeue a claimed job with this state, so it counts until a worker rewrites it.
+                const labels = result.before.map((label) => `running:${label}`)
+                count(report.before, labels)
+                count(report.after, labels)
                 continue
             }
             count(report.before, result.before)
@@ -168,10 +176,15 @@ export async function resealAvailableJobs(
 
 // Run with `node dist/cdp/services/cyclotron-v2/reseal-available-jobs.js [--apply]`.
 if (require.main === module) {
-    const pool = new Pool({ connectionString: defaultConfig.CYCLOTRON_NODE_DATABASE_URL })
+    const { CYCLOTRON_NODE_DATABASE_URL, CDP_SEALED_STATE_KEYS, ENCRYPTION_SALT_KEYS } = defaultConfig
+    if (!CYCLOTRON_NODE_DATABASE_URL || !CDP_SEALED_STATE_KEYS.trim() || !ENCRYPTION_SALT_KEYS.trim()) {
+        console.error('Set CYCLOTRON_NODE_DATABASE_URL, CDP_SEALED_STATE_KEYS and ENCRYPTION_SALT_KEYS.')
+        process.exit(1)
+    }
+    const pool = new Pool({ connectionString: CYCLOTRON_NODE_DATABASE_URL })
     resealAvailableJobs(
         pool,
-        { sealedStateKeys: defaultConfig.CDP_SEALED_STATE_KEYS, saltKeys: defaultConfig.ENCRYPTION_SALT_KEYS },
+        { sealedStateKeys: CDP_SEALED_STATE_KEYS, saltKeys: ENCRYPTION_SALT_KEYS },
         { apply: process.argv.includes('--apply') }
     )
         .then((report) => console.log(JSON.stringify(report)))

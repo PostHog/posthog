@@ -13,7 +13,7 @@ const OLD_SEAL = 'oldseal0oldseal0oldseal0oldseal0'
 const NEW_SEAL = 'newseal0newseal0newseal0newseal0'
 const OLD_SALT = 'oldsalt0oldsalt0oldsalt0oldsalt0'
 const NEW_SALT = 'newsalt0newsalt0newsalt0newsalt0'
-const ROTATED = { sealedStateKeys: `${NEW_SEAL},${OLD_SEAL}`, saltKeys: `${NEW_SALT},${OLD_SALT}` }
+const ROTATED = { sealedStateKeys: ` ,${NEW_SEAL}, ${OLD_SEAL}`, saltKeys: `${NEW_SALT}, ${OLD_SALT} ` }
 
 const TEAM_ID = 2
 
@@ -90,19 +90,19 @@ describe('resealAvailableJobs', () => {
         const dryRun = await resealAvailableJobs(pool, ROTATED)
 
         expect(dryRun).toEqual({
-            scanned: 4,
+            scanned: 5,
             changed: 3,
             written: 0,
             conflicts: 0,
             unreadable: [malformed.id],
-            before: { 'sealed:key1': 2, 'ref:key1': 3 },
-            after: { 'sealed:key0': 2, 'ref:key0': 3 },
+            before: { 'sealed:key1': 2, 'ref:key1': 3, 'running:sealed:key1': 1, 'running:ref:key1': 1 },
+            after: { 'sealed:key0': 2, 'ref:key0': 3, 'running:sealed:key1': 1, 'running:ref:key1': 1 },
         })
         expect(await storedState(plain.id)).toEqual(plainBefore)
 
         const applied = await resealAvailableJobs(pool, ROTATED, { apply: true })
 
-        expect(applied).toMatchObject({ scanned: 4, changed: 3, written: 3, conflicts: 0 })
+        expect(applied).toMatchObject({ scanned: 5, changed: 3, written: 3, conflicts: 0 })
         expect(await storedState(running.id)).toEqual(runningBefore)
         const newSalt = new EncryptedFields(NEW_SALT)
         for (const job of [sealed, plain, due]) {
