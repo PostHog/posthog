@@ -140,11 +140,14 @@ def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
     except Exception:
         GATEWAY_MODEL_LISTING_FETCHES.labels(outcome="failed").inc()
         logger.exception("tasks_llm_gateway_models_fetch_failed", gateway_product=product)
+        models = ()
+    else:
+        GATEWAY_MODEL_LISTING_FETCHES.labels(outcome="ok" if models else "empty").inc()
+
+    if not models:
         _cache_quietly(cache_key, last_good, _NEGATIVE_CACHE_TTL_SECONDS)
         return last_good
 
-    GATEWAY_MODEL_LISTING_FETCHES.labels(outcome="ok" if models else "empty").inc()
     _cache_quietly(cache_key, models, _CACHE_TTL_SECONDS)
-    if models:
-        _cache_quietly(f"{_LAST_GOOD_CACHE_KEY_PREFIX}:{product}", models, _LAST_GOOD_TTL_SECONDS)
+    _cache_quietly(f"{_LAST_GOOD_CACHE_KEY_PREFIX}:{product}", models, _LAST_GOOD_TTL_SECONDS)
     return models

@@ -124,12 +124,20 @@ def test_asks_the_gateway_when_the_cache_cannot_be_read() -> None:
         assert [model.id for model in list_gateway_models(_PRODUCT)] == ["gpt-6.2-sol"]
 
 
-def test_serves_the_last_listing_when_the_gateway_fails() -> None:
+@pytest.mark.parametrize(
+    "gateway",
+    [
+        pytest.param({"side_effect": RuntimeError("gateway down")}, id="an_unreachable_gateway"),
+        pytest.param({"return_value": _client([])}, id="an_answer_with_no_models"),
+    ],
+)
+def test_serves_the_last_listing_when_a_fetch_brings_no_models(gateway: dict[str, Any]) -> None:
     with patch(_BUILD_CLIENT, autospec=True, return_value=_client([_BARE_ROW])):
         served = list_gateway_models(_PRODUCT)
     cache.delete(_FRESH_KEY)
 
-    with patch(_BUILD_CLIENT, autospec=True, side_effect=RuntimeError("gateway down")):
+    with patch(_BUILD_CLIENT, autospec=True, **gateway):
+        assert list_gateway_models(_PRODUCT) == served
         assert list_gateway_models(_PRODUCT) == served
 
 
