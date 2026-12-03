@@ -5,9 +5,30 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-# Invisible characters outside Unicode category C: variation selectors (Mn) and blank Hangul fillers (Lo).
-_INVISIBLE_NON_CONTROL = frozenset(
-    [*map(chr, range(0xFE00, 0xFE10)), *map(chr, range(0xE0100, 0xE01F0)), "\u115f", "\u1160", "\u3164", "\uffa0"]
+# Unicode's Default_Ignorable_Code_Point property, which renderers draw as nothing. The standard
+# library has no lookup for it, and some of it sits outside category C.
+_DEFAULT_IGNORABLE = frozenset(
+    chr(point)
+    for first, last in (
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0FFF),
+    )  # fmt: skip
+    for point in range(first, last + 1)
 )
 
 
@@ -31,7 +52,7 @@ class Scenario(BaseModel):
             {
                 f"U+{ord(char):04X}"
                 for char in text
-                if char not in "\n\t" and (unicodedata.category(char)[0] == "C" or char in _INVISIBLE_NON_CONTROL)
+                if char not in "\n\t" and (unicodedata.category(char)[0] == "C" or char in _DEFAULT_IGNORABLE)
             }
         )
         if hidden:

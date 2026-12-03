@@ -120,7 +120,8 @@ def _write_private(out: Path, text: str) -> None:
 
 def _writable(out: Path) -> Path:
     """Checked before any request, because a failed write would lose drafts that were already paid for."""
-    if out.resolve().is_relative_to(Path(settings.BASE_DIR).resolve()):
+    # _write_private replaces the last component instead of following it, so only the parent may resolve.
+    if (out.parent.resolve() / out.name).is_relative_to(Path(settings.BASE_DIR).resolve()):
         raise CommandError("--out is inside this repository, which is public: write the scenarios outside it")
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +129,7 @@ def _writable(out: Path) -> Path:
         raise CommandError(f"--out cannot be written: {error.strerror}") from None
     if out.is_dir():
         raise CommandError("--out cannot be written: it is a directory")
-    if not os.access(out if out.exists() else out.parent, os.W_OK):
+    if not os.access(out.parent, os.W_OK):
         raise CommandError("--out cannot be written: permission denied")
     return out
 

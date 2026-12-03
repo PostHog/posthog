@@ -217,6 +217,7 @@ class TestDraftScenario(SimpleTestCase):
             ("a_direction_override_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent, success_criteria="\u202e" + DRAFT.success_criteria)), "invalid"),
             ("a_variation_selector_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + "\ufe01\U000e0101", success_criteria=DRAFT.success_criteria)), "invalid"),
             ("a_blank_hangul_filler_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent, success_criteria=DRAFT.success_criteria + "\u3164")), "invalid"),
+            ("default_ignorable_marks_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + "\u180b\u034f\u17b4", success_criteria=DRAFT.success_criteria)), "invalid"),
             ("a_reply_with_a_wrong_type_is_not_trusted", _drafter(_FakeMessages(_reply(json.dumps({"usable": "false", "intent": DRAFT.intent, "success_criteria": DRAFT.success_criteria})))), "invalid"),
             ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",), source="recorded")),
         ]
@@ -317,6 +318,33 @@ class TestGenerateCommand(SimpleTestCase):
 
         assert message in str(raised.exception)
         assert API_KEY not in str(raised.exception)
+
+    @parameterized.expand(
+        [
+            ("a_symlink_in_the_repository_to_a_private_path", "--out is inside this repository"),
+            ("a_writable_file_in_a_read_only_directory", "permission denied"),
+        ]
+    )
+    @override_settings(ANTHROPIC_API_KEY="sk-example")
+    def test_out_is_judged_by_the_entry_written_not_what_it_points_to(self, name: str, message: str) -> None:
+        directory = self.directory / "directory"
+        directory.mkdir()
+        out = directory / "out.yaml"
+        base_dir = settings.BASE_DIR
+        if name == "a_symlink_in_the_repository_to_a_private_path":
+            out.symlink_to(self.directory / "private.yaml")
+            base_dir = directory
+        else:
+            out.touch()
+            directory.chmod(0o500)
+            self.addCleanup(directory.chmod, 0o700)
+
+        with (
+            override_settings(BASE_DIR=base_dir),
+            mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
+            self.assertRaisesMessage(CommandError, message),
+        ):
+            self._run(out=out)
 
     def _run_with(self, drafter: Drafter, **options: object) -> str:
         def handler(request: httpx.Request) -> httpx.Response:
