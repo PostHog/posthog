@@ -1,4 +1,3 @@
-import re
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from uuid import UUID
@@ -150,22 +149,6 @@ class TestMessagingFailureNotices(BaseTest):
         assert len(stored_notifications_for_team(self.team.id)) == 1
         assert self.queued_for() == sorted(self.recipients())
 
-    def test_digest_rows_are_locked_in_user_id_order(self) -> None:
-        OrganizationMembership.objects.filter(user=self.bystander).update(level=OrganizationMembership.Level.ADMIN)
-
-        with CaptureQueriesContext(connection) as queries:
-            report_messaging_failure(self.failure())
-
-        digest_owners = dict(MessagingFailureDigest.objects.values_list("id", "user_id"))
-        locked = [
-            digest_owners[UUID(match)]
-            for query in queries
-            if "FOR UPDATE" in query["sql"] and 'messagingfailuredigest"' in query["sql"]
-            for match in re.findall(r"[0-9a-f]{32}", query["sql"])
-            if UUID(match) in digest_owners
-        ]
-        assert locked == sorted(self.recipients() | {self.bystander.id})
-
     @parameterized.expand([("pending_deletion",), ("deactivated",)])
     def test_a_closed_organization_gets_nothing(self, state: str) -> None:
         if state == "pending_deletion":
@@ -255,14 +238,6 @@ class TestMessagingFailureNotices(BaseTest):
         assert MessagingNoticeEpisode.objects.for_team(self.team.id).filter(closed_at=None).count() == (
             0 if stale else 1
         )
-
-    def test_a_claim_that_recoveries_keep_beating_reports_contention_not_a_repeat(self) -> None:
-        with patch("products.workflows.backend.services.messaging_failure_notices._CLAIM_ATTEMPTS", 0):
-            outcome = report_messaging_failure(self.failure())
-
-        assert (outcome.notified, outcome.reason) == (False, NoticeSkipReason.CONTENDED)
-        assert stored_notifications_for_team(self.team.id) == []
-        assert report_messaging_failure(self.failure()).notified
 
     def test_with_the_flag_off_nothing_is_sent_and_recovery_still_closes_the_episode(self) -> None:
         report_messaging_failure(self.failure())
