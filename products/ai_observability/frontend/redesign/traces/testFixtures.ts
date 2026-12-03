@@ -32,6 +32,7 @@ export function makeTraceListItem(overrides: Partial<TraceListItemApi> = {}): Tr
             latencyMs: 2310,
         },
         hasError: false,
+        isSlow: false,
         errorCount: 0,
         defaultNodeId: 'gen-1',
         firstError: null,
@@ -49,6 +50,7 @@ export function makeTraceListPage(ids: string[], overrides: Partial<TraceListApi
         items: ids.map((id) => makeTraceListItem({ id })),
         counts: null,
         nextCursor: null,
+        slowAfterMs: 10000,
         ...overrides,
     }
 }

@@ -3,7 +3,7 @@ from typing import Any
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
 
-# Kommo caps every list endpoint at 250 entities per response.
+# Kommo caps most list endpoints at 250 entities per response; chat templates cap at 50.
 PAGE_LIMIT = 250
 
 API_BASE_PATH = "/api/v4"
@@ -20,6 +20,7 @@ class KommoEndpoint:
     params: dict[str, Any] = field(default_factory=dict)
     # Endpoints that return their whole collection in one unpaginated response.
     paginated: bool = True
+    page_limit: int = PAGE_LIMIT
     # Endpoints read once per catalog: `path` carries a `{catalog_id}` placeholder that the
     # fan-out over the Catalogs endpoint fills in.
     per_catalog: bool = False
@@ -169,6 +170,33 @@ ENDPOINT_CONFIG: dict[str, KommoEndpoint] = {
         path=f"{API_BASE_PATH}/companies/tags",
         data_selector="_embedded.tags",
         primary_key=["id"],
+    ),
+    # Conversations, Salesbots and chat templates have no server-side timestamp filter, so they
+    # are full refresh.
+    "Conversations": KommoEndpoint(
+        path=f"{API_BASE_PATH}/talks",
+        data_selector="_embedded.talks",
+        primary_key=["talk_id"],
+    ),
+    "Salesbots": KommoEndpoint(
+        path=f"{API_BASE_PATH}/bots",
+        data_selector="_embedded.items",
+        primary_key=["id"],
+    ),
+    "ChatTemplates": KommoEndpoint(
+        path=f"{API_BASE_PATH}/chats/templates",
+        data_selector="_embedded.chat_templates",
+        primary_key=["id"],
+        params={"with": "reviews"},
+        page_limit=50,
+    ),
+    # Without `language_code` the names come back in the token owner's interface language.
+    "EventTypes": KommoEndpoint(
+        path=f"{API_BASE_PATH}/events/types",
+        data_selector="_embedded.events_types",
+        primary_key=["key"],
+        params={"language_code": "en"},
+        paginated=False,
     ),
 }
 

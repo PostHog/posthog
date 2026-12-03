@@ -1071,8 +1071,8 @@ Note: Read every documented insight type and compared it with overviewPlays and 
 
 Re-audited 2026-11-19 against: <https://docs.arcade.software/kb/leverage/advanced-features/rest-api/insights-api.md>
 
-- [ ] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
-- [ ] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
+- [x] `Play time by custom link (POST /insights, type=playTimeByCustomLinkId)` — average play time per shared link, completes the custom link views and plays tables (low)
+- [x] `Play time by team (POST /insights, type=playTimeByTeam)` — one row of average play time for the whole team and period; Pro plan (low)
 
 Note (2026-11-19): Listed all 14 insight types in the Insights API page and the REST API page (/teams, /users, /arcades). The plays type overlaps overviewPlays that flow_engagement already syncs. teamPlayedFlowsForIps needs a list of IPs as input, so it is not a table. playTimeByCustomLinkId needs a flowId and date range per request like the other custom link reports. Insights need an Enterprise workspace.
 
@@ -2984,16 +2984,18 @@ Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/chargebee/open
 - [x] `Item families (GET /item_families)` — lookup resolving the item_family_id carried on items (medium)
 - [x] `Promotional credits (GET /promotional_credits)` — credit grants and deductions on customer accounts (medium)
 - [x] `Payment sources (GET /payment_sources)` — customer payment methods with type and status, resolves payment_source_id on subscriptions and transactions (medium)
-- [ ] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
+- [x] `Quotes (GET /quotes)` — sales quotes and their status for quote-to-subscription analysis (low)
 - [x] `Usages (GET /usages)` — metered usage records on subscriptions for classic usage billing (medium)
 - [x] `Features (GET /features)` — feature catalog behind entitlements (low)
-- [ ] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
+- [x] `Unbilled charges (GET /unbilled_charges)` — charges queued for the next invoice (low)
 
 Note (2026-11-19): Listed all GET routes in the pc_v2 OpenAPI spec and removed the ones we sync or that need a parent id (ledger_operations, grant_blocks, ramps, addresses). The list routes above need no required filter. Usages may need a filter such as subscription id in practice, so check before building. Existing appendix skips (email_logs, ledger_entries, metered_features) are not repeated. Gateway logs, hosted pages and webhook endpoints were excluded as plumbing.
 
 Note (2026-11-22): Credit notes, coupons, payment sources and usages were built. The pc_v2 spec gives `GET /usages` no required filter, so it is a site-wide list. A usage is read through `/subscriptions/{id}/usages`, so the table keys on `subscription_id` and `id`. Coupons sync as full refresh only, because a coupon's `updated_at` does not change when its `redemptions` count changes.
 
 Note (2026-12-02): Coupon codes, item families, promotional credits and features were built. Item families sync incrementally on `updated_at`, and promotional credits on `created_at`, because each credit entry is immutable. Features and coupon codes have no server-side timestamp filter, so they sync as full refresh only. Coupon codes have no `id`, so that table keys on `code`, which the API documents as unique.
+
+Note (2026-12-02): Quotes and unbilled charges were built. Quotes sync incrementally on `updated_at` with `include_deleted=true`. Unbilled charges have no timestamp filter, so they sync as full refresh only.
 
 ## Chargedesk — adequate
 
@@ -3117,7 +3119,7 @@ Note: Fetched the official OpenAPI document and checked all GET paths, including
 
 ## Checkmarx — gaps
 
-Today (18): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
+Today (24): `api_security_risks`, `application_rules`, `application_tags`, `applications`, `audit_events`, `custom_states`, `dast_environments`, `dast_scans`, `policies`, `policy_evaluations`, `project_branches`, `project_last_scans`, `project_tags`, `projects`, `result_severities`, `result_states`, `result_statuses`, `risks`, `sast_predicates_changelog`, `sast_scan_metadata`, `sast_scan_metrics`, `scan_results`, `scan_results_summary`, `scans`
 
 Diffed against: <https://checkmarx.stoplight.io/docs/checkmarx-one-api-reference-guide>
 
@@ -3125,14 +3127,14 @@ Diffed against: <https://checkmarx.stoplight.io/docs/checkmarx-one-api-reference
 - [x] `Lists API (Retrieve list of states / statuses / severities)` — lookup tables that decode the state, status and severity ids already present on scan_results (high)
 - [x] `Custom States (Retrieve custom states)` — lookup for tenant-defined triage states; without it custom-state results are unreadable ids (high)
 - [x] `Applications - Retrieve list of application rules` — lookup resolving which projects roll into which application; today the applications-to-projects edge is missing (high)
-- [ ] `Projects - Retrieve list of branches (and Retrieve last scan)` — branch dimension for scans; per-branch vulnerability trend is a core use case (medium)
+- [x] `Projects - Retrieve list of branches (and Retrieve last scan)` — branch dimension for scans; per-branch vulnerability trend is a core use case (medium)
 - [x] `SAST Metadata (Retrieve scans metadata, Retrieve scan metrics)` — LOC scanned, engine config and scan metrics - the denominators for density metrics (medium)
-- [ ] `Policy Management (Retrieve all policies, policy violation details, policy violation summary)` — policy breaches per scan, the compliance-reporting object (medium)
+- [x] `Policy Management (Retrieve all policies, policy violation details, policy violation summary)` — policy breaches per scan, the compliance-reporting object (medium) Retrieve policy violation details skipped: it adds finding-level detail only for SAST and SCA scans, which `scan_results` and `policy_evaluations` already cover, at one more request per scan.
 - [x] `Projects and Applications - Retrieve list of tags` — tag lookup used to group projects/applications by team or business unit (medium)
 - [x] `Audit Trail - Get a list of audit events` — who changed project config, presets or triage state, correlatable to result changes (medium)
-- [ ] `DAST Scans and DAST Results` — an entire scanner's scans and findings are unreachable today (medium)
+- [x] `DAST Scans and DAST Results` — an entire scanner's scans and findings are unreachable today (medium) DAST results skipped: DAST scans have no date filter, so each sync would read the results of every historic scan of every environment (two fan-out levels).
 - [x] `API Security Scan Results (Retrieve API Security risks, Get all api scan Metadata)` — API risk findings and the sensitive/undocumented API counts (medium) Get all api scan Metadata skipped: it returns filter options for the UI (`{column, options: [{value, label}]}`), not scan data.
-- [ ] `Risk Orchestration (Retrieve risks, Retrieve aggregated risks)` — cross-scanner aggregated risk view used for posture reporting (low)
+- [x] `Risk Orchestration (Retrieve risks, Retrieve aggregated risks)` — cross-scanner aggregated risk view used for posture reporting (low) Retrieve aggregated risks skipped: its counters are a GROUP BY of the `risks` table.
 
 Note: `sast_predicates_changelog` is ticked against the bulk route
 (`GET /api/sast-results-predicates/changelog?entityType=projectID&history=true`), fanned out over
@@ -8598,10 +8600,10 @@ Note: Parsed the official llms.txt operation index and OpenAPI blocks in linked 
 
 Re-audited 2026-11-19 against: <https://developers.kommo.com/llms.txt>
 
-- [ ] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium)
-- [ ] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low)
-- [ ] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low)
-- [ ] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low)
+- [x] `Conversations (GET /api/v4/talks)` — chat conversations linked to leads and contacts, for response and volume analysis (medium). Added as `Conversations` (full refresh).
+- [x] `Salesbots (GET /api/v4/bots)` — automation bot definitions (low). Added as `Salesbots` (full refresh).
+- [x] `Chat templates (GET /api/v4/chats/templates)` — message templates configured for chat channels (low). Added as `ChatTemplates` (full refresh).
+- [x] `Event types (GET /api/v4/events/types)` — lookup for the type column on Events (low). Added as `EventTypes` (full refresh).
 
 Note (2026-11-19): Parsed the llms.txt operation index and fetched the reference pages as .md to confirm each path. Entity lists, notes, tags, custom fields, field groups and catalogs are already synced. Excluded widgets, webhooks, Drive files (separate host), chat history (needs channel secret, recorded as skipped) and per-record routes. Loss reasons and sources may be embedded on lead payloads only when requested, so the lookup tables are the clean source of names. Loss reasons, roles and lead sources are left out: the leads and users tables already embed them through the with= parameter.
 
@@ -10229,13 +10231,13 @@ Today (13): `assets`, `dimension_values`, `dimensions`, `errors`, `live_streams`
 
 Diffed against: <https://storage.googleapis.com/stainless-sdk-openapi-specs/mux/mux-d9ec974ac41da39a8bc9920a266615453f948fec82e03a1d9d4ffc0ae5f372c5.yml>
 
-- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high)
+- [ ] `/data/v1/exports/views` — daily raw video-view exports — the bulk path for getting full view-level data into a warehouse (high). Skipped: it lists signed, expiring download links to daily CSV files, not rows; view rows already sync as `video_views`.
 - [x] `/data/v1/metrics/{METRIC_ID}/breakdown` — Mux Data's headline output: any metric broken down by dimension (country, CDN, player) (high)
 - [x] `/data/v1/metrics/{METRIC_ID}/timeseries` — metric over time — the core QoE trend series (high)
 - [x] `/data/v1/dimensions and /data/v1/dimensions/{DIMENSION_ID}/elements` — lookup enumerating valid dimensions and their values, needed to interpret breakdowns and view rows (high)
-- [ ] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high)
-- [ ] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium)
-- [ ] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium)
+- [x] `/video/v1/delivery-usage` — delivery minutes per asset — the billing/usage fact table (high). Added as `delivery_usage` (one settled UTC day per request, incremental on `timeframe_start`).
+- [x] `/data/v1/metrics/{METRIC_ID}/overall` — aggregate metric value plus total watch time and view count for a window (medium). Added as `metric_overall` (fan-out over every metric).
+- [x] `/data/v1/incidents (+ /incidents/{id}/related)` — detected delivery incidents with affected-view counts (medium). Added as `incidents`; `/related` not added, as it returns incident rows this table already holds.
 - [ ] `/video/v1/assets/{ASSET_ID}/playback-ids (or /video/v1/playback-ids/{PLAYBACK_ID})` — lookup mapping the playback ids on video_views back to assets (medium)
 - [ ] `/data/v1/annotations` — user annotations marking releases/incidents on metric timelines (medium)
 - [ ] `/data/v1/filters` — legacy filter/value lookup still used to validate view query filters (low)
