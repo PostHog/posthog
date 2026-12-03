@@ -90,9 +90,7 @@ async def harmonic_request(
     """Make a gated, recorded Harmonic request on an existing session. ``source`` attributes the
     call to a subsystem; callers own auth (the ``apikey`` header, never a URL query param — a
     URL-borne key leaks into aiohttp exception telemetry)."""
-    # Harmonic bills one account-wide budget, so every call carries the same scope. AsyncEgressClient
-    # skips its gate entirely on a falsy scope, and Harmonic has no per-caller identity to gate on
-    # instead, so this constant is what keeps every Harmonic call gated.
+    # Harmonic bills one account-wide budget, so every call carries the same scope.
     timed_session = cast(
         aiohttp.ClientSession, _TimedHarmonicSession(session, source=source, priority=priority, endpoint=endpoint)
     )
