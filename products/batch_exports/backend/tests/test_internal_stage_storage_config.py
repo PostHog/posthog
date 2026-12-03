@@ -1,9 +1,13 @@
+import asyncio
+import pathlib
 import datetime as dt
 
 import pytest
 from unittest.mock import AsyncMock, patch
 
 from django.test.utils import override_settings
+
+from botocore.exceptions import NoCredentialsError
 
 from posthog.credentials import AWSKeyPair
 from posthog.temporal.common.clickhouse import ClickHouseClient
@@ -160,7 +164,7 @@ def test_s3_endpoint_url_self_hosted_uses_configured_endpoint_not_localhost() ->
         assert _get_s3_endpoint_url() == OBJECT_STORAGE_ENDPOINT
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="function")
 async def test_s3_client_ignores_proxy_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("http_proxy", "https_proxy", "no_proxy", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
@@ -176,6 +180,55 @@ async def test_s3_client_ignores_proxy_environment(monkeypatch: pytest.MonkeyPat
         async with get_s3_client() as s3_client:
             proxy_config = s3_client._endpoint.http_session._proxy_config
             assert proxy_config.proxy_url_for(AWS_OBJECT_STORAGE_ENDPOINT) is None
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_concurrent_borrowers_share_one_s3_client() -> None:
+    async def borrow() -> object:
+        async with get_s3_client() as s3_client:
+            return s3_client
+
+    first, second = await asyncio.gather(borrow(), borrow())
+    third = await borrow()
+
+    assert first is second is third
+
+
+@pytest.mark.asyncio(loop_scope="function")
+@pytest.mark.timeout(30)
+async def test_keyless_s3_client_recovers_once_credentials_resolve(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    for name in (
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_PROFILE",
+        "AWS_ROLE_ARN",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "config"))
+
+    with override_settings(
+        CLOUD_DEPLOYMENT="US",
+        DEBUG=False,
+        TEST=False,
+        BATCH_EXPORT_OBJECT_STORAGE_ENDPOINT=AWS_OBJECT_STORAGE_ENDPOINT,
+        BATCH_EXPORT_OBJECT_STORAGE_REGION="eu-north-1",
+    ):
+        with pytest.raises(NoCredentialsError):
+            async with get_s3_client():
+                pass
+
+        monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-access-key")
+        monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret-key")
+        async with get_s3_client() as s3_client:
+            assert s3_client.meta.region_name == "eu-north-1"
 
 
 @pytest.mark.parametrize(

@@ -46,6 +46,13 @@ class FakeStreamingBody:
     def __init__(self, data: bytes, fail_after_bytes: int | None = None) -> None:
         self._data = data
         self._fail_after_bytes = fail_after_bytes
+        self.closed = False
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *exc_info) -> None:
+        self.closed = True
 
     def iter_chunks(self, chunk_size: int):
         async def chunks():
@@ -69,6 +76,7 @@ class FakeS3Client:
         self._fail_after_bytes_per_attempt = fail_after_bytes_per_attempt or []
         self._get_counts: collections.Counter[str] = collections.Counter()
         self.get_object_requests: list[tuple[str, str | None, str | None]] = []
+        self.bodies: list[FakeStreamingBody] = []
 
     async def get_object(self, Bucket: str, Key: str, Range: str | None = None, IfMatch: str | None = None) -> dict:
         attempt = self._get_counts[Key]
@@ -81,8 +89,10 @@ class FakeS3Client:
         fail_after_bytes = (
             self._fail_after_bytes_per_attempt[attempt] if attempt < len(self._fail_after_bytes_per_attempt) else None
         )
+        body = FakeStreamingBody(self._objects[Key][offset:], fail_after_bytes)
+        self.bodies.append(body)
         return {
-            "Body": FakeStreamingBody(self._objects[Key][offset:], fail_after_bytes),
+            "Body": body,
             "ContentLength": len(self._objects[Key]) - offset,
             "ETag": FAKE_ETAG,
         }
@@ -198,6 +208,7 @@ async def test_stream_record_batches_from_s3_resumes_across_multiple_failures():
         (f"bytes={offsets[0]}-", FAKE_ETAG),
         (f"bytes={offsets[1]}-", FAKE_ETAG),
     ]
+    assert [body.closed for body in fake_s3_client.bodies] == [True, True, True]
 
 
 async def test_resume_staging_file_short_circuits_when_fully_consumed():
@@ -236,6 +247,12 @@ class _FailOnceStreamingBody:
         self._body = body
         self._fail_after_bytes = fail_after_bytes
         self._emit_chunk_size = emit_chunk_size
+
+    async def __aenter__(self):
+        return await self._body.__aenter__()
+
+    async def __aexit__(self, *exc_info):
+        return await self._body.__aexit__(*exc_info)
 
     def iter_chunks(self, chunk_size: int):
         async def chunks():

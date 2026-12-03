@@ -4,7 +4,11 @@ import uuid
 import socket
 import typing
 import asyncio
+import weakref
 import datetime as dt
+import functools
+import contextvars
+import collections.abc
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 
@@ -13,6 +17,8 @@ from django.conf import settings
 import aioboto3
 from aiobotocore.config import AioConfig
 from aiobotocore.httpsession import AIOHTTPSession as BaseAIOHTTPSession
+from aiobotocore.session import get_session as get_botocore_session
+from botocore.exceptions import NoCredentialsError
 from opentelemetry import trace
 from temporalio import activity
 
@@ -29,6 +35,7 @@ from products.batch_exports.backend.events_table import (
 from products.batch_exports.backend.temporal.utils import make_retryable_with_exponential_backoff
 
 if typing.TYPE_CHECKING:
+    from types_aiobotocore_s3.client import S3Client
     from types_aiobotocore_s3.type_defs import ObjectIdentifierTypeDef
 
 from structlog.contextvars import bind_contextvars
@@ -259,29 +266,130 @@ class AIOHTTPSession(BaseAIOHTTPSession):
         self._connector_args["socket_factory"] = socket_factory  # type: ignore[attr-defined]
 
 
+@frozen
+class _InternalStageS3Config:
+    endpoint_url: str
+    region: str | None
+    credentials: AWSKeyPair | None
+
+    @classmethod
+    def from_settings(cls) -> "_InternalStageS3Config":
+        return cls(
+            endpoint_url=_get_s3_endpoint_url(),
+            region=settings.BATCH_EXPORT_OBJECT_STORAGE_REGION,
+            credentials=_get_s3_credentials(),
+        )
+
+
 @asynccontextmanager
-async def get_s3_client():
-    """Async context manager for creating and managing an S3 client."""
-    credentials = _get_s3_credentials()
-    session = aioboto3.Session()
+async def _create_s3_client(config: _InternalStageS3Config) -> collections.abc.AsyncIterator["S3Client"]:
+    botocore_session = get_botocore_session()
+    session = aioboto3.Session(botocore_session=botocore_session)
     async with session.client(
         "s3",
-        aws_access_key_id=credentials.access_key_id if credentials else None,
-        aws_secret_access_key=credentials.secret_access_key if credentials else None,
-        endpoint_url=_get_s3_endpoint_url(),
-        region_name=settings.BATCH_EXPORT_OBJECT_STORAGE_REGION,
+        aws_access_key_id=config.credentials.access_key_id if config.credentials else None,
+        aws_secret_access_key=config.credentials.secret_access_key if config.credentials else None,
+        endpoint_url=config.endpoint_url,
+        region_name=config.region,
         # aiobotocore defaults keepalive_timeout to 12 seconds, which can be low for
         # slower batch exports.
         config=AioConfig(
             connect_timeout=60,
             read_timeout=300,
+            # All activities on the worker share this client. A limit of 0 removes the pool limit,
+            # so one activity that holds connections open cannot block the requests of other activities.
+            # The producer limits the concurrent reads of each activity.
+            max_pool_connections=0,
             connector_args={"keepalive_timeout": 30},
             http_session_cls=AIOHTTPSession,
             # connect directly to our internal stage without any egress proxy
             proxies={},
         ),
     ) as s3_client:
+        # Without keys, the client resolves credentials once from the provider chain. A provider such
+        # as the instance metadata service returns no credentials when it is briefly unavailable, and
+        # the client then fails every request. Raise here so the shared client is not kept without
+        # credentials. The check runs after the client exists because the session builds STS-based
+        # providers with the region of its last client.
+        if config.credentials is None and await botocore_session.get_credentials() is None:
+            raise NoCredentialsError()
         yield s3_client
+
+
+class _InternalStageS3Clients:
+    def __init__(self) -> None:
+        self._clients: dict[_InternalStageS3Config, asyncio.Future[S3Client]] = {}
+        self._holders: set[asyncio.Task[None]] = set()
+
+    async def get(self, config: _InternalStageS3Config) -> "S3Client":
+        client = self._clients.get(config)
+        if client is None:
+            client = asyncio.get_running_loop().create_future()
+            self._clients[config] = client
+            # An empty context stops the holder from keeping the first activity's context (logger
+            # bindings, the Temporal activity context) alive for the life of the worker.
+            holder = asyncio.create_task(self._hold(config, client), context=contextvars.Context())
+            self._holders.add(holder)
+            holder.add_done_callback(functools.partial(self._release, config, client), context=contextvars.Context())
+        # Without the shield, a cancelled caller cancels the shared future for every other caller.
+        return await asyncio.shield(client)
+
+    async def _hold(self, config: _InternalStageS3Config, client: "asyncio.Future[S3Client]") -> None:
+        async with _create_s3_client(config) as s3_client:
+            client.set_result(s3_client)
+            try:
+                # The event loop cancels this task when it shuts down. The cancellation exits the
+                # context manager, which closes the client and its connections.
+                await asyncio.get_running_loop().create_future()
+            finally:
+                # Forget the client before it starts to close, so no caller borrows a closing client.
+                self._forget(config, client)
+
+    def _release(
+        self, config: _InternalStageS3Config, client: "asyncio.Future[S3Client]", holder: asyncio.Task[None]
+    ) -> None:
+        self._holders.discard(holder)
+        self._forget(config, client)
+        if holder.cancelled():
+            client.cancel()
+            return
+        error = holder.exception()
+        if error is None:
+            return
+        if client.done():
+            LOGGER.error("Failed to close the internal stage S3 client", exc_info=error)
+        else:
+            client.set_exception(error)
+
+    def _forget(self, config: _InternalStageS3Config, client: "asyncio.Future[S3Client]") -> None:
+        if self._clients.get(config) is client:
+            del self._clients[config]
+
+
+# The client's HTTP session keeps a strong reference to its loop, so a loop that closes without
+# cancelling the holder stays reachable through its own value. _evict_closed_event_loops removes it.
+_CLIENTS_BY_LOOP: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _InternalStageS3Clients] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _evict_closed_event_loops() -> None:
+    for closed_loop in [loop for loop in _CLIENTS_BY_LOOP if loop.is_closed()]:
+        del _CLIENTS_BY_LOOP[closed_loop]
+
+
+@asynccontextmanager
+async def get_s3_client() -> collections.abc.AsyncIterator["S3Client"]:
+    """Borrow the internal stage S3 client of the running event loop.
+
+    The client stays open after the context exits, so callers must close each response body they open.
+    """
+    loop = asyncio.get_running_loop()
+    _evict_closed_event_loops()
+    clients = _CLIENTS_BY_LOOP.get(loop)
+    if clients is None:
+        clients = _CLIENTS_BY_LOOP[loop] = _InternalStageS3Clients()
+    yield await clients.get(_InternalStageS3Config.from_settings())
 
 
 async def _delete_all_from_bucket_with_prefix(bucket_name: str, key_prefix: str):
