@@ -193,7 +193,7 @@ export const MessagingSendEmailCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
+ * Send one push notification from a push template made transactional to every device of one person. `message_data` fills the template's `{{ variables.* }}` placeholders. Transactional push notifications skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the notification twice. Needs the `messaging:write` scope.
  * @summary Send a transactional push notification
  */
 export const messagingSendPushCreateBodyDistinctIdMax = 400
