@@ -163,27 +163,24 @@ function unreachable(network: LoginNetwork, failure: string, hint: string, exitC
     )
 }
 
-function proxyRefused(network: LoginNetwork & { proxy: ProxyRoute }, status: number): HogError {
+function proxyRefused(network: LoginNetwork & { proxy: ProxyRoute }, status: number, refusedBy: string): HogError {
     const { proxy } = network
     const hint =
         status === 407
             ? `Put the user name and password for ${throughProxy(proxy)} in ${proxy.variable}, as http://user:password@host:port.`
             : allowHost(network)
-    return unreachable(
-        network,
-        `${throughProxy(proxy)} refused the connection with HTTP ${status}.`,
-        hint,
-        EXIT_NEEDS_PERSON
-    )
+    return unreachable(network, `${refusedBy} refused the connection with HTTP ${status}.`, hint, EXIT_NEEDS_PERSON)
 }
 
-// Bun's fetch returns a proxy's refusal of the tunnel as if PostHog sent it. PostHog's own refusals
-// carry an OAuth error body, and a proxy's don't.
+// Bun's fetch returns a proxy's refusal of the tunnel as if PostHog sent it. PostHog's login view refuses
+// with an OAuth error body, but its region block doesn't, so a 403 without one can come from either.
 function notStarted(network: LoginNetwork, response: HttpResponse, error: OAuthError | undefined): HogError {
     const { host, proxy, retry } = network
     const fromPostHog = error?.error !== undefined
     if (proxy && !fromPostHog && PROXY_REFUSALS.has(response.status)) {
-        return proxyRefused({ ...network, proxy }, response.status)
+        const refusedBy =
+            response.status === 407 ? throughProxy(proxy) : `${throughProxy(proxy)}, or PostHog behind it,`
+        return proxyRefused({ ...network, proxy }, response.status, refusedBy)
     }
     const reason = error?.error_description ? ` ${escapeControls(error.error_description)}` : ''
     const hint =
@@ -205,7 +202,7 @@ function connectionFailed(network: LoginNetwork, error: NetworkError): HogError 
     const { host, proxy, retry } = network
     const code = ` (${error.reason})`
     if (error.proxyStatus !== undefined && proxy && PROXY_REFUSALS.has(error.proxyStatus)) {
-        return proxyRefused({ ...network, proxy }, error.proxyStatus)
+        return proxyRefused({ ...network, proxy }, error.proxyStatus, throughProxy(proxy))
     }
     // A timeout can pass, so it stays a `network_error` that callers may retry.
     if (error.timedOut) {

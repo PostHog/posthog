@@ -229,13 +229,13 @@ describe('hog auth login', () => {
 
     test.each([
         [
-            'a proxy that refuses the tunnel names the host to allow through it',
+            'a 403 behind a proxy without a PostHog error names the host to allow, without ruling out PostHog',
             PROXY,
             () => REFUSED_BY_PROXY,
             EXIT_NEEDS_PERSON,
             {
                 code: 'host_unreachable',
-                message: REFUSED_MESSAGE,
+                message: `hog couldn't reach ${US} to start a login: the proxy at ${PROXY_ORIGIN}, or PostHog behind it, refused the connection with HTTP 403.`,
                 hint: expect.stringContaining(ALLOW_THROUGH_PROXY),
                 host: US,
                 proxy: PROXY_ORIGIN,
