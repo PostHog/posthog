@@ -30,6 +30,17 @@ posthog/temporal/ai_observability/trace_clustering/
 
 ## Overview
 
+### Daily generation trends pilot
+
+The `llma-generation-trend-pilot` schedule starts at 07:00 UTC. It uses the generation clustering workflow with a separate workflow ID. Enable the server flag `ai-observability-generation-trends` for the `generation-trend-scheduler` identity. Its JSON payload selects the deployment, project and generation job, for example `{"US":{"123":["00000000-0000-4000-8000-000000000001"]}}`. Local development uses the `DEV` key. The project must have clustering enabled and AI processing consent.
+
+1. On first enable, the coordinator processes the last 14 closed UTC days in order. A generation belongs to its event day. Each day includes up to 1,500 distinct generations with an embedding prepared for the job and its current filters by 06:00 UTC the following day. A deterministic hash orders the sample. Days with fewer than ten samples are recorded as too small to cluster.
+2. The worker runs the existing UMAP and HDBSCAN implementations. BERTrend compares the mean original-space embedding of each daily group with the stored founding vectors. A cosine similarity of at least 0.90 continues the closest trend. Several daily groups can continue one trend. Noise stays unassigned.
+3. Postgres stores the stable IDs, titles, vector pointers, daily counts and up to three example generation IDs per group per day. ClickHouse stores the founding vectors in the existing large-embedding table. A matching vector is copied forward, unchanged, after 28 days. Pointers older than 60 days are retired from matching, ahead of the table's three-month TTL. Historical counts retain their original IDs.
+4. A daily `$ai_generation_trend_day` event records the sampled membership in ClickHouse and contributes one generated AI event to project usage. Postgres retains the membership until Kafka acknowledges delivery. Retries reuse the event ID and timestamp. The generation clusters page displays the last 30 finalized daily snapshots. Each percentage uses all sampled generations that day, including noise.
+
+Disabling the flag or job stops new pilot days. Changing the job filters uses a separate history. Deleting the job cascades its Postgres trend records. ClickHouse vectors expire under the embedding table's retention policy.
+
 This workflow implements trace clustering for AI observability:
 
 1. **Fetch trace IDs and embeddings** - Query trace IDs and embeddings via HogQL from the document embeddings table

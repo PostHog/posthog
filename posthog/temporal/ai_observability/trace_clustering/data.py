@@ -179,6 +179,52 @@ def fetch_item_embeddings_for_clustering(
     return item_ids, embeddings_map, batch_run_ids_map
 
 
+def fetch_daily_generation_sample(
+    team: Team, job_id: str, job_scope: str, start: datetime, end: datetime, cutoff: datetime, limit: int
+) -> list[tuple[str, str, list[float]]]:
+    query = parse_select("""
+        SELECT splitByString('::', document_id)[1] AS generation_id,
+               argMax(tuple(content, embedding), tuple(inserted_at, timestamp)) AS prepared
+        FROM raw_document_embeddings
+        WHERE product = {product} AND document_type = {document_type} AND model_name = {model}
+          AND timestamp >= {start} AND timestamp < {cutoff} AND inserted_at < {cutoff}
+          AND JSONExtractString(metadata, 'job_id') = {job}
+          AND JSONExtractString(metadata, 'job_scope') = {scope}
+          AND length(embedding) = 3072
+          AND globalIn(splitByString('::', document_id)[1], (
+              SELECT DISTINCT toString(uuid) FROM events
+              WHERE event = '$ai_generation' AND timestamp >= {start} AND timestamp < {end}
+          ))
+        GROUP BY generation_id ORDER BY cityHash64(generation_id), generation_id LIMIT {limit}
+    """)
+    values = {
+        "product": constants.LLMA_TRACE_PRODUCT,
+        "document_type": constants.LLMA_GENERATION_DOCUMENT_TYPE,
+        "model": "text-embedding-3-large-3072",
+        "start": start,
+        "end": end,
+        "cutoff": cutoff,
+        "job": job_id,
+        "scope": job_scope,
+        "limit": limit,
+    }
+    with tags_context(product=Product.LLM_ANALYTICS, feature=Feature.QUERY, team_id=team.id):
+        result = execute_hogql_query(
+            query_type="DailyGenerationTrendSample",
+            query=query,
+            team=team,
+            placeholders={key: ast.Constant(value=value) for key, value in values.items()},
+            workload=Workload.OFFLINE,
+            settings=HogQLGlobalSettings(max_execution_time=CLUSTERING_QUERY_MAX_EXECUTION_TIME),
+        )
+    if result.error:
+        raise RuntimeError(result.error)
+    return [
+        (gid, content.partition("\n")[0].removeprefix("Title:").strip()[:300], vector)
+        for gid, (content, vector) in result.results or []
+    ]
+
+
 def _as_iso_timestamp(value: object) -> str:
     """Return a ``trace_timestamp`` property value as an ISO 8601 string.
 

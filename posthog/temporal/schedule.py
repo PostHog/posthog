@@ -35,6 +35,7 @@ from posthog.temporal.ai_observability.eval_reports.schedule import (
 from posthog.temporal.ai_observability.trace_clustering import constants as trace_clustering_constants
 from posthog.temporal.ai_observability.trace_clustering.schedule import (
     create_generation_clustering_coordinator_schedule,
+    create_generation_trend_pilot_schedule,
     create_trace_clustering_coordinator_schedule,
 )
 from posthog.temporal.ai_observability.trace_summarization import constants as trace_summarization_constants
@@ -759,6 +760,7 @@ if settings.DEBUG or is_cloud():
     schedules.append(create_batch_generation_summarization_schedule)
     schedules.append(create_trace_clustering_coordinator_schedule)
     schedules.append(create_generation_clustering_coordinator_schedule)
+    schedules.append(create_generation_trend_pilot_schedule)
 
 if settings.CLOUD_DEPLOYMENT:
     schedules.append(create_run_usage_reports_schedule)

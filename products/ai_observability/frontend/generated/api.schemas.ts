@@ -5607,6 +5607,23 @@ export interface PatchedClusteringJobApi {
     readonly updated_at?: string
 }
 
+export interface GenerationTrendGroupApi {
+    id: string
+    title: string
+    count: number
+    examples: string[]
+}
+
+export interface GenerationTrendDayApi {
+    job_id: string
+    job_name: string
+    day: string
+    sampled: number
+    clustered: boolean
+    unassigned: number
+    groups: GenerationTrendGroupApi[]
+}
+
 export type ClusteringRunRequestApiEventFiltersItem = { [key: string]: unknown }
 
 /**

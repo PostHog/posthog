@@ -20,6 +20,7 @@ import { clustersLogic } from './clustersLogic'
 import { ClustersTable } from './ClustersTable'
 import { CLUSTERED_ITEM_LABELS } from './constants'
 import { EvaluationFilterBar } from './EvaluationFilterBar'
+import { GenerationTrendHistory } from './GenerationTrendHistory'
 import { getJobIdFromRunId } from './types'
 
 export function ClustersView(): JSX.Element {
@@ -133,6 +134,7 @@ export function ClustersView(): JSX.Element {
                 </div>
             )}
             <EvaluationFilterBar />
+            {clusteringLevel === 'generation' && <GenerationTrendHistory />}
             {filteredSortedClusters.length > 0 ? (
                 <div
                     className={

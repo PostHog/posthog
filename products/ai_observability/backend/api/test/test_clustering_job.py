@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 
 from posthog.test.base import APIBaseTest
 from unittest.mock import AsyncMock, patch
@@ -9,6 +10,9 @@ from parameterized import parameterized
 from rest_framework import status
 
 from products.ai_observability.backend.api.clustering_job import ClusteringJobSerializer
+from products.ai_observability.backend.logic.clustering.scope import scope_key
+from products.ai_observability.backend.logic.clustering.trend_config import history_scope
+from products.ai_observability.backend.models import ClusteringConfig, GenerationTrendDay
 from products.ai_observability.backend.models.clustering_job import ClusteringJob
 
 
@@ -40,6 +44,24 @@ class TestClusteringJobViewSet(APIBaseTest):
         self.client.logout()
         response = self.client.get(self._url())
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    @patch("products.ai_observability.backend.api.clustering_job.enabled_jobs")
+    def test_trend_history_includes_only_finalized_days_in_the_current_job_scope(self, targets):
+        job = self._create_job(analysis_level="generation")
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save(update_fields=["is_ai_data_processing_approved"])
+        ClusteringConfig.objects.update_or_create(team=self.team, defaults={"enabled": True})
+        scope = history_scope(scope_key("generation", []))
+        for day, version, pending in [(1, scope, None), (2, scope, {}), (3, "old", None)]:
+            GenerationTrendDay.objects.create(
+                job=job, scope=version, day=date(2026, 1, day), sampled=5, unassigned=5, pending_membership=pending
+            )
+        targets.return_value = {(self.team.id, job.id)}
+        response = self.client.get(self._url("trend_history/"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([(day["day"], day["clustered"]) for day in response.json()], [("2026-01-01", False)])
+        targets.return_value = {(self.team.id + 1, job.id)}
+        self.assertEqual(self.client.get(self._url("trend_history/")).json(), [])
 
     def test_list_returns_empty_when_no_jobs(self):
         response = self.client.get(self._url())

@@ -118,3 +118,22 @@ async def delete_generation_clustering_coordinator_schedule(client: Client):
         client: Temporal client
     """
     await a_delete_schedule(client, GENERATION_COORDINATOR_SCHEDULE_ID)
+
+
+async def create_generation_trend_pilot_schedule(client: Client) -> None:
+    schedule_id = "llma-generation-trend-pilot"
+    schedule = Schedule(
+        action=ScheduleActionStartWorkflow(
+            COORDINATOR_WORKFLOW_NAME,
+            TraceClusteringCoordinatorInputs(analysis_level="generation", generation_trends=True),
+            id=schedule_id,
+            task_queue=settings.LLMA_TASK_QUEUE,
+            execution_timeout=COORDINATOR_EXECUTION_TIMEOUT,
+        ),
+        spec=ScheduleSpec(intervals=[ScheduleIntervalSpec(every=timedelta(days=1), offset=timedelta(hours=7))]),
+        policy=SchedulePolicy(overlap=ScheduleOverlapPolicy.SKIP),
+    )
+    if await a_schedule_exists(client, schedule_id):
+        await a_update_schedule(client, schedule_id, schedule)
+    else:
+        await a_create_schedule(client, schedule_id, schedule, trigger_immediately=False)

@@ -111,6 +111,7 @@ import type {
     ExperimentReceiptApi,
     ExperimentScorePreviewApi,
     ExperimentSubmissionApi,
+    GenerationTrendDayApi,
     InstrumentationCheckActionApi,
     InstrumentationChecklistApi,
     LLMModelsListResponseApi,
@@ -3576,6 +3577,23 @@ export const llmAnalyticsClusteringJobsDestroy = async (
     return apiMutator<void>(getLlmAnalyticsClusteringJobsDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getLlmAnalyticsClusteringJobsTrendHistoryListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/llm_analytics/clustering_jobs/trend_history/`
+}
+
+/**
+ * CRUD for clustering job configurations (max 10 per team).
+ */
+export const llmAnalyticsClusteringJobsTrendHistoryList = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<GenerationTrendDayApi[]> => {
+    return apiMutator<GenerationTrendDayApi[]>(getLlmAnalyticsClusteringJobsTrendHistoryListUrl(projectId), {
+        ...options,
+        method: 'GET',
     })
 }
 

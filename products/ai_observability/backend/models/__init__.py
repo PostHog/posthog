@@ -7,6 +7,7 @@ from .evaluation_config import EvaluationConfig
 from .evaluation_directories import EvaluationDirectory
 from .evaluation_reports import EvaluationReport, EvaluationReportRun
 from .evaluations import Evaluation
+from .generation_trends import GenerationTrend, GenerationTrendDay
 from .instrumentation_checklist import AIObservabilityChecklistItemState
 from .llm_prompt import LLMPrompt, LLMPromptDependency, LLMPromptLabel
 from .llm_traces_summaries import LLMTraceSummary
@@ -34,6 +35,8 @@ __all__ = [
     "AIObservabilityChecklistItemState",
     "ClusteringConfig",
     "ClusteringJob",
+    "GenerationTrend",
+    "GenerationTrendDay",
     "EvalSuggestion",
     "EvalSuggestionRun",
     "EvalSuggestionTeamState",

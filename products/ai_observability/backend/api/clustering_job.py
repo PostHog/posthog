@@ -2,7 +2,9 @@ from typing import Any
 
 from django.db import IntegrityError, transaction
 
+from drf_spectacular.utils import extend_schema
 from rest_framework import serializers, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -16,9 +18,13 @@ from products.access_control.backend.presentation.access_control import AccessCo
 from products.cohorts.backend.models.cohort import Cohort
 
 from ..facade.api import validate_clustering_filters
-from ..logic.clustering.constants import MAX_JOBS_PER_TEAM
+from ..logic.clustering.constants import MAX_JOBS_PER_TEAM, MIN_CLUSTERING_ITEMS
+from ..logic.clustering.eligibility_queries import load_clustering_enabled_team_ids
+from ..logic.clustering.scope import scope_key
+from ..logic.clustering.trend_config import enabled_jobs, history_scope
 from ..models.clustering_config import ClusteringConfig
 from ..models.clustering_job import ClusteringJob
+from ..models.generation_trends import GenerationTrendDay
 from .metrics import llma_track_latency
 
 _COHORT_FILTER_TYPES = ("cohort", "static-cohort", "precalculated-cohort")
@@ -103,16 +109,56 @@ class ClusteringJobSerializer(serializers.ModelSerializer):
         return value
 
 
+class GenerationTrendGroupSerializer(serializers.Serializer):
+    id = serializers.UUIDField()
+    title = serializers.CharField()
+    count = serializers.IntegerField()
+    examples = serializers.ListField(child=serializers.UUIDField())
+
+
+class GenerationTrendDaySerializer(serializers.Serializer):
+    job_id = serializers.UUIDField()
+    job_name = serializers.CharField()
+    day = serializers.DateField()
+    sampled = serializers.IntegerField()
+    clustered = serializers.BooleanField()
+    unassigned = serializers.IntegerField()
+    groups = GenerationTrendGroupSerializer(many=True)
+
+
 class ClusteringJobViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, viewsets.ModelViewSet):
     """CRUD for clustering job configurations (max 10 per team)."""
 
     scope_object = "ai_observability_clusters"
+    scope_object_read_actions = ["list", "retrieve", "trend_history"]
     permission_classes = [IsAuthenticated, AccessControlPermission]
     serializer_class = ClusteringJobSerializer
     queryset = ClusteringJob.objects.supported()
 
     def safely_get_queryset(self, queryset):
         return queryset.filter(team_id=self.team_id).order_by("created_at")
+
+    @extend_schema(responses=GenerationTrendDaySerializer(many=True))
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def trend_history(self, request: Request, **kwargs) -> Response:
+        job_ids = [job for team, job in enabled_jobs() if team == self.team_id]
+        if not job_ids or self.team_id not in load_clustering_enabled_team_ids([self.team_id]):
+            return Response([])
+        history = []
+        for job in self.get_queryset().filter(pk__in=job_ids, analysis_level="generation", enabled=True):
+            days = (
+                GenerationTrendDay.objects.filter(
+                    job=job,
+                    scope=history_scope(scope_key("generation", job.event_filters)),
+                    pending_membership__isnull=True,
+                )
+                .order_by("-day")
+                .values("job_id", "day", "sampled", "unassigned", "groups")[:30]
+            )
+            history.extend(
+                {**day, "job_name": job.name, "clustered": day["sampled"] >= MIN_CLUSTERING_ITEMS} for day in days
+            )
+        return Response(GenerationTrendDaySerializer(history, many=True).data)
 
     @llma_track_latency("llma_clustering_job_list")
     @monitor(feature=None, endpoint="llma_clustering_job_list", method="GET")

@@ -53,6 +53,7 @@ class ClusteringWorkflowInputs:
     event_filters: list[dict[str, Any]] = field(default_factory=list)
     job_id: str = ""  # empty = no job (legacy/manual run without a job)
     job_name: str = ""
+    trend_day: str | None = None
 
     @property
     def properties_to_log(self) -> dict[str, Any]:

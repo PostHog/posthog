@@ -61340,6 +61340,23 @@ export namespace Schemas {
       Improve: 'improve',
     } as const;
 
+    export interface GenerationTrendGroup {
+      id: string;
+      title: string;
+      count: number;
+      examples: string[];
+    }
+
+    export interface GenerationTrendDay {
+      job_id: string;
+      job_name: string;
+      day: string;
+      sampled: number;
+      clustered: boolean;
+      unassigned: number;
+      groups: GenerationTrendGroup[];
+    }
+
     export interface GitHubAvailableInstallation {
       /** GitHub installation ID to pass to github/link_existing when linking this installation. */
       installation_id: string;
