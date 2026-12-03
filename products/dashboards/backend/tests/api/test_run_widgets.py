@@ -987,14 +987,13 @@ class TestDashboardRunWidgets(APIBaseTest):
         # No None leaks into session_ids — the legacy null-recording item is skipped.
         assert query.session_ids == ["session-a"]
 
-    @patch("products.session_replay.backend.logic.recordings.UserAccessControl")
+    @patch("products.session_replay.backend.facade.api.collection_session_ids", return_value=None)
     @patch("products.session_replay.backend.api.session_recording_api.list_recordings_from_query")
     def test_session_replay_widget_skips_collection_without_object_access(
-        self, mock_list_recordings: MagicMock, mock_user_access_control: MagicMock
+        self, mock_list_recordings: MagicMock, _mock_collection_session_ids: MagicMock
     ) -> None:
         mock_list_recordings.return_value = _empty_listing_result()
         # The user lacks object-level viewer access to the collection.
-        mock_user_access_control.return_value.check_access_level_for_object.return_value = False
         collection = self._collection_with_recordings(self.team, ["session-a"])
 
         run_session_replay_list_widget(
