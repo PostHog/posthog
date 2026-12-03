@@ -65,7 +65,7 @@ jobs:
             mcp: ${{ steps.filter.outputs.mcp || 'true' }}
             mcp-typescript: ${{ steps.filter.outputs.mcp-typescript || 'true' }}
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout: .github/actions/paths-filter
                   sparse-checkout-cone-mode: false
@@ -73,7 +73,7 @@ jobs:
             # MCP integration tests boot the full PostHog backend (Django web server,
             # Celery worker, migrations, demo data), so the filter stays broad: any
             # non-pytest Python change across the app triggers it.
-            - uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+            - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               id: app-token
               if: github.repository == 'PostHog/posthog' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               with:
@@ -184,9 +184,9 @@ jobs:
                         - '!products/*/backend/**/conftest.py'
                       # Source outside services/mcp/ that the MCP build compiles: the quill
                       # packages the UI apps render with, the chart transforms and generated
-                      # API types those UI apps import, and the insight fixtures the tests
-                      # load. Directory-wide on purpose, so a relative import inside the
-                      # tree comes along.
+                      # API types those UI apps import, and the insight fixtures and docs
+                      # snippet builder the tests load. Directory-wide on purpose, so a
+                      # relative import inside the tree comes along.
                       #
                       # Its own filter because it reaches a different set of jobs: `build`
                       # (whose tsgo pass is stricter than the frontend tsconfig, so the
@@ -200,6 +200,7 @@ jobs:
                         - 'products/*/frontend/generated/**'
                         - 'products/webmcp/frontend/**'
                         - 'frontend/src/mocks/fixtures/**'
+                        - 'docs/onboarding/product-analytics/_snippets/**'
     build:
         name: Build Package
         runs-on: ubuntu-24.04
@@ -212,13 +213,13 @@ jobs:
 
         steps:
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -286,7 +287,7 @@ jobs:
             # trees MCP imports or reads at runtime. A test that reads a path outside this
             # list fails with ENOENT: add the path here.
             - name: Checkout code
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   sparse-checkout-cone-mode: false
                   sparse-checkout: |
@@ -309,12 +310,13 @@ jobs:
                       /frontend/src/queries/
                       /frontend/src/taxonomy/
                       /frontend/src/mocks/fixtures/
+                      /docs/onboarding/product-analytics/_snippets/
 
             - name: Mint setup-action GitHub token
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
@@ -394,7 +396,7 @@ jobs:
             contents: read
             actions: read
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   persist-credentials: false
                   sparse-checkout: |
@@ -435,7 +437,7 @@ jobs:
 
             - name: Cache Rust dependencies
               if: steps.flags-binary-key.outputs.key != '' && steps.flags-binary.outputs.run-id == ''
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-mcp'
                   workspaces: rust
@@ -514,7 +516,7 @@ jobs:
             OIDC_RSA_PRIVATE_KEY: ${{ vars.OIDC_RSA_FAKE_PRIVATE_KEY }}
 
         steps:
-            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
             - name: Clean up data directories with container permissions
               run: |
@@ -539,14 +541,14 @@ jobs:
               id: setup-gh-token
               if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
               continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
                   skip-token-revoke: true
 
             - name: Set up Python
-              uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+              uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
               with:
                   python-version: 3.14.10
                   token: ${{ steps.setup-gh-token.outputs.token || github.token }}
@@ -632,7 +634,7 @@ jobs:
 
             - name: Cache Rust dependencies
               if: steps.flags-binary.outputs.hit != 'true'
-              uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
+              uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   shared-key: 'v2-rust-mcp'
                   workspaces: rust
@@ -660,7 +662,7 @@ jobs:
             - name: Log in to Docker Hub
               continue-on-error: true
               if: steps.dockerhub.outputs.available == 'true'
-              uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   username: ${{ vars.DOCKERHUB_USER }}
                   password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -760,7 +762,7 @@ jobs:
             - name: Restore schema cache from master
               id: schema-cache
               if: ${{ steps.schema-key.outputs.key != '' }}
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: schema.sql.gz
                   # Prefer the shared content key; fall back to the exact merge-base SHA key,
@@ -1162,14 +1164,14 @@ jobs:
             - name: Get app token
               if: steps.check-patches.outputs.has-patches == 'true'
               id: app-token
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
+              uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_TESTS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_TESTS_PRIVATE_KEY }}
 
             - name: Checkout
               if: steps.check-patches.outputs.has-patches == 'true'
-              uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+              uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
               with:
                   ref: ${{ github.event.pull_request.head.sha }}
                   repository: ${{ github.event.pull_request.head.repo.full_name }}
@@ -1194,7 +1196,7 @@ jobs:
     mcp_tests:
         needs: [changes, build, unit-tests, integration-tests, handle-snapshots]
         name: MCP Tests Pass
-        runs-on: ubuntu-24.04
+        runs-on: ${{ (github.repository_owner == 'PostHog' && github.repository != 'PostHog/posthog') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:

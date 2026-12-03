@@ -38,7 +38,6 @@ from posthog.settings import (
     OBJECT_STORAGE_SECRET_ACCESS_KEY,
 )
 from posthog.tasks import exporter
-from posthog.temporal.session_replay.rasterize_recording.types import RASTERIZE_WORKFLOW_TIMEOUT
 from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
 from posthog.test.insight_queries import browser_filtered_pageview_query
 
@@ -48,12 +47,18 @@ from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.exports.backend.api.exports import BLOCKING_EXPORTS_PER_TEAM, _blocking_exports_limiter
 from products.exports.backend.facade import exporters as export_handlers
 from products.exports.backend.facade.api import EXPORT_WORKFLOW_TIMEOUT
+from products.exports.backend.facade.exporters import get_asset_renderer
 from products.exports.backend.models.exported_asset import DATASET_EXPORT_KIND, ExportedAsset
 from products.exports.backend.source_authentication import required_scopes_for_export_target
 from products.exports.backend.tasks.failure_handler import FAILURE_TYPE_SYSTEM, FAILURE_TYPE_USER
 from products.exports.backend.tasks.image_exporter import export_image
 from products.product_analytics.backend.facade.models import Insight
 from products.product_analytics.backend.presentation.insight import InsightSerializer
+
+# The renderer session replay registers for video exports bounds how long one may take.
+_video_renderer = get_asset_renderer("video/mp4")
+assert _video_renderer is not None
+RASTERIZE_WORKFLOW_TIMEOUT = _video_renderer.timeout
 
 TEST_ROOT_BUCKET = "test_exports"
 
@@ -1212,7 +1217,7 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_teammate_can_access_session_recording_png_export_by_other_user(self, _name, url_template) -> None:
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "session-png-peer@posthog.com", "password")
@@ -1293,7 +1298,7 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_cannot_access_export_pairing_allowed_dashboard_with_denied_recording(self, _name, url_template) -> None:
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         other_user = User.objects.create_and_join(self.organization, "rbac-mixed@posthog.com", "password")
         recording = SessionRecording.objects.create(team=self.team, session_id="mixed-asset-recording")
@@ -1386,7 +1391,7 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_cannot_access_session_recording_export_after_losing_access(self, _name, url_template) -> None:
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         other_user = User.objects.create_and_join(self.organization, "rbac-recording@posthog.com", "password")
         recording = SessionRecording.objects.create(team=self.team, session_id="test-session-123")
@@ -1419,7 +1424,7 @@ class TestExports(APIBaseTest):
         ]
     )
     def test_teammate_can_access_system_session_video_export(self, _name, url_template) -> None:
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-viewer@posthog.com", "password")
@@ -1448,7 +1453,7 @@ class TestExports(APIBaseTest):
     )
     def test_teammate_blocked_from_system_video_export_when_no_session_access(self, _name, url_template) -> None:
         """Session recording RBAC still gates system (signals pipeline) video exports."""
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-blocked@posthog.com", "password")
@@ -1564,8 +1569,28 @@ class TestExports(APIBaseTest):
         if "/content" in url_template:
             self.assertEqual(response.content, b"png-bytes")
 
+    @parameterized.expand(
+        [
+            ("retrieve", "/api/projects/{team_id}/exports/{export_id}"),
+            ("content", "/api/projects/{team_id}/exports/{export_id}/content"),
+        ]
+    )
+    def test_recording_export_is_denied_when_no_product_checks_recording_access(self, _name, url_template) -> None:
+        export = ExportedAsset.objects.create(
+            team=self.team,
+            export_format="image/png",
+            export_context={"session_recording_id": "no-session-recording-row"},
+            created_by=self.user,
+            content=b"png-bytes",
+        )
+
+        with patch.dict("products.exports.backend.source_access._export_source_access", clear=True):
+            response = self.client.get(url_template.format(team_id=self.team.id, export_id=export.id))
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+
     def test_list_exports_with_session_recording_only_shows_own_matching_exports(self) -> None:
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         owner = self.user
         teammate = User.objects.create_and_join(self.organization, "signal-session-lister@posthog.com", "password")
@@ -1686,7 +1711,7 @@ class TestExports(APIBaseTest):
         self.assertEqual(data["expires_after"], expected_expiry)
 
     @parameterized.expand(["video/mp4", "video/webm", "image/gif"])
-    @patch("products.exports.backend.api.exports.async_connect", new_callable=AsyncMock)
+    @patch("products.session_replay.backend.facade.temporal_client.async_connect", new_callable=AsyncMock)
     def test_video_export_is_fire_and_forget(self, export_format, mock_async_connect) -> None:
         mock_client = AsyncMock()
         mock_async_connect.return_value = mock_client
@@ -1703,6 +1728,16 @@ class TestExports(APIBaseTest):
         self.assertFalse(response.json()["has_content"])
         mock_client.start_workflow.assert_awaited_once()
         mock_client.execute_workflow.assert_not_awaited()
+
+    @patch("products.exports.backend.api.exports.get_asset_renderer", return_value=None)
+    def test_video_export_without_a_renderer_is_rejected_before_the_asset_exists(self, _renderer) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports",
+            {"export_format": "video/mp4", "export_context": {"session_recording_id": "session_abc"}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(ExportedAsset.objects.filter(team=self.team, export_format="video/mp4").exists())
 
     @patch("products.exports.backend.api.exports.async_to_sync")
     @patch("products.exports.backend.api.exports.async_connect")
@@ -2379,7 +2414,7 @@ class TestExportsResourceAccessControl(APIBaseTest):
     def test_non_creator_sees_resource_level_user_access_level(self) -> None:
         # Session-recording exports are retrievable by non-creators, so this exercises the
         # non-creator branch of the serializer field (which resolves to the resource level).
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         SessionRecording.objects.create(team=self.team, session_id="export-rbac-session")
         asset = ExportedAsset.objects.create(
@@ -2404,7 +2439,7 @@ class TestExportsResourceAccessControl(APIBaseTest):
     def test_non_manager_member_cannot_modify_object_access_controls(self) -> None:
         # A session-recording export the member can retrieve (non-creator path), with the member
         # granted editor (so the request passes resource-level write checks) but not manager.
-        from posthog.session_recordings.models.session_recording import SessionRecording
+        from products.session_replay.backend.models.session_recording import SessionRecording
 
         SessionRecording.objects.create(team=self.team, session_id="export-acl-session")
         asset = ExportedAsset.objects.create(

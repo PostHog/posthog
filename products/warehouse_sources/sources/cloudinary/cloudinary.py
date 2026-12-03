@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.cloudinary.settings import (
     CLOUDINARY_ENDPOINTS,
     LAST_ACCESS_REPORTS_PATH,
     MAX_RESULTS,
+    TAG_RESOURCE_TYPES,
     USAGE_HISTORY_DAYS,
     USAGE_RESTATEMENT_DAYS,
 )
@@ -50,6 +51,8 @@ class CloudinaryResumeConfig:
     report_id: Optional[str] = None
     # Set for subfolders: the folders still to list, where `cursor` continues the first one.
     pending_folders: Optional[list[str]] = None
+    # Set for tags, where a cursor only means something within one resource type.
+    resource_type: Optional[str] = None
 
 
 def base_url(cloud_name: str, region: str) -> str:
@@ -228,6 +231,48 @@ def iter_last_access_report_resources(
         cursor = None
 
 
+def _tag_state_hook(
+    manager: ResumableSourceManager[CloudinaryResumeConfig], resource_type: str, next_resource_type: Optional[str]
+) -> Callable[[Optional[dict[str, Any]], bool], None]:
+    def stage(state: Optional[dict[str, Any]], has_next_page: bool) -> None:
+        if has_next_page and state and state.get("cursor"):
+            manager.save_state(CloudinaryResumeConfig(cursor=str(state["cursor"]), resource_type=resource_type))
+        elif not has_next_page and next_resource_type is not None:
+            manager.save_state(CloudinaryResumeConfig(cursor="", resource_type=next_resource_type))
+
+    return stage
+
+
+def iter_tags(
+    client: RESTClient, manager: ResumableSourceManager[CloudinaryResumeConfig]
+) -> Iterator[list[dict[str, Any]]]:
+    resource_types = list(TAG_RESOURCE_TYPES)
+    resume = manager.load_state() if manager.can_resume() else None
+    cursor: Optional[str] = None
+    if resume is not None and resume.resource_type in resource_types:
+        resource_types = resource_types[resource_types.index(resume.resource_type) :]
+        cursor = resume.cursor or None
+
+    endpoint_config = CLOUDINARY_ENDPOINTS["tags"]
+    for index, resource_type in enumerate(resource_types):
+        next_resource_type = resource_types[index + 1] if index + 1 < len(resource_types) else None
+        manager.safe_point()
+        # The tags come back as a bare list of strings, so each one becomes a row of its own.
+        for page in client.paginate(
+            path=endpoint_config.path.format(resource_type=resource_type),
+            params=dict(endpoint_config.params),
+            data_selector="tags",
+            initial_paginator_state={"cursor": cursor} if cursor else None,
+            page_state_hook=_tag_state_hook(manager, resource_type, next_resource_type),
+            hooks=_RETRY_HOOKS,
+        ):
+            if page:
+                yield [{"resource_type": resource_type, "tag": tag} for tag in page]
+            else:
+                manager.safe_point()
+        cursor = None
+
+
 def _client(cloud_name: str, api_key: str, api_secret: str, region: str) -> RESTClient:
     return RESTClient(
         base_url=base_url(cloud_name, region),
@@ -250,13 +295,15 @@ def _custom_items(
             yield from iter_usage(client, start, today, manager)
         elif endpoint == "subfolders":
             yield from iter_subfolders(client, manager)
+        elif endpoint == "tags":
+            yield from iter_tags(client, manager)
         else:
             yield from iter_last_access_report_resources(client, manager)
     finally:
         client.session.close()
 
 
-CUSTOM_ENDPOINTS = ("usage", "subfolders", "last_access_report_resources")
+CUSTOM_ENDPOINTS = ("usage", "subfolders", "last_access_report_resources", "tags")
 
 
 def cloudinary_source(

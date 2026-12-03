@@ -17,7 +17,7 @@ from posthog.sync import database_sync_to_async_pool
 
 from products.experiments.backend.hogql_queries.base_query_utils import experiment_window_end
 from products.experiments.backend.models.experiment import Experiment, ExperimentMetricsRecalculation
-from products.experiments.backend.recalculation.kill_switch import recalculation_enabled
+from products.experiments.backend.recalculation.kill_switch import recalculation_enabled_for_team
 from products.experiments.backend.temporal.models import RecalculationProgressUpdate
 
 from . import analytics, run_state
@@ -88,7 +88,8 @@ def _update_recalculation_progress_sync(update: RecalculationProgressUpdate) -> 
         # Temporal retry of this activity can't move query_to forward (which would orphan any rows persisted by
         # calc activities still in flight from the prior attempt).
         if update.mark_started:
-            if not recalculation_enabled() and run_state._fail_pending_run(update.recalculation_id):
+            paused = not recalculation_enabled_for_team(state.team_id)
+            if paused and run_state._fail_pending_run(update.recalculation_id):
                 raise run_state._recalculation_paused_error(update.recalculation_id)
             experiment = Experiment.objects.get(id=state.experiment_id)
             proposed_query_to = _resolve_query_to(experiment, state.trigger)
