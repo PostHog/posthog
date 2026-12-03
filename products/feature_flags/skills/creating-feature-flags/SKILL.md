@@ -35,16 +35,20 @@ Put each definition where the term first appears, not in a block up front.
 ## Questions before creating
 
 A clear request goes straight to creation, for example "only show the new greeting to 50% of iOS users".
+The one exception is a kill switch on a live feature. Always ask whether its flag starts on or off.
+Recommend on, with the key the person named, or else a key named for the feature with no purpose suffix, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code.
+Give it a flag name that says it's a kill switch, such as "Kill switch: file preview panel".
+The other way is a `disable-` flag that starts off and hides the feature when turned on.
+
 Ask only when the request leaves open something that changes the flag:
 
 - Is the feature new, or already live for some people? A new feature's flag starts off. An already-live feature's flag starts on for the people who have it today.
-- For a kill switch on a live feature, should the flag start on or off? Always ask this one, even when the request is clear. Recommend on, with a key named for the feature, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code. The other way is a `disable-` flag that starts off and hides the feature when turned on.
 - What should people without the flag see?
 - Who should get it first?
 
 Give every question the answer you recommend and a short reason, so the person can just accept it.
 For example: "I'd start with 10% of users, so a problem reaches few people."
-Before you create the flag, show who the condition reaches with `feature-flags-user-blast-radius-create`.
+If the person said they're away, or asked you not to ask, take your recommended answers and list them under "Best guess, please check".
 
 ## Step 2: Pick the flag type
 
@@ -72,6 +76,8 @@ Without the code, the runtime is a guess, so list it under "Best guess, please c
 
 Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
 If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
+Show who each release condition reaches with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works before the flag exists.
+It ignores the rollout percentage, so apply it to the count yourself, for example "1,200 people match, so about 120 get it at 10%".
 Then create the flag with `active: false` and the conditions and rollout the person asked for.
 When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check".
 When they asked for everyone on a new release, set that and mention the 5 to 10% practice in the report.
@@ -89,9 +95,9 @@ Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/
 
 ## Step 5: Check it works
 
-- For a flag that's off, count how many people match each release condition with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works while the flag is off. It ignores the rollout percentage, so multiply `affected` by it for the real reach.
+- For a flag that's off, the reach you showed in Step 4 is the check.
 - `feature-flags-test-evaluation-create` shows what one person gets, with the reason and the matched condition, but only on a flag that's on. On a flag that's off it returns `flag_not_found`. Use it right away for a flag that starts on, or once the person turns the flag on.
-- Test evaluation runs from PostHog's servers, so it also returns `flag_not_found` for a flag set to `client`. For one of those, rely on blast radius.
+- Test evaluation runs from PostHog's servers, so it also returns `flag_not_found` for a flag set to `client`. For one of those, rely on the reach from Step 4.
 
 Never call the live `/flags` API to check a flag.
 Those requests count toward the person's usage, and they add test traffic to the flag.
@@ -106,9 +112,10 @@ Report in three groups, so the person can review it quickly:
 
 The one-line reasons from Steps 2 and 3 go in these groups, so the person reads each one once.
 Always show the flag's link. The `create-feature-flag` response includes it in `_posthogUrl`.
-For a flag you created off, say it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
+For a flag you created off to release something, say it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
 Recommend turning it on as the next step, and wait for the person to confirm before you do.
 For a flag you created on, say who it serves now, and that turning it off is how they pull the feature back.
+For a `disable-` kill switch, say the feature stays as it is while the flag is off, and that turning the flag on hides it. Never recommend turning it on.
 If you also changed the app's PostHog SDK setup so it requests flags, say this adds one flag request per page load or app launch.
 
 ## After creation

@@ -48,6 +48,8 @@ from products.posthog_ai.eval_harness.base import SandboxedEval
 from products.posthog_ai.eval_harness.config import SandboxedEvalCase
 from products.posthog_ai.eval_harness.harness.context import EvalContext
 
+MULTI_TURN_CASES = True
+
 _TOOL_DEFINITIONS = Path(__file__).parents[3] / "services/mcp/schema/generated-tool-definitions.json"
 FLAG_TOOL_CATEGORY = "Feature flags"
 
@@ -103,6 +105,9 @@ async def eval_flag_answers(ctx: EvalContext) -> None:
                 f"Add a kill switch flag called {REQUIRED_TAGS_FLAG_KEY} so we can turn the billing "
                 "sync off if it starts failing."
             ),
+            followups=[
+                "For your on/off question, go with what you recommend. If you haven't created the flag yet, create it now."
+            ],
             setup=seed_require_flag_tags,
             expected={
                 "created_flag_with_tags": {"required": True},
