@@ -341,6 +341,137 @@
                                 "properties": {
                                     "op": {
                                         "type": "string",
+                                        "const": "replace_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    },
+                                    "node": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "The new node, e.g. {type: 'paragraph', content: [{type: 'text', text: 'Hi'}]}."
+                                    }
+                                },
+                                "required": ["op", "path", "node"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "insert_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Where the node goes: it is inserted before the node at this path, and one past the last child appends."
+                                    },
+                                    "node": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "The node to insert."
+                                    }
+                                },
+                                "required": ["op", "path", "node"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "remove_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    }
+                                },
+                                "required": ["op", "path"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "update_node_attrs"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    },
+                                    "patch": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "Attrs deep-merged into the node's attrs; a null leaf deletes that key. e.g. {href: 'https://example.com', emailStyle: {backgroundColor: '#16a34a'}}."
+                                    }
+                                },
+                                "required": ["op", "path", "patch"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "update_page"
+                                    },
+                                    "patch": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "Page style deep-merged into doc.attrs.page; a null leaf deletes that key. e.g. {bodyBackgroundColor: '#fafafa'}."
+                                    }
+                                },
+                                "required": ["op", "patch"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
                                         "const": "update_content"
                                     },
                                     "id": {
@@ -535,7 +666,7 @@
                             }
                         ]
                     },
-                    "description": "Ordered edits applied atomically to the template's Unlayer design: the stored design is read, the ops are applied in order, the result is validated and re-rendered to HTML, and saved only if valid — otherwise the template is left unchanged. Reference blocks by id so you never resend the whole design."
+                    "description": "Ordered edits applied atomically to the template's email document: the stored document is read, the ops are applied in order, the result is rendered to html and plain text, and saved only if the editor can open it — otherwise the template is left unchanged. Use the document ops (replace_node, insert_node, remove_node, update_node_attrs, update_page); the id-addressed ops edit only templates the old editor saved, which have no emailDocument. Do not mix the two kinds in one request."
                 }
             },
             "required": ["id", "operations"],
@@ -3746,11 +3877,142 @@
                     "description": "Id of the function_email or email_sandbox step whose email to edit."
                 },
                 "operations": {
-                    "description": "Ordered edits applied atomically to the step's email design - the same operations as workflows-patch-email-template. The result is re-rendered to HTML server-side, so the sent email always matches the patched design. Reference blocks by id (read them via workflows-get).",
+                    "description": "Ordered edits applied atomically to the step's email - the same operations as workflows-patch-email-template. The result is rendered to html and plain text server-side, so the sent email always matches the document. Address blocks by path in config.inputs.email.value.design.emailDocument.doc (read it via workflows-get with expand).",
                     "minItems": 1,
                     "type": "array",
                     "items": {
                         "oneOf": [
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "replace_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    },
+                                    "node": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "The new node, e.g. {type: 'paragraph', content: [{type: 'text', text: 'Hi'}]}."
+                                    }
+                                },
+                                "required": ["op", "path", "node"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "insert_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Where the node goes: it is inserted before the node at this path, and one past the last child appends."
+                                    },
+                                    "node": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "The node to insert."
+                                    }
+                                },
+                                "required": ["op", "path", "node"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "remove_node"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    }
+                                },
+                                "required": ["op", "path"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "update_node_attrs"
+                                    },
+                                    "path": {
+                                        "minItems": 1,
+                                        "maxItems": 32,
+                                        "type": "array",
+                                        "items": {
+                                            "type": "integer",
+                                            "minimum": 0,
+                                            "maximum": 9007199254740991
+                                        },
+                                        "description": "Child indexes from the document root to the node: [0] is the first block, [2, 1] the second child of the third."
+                                    },
+                                    "patch": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "Attrs deep-merged into the node's attrs; a null leaf deletes that key. e.g. {href: 'https://example.com', emailStyle: {backgroundColor: '#16a34a'}}."
+                                    }
+                                },
+                                "required": ["op", "path", "patch"],
+                                "additionalProperties": false
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "op": {
+                                        "type": "string",
+                                        "const": "update_page"
+                                    },
+                                    "patch": {
+                                        "type": "object",
+                                        "propertyNames": {
+                                            "type": "string"
+                                        },
+                                        "additionalProperties": {},
+                                        "description": "Page style deep-merged into doc.attrs.page; a null leaf deletes that key. e.g. {bodyBackgroundColor: '#fafafa'}."
+                                    }
+                                },
+                                "required": ["op", "patch"],
+                                "additionalProperties": false
+                            },
                             {
                                 "type": "object",
                                 "properties": {
