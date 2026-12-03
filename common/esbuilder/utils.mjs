@@ -37,12 +37,8 @@ const defaultPort = 8234
 
 export const isDev = process.argv.includes('--dev')
 
-// esbuild runs as a Go process. By default Go lets its heap grow to twice the live data before it
-// collects, and it returns freed memory to the OS slowly, so a build can need far more memory than it
-// uses. A soft limit makes the Go garbage collector work harder only near the limit. With enough
-// memory the limit has no effect, and with less memory the build is slower but not killed for lack of
-// memory. The esbuild process inherits this variable when the first build starts it. The remaining
-// third of the memory is for Node, which runs the plugins and the post-build steps.
+// Go lets esbuild's heap grow to twice its live data. A soft limit makes a build on a small machine
+// collect harder instead of being killed, and has no effect when memory is plentiful. Node keeps a third.
 if (!process.env.GOMEMLIMIT) {
     const constrained = process.constrainedMemory?.() || Infinity
     const memory = Math.min(constrained, os.totalmem())
@@ -213,17 +209,14 @@ export function createHashlessEntrypoints(absWorkingDir, entrypoints) {
     }
 }
 
-// Every build in this process (app, exporter, toolbar, render query, CSS groups) imports the same
-// stylesheets, and esbuild-sass-plugin caches per build. Without this memo, each build runs Tailwind
-// and PostCSS again on every stylesheet, all on the one Node thread. The key holds the source, but
-// Tailwind's output also depends on the files it scans, so watch mode clears the memo on every change.
+// esbuild-sass-plugin caches per build, and every bundle imports the same stylesheets. Watch mode skips
+// the memo, because Tailwind's output also depends on the files it scans, which can change mid-rebuild.
 const stylesheetTransforms = new Map()
 
-export function clearStylesheetTransforms() {
-    stylesheetTransforms.clear()
-}
-
 function transformStylesheet(source, filePath) {
+    if (isDev) {
+        return runPostcss(source, filePath)
+    }
     const key = `${filePath}\0${source}`
     let transform = stylesheetTransforms.get(key)
     if (!transform) {
@@ -250,10 +243,6 @@ async function runPostcss(source, filePath) {
     return { contents: result.css, loader: 'css', watchFiles }
 }
 
-/**
- * Builds the root entries' stylesheets of a bundle built with `stubStylesheetsPlugin`, replaces the
- * stub stylesheets with them on disk and in `metafile`. See entryStylesheets.mjs.
- */
 async function buildEntryStylesheets({ absWorkingDir, buildOptions, plugins, metafile }) {
     const plan = planEntryStylesheets({
         metafile,
@@ -707,8 +696,7 @@ export async function buildOrWatch(config) {
 
         try {
             const buildResult = heavy && !isDev ? await runExclusiveHeavy(rebuildAndRelease) : await rebuildAndRelease()
-            // Outside the heavy lock: this build is small and mostly runs PostCSS on the Node thread, so the
-            // next heavy bundle can use the other cores in the meantime.
+            // Outside the heavy lock, so the next heavy bundle uses the cores this mostly single-threaded build leaves idle.
             if (stubStylesheets) {
                 await buildEntryStylesheets({
                     absWorkingDir,
@@ -758,7 +746,6 @@ export async function buildOrWatch(config) {
                 }
             )
             .on('all', async (event, filePath) => {
-                clearStylesheetTransforms()
                 if (inputFiles.size === 0) {
                     await buildPromise
                 }

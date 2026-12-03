@@ -90,7 +90,7 @@ async function buildWorkers() {
             })
         )
     )
-    // The workers finish in any order. Sorted keys keep the define, and so the app chunks that inline it, the same between builds.
+    // Workers finish in any order, and unsorted keys would rename the app chunks that inline this define.
     return Object.fromEntries(Object.entries(hashedFileNames).sort(([a], [b]) => a.localeCompare(b)))
 }
 
@@ -139,7 +139,7 @@ await buildInParallel(
             entryPoints: ['src/render-query/index.tsx'],
             format: 'iife',
             outfile: path.resolve(__dirname, 'dist', 'render-query.js'),
-            // Bundles most of the app's modules, so its build graph is as large as the split builds' graphs.
+            // Bundles most of the app, so its build graph is as large as the split builds'.
             heavy: true,
             ...appBundle,
         },

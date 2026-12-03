@@ -2,23 +2,10 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 
 /**
- * Entry-only stylesheets for split builds.
- *
- * With `splitting`, esbuild gives every entry point a stylesheet with all the CSS it reaches, and every
- * lazily imported module is an entry point. A split app build then writes hundreds of overlapping
- * stylesheets and their source maps, many times the size of the JS, and only the stylesheets of the
- * root entries are served.
- *
- * So the bundle is built with `stubStylesheetsPlugin`, which keeps the module graph and the CSS order
- * but holds no real CSS. A second, CSS-only build then builds each root entry's stylesheet from the
- * plan of `planEntryStylesheets`, and `mergeEntryStylesheets` rewrites the bundle's metafile as if the
- * bundle had built the real CSS itself.
- *
- * The stub stylesheet of a root entry lists its files in the order esbuild gives them, which is the
- * order of the JS imports. One `@import` per file in that order makes esbuild produce the same CSS
- * while no stylesheet imports another one. `mergeEntryStylesheets` fails the build if one does.
- *
- * This module does not import esbuild, so that the tests can load it under jsdom.
+ * With `splitting`, esbuild writes a stylesheet for every lazy entry point, and only the root entries'
+ * stylesheets are served. So split bundles load one-rule stubs, and a CSS-only build makes the root
+ * stylesheets from the stubs' file order. That gives the same CSS only while no stylesheet `@import`s
+ * another, which `mergeEntryStylesheets` checks. No esbuild import here, so jsdom tests can load it.
  */
 
 export const ENTRY_STYLESHEET_NAMESPACE = 'entry-stylesheet'
@@ -40,11 +27,6 @@ export function stubStylesheetsPlugin() {
     }
 }
 
-/**
- * Plans the stylesheet of each root entry that has one. Returns the stub stylesheets to delete, and
- * per stylesheet name (its path in `outdir` without the hash) the stub it replaces and its source
- * files in order, as absolute paths.
- */
 export function planEntryStylesheets({ metafile, entryPoints, outdir, absWorkingDir }) {
     const rootEntries = new Set(Array.isArray(entryPoints) ? entryPoints : Object.values(entryPoints))
     const stylesheets = new Map()
@@ -62,7 +44,6 @@ export function planEntryStylesheets({ metafile, entryPoints, outdir, absWorking
     return { stylesheets, stubFiles: Object.keys(metafile.outputs).filter(isStylesheetOutput) }
 }
 
-/** The esbuild `entryPoints` and plugin that build the planned stylesheets. */
 export function entryStylesheetsBuild({ stylesheets }, absWorkingDir) {
     const prefix = `${ENTRY_STYLESHEET_NAMESPACE}:`
     return {
@@ -87,15 +68,11 @@ export function entryStylesheetsBuild({ stylesheets }, absWorkingDir) {
     }
 }
 
-/**
- * Replaces the stub stylesheets in the bundle's `metafile` with the outputs and inputs of the CSS-only
- * build. Only the root entries keep a `cssBundle`, which names their real stylesheet.
- */
 export function mergeEntryStylesheets(metafile, { stylesheets, stubFiles }, stylesheetMetafile) {
     for (const [file, input] of Object.entries(stylesheetMetafile.inputs)) {
         const nested = file.startsWith(`${ENTRY_STYLESHEET_NAMESPACE}:`)
             ? undefined
-            : (input.imports || []).find((imported) => imported.kind === 'import-rule')
+            : (input.imports || []).find((imported) => imported.kind === 'import-rule' && !imported.external)
         if (nested) {
             throw new Error(
                 `entry stylesheets: ${file} imports ${nested.path}. The entry-only stylesheet build keeps the CSS order only while every stylesheet is imported from JS.`

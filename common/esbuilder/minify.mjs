@@ -24,8 +24,7 @@ export async function minifySeparately(files, { inputDir, outdir, target }) {
     const realOutdir = fs.realpathSync(outdir)
     const outputPathOf = (file) => path.join(realOutdir, path.relative(realInputDir, fs.realpathSync(file)))
     const minified = new Map()
-    // One build holds every input, output and source map in memory until it returns, in esbuild and in
-    // Node. Batches keep that peak to one batch, and esbuild still minifies the files of a batch in parallel.
+    // One build holds all its outputs and maps in memory until it returns, so batches cap the peak.
     for (let start = 0; start < files.length; start += MINIFY_BATCH_SIZE) {
         const batch = files.slice(start, start + MINIFY_BATCH_SIZE)
         const { outputFiles } = await build({

@@ -3,7 +3,7 @@ import { mergeEntryStylesheets, planEntryStylesheets } from './entryStylesheets.
 const ROOT = '/repo/frontend'
 
 type Metafile = {
-    inputs: Record<string, { bytes: number; imports: { path: string; kind: string }[] }>
+    inputs: Record<string, { bytes: number; imports: Import[] }>
     outputs: Record<string, { entryPoint?: string; cssBundle?: string; inputs: Record<string, unknown> }>
 }
 
@@ -26,7 +26,9 @@ function stubbedBundle(): Metafile {
     }
 }
 
-function stylesheetBuild(nestedImport?: { path: string; kind: string }): Metafile {
+type Import = { path: string; kind: string; external?: boolean }
+
+function stylesheetBuild(nestedImport?: Import): Metafile {
     return {
         inputs: {
             'entry-stylesheet:index': {
@@ -79,7 +81,6 @@ describe('entry stylesheets', () => {
         ])
         expect(metafile.outputs['dist/index-AAAAAAAA.js'].cssBundle).toEqual('dist/index-REALREAL.css')
         expect(metafile.outputs['dist/Lazy-BBBBBBBB.js'].cssBundle).toBeUndefined()
-        // planCssGroups reads the rule order from these inputs, so the virtual entry must not be one of them.
         expect(metafile.outputs['dist/index-REALREAL.css']).toEqual({
             inputs: { 'src/lazy.css': {}, 'src/base.css': {} },
         })
@@ -90,6 +91,13 @@ describe('entry stylesheets', () => {
             'src/lazy.css',
         ])
         expect(metafile.inputs['src/lazy.css'].bytes).toEqual(900)
+    })
+
+    it('allows an external @import, which esbuild hoists the same way on both paths', () => {
+        const metafile = stubbedBundle()
+        const external = { path: 'https://fonts.example.com/inter.css', kind: 'import-rule', external: true }
+
+        expect(() => mergeEntryStylesheets(metafile, plan(metafile), stylesheetBuild(external))).not.toThrow()
     })
 
     it('fails when a stylesheet imports another stylesheet', () => {
