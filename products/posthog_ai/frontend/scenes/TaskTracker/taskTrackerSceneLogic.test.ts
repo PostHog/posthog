@@ -1667,44 +1667,73 @@ describe('taskTrackerSceneLogic', () => {
     // apply immediately via the setSeed listener, and autoSubmit=true must send it. Re-applying afterwards must
     // not re-submit — a reopened panel must never resend a stale prompt. Guards the listener path, the
     // auto-submit wiring, and consume-once.
-    it('applies a seed that arrives while mounted, auto-submits it, and does not resubmit once consumed', async () => {
-        let createCount = 0
-        useMocks({
-            post: {
-                '/api/projects/:team/tasks/': async ({ request }) => {
-                    createCount++
-                    createBody = (await request.json()) as Record<string, any>
-                    return [200, { id: 'new-task', ...createBody }]
+    it.each([false, true])(
+        'applies a seed once to an empty composer (requireEmptyComposer=%s)',
+        async (requireEmptyComposer) => {
+            let createCount = 0
+            useMocks({
+                post: {
+                    '/api/projects/:team/tasks/': async ({ request }) => {
+                        createCount++
+                        createBody = (await request.json()) as Record<string, any>
+                        return [200, { id: 'new-task', ...createBody }]
+                    },
+                    '/api/projects/:team/tasks/:id/run/': () => [200, { id: 'new-task', latest_run: { id: 'run-1' } }],
                 },
-                '/api/projects/:team/tasks/:id/run/': () => [200, { id: 'new-task', latest_run: { id: 'run-1' } }],
-            },
-        })
+            })
 
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
 
-        composerSeedLogic().actions.setSeed({
-            prompt: 'summarize experiment',
-            autoSubmit: true,
-            model: 'claude-opus-5-5',
-        })
-        await expectLogic(logic).toFinishAllListeners()
+            composerSeedLogic().actions.setSeed({
+                prompt: 'summarize experiment',
+                autoSubmit: true,
+                model: 'claude-opus-5-5',
+                requireEmptyComposer,
+            })
+            await expectLogic(logic).toFinishAllListeners()
 
-        expect(createBody).toMatchObject({
-            description: 'summarize experiment',
-            repository: null,
-            model: 'claude-opus-5-5',
-            runtime_adapter: 'claude',
-        })
-        expect(logic.values.activeCreation).toMatchObject({ taskId: 'new-task' })
-        expect(composerSeedLogic().values.seed).toBeNull()
-        expect(createCount).toBe(1)
+            expect(createBody).toMatchObject({
+                description: 'summarize experiment',
+                repository: null,
+                model: 'claude-opus-5-5',
+                runtime_adapter: 'claude',
+            })
+            expect(logic.values.activeCreation).toMatchObject({ taskId: 'new-task' })
+            expect(composerSeedLogic().values.seed).toBeNull()
+            expect(createCount).toBe(1)
 
-        // Consumed seed is inert: re-triggering must not create a second task.
-        logic.actions.applyComposerSeed()
-        await expectLogic(logic).toFinishAllListeners()
-        expect(createCount).toBe(1)
-    })
+            // Consumed seed is inert: re-triggering must not create a second task.
+            logic.actions.applyComposerSeed()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(createCount).toBe(1)
+        }
+    )
+
+    it.each(['text', 'file'] as const)(
+        'leaves an existing %s draft untouched by an isolated handoff',
+        async (draft) => {
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            const file = new File(['invented sample'], 'example.csv', { type: 'text/csv' })
+            if (draft === 'text') {
+                logic.actions.setNewTaskData({ description: 'Unsent question' })
+            } else {
+                logic.actions.addFiles([file])
+            }
+            composerSeedLogic().actions.setSeed({
+                prompt: 'Build a notebook app',
+                autoSubmit: true,
+                requireEmptyComposer: true,
+                handoffRequestId: 'notebook-request',
+            })
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.activeCreation).toBeNull()
+            expect(logic.values.newTaskData.description).toBe(draft === 'text' ? 'Unsent question' : '')
+            expect(logic.values.stagedAttachments.map(({ file }) => file)).toEqual(draft === 'file' ? [file] : [])
+            expect(composerSeedLogic().values.seed).toBeNull()
+        }
+    )
 
     // A seed arriving while a submit is in flight must not start a second concurrent create/run (the two
     // requests would fight over the composer and activeCreation) and must not be lost: it stays pending and

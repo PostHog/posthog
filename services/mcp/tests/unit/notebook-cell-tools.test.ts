@@ -185,6 +185,34 @@ describe('notebook cell tools', () => {
         vi.useRealTimers()
     })
 
+    describe.each(['parsed', 'direct'] as const)('app edits through the %s tool handler', (callMode) => {
+        it.each([null, { tabs: [{ id: 'main', title: 'Overview' }], blocks: [] }])(
+            'saves the draft without forwarding app_published=%j',
+            async (appPublished) => {
+                const state = makeState('')
+                const context = createMockContext(state)
+                const tool = GENERATED_TOOLS['notebooks-app-update']!()
+                const draft = {
+                    title: 'Updated heading',
+                    description: '',
+                    full_width: false,
+                    tabs: [{ id: 'main', title: 'Overview' }],
+                    blocks: [],
+                }
+                const params = {
+                    short_id: 'aBcD1234',
+                    app_revision: 3,
+                    app_draft: draft,
+                    app_published: appPublished,
+                }
+
+                await tool.handler(context, callMode === 'parsed' ? tool.schema.parse(params) : params)
+
+                expect(state.patchBodies).toEqual([{ app_revision: 3, app_draft: draft }])
+            }
+        )
+    })
+
     it.each(['optimized', 'json'] as const)(
         'attach omits preview URLs and wraps generated content as untrusted data in %s mode',
         async (outputFormat) => {

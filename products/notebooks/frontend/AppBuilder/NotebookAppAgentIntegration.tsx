@@ -30,13 +30,13 @@ export function NotebookAppAgentIntegration({ shortId }: { shortId: string }): n
             type: 'instructions',
             key: 'notebook-app-builder',
             label: 'App builder',
-            value: 'For requests to build or edit an analytical app or React canvas, read the building-notebook-apps skill. Use this notebook for analysis and variables. Store the React presentation in app_draft as a kind="widget" block with explicit canvas_exports. Do not insert a Widget cell into notebook content for an app. For a targeted change, keep the current layout, unrelated cells, controls, and exports. canvas_widget_node_id identifies the app widget placement, which can live outside the notebook body. Read its notebooks-widget-status, then use notebooks-widget-generate with generation_operation="initial" for its first version or "improve" and expected_current_version_id for later edits. Regenerate from scratch only when the user asks to start over. Use notebooks-get and notebooks-app-get before saving with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Publish only when asked.',
+            value: 'For requests to build or edit an analytical app or React canvas, read the building-notebook-apps skill. Use this notebook for analysis and variables. Store the React presentation in app_draft as a kind="widget" block with explicit canvas_exports. Do not insert a Widget cell into notebook content for an app. For a targeted change, keep the current layout, unrelated cells, controls, and exports. canvas_widget_node_id identifies the app widget placement, which can live outside the notebook body. Read its notebooks-widget-status, then use notebooks-widget-generate with generation_operation="initial" for its first version or "improve" and expected_current_version_id for later edits. Regenerate from scratch only when the user asks to start over. Use notebooks-get and notebooks-app-get before saving with notebooks-app-update. If attached editor state reports unsaved changes, ask the user to save those before editing that resource. Save draft changes only. Publication requires the user to choose Review and publish, then Publish release in the app builder.',
             dismissGroup,
         },
         {
             type: 'notebook-editor-state',
-            key: shortId,
             value: JSON.stringify({
+                notebook_short_id: shortId,
                 has_unsaved_notebook_changes: localContent !== null,
                 notebook_saving: notebookLoading,
                 read_only: !canEditNotebook || isTemplate,
@@ -148,8 +148,8 @@ export function NotebookAppEditorAgentContext({
     useAttachedContext([
         {
             type: 'notebook-app-editor-state',
-            key: shortId,
             value: JSON.stringify({
+                notebook_short_id: shortId,
                 has_unsaved_app_changes: dirty,
                 app_saving: savedNotebookLoading,
                 selected_block_id: selectedBlockId,
