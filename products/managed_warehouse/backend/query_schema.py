@@ -44,7 +44,7 @@ def get_managed_trino_schema(
     with connect_managed_warehouse_trino(
         str(team.organization_id),
         # The warehouse bills and lists a query under a person's login. It does neither for this one.
-        principal=schema_discovery_principal(team.pk),
+        principal=schema_discovery_principal(team.pk, user.pk),
         canary=use_trino_canary(user.distinct_id, str(team.organization_id)),
         source=TRINO_SOURCE_SQL_EDITOR,
     ) as connection:

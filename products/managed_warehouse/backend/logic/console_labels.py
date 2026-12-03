@@ -28,8 +28,10 @@ SOURCE_LABELS = {
 SCHEMA_DISCOVERY_PRINCIPAL_PREFIX = "posthog:sql-editor-schema-discovery:"
 
 
-def schema_discovery_principal(team_id: int) -> str:
-    return f"{SCHEMA_DISCOVERY_PRINCIPAL_PREFIX}team:{team_id}"
+def schema_discovery_principal(team_id: int, user_id: int | None = None) -> str:
+    """The login for a table listing. Pass the person who asked for it, so the warehouse records them."""
+    principal = f"{SCHEMA_DISCOVERY_PRINCIPAL_PREFIX}team:{team_id}"
+    return principal if user_id is None else f"{principal}:user:{user_id}"
 
 
 # Longest prefixes first: the first match wins.

@@ -67,7 +67,7 @@ def test_native_schema_uses_warehouse_inventory(
         assert cursor.execute.call_count == 1
     connect.assert_called_once_with(
         str(team.organization_id),
-        principal="posthog:sql-editor-schema-discovery:team:7",
+        principal="posthog:sql-editor-schema-discovery:team:7:user:9",
         canary=canary,
         source="posthog-sql-editor",
     )
