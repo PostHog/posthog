@@ -617,6 +617,7 @@ describe('OAUTH_SCOPES_SUPPORTED completeness', () => {
         'context_layer_internal:write',
         'hog_flow_proposal:write',
         'internal_run:read',
+        'internal_run:write',
         'signal_scout_internal:read',
         'signal_scout_internal:write',
         'signal_scout_monitoring:write',
