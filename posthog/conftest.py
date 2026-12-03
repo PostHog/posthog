@@ -823,7 +823,7 @@ def pytest_runtest_setup(item: pytest.Item) -> None:
 
 
 # Comma-separated vendor names, matched against the `vendor` kwarg of `requires_vendor_credentials`.
-# The batch exports destinations workflow sets it to run real-vendor tests in CI.
+# The warehouse destinations workflow (ci-warehouse-destinations.yml) sets it to run real-vendor tests in CI.
 VENDOR_CREDENTIAL_TESTS_ENV = "POSTHOG_VENDOR_CREDENTIAL_TESTS"
 _MISSING_VENDOR_CREDENTIALS = pytest.StashKey[str]()
 

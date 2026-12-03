@@ -98,10 +98,10 @@ rules:
           - '/workflows/update-ai-costs-stale-alert.yml'
       owners: [team-devex, team-agent-infrastructure]
     - match:
-          - '/workflows/ci-batch-exports-destinations.yml'
-          - '/scripts/drop_snowflake_test_databases.py'
-          - '/scripts/test_drop_snowflake_test_databases.py'
-          - '/scripts/snowflake-ci-credentials.sh'
+          - '/workflows/ci-warehouse-destinations.yml'
+          - '/scripts/warehouse_destinations_drop_test_databases.py'
+          - '/scripts/test_warehouse_destinations_drop_test_databases.py'
+          - '/scripts/warehouse-destinations-snowflake-credentials.sh'
       owners: [team-devex, batch-exports]
     - match:
           - '/workflows/ci-agent-proxy.yml'
