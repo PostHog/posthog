@@ -5303,7 +5303,6 @@ model-crossings	products.product_analytics.backend.models.insight.Insight	produc
 model-crossings	products.product_tours.backend.models.ProductTour	posthog.management.commands.generate_random_product_tours	write(create)	1
 model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	other(Attribute:get_or_build)	1
 model-crossings	products.session_replay.backend.models.session_recording.SessionRecording	posthog.api.sharing	write(get_or_create)	1
-model-crossings	products.session_replay.backend.models.session_recording_playlist.SessionRecordingPlaylist	posthog.models.file_system.unfiled_file_saver	registered	1
 model-crossings	products.signals.backend.models.SignalReport	products.tasks.backend.facade.api	instance-many(all)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.fingerprint	instance-many(filter)	1
 model-crossings	products.skills.backend.models.skills.LLMSkill	products.review_hog.backend.reviewer.lazy_seed	instance-many(exclude)	1
