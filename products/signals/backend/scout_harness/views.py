@@ -24,6 +24,7 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from typing import Any, cast
 
@@ -3710,24 +3711,48 @@ def _resolve_scout_config_grants(
             )
     _assert_can_change_scout_report_actions(request=request, team=team, skill_name=skill_name, config=config, data=data)
     _assert_can_change_scout_message_cap(request=request, team=team, config=config, data=data)
-    _assert_can_change_scout_spend_limit(request=request, config=config, data=data)
+    _assert_can_change_scout_spend_limit(request=request, team=team, skill_name=skill_name, config=config, data=data)
     return resolved
 
 
-def _assert_can_change_scout_spend_limit(
-    *, request: Request, config: SignalScoutConfig | None, data: Mapping[str, Any]
-) -> None:
-    """Refuse a sandbox token that changes a scout's spend limit, so a scout cannot raise or remove its own.
+def _spend_limit_fields_changed(config: SignalScoutConfig | None, data: Mapping[str, Any]) -> list[str]:
+    changed: list[str] = []
+    for field in ("spend_limit_usd", "spend_limit_window"):
+        if field not in data:
+            continue
+        stored = getattr(config, field) if config else None
+        requested = data[field]
+        if field == "spend_limit_usd" and requested is not None and stored is not None:
+            # The body carries a string or a number and the row a Decimal. An unparseable value
+            # counts as a change, so the serializer is the one to reject it.
+            try:
+                requested = Decimal(str(requested))
+            except InvalidOperation:
+                pass
+        if requested != stored:
+            changed.append(field)
+    return changed
 
-    Anyone else who may edit the config may set the limit. Only a change is gated, so a whole-config
-    resend that echoes the stored values passes.
+
+def _assert_can_change_scout_spend_limit(
+    *, request: Request, team: Team, skill_name: str, config: SignalScoutConfig | None, data: Mapping[str, Any]
+) -> None:
+    """Gate a change to a scout's spend limit. A whole-config resend that echoes the stored values passes.
+
+    A sandbox token is refused, so a scout cannot raise or remove its own limit. On a scout with
+    the lifecycle lock, the change needs the lock's owner-or-admin claim: a low limit stops every
+    run of the scout, which is the pause the lock protects against. Anyone else who may edit the
+    config may set the limit.
     """
-    changed = any(
-        field in data and data[field] != (getattr(config, field) if config else None)
-        for field in ("spend_limit_usd", "spend_limit_window")
-    )
-    if changed and _sandbox_bound_task_id(request) is not None:
+    changed = _spend_limit_fields_changed(config, data)
+    if not changed:
+        return
+    if _sandbox_bound_task_id(request) is not None:
         raise exceptions.PermissionDenied("Sandbox tokens cannot change a scout's spend limit.")
+    if config is not None and config.lifecycle_locked:
+        assert_can_change_scout_lifecycle(
+            request=request, team=team, skill_name=skill_name, config=config, action="spend_limit", fields=changed
+        )
 
 
 def _assert_can_change_scout_message_cap(

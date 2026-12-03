@@ -116,6 +116,7 @@ from products.signals.backend.scout_harness.slack_delivery import (
 from products.signals.backend.scout_harness.spend_limits import (
     ScoutSpendLimitState,
     has_spend_limit,
+    scout_spend_limit_enabled,
     spend_limit_states,
 )
 from products.signals.backend.scout_harness.tags import slugify_tag
@@ -4611,7 +4612,10 @@ class SignalScoutConfigSerializer(serializers.ModelSerializer):
     spend_limit_usd = _spend_limit_usd_field(read_only=True)
     spend_limit_window = _spend_limit_window_field(read_only=True)
     spend_in_window_usd = serializers.SerializerMethodField(
-        help_text="What this scout spent in its current spend limit window, in USD. Null when no limit is set."
+        help_text=(
+            "What this scout spent in its current spend limit window, in USD. Null when no limit is set, "
+            "or when spend limits are not available on this project."
+        )
     )
     spend_limit_reached = serializers.SerializerMethodField(
         help_text=(
@@ -5054,6 +5058,19 @@ class SignalScoutConfigUpdateSerializer(_ScoutConfigCapabilityFieldsMixin, seria
                         )
                     }
                 )
+            # Clearing the limit and resending the stored pair stay open with the flag off, so a
+            # project that leaves the preview can still remove a limit and edit other fields.
+            changed = (limit, window) != (
+                stored.spend_limit_usd if stored else None,
+                stored.spend_limit_window if stored else None,
+            )
+            if limit is not None and changed:
+                get_team = self.context.get("get_team")
+                team = get_team() if callable(get_team) else self.context.get("team")
+                if not isinstance(team, Team) or not scout_spend_limit_enabled(team):
+                    raise serializers.ValidationError(
+                        {"spend_limit_usd": "Scout spend limits are not available on this project yet."}
+                    )
         return attrs
 
     def validate_output_destinations(self, value: dict) -> dict:

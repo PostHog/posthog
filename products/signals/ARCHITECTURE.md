@@ -381,10 +381,13 @@ per-`(team, skill)` cooldown, a backstop that does not have to trust the workflo
 **Per-scout spend limits.** A scout config may carry `spend_limit_usd` with a rolling `spend_limit_window` (`day`, `week` or `month`: the trailing 24 hours, 7 days or 30 days), set together or both null.
 `backend/scout_harness/spend_limits.py` sums `SignalScoutRun.total_spend` (USD cents) over the config's runs created inside the window, with a null spend as zero and private trial runs left out, in one grouped query that runs only when a config has a limit.
 The coordinator drops an over-limit config from the due list before the per-project caps count it, and adds `skipped_spend_limit` to `signals_scout_capacity_tick` and `signals_scout_coordinator_tick`.
-Every other run path (the `run` endpoint, a workflow step and its queued fires, a trial, a report check) refuses with the `scout_spend_limit_reached` rejection from `run_gates.check_scout_spend_limit`.
+Every other run path (the `run` endpoint, a workflow step and its queued fires, a trial, a report check, an onboarding run) refuses with the `scout_spend_limit_reached` rejection from `run_gates.check_scout_spend_limit`.
 The limit is soft: it is read before a run starts and never during one, so a scout can go over by the cost of one run.
 It is not a pause, so the scout keeps `enabled` and `status`, and runs again when earlier spend leaves the window or the limit is raised or removed.
 The config API returns `spend_in_window_usd` and `spend_limit_reached`, and refuses a change to the limit from a scout's own sandbox token.
+The `run` activity reads the limit again before paid work starts, because a planned run can start after a delay.
+On a scout with the lifecycle lock, a change to the limit needs the lock's owner-or-admin claim, because a low limit stops every run.
+The feature is behind the `scouts-spend-limit` flag, read per project: with the flag off the config API refuses to set a limit (clearing one still works), a stored limit is ignored on every run path, and the two read fields report no limit state.
 
 A workflow fire that the cooldown or the in-flight gate turns away is queued as a
 `SignalScoutPendingTrigger` row (`backend/scout_harness/workflow_trigger_queue.py`), unless the step

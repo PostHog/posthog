@@ -10,6 +10,7 @@ from typing import Any, TypeVar, cast
 
 from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex, OpClass
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models.fields.json import KeyTextTransform
@@ -3604,6 +3605,15 @@ class SignalScoutConfig(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
                 | models.Q(status__in=["active", "paused_by_user"], pause_reason__isnull=True),
             ),
         ]
+
+    def clean(self) -> None:
+        # Django admin saves through the model form and not the config API, so the pair rule the
+        # update serializer enforces is repeated here. Half a pair reads as "no limit" at run time.
+        super().clean()
+        if (self.spend_limit_usd is None) != (self.spend_limit_window is None):
+            raise DjangoValidationError("Set spend_limit_usd and spend_limit_window together, or clear both.")
+        if self.spend_limit_usd is not None and self.spend_limit_usd <= 0:
+            raise DjangoValidationError({"spend_limit_usd": "The spend limit must be more than zero."})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Keep the `enabled` / `status` pair consistent for writers that only set one side.

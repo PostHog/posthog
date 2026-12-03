@@ -2186,6 +2186,8 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         [
             ("pause", {"enabled": False}),
             ("stop_emitting", {"emit": False}),
+            # A low spend limit stops every run, so it is a pause by another name.
+            ("spend_limit", {"spend_limit_usd": "0.01", "spend_limit_window": "month"}),
         ]
     )
     def test_a_locked_scout_refuses_a_lifecycle_write_from_another_member(self, _name: str, body: dict) -> None:
@@ -2195,12 +2197,14 @@ class TestScoutHarnessConfigLifecycleLockAPI(APIBaseTest):
         config = self._config(lifecycle_locked=True)
         self._authored_by(self._other_member())
 
-        response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
+        with patch("products.signals.backend.scout_harness.serializers.scout_spend_limit_enabled", return_value=True):
+            response = self.client.patch(self._detail_url(str(config.id)), data=body, format="json")
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
         config.refresh_from_db()
         assert config.enabled is True
         assert config.emit is True
+        assert config.spend_limit_usd is None
 
     @parameterized.expand(
         [

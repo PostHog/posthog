@@ -553,7 +553,10 @@ async def test_a_scout_at_its_spend_limit_is_left_off_the_due_list(ateam):
         total_spend=Decimal(500),
     )
 
-    with patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture:
+    with (
+        patch("products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled", return_value=True),
+        patch("products.signals.backend.temporal.agentic.scout_coordinator.posthoganalytics.capture") as capture,
+    ):
         planned = await _run_activity()
 
     assert [p.skill_name for p in planned] == ["signals-scout-revenue"]

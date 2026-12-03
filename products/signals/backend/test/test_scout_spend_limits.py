@@ -2,15 +2,21 @@ from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
+import pytest
 from posthog.test.base import APIBaseTest, BaseTest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 from django.utils import timezone
 
+from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from rest_framework import status
+from temporalio.testing import ActivityEnvironment
+
+from posthog.models import Team
 
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.quota import SelfDrivingQuotaGate
@@ -18,12 +24,15 @@ from products.signals.backend.scout_harness.limits import SCOUT_TRIAL_METADATA_K
 from products.signals.backend.scout_harness.run_gates import check_scout_spend_limit
 from products.signals.backend.scout_harness.serializers import SignalScoutConfigUpdateSerializer
 from products.signals.backend.scout_harness.spend_limits import spend_limit_states
+from products.signals.backend.temporal.agentic.scout_scheduler import RunSignalsScoutInput, run_signals_scout_activity
 from products.skills.backend.models.skills import LLMSkill
 
 _FLAG = "products.signals.backend.scout_harness.run_gates._read_flag_payload"
 _QUOTA = "products.signals.backend.scout_harness.run_gates.self_driving_quota_gate"
 _START = "products.signals.backend.temporal.agentic.scout_scheduler.start_manual_signals_scout_run"
 _CONNECT = "products.signals.backend.scout_harness.views.sync_connect"
+_READ_ENABLED = "products.signals.backend.scout_harness.spend_limits.scout_spend_limit_enabled"
+_WRITE_ENABLED = "products.signals.backend.scout_harness.serializers.scout_spend_limit_enabled"
 
 
 def _record_run(config: SignalScoutConfig, *, cents: int | None, age: timedelta, trial: bool = False) -> None:
@@ -45,6 +54,11 @@ def _record_run(config: SignalScoutConfig, *, cents: int | None, age: timedelta,
 
 
 class TestScoutSpendInWindow(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.flag = patch(_READ_ENABLED, return_value=True).start()
+        self.addCleanup(patch.stopall)
+
     def _config(self, skill_name: str, window: str | None, limit: str | None = "5.00") -> SignalScoutConfig:
         return SignalScoutConfig.all_teams.create(
             team=self.team,
@@ -97,7 +111,8 @@ class TestScoutSpendInWindow(BaseTest):
             _record_run(config, cents=300, age=timedelta(days=2))
             _record_run(config, cents=200, age=timedelta(hours=1))
 
-        with self.assertNumQueries(1):
+        # One read of the projects for the flag, and one of the spend.
+        with self.assertNumQueries(2):
             states = spend_limit_states([daily, weekly, unlimited])
         with self.assertNumQueries(0):
             assert check_scout_spend_limit(unlimited) is None
@@ -106,6 +121,14 @@ class TestScoutSpendInWindow(BaseTest):
             daily.pk: Decimal("2"),
             weekly.pk: Decimal("5"),
         }
+
+    def test_a_stored_limit_is_ignored_while_the_flag_is_off(self) -> None:
+        config = self._config("signals-scout-errors", "week")
+        _record_run(config, cents=900, age=timedelta(days=1))
+        self.flag.return_value = False
+
+        assert spend_limit_states([config]) == {}
+        assert check_scout_spend_limit(config) is None
 
 
 class TestScoutSpendLimitValidation(SimpleTestCase):
@@ -121,10 +144,43 @@ class TestScoutSpendLimitValidation(SimpleTestCase):
         ]
     )
     def test_limit_and_window_are_set_together(self, _name: str, data: dict[str, Any], error_field: str | None) -> None:
-        serializer = SignalScoutConfigUpdateSerializer(data=data, partial=True)
+        serializer = SignalScoutConfigUpdateSerializer(data=data, partial=True, context={"team": Team()})
 
-        assert serializer.is_valid() == (error_field is None)
+        with patch(_WRITE_ENABLED, return_value=True):
+            assert serializer.is_valid() == (error_field is None)
         assert list(serializer.errors) == ([error_field] if error_field else [])
+
+    @parameterized.expand(
+        [
+            ("set", None, {"spend_limit_usd": "5", "spend_limit_window": "week"}, False),
+            ("clear", "5.00", {"spend_limit_usd": None, "spend_limit_window": None}, True),
+            ("resend_stored", "5.00", {"spend_limit_usd": "5.00", "spend_limit_window": "week"}, True),
+            ("raise", "5.00", {"spend_limit_usd": "9.00", "spend_limit_window": "week"}, False),
+        ]
+    )
+    def test_only_clearing_or_resending_a_limit_passes_while_the_flag_is_off(
+        self, _name: str, stored: str | None, data: dict[str, Any], valid: bool
+    ) -> None:
+        config = SignalScoutConfig(
+            spend_limit_usd=Decimal(stored) if stored else None, spend_limit_window="week" if stored else None
+        )
+        serializer = SignalScoutConfigUpdateSerializer(config, data=data, partial=True, context={"team": Team()})
+
+        with patch(_WRITE_ENABLED, return_value=False):
+            assert serializer.is_valid() == valid, serializer.errors
+
+    @parameterized.expand(
+        [
+            ("limit_without_window", Decimal("5"), None),
+            ("window_without_limit", None, "week"),
+            ("zero_limit", Decimal("0"), "week"),
+        ]
+    )
+    def test_the_model_refuses_a_limit_the_run_paths_would_ignore(
+        self, _name: str, limit: Decimal | None, window: str | None
+    ) -> None:
+        with pytest.raises(ValidationError):
+            SignalScoutConfig(spend_limit_usd=limit, spend_limit_window=window).clean()
 
 
 class TestScoutSpendLimitAPI(APIBaseTest):
@@ -136,6 +192,8 @@ class TestScoutSpendLimitAPI(APIBaseTest):
             (_FLAG, {"guaranteed_team_ids": [self.team.id]}),
             (_QUOTA, SelfDrivingQuotaGate(limited=False, enforced=False)),
             (_START, "wf-123"),
+            (_READ_ENABLED, True),
+            (_WRITE_ENABLED, True),
         ):
             patcher = patch(target, return_value=value)
             patcher.start()
@@ -167,3 +225,27 @@ class TestScoutSpendLimitAPI(APIBaseTest):
         assert "spend limit" in refused.json()["detail"]
         assert (raised["spend_limit_usd"], raised["spend_limit_reached"]) == (10.0, False)
         assert dispatched.status_code == status.HTTP_202_ACCEPTED, dispatched.json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.django_db
+async def test_a_planned_run_is_skipped_when_the_scout_reached_its_limit_before_it_started(ateam):
+    def _over_limit_config() -> None:
+        config = SignalScoutConfig.all_teams.create(
+            team=ateam, skill_name="signals-scout-errors", spend_limit_usd=Decimal("5.00"), spend_limit_window="week"
+        )
+        _record_run(config, cents=500, age=timedelta(hours=1))
+
+    await sync_to_async(_over_limit_config)()
+    arun = AsyncMock()
+
+    with (
+        patch(_READ_ENABLED, return_value=True),
+        patch("products.signals.backend.scout_harness.runner.arun_signals_scout", arun),
+    ):
+        output = await ActivityEnvironment().run(
+            run_signals_scout_activity, RunSignalsScoutInput(team_id=ateam.id, skill_name="signals-scout-errors")
+        )
+
+    assert output.skip_reason == "scout_spend_limit_reached"
+    arun.assert_not_called()

@@ -7,6 +7,10 @@ current, so no new accounting is involved.
 
 The limit is soft. It is checked before a run starts and never during one, so a scout can go over
 by the cost of one run.
+
+The feature is behind the `scouts-spend-limit` flag. `spend_limit_states` is the only read of a
+stored limit, and it leaves out projects with the flag off. So turning the flag off stops
+enforcement on every run path at once, and the config API reports no limit state.
 """
 
 from __future__ import annotations
@@ -21,9 +25,15 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from posthog.dataclasses import frozen
+from posthog.models import Team
 
 from products.signals.backend.models import SignalScoutConfig, SignalScoutRun
 from products.signals.backend.scout_harness.limits import SCOUT_TRIAL_METADATA_KEY
+from products.signals.backend.scout_harness.model_selection import project_flag_enabled
+
+# Gates setting a limit (config API) and honoring a stored one (every run path). The frontend reads
+# the same key as `FEATURE_FLAGS.SCOUTS_SPEND_LIMIT`.
+SCOUTS_SPEND_LIMIT_FLAG = "scouts-spend-limit"
 
 SPEND_LIMIT_WINDOWS: dict[str, timedelta] = {
     SignalScoutConfig.SpendLimitWindow.DAY: timedelta(days=1),
@@ -50,21 +60,35 @@ def has_spend_limit(config: SignalScoutConfig) -> bool:
     return config.spend_limit_usd is not None and config.spend_limit_window in SPEND_LIMIT_WINDOWS
 
 
+def scout_spend_limit_enabled(team: Team) -> bool:
+    return project_flag_enabled(SCOUTS_SPEND_LIMIT_FLAG, team)
+
+
+def _team_ids_with_spend_limits_enabled(team_ids: set[int]) -> set[int]:
+    teams = Team.objects.filter(pk__in=team_ids).only("id", "uuid", "parent_team_id")
+    return {team.id for team in teams if scout_spend_limit_enabled(team)}
+
+
 def spend_limit_states(
     configs: Iterable[SignalScoutConfig], *, now: datetime | None = None
 ) -> dict[UUID, ScoutSpendLimitState]:
     """The window spend of every config in `configs` that has a limit, keyed by config pk.
 
     One grouped query, with one conditional sum per window, so configs with different windows share
-    it. Configs without a limit are left out, and when none has one no query runs at all.
+    it. Configs without a limit are left out, and when none has one no query runs at all. Configs of
+    a project with the `scouts-spend-limit` flag off are left out too, which makes a stored limit inert.
 
     A run with a null `total_spend` counts as zero. Private trial runs are left out, as they are
     from the spend overview.
     """
+    limited = [config for config in configs if has_spend_limit(config)]
+    if not limited:
+        return {}
+    enabled_team_ids = _team_ids_with_spend_limits_enabled({config.team_id for config in limited})
     limits = {
-        config.pk: (Decimal(config.spend_limit_usd), str(config.spend_limit_window))
-        for config in configs
-        if config.spend_limit_usd is not None and config.spend_limit_window in SPEND_LIMIT_WINDOWS
+        config.pk: (Decimal(str(config.spend_limit_usd)), str(config.spend_limit_window))
+        for config in limited
+        if config.team_id in enabled_team_ids
     }
     if not limits:
         return {}

@@ -121744,7 +121744,7 @@ export namespace Schemas {
        * * `month` - Month */
       readonly spend_limit_window: CalendarUnitEnum | null;
       /**
-         * What this scout spent in its current spend limit window, in USD. Null when no limit is set.
+         * What this scout spent in its current spend limit window, in USD. Null when no limit is set, or when spend limits are not available on this project.
          * @nullable
          */
       readonly spend_in_window_usd: number | null;

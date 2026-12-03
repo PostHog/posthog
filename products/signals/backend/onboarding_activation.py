@@ -27,7 +27,12 @@ from products.signals.backend.models import SignalScoutConfig, SignalTeamConfig
 from products.signals.backend.onboarding_analytics import InboxOnboardingAnalytics
 from products.signals.backend.onboarding_completion import InboxOnboardingReconciler
 from products.signals.backend.onboarding_state import is_quick_setup
-from products.signals.backend.scout_harness.run_gates import check_fleet_gates, check_run_in_flight, check_spend_gates
+from products.signals.backend.scout_harness.run_gates import (
+    check_fleet_gates,
+    check_run_in_flight,
+    check_scout_spend_limit,
+    check_spend_gates,
+)
 from products.signals.backend.scout_harness.suggestions import read_suggestion_settings, suggestions_allowed_for_team
 from products.signals.backend.temporal.agentic.scout_scheduler import start_onboarding_signals_scout_run
 from products.signals.backend.temporal.agentic.scout_suggestions import start_manual_scout_suggestions_run
@@ -94,6 +99,9 @@ class InboxOnboardingActivation:
             if not final_attempt:
                 raise RuntimeError("Project data availability is unknown")
             return stop(FirstReportStatus.INCOMPLETE)
+        existing = SignalScoutConfig.objects.for_team(team.id).filter(skill_name=FIRST_REPORT_SCOUT).first()
+        if existing is not None and check_scout_spend_limit(existing):
+            return stop(FirstReportStatus.INCOMPLETE)
         # Every arm passes the same gates before exposure, so the arms share one denominator.
         capture_first_report_exposure(team, experiment)
         scout, _ = SignalScoutConfig.objects.for_team(team.id).get_or_create(
@@ -124,7 +132,7 @@ class InboxOnboardingActivation:
             .filter(skill_name="signals-scout-general", enabled=True, emit=True)
             .first()
         )
-        if not scout or check_fleet_gates(team.id) or check_spend_gates(team):
+        if not scout or check_fleet_gates(team.id) or check_spend_gates(team) or check_scout_spend_limit(scout):
             return False
         if check_run_in_flight(team.id, scout.skill_name):
             return True
