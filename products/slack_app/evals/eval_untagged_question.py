@@ -2,7 +2,8 @@
 
 Every top-level message in a channel the app is in that looks like a question reaches
 `classify_untagged_question`, which asks Jev, a System One decision model, two yes/no
-questions. Both must clear `UNTAGGED_QUESTION_MIN_PROBABILITY`. The channel's task
+questions. `in_scope` must clear `UNTAGGED_QUESTION_MIN_PROBABILITY` and `answerable_by_posthog` must clear
+`UNTAGGED_QUESTION_MIN_ANSWERABLE_PROBABILITY`. The channel's task
 instructions change what the first question picks up, so `CHANNEL_CONTEXT_CASES` pair a
 message with instructions. The other cases have none.
 

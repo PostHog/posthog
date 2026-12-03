@@ -45,11 +45,12 @@ class TestClassifyUntaggedQuestion(SimpleTestCase):
         [
             ("both confident", NoulAnswer(probability=0.97), NoulAnswer(probability=0.91), True),
             ("a question PostHog cannot answer", NoulAnswer(probability=0.97), NoulAnswer(probability=0.6), False),
+            ("a data question below the scope bar", NoulAnswer(probability=0.97), NoulAnswer(probability=0.75), True),
             ("answerable but out of scope", NoulAnswer(probability=0.5), NoulAnswer(probability=0.95), False),
             ("a refusal", NoulAnswer(probability=0.99), RefusalAnswer(), None),
         ]
     )
-    def test_both_judgments_must_clear_the_threshold(self, _name, in_scope, answerable, expected):
+    def test_both_judgments_must_clear_their_thresholds(self, _name, in_scope, answerable, expected):
         client = MagicMock()
         client.decide.return_value = _result(in_scope, answerable)
         with patch(f"{MODULE}.build_system_one_client", return_value=client):

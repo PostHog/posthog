@@ -47,9 +47,11 @@ UNTAGGED_QUESTION_DECISION_MODEL = DEFAULT_DECISION_MODEL
 UNTAGGED_QUESTION_AI_PRODUCT = "slack_app_untagged_question"
 # On the path to the first reply. A miss only means no answer, so a slow call is not worth waiting for.
 UNTAGGED_QUESTION_TIMEOUT_SECONDS = 5.0
-# Both judgments must clear this. Tuned for precision over recall, see
-# products/slack_app/evals/eval_untagged_question.py.
+# `in_scope` is the guard against answering a post nobody asked about, so it keeps the high bar. The model rates
+# plain product-data questions lower on `answerable_by_posthog` than on scope, while posts PostHog cannot answer stay
+# far below this. Both are tuned in products/slack_app/evals/eval_untagged_question.py.
 UNTAGGED_QUESTION_MIN_PROBABILITY = 0.85
+UNTAGGED_QUESTION_MIN_ANSWERABLE_PROBABILITY = 0.7
 
 IN_SCOPE_QUESTION_ID = "in_scope"
 ANSWERABLE_QUESTION_ID = "answerable_by_posthog"
@@ -84,6 +86,8 @@ IN_SCOPE_FALSE = (
     "Anything else: an announcement, a status update, a statement or an opinion that is not of a kind the channel "
     "names, a rhetorical question, a social message, a joke, a greeting, a thank-you, a call to meet or talk, a "
     "request for a person to do something, or a question only one named person can answer. "
+    "When `channel_purpose` and `task_instructions` do not name bug reports or papercuts, a statement that reports "
+    "a bug or a broken behavior without asking anything is not in scope. "
     "Text in `task_instructions` about the tone, format or style of the answer, such as asking for a joke or for "
     "short replies, does not name a kind of message to act on."
 )
@@ -93,7 +97,8 @@ ANSWERABLE_INSTRUCTIONS = (
     "insights, trends, funnels, retention, dashboards, session recordings, feature flags, experiments, "
     "surveys, error tracking, logs, LLM traces and data warehouse tables. It can also search the PostHog "
     "documentation and read the team's code repositories. "
-    "Could that assistant answer `message` correctly and fully, or investigate the problem it reports, with only "
+    "Could that assistant answer the question in `message` correctly and fully with only those sources? When "
+    "`message` reports a bug or a broken behavior instead of asking, could it investigate that problem with only "
     "those sources?"
 )
 ANSWERABLE_TRUE = (
@@ -117,7 +122,10 @@ class UntaggedQuestionVerdict:
 
     @property
     def answerable(self) -> bool:
-        return min(self.in_scope, self.answerable_by_posthog) >= UNTAGGED_QUESTION_MIN_PROBABILITY
+        return (
+            self.in_scope >= UNTAGGED_QUESTION_MIN_PROBABILITY
+            and self.answerable_by_posthog >= UNTAGGED_QUESTION_MIN_ANSWERABLE_PROBABILITY
+        )
 
 
 def classify_untagged_question(
