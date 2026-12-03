@@ -452,7 +452,8 @@ These reads differ from the team reads:
 - A row only in the service, of a team that is not in the pairs, leaves the compare.
 - The job replays the read with its scope narrowed to the enrolled kinds. It sends one request for each group of kinds that share the same enrolled teams.
 - `list_across_teams`, and `list`, `exists` and `count` with `team_ids`, name only the enrolled teams of the group in the replay. The service route stays the same.
-- A read by external id (`get_by_external_id`, and a `list` of every team by external id) sends the enrolled teams as `team_id`. A `list` of every team with a config filter sends them as `team_ids` of `list_across_teams`. The job still drops any service row of a pair that is not enrolled.
+- A read by external id (`get_by_external_id`, and a `list` of every team by external id) sends the enrolled teams as `team_id`. A `list` of every team with a config filter sends them as `team_ids` of `list_across_teams`.
+- A service row of a pair that the replay did not ask for counts `mismatch` for each enrolled kind, and the job compares nothing. The log names no id of that row.
 - One sample decision covers the whole read. It uses the lowest `sample_percent` of the enrolled teams.
 - `exists` and `count` are shadowed only when the read names its kinds and its teams (`team_ids`), and every (team, kind) pair is enrolled. A read of every team or of every kind is not shadowed.
 - `get_by_external_id` is shadowed only when Django finds the row. A Django not-found names no team, so no flag can gate it.
@@ -468,7 +469,7 @@ Limits of the reads across teams, per process:
 | Row limiter  | Once per 60 minutes per operation, scope and filter, in a limiter of its own. Team lists count in any order |
 | Token bucket | The same bucket as the team reads                                                                           |
 | Result size  | 200 rows, 200 (team, kind) pairs, and a `count` of 200                                                      |
-| Service rows | 200 rows. The shadow stops reading pages at the next row                                                    |
+| Service rows | 200 rows for the whole job, shared by its groups. The shadow stops reading pages at the next row            |
 | Teams        | 20 teams per read. The job evaluates the flags of at most 20 teams                                          |
 
 A larger read counts `skipped_large` after both flag gates on the worker, and makes no service request.

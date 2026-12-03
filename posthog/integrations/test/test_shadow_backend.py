@@ -813,6 +813,36 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
 
         assert len(self.shadow.calls) == 1
 
+    def test_a_service_row_outside_the_requested_teams_counts_mismatch(self) -> None:
+        self._mirror(self.fake, self._row("T1"))
+        # The fake ignores the team selector of a read by external id, like a service that reads out of scope.
+        service_only = self._row("T1", team=self.other_team)
+        self._mirror(self.fake, service_only)
+        Integration._base_manager.filter(id=service_only.id).delete()
+        before = (_sample("slack", "match"), _sample("slack", "mismatch"))
+
+        self.backend.list(SLACK, RowFilter(external_id="T1"))
+        self.worker.drain()
+
+        assert (_sample("slack", "match") - before[0], _sample("slack", "mismatch") - before[1]) == (0, 1)
+
+    def test_the_groups_of_one_job_share_the_service_row_limit(self) -> None:
+        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 4))
+        self.team_payloads[(rollout.SHADOW_READ_FLAG, self.other_team.id)] = {"kinds": ["slack"]}
+        for row in (self._row("T1"), self._row("O1", team=self.other_team)):
+            self._mirror(self.fake, row)
+        # Three more service rows: the slack group answers 4 rows and the github group 1, 5 in all.
+        for external_id, kind in (("S1", "slack"), ("S2", "slack"), ("G1", "github")):
+            service_only = self._row(external_id, kind=kind)
+            self._mirror(self.fake, service_only)
+            Integration._base_manager.filter(id=service_only.id).delete()
+        before = _sample("slack", "skipped_large")
+
+        self.backend.list(SLACK_AND_GITHUB, RowFilter(team_ids=(self.team.id, self.other_team.id)))
+        self.worker.drain()
+
+        assert _sample("slack", "skipped_large") - before == 1
+
     def test_a_read_refused_by_the_token_bucket_keeps_no_limiter_interval(self) -> None:
         def count(index: int) -> None:
             self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,), where={"index": index}))
