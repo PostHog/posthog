@@ -376,6 +376,9 @@ def pin_parent_table_version(table: ParentTableRef, version: int) -> ParentTable
         if first_after is None:
             return None
         tombstoned_from = dt.datetime.fromtimestamp(first_after["timestamp"] / 1000, tz=dt.UTC)
+        # The history above reads only the commits after `version`. Its own log files can be
+        # gone with no checkpoint at or before it, and then only an open shows that.
+        delta_table.load_as_version(version)
     except Exception:
         logger.warning("data_imports.fanout_parent_repin_failed", uri=table.uri, version=version, exc_info=True)
         return None
