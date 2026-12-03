@@ -20106,6 +20106,9 @@ export namespace Endpoints {
         };
         responses: { 200: Schemas.Ticket };
     };
+    /**
+     * Mixed into TicketViewSet, so every action checks access to the ticket the same way.
+     */
     export type patch_Conversations_tickets_partial_update = {
         method: "PATCH";
         path: "/api/projects/{project_id}/conversations/tickets/{id}/";
