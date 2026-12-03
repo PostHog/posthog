@@ -1528,6 +1528,7 @@ describe('shared-image publication', () => {
     expect(otherRow?.decision).toBe(identityFailure ? 'unchanged' : 'published')
     expect(entries.has(options.alias)).toBe(mode === 'receipt write')
     if (mode !== 'receipt write') expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
+    if (!identityFailure) expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(false)
     expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual(results)
   })
 
