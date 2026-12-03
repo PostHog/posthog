@@ -21,9 +21,7 @@ export function TileActions({
     children?: ReactNode
 }): JSX.Element {
     return (
-        <CardAction
-            className={clsx('TileActions flex items-center gap-1', !alwaysVisible && 'TileActions--hover', className)}
-        >
+        <CardAction className={clsx('TileActions', !alwaysVisible && 'TileActions--hover', className)}>
             {children}
             {menu && <ActionContextMenuButton />}
         </CardAction>

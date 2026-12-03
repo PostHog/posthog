@@ -199,6 +199,15 @@ class FileSystemMoveRequestSerializer(serializers.Serializer):
             "name as '\\/'."
         ),
     )
+    reject_merge = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Set to true to rename a folder without merging. When another folder already has the new path, "
+            "the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved "
+            "folder merges into the folder at the new path."
+        ),
+    )
 
 
 class FileSystemDeleteQuerySerializer(serializers.Serializer):
@@ -1430,6 +1439,16 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         shortcuts.filter(path=join_path([split_path(old_path)[-1]])).update(path=join_path([split_path(new_path)[-1]]))
         shortcuts.update(ref=new_path)
 
+    def _reject_folder_at(self, path: str, moved: FileSystem) -> None:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"file-system-folder-path:{self.team.project_id}:{path}"],
+            )
+        taken = self._scope_by_project_and_environment(FileSystem.objects.filter(path=path, type="folder"))
+        if taken.exclude(pk=moved.pk).exists():
+            raise Conflict("A folder with this name already exists.", code="folder_exists")
+
     @extend_schema(request=FileSystemMoveRequestSerializer, responses=FileSystemSerializer)
     @action(methods=["POST"], detail=True)
     def move(self, request: Request, *args: Any, **kwargs: Any) -> Response:
@@ -1440,6 +1459,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         new_path = validate_file_system_path(new_path)
         if instance.type == "folder" and is_path_under(new_path, instance.path):
             return Response({"detail": "Cannot move a folder into itself"}, status=status.HTTP_400_BAD_REQUEST)
+        reject_merge = str_to_bool(request.data.get("reject_merge", False))
 
         with transaction.atomic():
             # Lock the moved row and, for a folder, the exact rows under it this move saves, in
@@ -1463,6 +1483,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             instance = moved
             old_path = instance.path
             if instance.type == "folder":
+                if reject_merge:
+                    self._reject_folder_at(new_path, instance)
                 children = [row for row in locked if row.pk != instance.pk]
                 self._assure_parent_folders(new_path, cast(User, request.user))
                 for file in children:
@@ -1479,6 +1501,8 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 targets = self._scope_by_project_and_environment(targets)
                 # We're a folder, and we're moving into a folder with the same name. Delete one.
                 if any(target.type == "folder" for target in targets):
+                    if reject_merge:
+                        raise Conflict("A folder with this name already exists.", code="folder_exists")
                     # TODO: merge access controls once those are in place
                     instance.delete()
                 else:

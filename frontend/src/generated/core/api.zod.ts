@@ -718,6 +718,67 @@ export const ServiceAccountsPartialUpdateBody = /* @__PURE__ */ zod.object({
         .describe('Display name of the service account.'),
 })
 
+export const serviceAccountsApiKeysCreateBodyLabelMax = 40
+
+export const serviceAccountsApiKeysCreateBodyDescriptionMax = 1000
+
+export const ServiceAccountsApiKeysCreateBody = /* @__PURE__ */ zod.object({
+    label: zod.string().max(serviceAccountsApiKeysCreateBodyLabelMax).describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysCreateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
+    scopes: zod.array(zod.string()).describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const serviceAccountsApiKeysPartialUpdateBodyLabelMax = 40
+
+export const serviceAccountsApiKeysPartialUpdateBodyDescriptionMax = 1000
+
+export const ServiceAccountsApiKeysPartialUpdateBody = /* @__PURE__ */ zod.object({
+    label: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyLabelMax)
+        .optional()
+        .describe('Name given to the API key.'),
+    description: zod
+        .string()
+        .max(serviceAccountsApiKeysPartialUpdateBodyDescriptionMax)
+        .nullish()
+        .describe('What the key is used for.'),
+    scopes: zod.array(zod.string()).optional().describe("API scopes granted to the key. Use '\*' for all scopes."),
+    scoped_teams: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'Project IDs to restrict the key to within this organization. Empty means all projects the account can access.'
+        ),
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe('When the key stops working. Null means the key never expires.'),
+})
+
+export const ServiceAccountsApiKeysRollBody = /* @__PURE__ */ zod.object({
+    expires_at: zod.iso
+        .datetime({ offset: true })
+        .nullish()
+        .describe(
+            "When the rolled key stops working. Null means the key never expires. Omit it to keep the key's current expiry."
+        ),
+})
+
 /**
  * Create a new password for the sharing configuration.
  */
@@ -877,11 +938,19 @@ export const FileSystemLinkCreateBody = /* @__PURE__ */ zod.object({
     shortcut: zod.boolean().nullish(),
 })
 
+export const fileSystemMoveCreateBodyRejectMergeDefault = false
+
 export const FileSystemMoveCreateBody = /* @__PURE__ */ zod.object({
     new_path: zod
         .string()
         .describe(
             "Full new path for the entry, including its own name as the last segment, such as 'Experiments\/Q4\/Weekly signups'. Missing parent folders are created. Escape a '\/' inside a name as '\\\/'."
+        ),
+    reject_merge: zod
+        .boolean()
+        .default(fileSystemMoveCreateBodyRejectMergeDefault)
+        .describe(
+            "Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path."
         ),
 })
 

@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Literal, Optional
 
 from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType
@@ -47,6 +48,10 @@ METRICS_QUERY_LIMIT = 1000
 # The metrics API rejects time ranges older than 32 days, whatever the configured initial sync window.
 METRICS_MAX_LOOKBACK_DAYS = 31
 
+# Konnect accepts an AI usage event up to an hour after its `time` as on time, so each incremental run
+# re-reads that hour. An event that arrives later than this is only read again by a full resync.
+AI_USAGE_EVENTS_LATE_ARRIVAL_WINDOW = timedelta(hours=1)
+
 
 @dataclass(frozen=True)
 class KongKonnectEndpointConfig:
@@ -59,9 +64,9 @@ class KongKonnectEndpointConfig:
     primary_keys: list[str] = field(default_factory=lambda: ["request_id"])
     should_sync_default: bool = True
     # `analytics` is the time-windowed POST query; `metrics` is the per-day aggregate POST query;
-    # `page_number` is a `page[number]` list; `cursor` is a `page[after]` list; `core_entity` fans out
-    # over every control plane.
-    kind: Literal["analytics", "metrics", "page_number", "cursor", "core_entity"] = "analytics"
+    # `usage_events` is the time-filtered AI usage event list; `page_number` is a `page[number]` list;
+    # `cursor` is a `page[after]` list; `core_entity` fans out over every control plane.
+    kind: Literal["analytics", "metrics", "usage_events", "page_number", "cursor", "core_entity"] = "analytics"
     # Konnect versions each API separately, so the path prefix is per endpoint.
     api_version: Literal["v1", "v2", "v3"] = "v2"
     sort: Optional[str] = None
@@ -296,6 +301,108 @@ KONG_KONNECT_ENDPOINTS: dict[str, KongKonnectEndpointConfig] = {
         primary_keys=["id"],
         incremental_fields=[],
         description="Metering & Billing customer subscriptions, with their plan, status, and current billing period.",
+    ),
+    # AI Cost Management v1. Events sort ascending by `time`, which the list also filters on, so the
+    # table syncs incrementally. Budgets and balances have no timestamp filter.
+    "ai_usage_events": KongKonnectEndpointConfig(
+        name="ai_usage_events",
+        path="/ai-cost-management/events",
+        kind="usage_events",
+        api_version="v1",
+        sort="time",
+        partition_key="time",
+        primary_keys=["source", "id"],
+        incremental_fields=[
+            {
+                "label": "time",
+                "type": IncrementalFieldType.DateTime,
+                "field": "time",
+                "field_type": IncrementalFieldType.DateTime,
+            },
+        ],
+        description="AI usage events from AI Cost Management: one row per AI model call, with its token "
+        "quantities, reported cost, and attribution.",
+    ),
+    "ai_budgets": KongKonnectEndpointConfig(
+        name="ai_budgets",
+        path="/ai-cost-management/budgets",
+        kind="cursor",
+        api_version="v1",
+        sort="created_at",
+        partition_key="created_at",
+        primary_keys=["id"],
+        incremental_fields=[],
+        description="AI Cost Management budgets: spending limits and exemptions, with their scope, window, and posture.",
+    ),
+    # A limit budget with `each` has one balance per value of that field, so rows key on the value too.
+    "ai_budget_balances": KongKonnectEndpointConfig(
+        name="ai_budget_balances",
+        path="/ai-cost-management/budget-balances",
+        kind="cursor",
+        api_version="v1",
+        primary_keys=["budget_id", "value"],
+        incremental_fields=[],
+        description="Current balance of each AI Cost Management limit budget: spend, remaining amount, and "
+        "projected spend in the current budget window.",
+    ),
+    # Portal Management v3 backs the current Dev Portal. Portal children are listed per portal.
+    "portals": KongKonnectEndpointConfig(
+        name="portals",
+        path="/portals",
+        kind="page_number",
+        api_version="v3",
+        sort="created_at",
+        partition_key="created_at",
+        primary_keys=["id"],
+        incremental_fields=[],
+        description="Developer portals in this region of your Konnect organization.",
+    ),
+    "portal_applications": KongKonnectEndpointConfig(
+        name="portal_applications",
+        path="/portals/{id}/applications",
+        kind="page_number",
+        api_version="v3",
+        sort="created_at",
+        parent="portals",
+        parent_id_field="portal_id",
+        primary_keys=["portal_id", "id"],
+        incremental_fields=[],
+        description="Developer applications in each portal. Resolves the application ID on api_requests.",
+    ),
+    "portal_application_registrations": KongKonnectEndpointConfig(
+        name="portal_application_registrations",
+        path="/portals/{id}/application-registrations",
+        kind="page_number",
+        api_version="v3",
+        sort="created_at",
+        parent="portals",
+        parent_id_field="portal_id",
+        primary_keys=["portal_id", "id"],
+        incremental_fields=[],
+        description="Registrations of portal applications for APIs, with each registration's approval status.",
+    ),
+    "portal_developers": KongKonnectEndpointConfig(
+        name="portal_developers",
+        path="/portals/{id}/developers",
+        kind="page_number",
+        api_version="v3",
+        sort="created_at",
+        parent="portals",
+        parent_id_field="portal_id",
+        primary_keys=["portal_id", "id"],
+        incremental_fields=[],
+        description="Developers registered in each portal, with their approval status.",
+    ),
+    "portal_teams": KongKonnectEndpointConfig(
+        name="portal_teams",
+        path="/portals/{id}/teams",
+        kind="page_number",
+        api_version="v3",
+        parent="portals",
+        parent_id_field="portal_id",
+        primary_keys=["portal_id", "id"],
+        incremental_fields=[],
+        description="Developer teams in each portal.",
     ),
 }
 

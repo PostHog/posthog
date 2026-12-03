@@ -316,7 +316,7 @@ class YourTaxonomyGraph(TaxonomyAgent[TaxonomyAgentState, TaxonomyAgentState[Max
         )
 ```
 
-4. Invoke it (typically from a `MaxTool`), mirroring `products/replay/backend/max_tools.py`:
+4. Invoke it (typically from a `MaxTool`), mirroring `products/session_replay/backend/max_tools.py`:
 
 ```python
 graph = YourTaxonomyGraph(team=self._team, user=self._user)
@@ -339,7 +339,7 @@ else:
     payload = MaxToolTaxonomyOutput.model_validate(result["output"])
 ```
 
-See `products/replay/backend/max_tools.py` for a full real-world example wiring a taxonomy agent into a `MaxTool`.
+See `products/session_replay/backend/max_tools.py` for a full real-world example wiring a taxonomy agent into a `MaxTool`.
 
 ### Key considerations
 

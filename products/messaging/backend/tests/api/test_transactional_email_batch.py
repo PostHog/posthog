@@ -35,7 +35,7 @@ from products.messaging.backend.services.transactional_email import (
     make_transactional,
 )
 from products.messaging.backend.services.transactional_email_status import keyed_message_id
-from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, _response
+from products.messaging.backend.tests.fake_cdp_api import FakeAnalytics, FakeCdpApi, _response
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.models import HogFlow
 from products.workflows.backend.facade.team_extension import TeamWorkflowsConfig
@@ -370,11 +370,12 @@ class TestTransactionalEmailBatch(APIBaseTest):
         ]
     )
     def test_refuses_a_batch_it_cannot_send_as_a_whole(self, mock_post, _flag, _capture, _name, form, fields, attr):
-        response = self._batch(form, **fields)
+        with FakeCdpApi().serving(mock_post) as cdp:
+            response = self._batch(form, **fields)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == attr
-        mock_post.assert_not_called()
+        assert cdp.received == []
 
     def test_refuses_a_body_over_5_mib_before_parsing_it(self, mock_post, _flag, capture):
         analytics = FakeAnalytics()
@@ -548,7 +549,7 @@ class TestTransactionalEmailBatch(APIBaseTest):
         }
         if public_code == "delivery_unavailable":
             assert "same `idempotency_key`" in refused["error"]["detail"]
-            assert "24 hours" in refused["error"]["detail"]
+            assert "7 days" in refused["error"]["detail"]
 
     @parameterized.expand(
         [

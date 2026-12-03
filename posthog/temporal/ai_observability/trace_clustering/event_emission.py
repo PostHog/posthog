@@ -17,7 +17,6 @@ import numpy as np
 from posthog.models.team import Team
 from posthog.temporal.ai_observability.generated_event_usage import create_generated_ai_event
 from posthog.temporal.ai_observability.trace_clustering import constants
-from posthog.temporal.ai_observability.trace_clustering.constants import NOISE_CLUSTER_ID
 from posthog.temporal.ai_observability.trace_clustering.data import fetch_item_summaries
 from posthog.temporal.ai_observability.trace_clustering.models import (
     AnalysisLevel,
@@ -29,6 +28,8 @@ from posthog.temporal.ai_observability.trace_clustering.models import (
     ItemBatchRunIds,
     TraceClusterMetadata,
 )
+
+from products.ai_observability.backend.facade.clustering_runtime import NOISE_CLUSTER_ID, TRACE_CLUSTERS_EVENT
 
 
 class _ItemDistanceData(TypedDict):
@@ -88,7 +89,7 @@ def emit_cluster_events(
         List of ClusterData objects emitted
     """
     # Select event name based on analysis_level
-    event_name = constants.EVENT_NAME_GENERATION if analysis_level == "generation" else constants.EVENT_NAME
+    event_name = constants.EVENT_NAME_GENERATION if analysis_level == "generation" else TRACE_CLUSTERS_EVENT
     team = Team.objects.get(id=team_id)
     num_clusters = len(centroids)
 
