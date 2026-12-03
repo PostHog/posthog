@@ -7,6 +7,7 @@ import { LemonMenuOverlay } from 'lib/lemon-ui/LemonMenu/LemonMenu'
 import { urls } from 'scenes/urls'
 
 import { DataTableNode } from '~/queries/schema/schema-general'
+import { withoutSceneTag } from '~/queries/utils'
 
 import { dataTableLogic } from './dataTableLogic'
 
@@ -22,7 +23,7 @@ export function DataTableOpenEditor({ query }: DataTableOpenEditorProps): JSX.El
         <LemonButton
             type="secondary"
             icon={<IconTableChart />}
-            to={urls.insightNew({ query })}
+            to={urls.insightNew({ query: withoutSceneTag(query) })}
             sideAction={
                 response && 'hogql' in response && response.hogql
                     ? {
