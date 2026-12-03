@@ -243,6 +243,29 @@ describe('measurements', () => {
         ])
     })
 
+    it.each<[string, MeasureEvidence['reads'], object]>([
+        [
+            'counts only the bytes read during the drive',
+            [
+                { at: FROM - 5000, bytes: 100 },
+                { at: FROM, bytes: 400 },
+                { at: FROM + 30_000, bytes: 900 },
+                { at: FROM + 60_000, bytes: 1400 },
+                { at: FROM + 65_000, bytes: 9000 },
+            ],
+            { value: 1000 },
+        ],
+        [
+            'reports no value when the events consumer read past the edge',
+            undefined,
+            { value: null, censored: true, unmeasured: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes %s', (_story, reads, measured) => {
+        expect(measure([{ name: 'pg_read_bytes', params: {} }], evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes', unit: 'bytes', ...measured },
+        ])
+    })
+
     const at = (ms: number): string => new Date(FROM + ms).toISOString()
     const terminated = (exit: Partial<RoleTermination>): ValveTimelineEntry => ({
         valve: 'role.terminate',

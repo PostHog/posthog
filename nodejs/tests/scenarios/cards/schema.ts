@@ -87,7 +87,16 @@ export const Card = z
         profile: z.string(),
         seed: z.number().int(),
         seedable: z.boolean().optional(),
-        setup: z.object({ teams: z.number().int().min(1) }).strict(),
+        setup: z
+            .object({
+                teams: z.number().int().min(1),
+                // Workflows on top of the driven ones, which load like any active workflow and run for no event.
+                hogflows: z
+                    .object({ count: z.number().int().min(1), actionsBytes: z.number().int().min(1) })
+                    .strict()
+                    .optional(),
+            })
+            .strict(),
         drive: z
             .object({
                 for: Duration,

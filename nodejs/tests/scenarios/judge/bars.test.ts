@@ -387,6 +387,28 @@ describe('judgeBars', () => {
 
         expect(pickup).toEqual({ ...expected, limit: seconds })
     })
+
+    const READ_BAR: Named[] = [{ name: 'pg_read_bytes_per_minute_under', params: { bytes: 1000 } }]
+    const readAtPerMinute = (perMinute: number): BarEvidence['reads'] =>
+        Array.from({ length: 25 }, (_, i) => ({ at: T + i * 5000, bytes: 50_000 + (perMinute * i) / 12 }))
+
+    it.each<[string, BarEvidence['reads'], Partial<BarResult>]>([
+        ['holds when the reader sent under the bar each minute', readAtPerMinute(600), { passed: true }],
+        [
+            'breaks at the step whose reads crossed the bar',
+            readAtPerMinute(1800),
+            { passed: false, breakingPoint: expect.objectContaining({ scale: 1, value: 1800, part: 'db:reader' }) },
+        ],
+        [
+            'stays unjudged when the events consumer read past the edge',
+            undefined,
+            { passed: false, unjudged: expect.stringContaining('read proxy') },
+        ],
+    ])('pg_read_bytes_per_minute_under %s', (_story, reads, expected) => {
+        expect(judgeBars(READ_BAR, evidence({ reads }))).toEqual([
+            { name: 'pg_read_bytes_per_minute_under', unit: 'bytes/min', limit: 1000, ...expected },
+        ])
+    })
 })
 
 describe('stepReadingsOf', () => {

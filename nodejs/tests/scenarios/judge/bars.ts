@@ -3,7 +3,15 @@ import { z } from 'zod'
 import type { Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
 import type { JournalEntry } from './judge'
-import { type DriveWindow, type HostSample, type MetricSample, stepHostBusyShareOf } from './measurements'
+import {
+    type DriveWindow,
+    type HostSample,
+    type MetricSample,
+    NOT_THROUGH_READ_PROXY,
+    type ReadSample,
+    readBytesBetween,
+    stepHostBusyShareOf,
+} from './measurements'
 import { WORKER_OF, p99Of, pickupsBetween } from './pickups'
 
 export type CpuPoint = { at: number; percent: number }
@@ -15,6 +23,7 @@ export type BarEvidence = {
     steps: readonly (Step & { offeredUnits?: number })[]
     writerCpu: WriterCpu
     host: readonly HostSample[]
+    reads?: readonly ReadSample[]
     hostCpuCeiling?: number
     settled?: ReadonlyMap<number, readonly BarResult[]>
 }
@@ -142,7 +151,24 @@ const pickupP99Under: BarDefinition = {
     },
 }
 
-export const BARS: BarDefinition[] = [writerCpuUnder, pickupP99Under]
+const ReadBytesParams = z.object({ bytes: z.number().int().positive() }).strict()
+
+export const pgReadBytesPerMinuteUnder: BarDefinition = {
+    name: 'pg_read_bytes_per_minute_under',
+    params: ReadBytesParams,
+    limit: (params) => ReadBytesParams.parse(params).bytes,
+    unit: 'bytes/min',
+    read: ({ reads }, { from, to, last }, params) => {
+        const read = readBytesBetween(reads, from, last ? Infinity : to)
+        if (read === undefined || read.ms === 0) {
+            return { unsourced: NOT_THROUGH_READ_PROXY }
+        }
+        const value = Math.round((read.bytes / read.ms) * MINUTE_MS)
+        return { value, passed: value <= ReadBytesParams.parse(params).bytes, part: 'db:reader' }
+    },
+}
+
+export const BARS: BarDefinition[] = [writerCpuUnder, pickupP99Under, pgReadBytesPerMinuteUnder]
 
 export const offeredPerSecond = (journal: readonly JournalEntry[], { from, to }: Pick<Window, 'from' | 'to'>): number =>
     journal.filter(

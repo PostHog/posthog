@@ -56,7 +56,11 @@ export function readActivity(
     )
 }
 
+// The bytes the edge's read proxy has passed from the main read database to the events consumer so far.
+export type ReadSample = { at: number; bytes: number }
+
 export type Probed = {
+    reads?: ReadSample[]
     writer: WriterSample[]
     queue: QueueSample[]
     activity?: ActivitySample[]
@@ -160,6 +164,33 @@ export const roleRestarts: MeasurementDefinition = {
             key: role,
             value: exits.filter((exit) => exit.role === role).length,
         })),
+}
+
+export const NOT_THROUGH_READ_PROXY =
+    'the read proxy took fewer than two samples, so the events consumer read past the edge'
+
+export function readBytesBetween(reads: readonly ReadSample[] | undefined, from: number, to: number) {
+    const within = (reads ?? []).filter(({ at }) => at >= from && at <= to)
+    if (within.length < 2) {
+        return undefined
+    }
+    const first = within[0]
+    const last = within[within.length - 1]
+    return { bytes: last.bytes - first.bytes, ms: last.at - first.at }
+}
+
+export const pgReadBytes: MeasurementDefinition = {
+    name: 'pg_read_bytes',
+    params: z.object({}).strict(),
+    unit: 'bytes',
+    measure: ({ reads, drive }) => {
+        const read = readBytesBetween(reads, drive.startedAt, drive.endedAt)
+        return [
+            read === undefined
+                ? { value: null, censored: true, unmeasured: NOT_THROUGH_READ_PROXY }
+                : { value: read.bytes },
+        ]
+    },
 }
 
 export const maxOf = (values: readonly number[]): number =>
@@ -1396,6 +1427,7 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
     roleRestarts,
+    pgReadBytes,
     deliveryLatencyMs,
     sesFeedbackMs,
     sesFeedbackPosts,

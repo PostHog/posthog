@@ -82,6 +82,8 @@ export interface Environment {
     dependencyHealth(): Promise<{ healthy: boolean; down: ProbeFailure[] }>
     runConfig(): Promise<RunConfig>
     exits(): RoleExit[]
+    // Undefined while the events consumer reads its database directly.
+    readBytes?(): Promise<number | undefined>
     groupLag(group: string): Promise<number>
     wiring(signal: AbortSignal): Promise<Wiring>
     writerCpu(manifest: RunManifest, window: DriveWindow, signal: AbortSignal): Promise<CpuPoint[]>
@@ -231,6 +233,7 @@ export function createEnvironment({
         restartBackoffMs: ROLE_RESTART_BACKOFF_MS,
     })
     let edge: EdgeProcess | undefined
+    let readsThroughEdge = false
     let probing: { edgeUrl: string | undefined; probes: ProbeProcess } | undefined
     let postgresServers = [postgresUrl]
     let cyclotronUrl = STACK.cyclotronNodeUrl
@@ -328,6 +331,8 @@ export function createEnvironment({
 
         exits: (): RoleExit[] => supervisor.exits(),
 
+        readBytes: async () => (readsThroughEdge && edge ? await edge.pgReadBytes() : undefined),
+
         groupLag: (group) => groupLag(group, docker),
 
         async wiring(signal) {
@@ -382,6 +387,7 @@ export function createEnvironment({
                 : direct
         running = specs
         launched = specs
+        readsThroughEdge = readerThroughEdge === true && reader !== undefined
         await createTopics(intakeTopicsOf(specs), docker)
         const groups = unionOf(consumerGroupsOf(specs), joined)
         await waitForExpect(

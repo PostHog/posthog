@@ -126,6 +126,28 @@ function parkedFlow(teamId: number, { name, trigger, actionId, step, parks }: Fl
         .build()
 }
 
+// No traffic kind sends this event, so a workflow on it never runs.
+const IDLE_EVENT = 'scenario_idle'
+
+// An active workflow whose actions serialize to about actionsBytes, padded in its exit's description.
+export function idleFlow(teamId: number, index: number, actionsBytes: number): HogFlow {
+    const build = (description: string): HogFlow =>
+        new FixtureHogFlowBuilder()
+            .withTeamId(teamId)
+            .withName(`Idle workflow ${index + 1}`)
+            .withStatus('active')
+            .withWorkflow({
+                actions: {
+                    trigger: { type: 'trigger', config: eventTrigger(IDLE_EVENT) },
+                    exit: { type: 'exit', config: {}, description },
+                },
+                edges: [{ from: 'trigger', to: 'exit', type: 'continue' }],
+            } as Parameters<FixtureHogFlowBuilder['withWorkflow']>[0])
+            .build()
+    const bare = JSON.stringify(build('').actions).length
+    return build('x'.repeat(Math.max(actionsBytes - bare, 0)))
+}
+
 export const kafkaEmit =
     (producer: Pick<KafkaProducerWrapper, 'produce'>, topic: string): Emit =>
     (unit, event, properties) =>
