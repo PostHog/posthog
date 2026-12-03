@@ -214,3 +214,4 @@ def test_a_primary_that_never_answers_the_connection_times_out(
 
     assert not reload.is_alive()
     assert len(errors) == 1
+    assert "timeout expired" in str(errors[0])
