@@ -568,7 +568,7 @@ class TestScannerSpend(_VisionAPITestCase):
             row = self.client.get(self.scanners_url).json()["results"][0]
 
         self.assertEqual((row["status"], row["status_reason"]), ("running", None))
-        self.assertFalse([q for q in queries if "scanner_snapshot" in q["sql"]])
+        self.assertFalse([q for q in queries if "jsonb_typeof" in q["sql"]])
 
     @parameterized.expand(
         [
