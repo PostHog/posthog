@@ -125,6 +125,7 @@ export const AWS_ONLY_REGION_OPTIONS: { value: string; label: string }[] = [
     { value: 'eu-south-1', label: 'Europe (Milan)' },
     { value: 'eu-west-3', label: 'Europe (Paris)' },
     { value: 'eu-north-1', label: 'Europe (Stockholm)' },
+    { value: 'mx-central-1', label: 'Mexico (Central)' },
     { value: 'me-south-1', label: 'Middle East (Bahrain)' },
     { value: 'me-central-1', label: 'Middle East (Riyadh)' },
     { value: 'sa-east-1', label: 'South America (São Paulo)' },
