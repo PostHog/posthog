@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
@@ -15,6 +16,7 @@ from products.engineering_analytics.backend.facade import api
 from products.engineering_analytics.backend.facade.contracts import (
     CIStatusRollup,
     MetricQuality,
+    NotFoundError,
     PRLifecycleEventKind,
     PRState,
     PullRequestList,
@@ -37,6 +39,7 @@ from products.engineering_analytics.backend.tests._logic_helpers import (
     _PR_LIST,
     _RUN_QUERY,
     _ago,
+    _ago_offset_with_duration,
     _dt,
     _EndpointsWarehouseMixin,
     _header,
@@ -94,9 +97,10 @@ class TestPRLifecycleMapping(BaseTest):
         ]
         assert [e.run_id for e in lifecycle.events] == [None, 2001, None]
 
-    def test_returns_none_when_not_found(self) -> None:
-        with mock.patch(_RUN_QUERY, return_value=_resp([])):
-            assert api.get_pr_lifecycle(team=self.team, pr_number=999, repo="PostHog/posthog") is None
+    @parameterized.expand([(api.get_pr_lifecycle,), (api.get_pr_cost,)])
+    def test_unknown_pull_request_raises_not_found(self, read: Callable[..., object]) -> None:
+        with mock.patch(_RUN_QUERY, return_value=_resp([])), pytest.raises(NotFoundError):
+            read(team=self.team, pr_number=999, repo="PostHog/posthog")
 
     @parameterized.expand(["PostHog", "PostHog/", "/posthog", "/"])
     def test_malformed_repo_raises_before_querying(self, repo: str) -> None:
@@ -604,7 +608,12 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
-            [_pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80")],
+            [
+                _pr_row(80, "alice", "open", 0, _ago(1), head_sha="sha80"),
+                _pr_row(81, "bob", "closed", 0, _ago(5), merged_at=_ago(2), head_sha="sha81"),
+                _pr_row(82, "carol", "open", 0, _ago(4), head_sha="sha82"),
+                _pr_row(83, "dave", "open", 0, _ago(4), head_sha="sha83"),
+            ],
         )
         self._create_table(
             "github_workflow_runs",
@@ -613,10 +622,51 @@ class TestPullRequestEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9400, "CI", "sha80", "completed", "cancelled", _ago(1), _ago(1), pr_number=80),
                 _run_row(9401, "Lint", "sha80", "completed", "skipped", _ago(1), _ago(1), pr_number=80),
                 _run_row(9402, "Deploy", "sha80", "completed", None, _ago(1), _ago(1), pr_number=80),
+                _run_row(9403, "Build", "sha80", "in_progress", None, _ago(0), _ago(0), pr_number=80),
+                _run_row(9410, "CI", "sha81", "completed", "success", _ago(3), _ago(3), pr_number=81),
+                _run_row(9411, "Lint", "sha81", "in_progress", None, _ago(3), _ago(3), pr_number=81),
+                _run_row(9420, "Lint", "sha82", "completed", "failure", _ago(3), _ago(3), pr_number=82),
+                _run_row(9421, "Lint", "sha82", "completed", None, _ago(2), _ago(2), pr_number=82),
+                _run_row(9430, "CI", "sha83", "queued", None, "", ""),
+            ],
+        )
+        by_number = {item.number: item for item in api.list_pull_requests(team=self.team).items}
+        assert by_number[80].ci == CIStatusRollup(runs=4, passing=0, failing=0, pending=1, inconclusive=3)
+        assert [sample.pending for sample in by_number[80].push_history] == [True]
+        assert by_number[81].ci == CIStatusRollup(runs=2, passing=1, failing=0, pending=0, inconclusive=1)
+        assert [sample.pending for sample in by_number[81].push_history] == [False]
+        assert by_number[82].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=0, inconclusive=1)
+        assert [sample.failed for sample in by_number[82].push_history] == [False]
+        assert by_number[83].ci == CIStatusRollup(runs=1, passing=0, failing=0, pending=1, inconclusive=0)
+
+    def test_push_wall_time_spans_only_runs_that_did_ci_work(self) -> None:
+        early_skip_start, early_skip_end = _ago_offset_with_duration(6, 0, 3)
+        ci_start, ci_end = _ago_offset_with_duration(5, 0, 600)
+        label_start, label_end = _ago_offset_with_duration(3, 0, 30)
+        review_start, review_end = _ago_offset_with_duration(3, 60, 2)
+        skipped_start, skipped_end = _ago_offset_with_duration(1, 0, 2)
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(81, "alice", "open", 0, _ago(6), head_sha="sha81b")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(9409, "E2E", "sha81a", "completed", "skipped", early_skip_start, early_skip_end, pr_number=81),
+                _run_row(9410, "CI", "sha81a", "completed", "success", ci_start, ci_end, pr_number=81),
+                _run_row(9412, "CI", "sha81a", "completed", "skipped", label_start, label_end, pr_number=81),
+                _run_row(9413, "Review", "sha81a", "completed", "skipped", review_start, review_end, pr_number=81),
+                _run_row(9414, "CI", "sha81b", "completed", "skipped", skipped_start, skipped_end, pr_number=81),
             ],
         )
         [item] = api.list_pull_requests(team=self.team).items
-        assert item.ci == CIStatusRollup(runs=3, passing=0, failing=0, pending=0, inconclusive=3)
+        assert item.pushes == 2
+        assert [(p.head_sha, p.started_at, p.wall_seconds) for p in item.push_history] == [
+            ("sha81a", _dt(early_skip_start), 600),
+            ("sha81b", _dt(skipped_start), None),
+        ]
 
     def test_pr_cost_aggregates_billable_jobs_across_runs(self) -> None:
         self._create_table(
@@ -954,7 +1004,7 @@ class TestPRLLMSpendWarehouse(_WarehouseMixin, BaseTest):
     def test_llm_spend_failure_degrades_to_none(self) -> None:
         self._seed_pr(85, "feat/degrade")
         with mock.patch(
-            "products.engineering_analytics.backend.logic.pull_requests.query_pr_llm_spend",
+            "products.engineering_analytics.backend.logic.queries.llm_spend.query_llm_spend_by_pr",
             side_effect=Exception("clickhouse timeout"),
         ):
             cost = api.get_pr_cost(team=self.team, pr_number=85, repo="PostHog/posthog")

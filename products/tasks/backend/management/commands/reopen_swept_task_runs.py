@@ -5,8 +5,6 @@ from django.core.management.base import BaseCommand, CommandParser
 from products.tasks.backend.facade import api as tasks_facade
 
 _SKIP_REASONS = {
-    "mode_unknown": "the sweep flag could not be read",
-    "still_enforced": "the profile still enforces",
     "workflow_gone": "the workflow is no longer running",
     "moved_on": "the task has a newer run or the run changed",
 }
@@ -14,10 +12,9 @@ _SKIP_REASONS = {
 
 class Command(BaseCommand):
     help = (
-        "Set cloud runs that the stale run sweep ended back to in progress, once their profile no longer "
-        "enforces in the tasks-stale-run-sweep flag. Reopens a run only while it is its task's newest run "
-        "and its workflow is still running. Stops if Temporal can't be reached. Sends no events or "
-        "notifications. Safe to rerun."
+        "Set cloud runs that the stale run sweep ended back to in progress. Reopens a run only while it is "
+        "its task's newest run and its workflow is still running. Stops if Temporal can't be reached. "
+        "Sends no events or notifications. Safe to rerun."
     )
 
     def add_arguments(self, parser: CommandParser) -> None:

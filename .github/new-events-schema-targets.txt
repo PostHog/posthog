@@ -42,11 +42,13 @@ posthog/query_scan/test/test_stub_printing.py
 posthog/temporal/ai_observability/trace_summarization/tests/test_workflow.py
 ee/clickhouse
 ee/hogai/tools/execute_sql/test
+products/ai_observability/backend/tests/logic/clustering
 products/ai_observability/backend/tests/logic/diagnostics
 products/ai_observability/backend/tests/logic/evaluations
 products/ai_observability/backend/tests/logic/people
 products/ai_observability/backend/tests/logic/traces
 products/ai_observability/backend/tests/test_facade_api.py
+products/ai_observability/backend/tests/test_facade_clustering.py
 products/ai_observability/backend/tests/test_facade_diagnostics.py
 products/ai_observability/backend/tests/test_facade_list_traces.py
 products/ai_observability/backend/tests/test_facade_people.py
@@ -141,7 +143,6 @@ posthog/api/test/test_event.py
 posthog/api/test/test_properties_timeline.py
 posthog/api/test/test_query.py
 posthog/models/test/test_async_deletion_model.py
-posthog/models/web_preaggregated/test_web_pre_aggregated_timezones.py
 posthog/tasks/test/test_stop_surveys_reached_target.py
 products/ai_observability/backend/api/test/test_evaluations.py
 products/ai_observability/backend/api/test/test_personal_spend.py

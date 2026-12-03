@@ -1,8 +1,11 @@
 import json
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from itertools import count
 from types import SimpleNamespace
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from posthog.test.base import BaseTest
@@ -14,6 +17,8 @@ from parameterized import parameterized
 
 from posthog.hogql.database.database import Database
 
+from posthog.models.team import Team
+
 from products.engineering_analytics.backend.facade import api
 from products.engineering_analytics.backend.facade.contracts import (
     CIEngine,
@@ -21,8 +26,11 @@ from products.engineering_analytics.backend.facade.contracts import (
     CITimingKind,
     CITimingSample,
     DeliveryStage,
+    NotFoundError,
 )
 from products.engineering_analytics.backend.logic import build_workflow_health
+from products.engineering_analytics.backend.logic._shared import _parse_date
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import UNPAGED_SCAN_LIMIT
 from products.engineering_analytics.backend.logic.queries.pr_cost import query_cost_per_merge_series, query_pr_cost
@@ -63,6 +71,11 @@ class TestWorkflowEndpointMapping(BaseTest):
         super().setUp()
         # The source resolver must succeed before the mocked query runs.
         connect_github_source_without_data(self.team)
+
+    @parameterized.expand([(api.get_workflow_run,), (api.get_run_failure_logs,)])
+    def test_unknown_run_raises_not_found(self, read: Callable[..., object]) -> None:
+        with mock.patch(_RUN_QUERY, return_value=_resp([])), pytest.raises(NotFoundError):
+            read(team=self.team, run_id=99999)
 
     @parameterized.expand(
         [
@@ -146,8 +159,8 @@ class TestWorkflowEndpointMapping(BaseTest):
             # argMaxIf defaults to must all map to None.
             ("PostHog", "posthog", "Deploy", 2, 0, 0, 0, None, float("nan"), float("nan"), None, 0, 0, "", 0, 0, 0, 0),
         ]
-        # Columns: owner, name, workflow, bucket_start, run_count, completed, successes, failures.
-        bucket_rows = [("PostHog", "posthog", "CI", _seed_now() - timedelta(days=1), 10, 8, 7, 1)]
+        # Columns: owner, name, workflow, [(bucket_start, run_count, completed, successes, failures)].
+        bucket_rows = [("PostHog", "posthog", "CI", [(_seed_now() - timedelta(days=1), 10, 8, 7, 1)])]
         prev_rows = [("PostHog", "posthog", "CI", 0.95)]
         with mock.patch(
             _RUN_QUERY,
@@ -226,29 +239,117 @@ class TestCostPerMergeSeries(SimpleTestCase):
         by_day = {bucket.bucket_start: bucket for bucket in buckets}
 
         # estimated_cost_usd and merges are per bucket, but the ratio covers the trailing 7 days.
-        assert by_day[datetime(2026, 6, 2)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 2)].merges == 4
-        assert by_day[datetime(2026, 6, 2)].cost_per_merge_usd == pytest.approx(0.016 / 4)
-        assert by_day[datetime(2026, 6, 3)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].merges == 4
+        assert by_day[datetime(2026, 6, 2, tzinfo=UTC)].cost_per_merge_usd == pytest.approx(0.016 / 4)
+        assert by_day[datetime(2026, 6, 3, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 6)
 
-        assert by_day[datetime(2026, 6, 5)].estimated_cost_usd is None
-        assert by_day[datetime(2026, 6, 5)].merges == 3
-        assert by_day[datetime(2026, 6, 5)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].estimated_cost_usd is None
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].merges == 3
+        assert by_day[datetime(2026, 6, 5, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008) / 9)
 
-        assert by_day[datetime(2026, 6, 6)].estimated_cost_usd == pytest.approx(0.016)
-        assert by_day[datetime(2026, 6, 6)].merges == 0
-        assert by_day[datetime(2026, 6, 6)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].estimated_cost_usd == pytest.approx(0.016)
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].merges == 0
+        assert by_day[datetime(2026, 6, 6, tzinfo=UTC)].cost_per_merge_usd == pytest.approx((0.016 + 0.008 + 0.016) / 9)
 
         # The trailing window has moved past the last merge (Jun 5), so cost alone yields no ratio.
-        assert by_day[datetime(2026, 6, 12)].cost_per_merge_usd is None
+        assert by_day[datetime(2026, 6, 12, tzinfo=UTC)].cost_per_merge_usd is None
 
         # An empty bucket takes the ratio of its trailing window (Jun 4..10: Jun 6 cost, Jun 5 merges).
-        empty = by_day[datetime(2026, 6, 10)]
+        empty = by_day[datetime(2026, 6, 10, tzinfo=UTC)]
         assert (empty.estimated_cost_usd, empty.merges) == (None, 0)
         assert empty.cost_per_merge_usd == pytest.approx(0.016 / 3)
 
-        dead = by_day[datetime(2026, 6, 20)]
+        dead = by_day[datetime(2026, 6, 20, tzinfo=UTC)]
         assert (dead.estimated_cost_usd, dead.merges, dead.cost_per_merge_usd) == (None, 0, None)
+
+    _TEAM_TZ = ZoneInfo("America/Los_Angeles")
+
+    @parameterized.expand(
+        [
+            (
+                "day_across_fall_back",
+                "day",
+                datetime(2026, 10, 31, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 2, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 10, 31, tzinfo=_TEAM_TZ), datetime(2026, 10, 31, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 2, 8, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "day_across_spring_forward",
+                "day",
+                datetime(2026, 3, 7, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 9, 12, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 3, 7, tzinfo=_TEAM_TZ), datetime(2026, 3, 7, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 8, tzinfo=_TEAM_TZ), datetime(2026, 3, 8, 8, tzinfo=UTC)),
+                    (datetime(2026, 3, 9, tzinfo=_TEAM_TZ), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "hour_across_repeated_local_hour",
+                "hour",
+                datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ),
+                datetime(2026, 11, 1, 2, 30, tzinfo=_TEAM_TZ),
+                [
+                    (datetime(2026, 11, 1, 0, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 7, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 8, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 1, fold=1, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 9, tzinfo=UTC)),
+                    (datetime(2026, 11, 1, 2, tzinfo=_TEAM_TZ), datetime(2026, 11, 1, 10, tzinfo=UTC)),
+                ],
+            ),
+            (
+                "week_across_spring_forward",
+                "week",
+                datetime(2026, 3, 2, tzinfo=_TEAM_TZ),
+                datetime(2026, 3, 10, tzinfo=_TEAM_TZ),
+                [
+                    (date(2026, 3, 2), datetime(2026, 3, 2, 8, tzinfo=UTC)),
+                    (date(2026, 3, 9), datetime(2026, 3, 9, 7, tzinfo=UTC)),
+                ],
+            ),
+        ]
+    )
+    def test_buckets_are_team_local_and_start_at_utc_instants(
+        self,
+        _name: str,
+        granularity: Granularity,
+        date_from: datetime,
+        date_to: datetime,
+        row_and_start: list[tuple[datetime | date, datetime]],
+    ) -> None:
+        merges_rows = [(row_bucket, 1) for row_bucket, _ in row_and_start]
+        buckets = query_cost_per_merge_series(
+            curated=self._curated([], merges_rows), date_from=date_from, date_to=date_to, granularity=granularity
+        )
+
+        assert [(bucket.bucket_start, bucket.merges) for bucket in buckets] == [
+            (start, 1) for _, start in row_and_start
+        ]
+
+    def test_bucket_starts_advance_across_a_repeated_local_date(self) -> None:
+        # Kwajalein moved from UTC+11 to UTC-12 during 1969-09-30, so that local date happened twice.
+        zone = ZoneInfo("Pacific/Kwajalein")
+        starts = Bucketing(
+            date_from=datetime(1969, 9, 29, tzinfo=zone), date_to=datetime(1969, 10, 2, tzinfo=zone), granularity="day"
+        ).starts()
+
+        assert starts == sorted(set(starts))
+        assert starts[-1] == datetime(1969, 10, 2, 12, tzinfo=UTC)
+
+    def test_bucket_starts_keep_the_short_hour_of_a_half_hour_clock_change(self) -> None:
+        # Lord Howe moves its clock forward 30 minutes, so local 02:00 to 03:00 lasts half an hour.
+        zone = ZoneInfo("Australia/Lord_Howe")
+        bucketing = Bucketing(
+            date_from=datetime(2026, 10, 4, 1, tzinfo=zone),
+            date_to=datetime(2026, 10, 4, 3, tzinfo=zone),
+            granularity="hour",
+        )
+
+        assert bucketing.start_of(datetime(2026, 10, 4, 2, 45, tzinfo=zone)) in bucketing.starts()
 
     def test_empty_when_jobs_source_unsynced(self) -> None:
         curated = self._curated([], [], jobs_synced=False)
@@ -266,6 +367,57 @@ class TestWorkflowHealthWindowCap(BaseTest):
         curated = CuratedGitHubSource(team=self.team, tables=GitHubTables(pull_requests="pr", workflow_runs="wr"))
         with pytest.raises(ValueError, match="the maximum is 366"):
             build_workflow_health(curated=curated, date_from=date_from)
+
+
+class TestDateGrammar(SimpleTestCase):
+    team = Team(timezone="Europe/Madrid")
+
+    @parameterized.expand(
+        [
+            ("-24h",),
+            ("-7d",),
+            ("7d",),
+            ("-2w",),
+            ("-3m",),
+            ("-1q",),
+            ("-1y",),
+            ("-30M",),
+            ("-45s",),
+            ("dStart",),
+            ("-1dStart",),
+            ("-1wEnd",),
+            ("mStart",),
+            ("yStart",),
+            ("2026-01-31",),
+            ("2026-01-31T09:30:00",),
+            ("2026-01-31T09:30:00Z",),
+            ("2026-01-31T09:30:00+02:00",),
+        ]
+    )
+    def test_accepts_iso_and_relative_dates(self, value: str) -> None:
+        assert _parse_date(self.team, value, param="date_from").tzinfo is not None
+
+    @parameterized.expand(
+        [
+            ("banana",),
+            ("yesterday-ish",),
+            ("all",),
+            ("+7d",),
+            ("-7D",),
+            ("7 days",),
+            ("2026-02-31",),
+            ("-1x",),
+            ("d",),
+            ("-h",),
+        ]
+    )
+    def test_rejects_anything_else_naming_the_parameter(self, value: str) -> None:
+        with pytest.raises(ValueError, match=r"^date_to must be an ISO 8601 date"):
+            _parse_date(self.team, value, param="date_to")
+
+    def test_rejects_an_offset_past_the_datetime_range(self) -> None:
+        with pytest.raises(ValueError, match=r"^date_from is out of range$"):
+            _parse_date(self.team, "-999999999d", param="date_from")
 
 
 class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
@@ -380,9 +532,9 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert overview.success_rate == pytest.approx(4 / 7)  # 4 successes of 7 conclusive runs
         assert overview.rerun_cycles == 1
         assert overview.billable_minutes == pytest.approx(7.0)  # two 120s jobs and one 180s Depot CI attempt
-        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 3 min x $0.004 on the default Depot CI sandbox
-        assert overview.estimated_cost_usd == pytest.approx(0.044)
-        assert overview.cost_per_merge_usd == pytest.approx(0.044 / 5)
+        # 4 min x $0.004 x 2 (4-core) on GitHub Actions, plus 180s x 2 vCPU x $0.00005 on the default Depot CI sandbox
+        assert overview.estimated_cost_usd == pytest.approx(0.050)
+        assert overview.cost_per_merge_usd == pytest.approx(0.050 / 5)
         assert overview.merge_queue_billable_minutes == pytest.approx(2.0)
         assert overview.merge_queue_billable_minutes_prev is None
         assert overview.depot_ci_billable_minutes == pytest.approx(3.0)
@@ -464,9 +616,21 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 ),
                 # A skipped workflow holds nothing back, so this round is green at 300s.
                 *_round("green2", ("CI", "completed", "success", 0, 300), ("Docs", "completed", "skipped", 0, 60)),
+                # A bot workflow that skips on a review two hours later did no CI work, so this stays 300s.
+                *_round("bot1", ("CI", "completed", "success", 0, 300), ("Bot", "completed", "skipped", 7200, 1)),
+                # Only no-op runs: no CI work went green, so this round is not a sample.
+                *_round("noop1", ("Labeler", "completed", "success", 0, 5), ("Docs", "completed", "skipped", 0, 1)),
                 # Green at 900s, then a re-fire failed an hour later: a later failure can neither
                 # stretch nor void a round that already went green.
                 *_round("flip1", ("CI", "completed", "success", 0, 900), ("CI", "completed", "failure", 3600, 300)),
+                # A pass in seconds still counts when the same workflow did real work on the push, so
+                # the failed re-fire leaves this round green at 300s.
+                *_round(
+                    "quick1",
+                    ("CI", "completed", "success", 0, 300),
+                    ("Fast", "completed", "success", 0, 5),
+                    ("Fast", "completed", "failure", 3600, 300),
+                ),
                 *_round("red1", ("CI", "completed", "success", 0, 300), ("Lint", "completed", "failure", 0, 300)),
                 *_round("pend1", ("CI", "in_progress", None, 0, 0)),
                 # Cancelled reaches no verdict, so this round never went green.
@@ -491,13 +655,42 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
 
         overview = api.get_repo_overview(team=self.team)
         observed = [b.p50_seconds for b in overview.time_to_green_series if b.p50_seconds is not None]
-        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 900}.
-        assert observed == [pytest.approx(7500.0), pytest.approx(900.0)]
-        # The window aggregate pools every round the series shows: median over {300, 900, 2400, 7500}.
-        assert overview.median_time_to_green_seconds == pytest.approx(1650.0)
+        # Oldest first: late1's own wall, then the median of the round walls {2400, 300, 300, 900, 300}.
+        assert observed == [pytest.approx(7500.0), pytest.approx(300.0)]
+        # The window aggregate pools every round the series shows: median over {300, 300, 300, 900, 2400, 7500}.
+        assert overview.median_time_to_green_seconds == pytest.approx(600.0)
         assert overview.median_time_to_green_seconds_prev is None
 
-    def test_repo_overview_merge_queue_landing_stats(self) -> None:
+    @parameterized.expand(
+        [
+            ("failed_gate_run", "failure", "cancelled", 0.5),
+            ("cancelled_gate_run_with_failed_job", "cancelled", "failure", 0.5),
+            ("cancelled_gate_run_without_failed_job", "cancelled", "cancelled", 0.0),
+        ]
+    )
+    def test_repo_overview_merge_queue_landing_stats(
+        self, _name: str, failed_attempt_conclusion: str, failed_attempt_job_conclusion: str, failed_gate_share: float
+    ) -> None:
+        gate_80_job = partial(
+            _job_row, run_id=9701, started=_ago(4), completed=_ago(4), head_branch="trunk-merge/pr-80/eeee-bisection"
+        )
+        self._create_table(
+            "github_workflow_jobs",
+            WORKFLOW_JOBS_COLUMNS,
+            [
+                gate_80_job(1, name="Frontend Tests Pass", conclusion=failed_attempt_job_conclusion),
+                gate_80_job(2, name="Backend Tests Pass", conclusion="cancelled"),
+                _job_row(
+                    3,
+                    9703,
+                    "Optional Check",
+                    "failure",
+                    started=_ago(4),
+                    completed=_ago(4),
+                    head_branch="trunk-merge/pr-81/cccc",
+                ),
+            ],
+        )
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -511,27 +704,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             "github_workflow_runs",
             WORKFLOW_RUNS_COLUMNS,
             [
-                # PR 80: a failed attempt, its bisection probe (same attempt), then a green attempt.
-                _run_row(
-                    9700,
-                    "CI",
-                    "g80a",
-                    "completed",
-                    "failure",
-                    _ago(4),
-                    _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa",
-                    actor="trunk-io[bot]",
-                ),
                 _run_row(
                     9701,
                     "CI",
                     "g80ab",
                     "completed",
-                    "failure",
+                    failed_attempt_conclusion,
                     _ago(4),
                     _ago(4),
-                    head_branch="trunk-merge/pr-80/aaaa-bisection",
+                    head_branch="trunk-merge/pr-80/eeee-bisection",
                     actor="trunk-io[bot]",
                 ),
                 _run_row(
@@ -574,10 +755,10 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         overview = api.get_repo_overview(team=self.team, include_series=False)
         assert overview.merge_queue_merged_pr_count == 2
         assert overview.merge_queue_merged_pr_count_prev == 0
-        # PR 80 took two attempts because its bisection probe folds into the failed one.
+        # PR 80 took two attempts, because a bisection probe is an attempt of its own.
         assert overview.merge_queue_avg_attempts_per_merge == pytest.approx(1.5)
         assert overview.merge_queue_multi_attempt_merge_share == pytest.approx(0.5)
-        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(0.5)
+        assert overview.merge_queue_failed_gate_merge_share == pytest.approx(failed_gate_share)
         # PR 80: first gate at -4d, merged -2d (2 days); PR 81: -4d to -3d (1 day).
         assert overview.merge_queue_median_first_gate_to_merge_seconds == pytest.approx(1.5 * 86400)
         assert overview.merge_queue_p90_first_gate_to_merge_seconds == pytest.approx(1.9 * 86400)
@@ -733,6 +914,50 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         scoped = api.list_workflow_health(team=self.team, date_from="-30d", workflow_name="CI")
         assert [item.workflow_name for item in scoped] == ["CI"]
         assert scoped[0].run_count == ci.run_count
+
+    @parameterized.expand(
+        [
+            ("utc_day", "UTC", "-30d", True, None),
+            ("half_hour_offset_day", "Asia/Kolkata", "-30d", True, None),
+            ("half_hour_offset_hour", "Asia/Kolkata", "-36h", False, None),
+            ("timezone_conversion_off", "Asia/Kolkata", "-30d", True, {"convertToProjectTimezone": False}),
+        ]
+    )
+    def test_workflow_health_lists_every_workflow(
+        self, _name: str, timezone_name: str, date_from: str, daily: bool, team_modifiers: dict[str, bool] | None
+    ) -> None:
+        self.team.timezone = timezone_name
+        self.team.modifiers = team_modifiers
+        self.team.save()
+        # 20:00 UTC is already the next day in Asia/Kolkata, so a bucket cut in UTC lands on another day.
+        now = _seed_now()
+        ran_at = now.replace(hour=20, minute=0, second=0, microsecond=0)
+        if ran_at > now - timedelta(hours=1):
+            ran_at -= timedelta(days=1)
+        started = ran_at.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self._create_table(
+            "github_pull_requests",
+            PULL_REQUESTS_COLUMNS,
+            [_pr_row(30, "alice", "open", 0, started, head_sha="sha30")],
+        )
+        self._create_table(
+            "github_workflow_runs",
+            WORKFLOW_RUNS_COLUMNS,
+            [
+                _run_row(7000 + index, f"Workflow {index:03d}", "sha30", "completed", "success", started, started)
+                for index in range(101)
+            ],
+        )
+        local_hour = ran_at.astimezone(ZoneInfo(timezone_name)).replace(minute=0)
+        expected_bucket = (local_hour.replace(hour=0) if daily else local_hour).astimezone(UTC)
+
+        items = api.list_workflow_health(team=self.team, date_from=date_from)
+
+        assert sorted(item.workflow_name for item in items) == [f"Workflow {index:03d}" for index in range(101)]
+        for item in items:
+            assert [(bucket.bucket_start, bucket.run_count) for bucket in item.buckets if bucket.run_count] == [
+                (expected_bucket, 1)
+            ]
 
     def test_workflow_health_prev_window_survives_raw_scan_floor(self) -> None:
         # The previous-window query must floor its raw scan on prev_from. A floor on date_from would
@@ -1037,7 +1262,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         assert run.repo.owner == "PostHog" and run.repo.name == "posthog"
         assert run.duration_seconds is not None
 
-        assert api.get_workflow_run(team=self.team, run_id=99999) is None
+        with pytest.raises(NotFoundError):
+            api.get_workflow_run(team=self.team, run_id=99999)
 
     def test_workflow_run_list_scoped_to_workflow(self) -> None:
         self._create_table(
@@ -1147,7 +1373,15 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
                 _run_row(9604, "Deploy", "sha-b", "completed", "success", _ago(2), _ago(2), head_branch="main"),
                 # Commit C: one workflow is still running, so the commit has no verdict or duration.
                 _run_row(9605, "CI", "sha-c", "completed", "success", _ago(1), _ago(1), head_branch="main"),
-                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(1), head_branch="main"),
+                _run_row(9606, "Deploy", "sha-c", "in_progress", None, _ago(1), _ago(0), head_branch="main"),
+                # Commit F: a run with no update for a day stopped reporting, so it holds nothing open.
+                _run_row(9609, "CI", "sha-f", "completed", "success", _ago(5), _ago(4), head_branch="main"),
+                _run_row(9610, "Deploy", "sha-f", "in_progress", None, _ago(5), _ago(5), head_branch="main"),
+                _run_row(9611, "CI", "sha-g", "completed", "success", _ago(8), _ago(8), head_branch="main"),
+                _run_row(9612, "CI", "sha-g", "in_progress", None, _ago(7), _ago(7), head_branch="main"),
+                _run_row(9613, "CI", "sha-h", "completed", "success", _ago(10), _ago(10), head_branch="main"),
+                _run_row(9614, "CI", "sha-h", "completed", "success", _ago(9), None, head_branch="main"),
+                _run_row(9615, "Deploy", "sha-h", "completed", "success", _ago(9), _ago(9), head_branch="main"),
                 # A PR-branch commit and a commit outside the window.
                 _run_row(9607, "CI", "sha-d", "completed", "failure", _ago(1), _ago(1), head_branch="feat"),
                 _run_row(9608, "CI", "sha-e", "completed", "success", _ago(60), _ago(60), head_branch="main"),
@@ -1155,8 +1389,12 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         )
         activity = api.get_repo_run_activity(team=self.team)
         by_started = sorted(activity.points, key=lambda p: p.run_started_at)
-        assert len(activity.points) == 3
-        commit_a, commit_b, commit_c = by_started
+        assert len(activity.points) == 6
+        commit_h, commit_g, commit_f, commit_a, commit_b, commit_c = by_started
+        assert commit_g.conclusion == "neutral"
+        assert (commit_h.conclusion, commit_h.duration_seconds) == ("success", None)
+        assert commit_f.conclusion == "success"
+        assert commit_f.duration_seconds is not None
         assert commit_a.conclusion == "success"
         assert commit_a.duration_seconds is not None and commit_a.duration_seconds > 0
         assert commit_b.conclusion == "failure"
@@ -1388,6 +1626,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
         e2e = next(j for j in jobs if j.name == "e2e")
         assert e2e.runner_provider == "github_hosted" and e2e.estimated_cost_usd is None
         assert e2e.steps == []
+        with pytest.raises(NotFoundError):
+            api.list_workflow_jobs(team=self.team, run_id=99999)
 
     def test_job_aggregates_branch_filter_matches_depot_jobs_through_their_run(self) -> None:
         started, completed = _ago_with_duration(1, 120)
@@ -1507,6 +1747,8 @@ class TestWorkflowEndpointsWarehouse(_EndpointsWarehouseMixin, BaseTest):
             assert jobs and {job.ci_engine for job in jobs} == {engine}
             assert all(job.native_attempt_id and job.native_workflow_run_id for job in jobs)
             assert all(job.steps == [] for job in jobs)
+            expected_cost = {CIEngine.GITHUB_ACTIONS: 0.016, CIEngine.DEPOT_CI: 0.012}[engine]
+            assert all(job.estimated_cost_usd == pytest.approx(expected_cost) for job in jobs)
 
     def test_job_aggregates_rate_and_queue_time_use_verdicts(self) -> None:
         self._create_table(

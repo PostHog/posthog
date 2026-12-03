@@ -46,7 +46,8 @@ WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
 # run compares it with the schema's sync type to decide whether it may continue this job's cursor.
 WEBHOOK_FALLBACK_SNAPSHOT_KEY = "webhook_fallback"
-# Informational key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`).
+# Key on the job that polls once more after the webhook starts to deliver (see `WebhookState.CATCH_UP`). Its value
+# is the `CatchUpReason`. The next run reads the key to stop catching up.
 WEBHOOK_CATCH_UP_SNAPSHOT_KEY = "webhook_catch_up"
 # Key on a catch-up job whose poll stopped before it read every row, so the next run catches up again.
 WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY = "webhook_catch_up_incomplete"
@@ -60,9 +61,18 @@ class WebhookState(StrEnum):
     # The table is on webhook sync, but no webhook delivers its rows: the source has no enabled webhook,
     # or the webhook drops every delivery because a required input such as the signing secret is missing.
     NO_WEBHOOK = "no_webhook"
-    # The webhook delivers now, but the last completed run polled because it did not, or its catch-up poll
-    # stopped early. Rows created before the first delivery reach no webhook, so this run polls once more.
+    # The webhook delivers now, but the last completed run polled: the table used another sync type, no
+    # webhook delivered, or a catch-up poll stopped early. Rows created before the first delivery reach no
+    # webhook, so this run polls once more.
     CATCH_UP = "catch_up"
+
+
+class CatchUpReason(StrEnum):
+    """Why a run catches up. The catch-up job records it under `WEBHOOK_CATCH_UP_SNAPSHOT_KEY`."""
+
+    SYNC_TYPE_SWITCH = "sync_type_switch"
+    FALLBACK = "fallback"
+    CATCH_UP_INCOMPLETE = "catch_up_incomplete"
 
 
 class WebhookFallback(StrEnum):
@@ -88,8 +98,10 @@ def _stamp_job_snapshot(job_id: str, team_id: int, key: str, value: Any) -> None
         ExternalDataJob.objects.filter(id=job.id, team_id=team_id).update(schema_snapshot=snapshot)
 
 
-def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: str) -> bool:
+def _catch_up_reason(job_id: str, team_id: int, schema_id: str) -> CatchUpReason | None:
+    """Why the last completed run left rows that no webhook delivers, or None when it left none."""
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+    from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 
     snapshot = (
         ExternalDataJob.objects.filter(team_id=team_id, schema_id=schema_id, status=ExternalDataJob.Status.COMPLETED)
@@ -99,8 +111,20 @@ def _last_completed_run_left_rows_unread(job_id: str, team_id: int, schema_id: s
         .first()
     )
     if not isinstance(snapshot, dict):
-        return False
-    return WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot or snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
+        return None
+    # Checked before the sync type, because a job created just before the switch can run the catch-up itself.
+    if WEBHOOK_CATCH_UP_SNAPSHOT_KEY in snapshot:
+        return (
+            CatchUpReason.CATCH_UP_INCOMPLETE
+            if snapshot.get(WEBHOOK_CATCH_UP_INCOMPLETE_SNAPSHOT_KEY) is True
+            else None
+        )
+    # The table switched to webhook sync after this job polled. The webhook only exists since the switch,
+    # so it never delivers the rows created between this poll and the switch.
+    sync_type = snapshot.get("sync_type")
+    if sync_type is not None and sync_type != ExternalDataSchema.SyncType.WEBHOOK:
+        return CatchUpReason.SYNC_TYPE_SWITCH
+    return CatchUpReason.FALLBACK if WEBHOOK_FALLBACK_SNAPSHOT_KEY in snapshot else None
 
 
 @frozen
@@ -255,18 +279,17 @@ class WebhookSourceManager:
             self._state = WebhookState.NO_WEBHOOK
             return self._state
 
-        needs_catch_up = await database_sync_to_async_pool(db_read_with_retry)(
-            lambda: _last_completed_run_left_rows_unread(
-                self._inputs.job_id, self._inputs.team_id, self._inputs.schema_id
-            )
+        catch_up_reason = await database_sync_to_async_pool(db_read_with_retry)(
+            lambda: _catch_up_reason(self._inputs.job_id, self._inputs.team_id, self._inputs.schema_id)
         )
-        if needs_catch_up:
+        if catch_up_reason is not None:
             await self._logger.ainfo(
-                "The webhook delivers now, but the last sync polled the source API instead. "
-                "This sync polls once more to read the rows created before the first delivery."
+                "The webhook delivers now, but the last sync read the source API. "
+                "This sync polls once more to read the rows created before the first delivery.",
+                webhook_catch_up_reason=catch_up_reason.value,
             )
             await database_sync_to_async_pool(_stamp_job_snapshot)(
-                self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_SNAPSHOT_KEY, True
+                self._inputs.job_id, self._inputs.team_id, WEBHOOK_CATCH_UP_SNAPSHOT_KEY, catch_up_reason.value
             )
             self._state = WebhookState.CATCH_UP
             return self._state
