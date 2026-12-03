@@ -5,6 +5,7 @@ from threading import Barrier, BoundedSemaphore
 import pytest
 
 from posthog.security import url_validation as uv
+from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +36,28 @@ class TestUrlValidation:
         monkeypatch.setattr(uv.dns.resolver, "Resolver", Resolver)
 
         assert uv.resolve_host_ips("example.com") == {ipaddress.ip_address("93.184.216.34")}
+
+    @pytest.mark.parametrize(
+        "lookup_error, host_not_found",
+        [
+            pytest.param(uv.dns.resolver.NXDOMAIN(), True, id="no_such_name"),
+            pytest.param(uv.dns.resolver.NoAnswer(), True, id="no_address"),
+            pytest.param(uv.dns.exception.Timeout(), False, id="timed_out"),
+            pytest.param(uv.dns.resolver.NoNameservers(), False, id="server_failure"),
+        ],
+    )
+    def test_a_blocked_lookup_says_whether_the_host_does_not_exist(self, monkeypatch, lookup_error, host_not_found):
+        class Resolver:
+            def resolve_name(self, host, *, lifetime):
+                raise lookup_error
+
+        monkeypatch.setattr(uv.dns.resolver, "Resolver", Resolver)
+
+        with pytest.raises(SSRFBlockedError) as raised, pinned_session("https://hooks.example.com/alerts"):
+            pass
+
+        assert str(raised.value) == uv.UNRESOLVED_HOST_REASON
+        assert raised.value.host_not_found is host_not_found
 
     def test_resolve_host_ips_resolves_an_idn_host_but_not_a_url(self, monkeypatch):
         # Every other test replaces resolve_host_ips itself, so nothing else runs a real host

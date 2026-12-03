@@ -26,6 +26,8 @@ from products.alerts_platform.backend.delivery.transport import (
     DestinationUnavailable,
 )
 
+_CHECK_THE_HOST_NAME: Final = "Check the host name in the destination's URL, then update the destination on the alert."
+
 # Request Timeout and Too Many Requests: the destination accepts this request at another time.
 _RETRYABLE_CLIENT_ERRORS: Final = frozenset({408, 429})
 
@@ -102,7 +104,12 @@ def post_json(
             refused = _is_owner_refusal(status, response, owner_refusals)
             response.close()
     except SSRFBlockedError as error:
-        # A failed lookup reaches here too, and a DNS timeout passes on a retry.
+        # A failed lookup reaches here too. A name DNS says does not exist stays that way until the
+        # owner changes the URL, but a DNS timeout or server failure passes on a retry.
+        if error.host_not_found:
+            raise DestinationRefused(
+                f"The {display_name} destination's host name does not exist.", remedy=_CHECK_THE_HOST_NAME
+            ) from None
         if str(error) == UNRESOLVED_HOST_REASON:
             raise DeliveryError(f"The {display_name} destination's host could not be resolved.") from None
         raise DestinationMisconfigured(
