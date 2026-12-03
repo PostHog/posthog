@@ -22,6 +22,7 @@ function makeAlert(overrides: Partial<PlatformAlertConfigurationApi> = {}): Plat
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         cooldown_minutes: 15,
+        send_resolved: true,
         schedule_restriction: { blocked_windows: [{ start: '22:00', end: '07:00' }] },
         next_check_at: null,
         consecutive_failures: 0,
