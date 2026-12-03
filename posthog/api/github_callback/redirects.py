@@ -37,6 +37,28 @@ def landing_url(next_url: str | None, team_id: int | None) -> str:
     return "/integrations/github"
 
 
+def _personal_finish_redirect(result: FinishResult) -> HttpResponseRedirect | None:
+    app_base_urls: dict[str, str] = {
+        "posthog_mobile": MOBILE_GITHUB_CALLBACK_URL,
+        "posthog_code": ACCOUNT_CONNECTED_GITHUB_INTEGRATION_PATH,
+        # Slack lands on the same web page; the ``connect_from`` marker tells it to bounce back
+        # to the Slack app (deep link) rather than the desktop app.
+        "slack": ACCOUNT_CONNECTED_GITHUB_INTEGRATION_PATH,
+    }
+    if result.connect_from in app_base_urls:
+        app_params = {"provider": "github"}
+        if result.connect_from == "slack":
+            app_params["connect_from"] = "slack"
+        if result.error:
+            app_params["error"] = result.error
+        return _AppDeepLinkRedirect(f"{app_base_urls[result.connect_from]}?{urlencode(app_params)}")
+    if is_relative_url(result.next_url):
+        return None
+    if result.error:
+        return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_error={result.error}")
+    return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_success=1")
+
+
 def redirect_from_finish_result(result: FinishResult) -> HttpResponseRedirect:
     if result.redirect_kind == "oauth_url" and result.oauth_url:
         return redirect(result.oauth_url)
@@ -54,25 +76,8 @@ def redirect_from_finish_result(result: FinishResult) -> HttpResponseRedirect:
             )
         )
 
-    if result.redirect_kind == "personal_finish":
-        app_base_urls: dict[str, str] = {
-            "posthog_mobile": MOBILE_GITHUB_CALLBACK_URL,
-            "posthog_code": ACCOUNT_CONNECTED_GITHUB_INTEGRATION_PATH,
-            # Slack lands on the same web page; the ``connect_from`` marker tells it to bounce back
-            # to the Slack app (deep link) rather than the desktop app.
-            "slack": ACCOUNT_CONNECTED_GITHUB_INTEGRATION_PATH,
-        }
-        if result.connect_from in app_base_urls:
-            app_params = {"provider": "github"}
-            if result.connect_from == "slack":
-                app_params["connect_from"] = "slack"
-            if result.error:
-                app_params["error"] = result.error
-            return _AppDeepLinkRedirect(f"{app_base_urls[result.connect_from]}?{urlencode(app_params)}")
-        if not is_relative_url(result.next_url):
-            if result.error:
-                return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_error={result.error}")
-            return redirect(f"{PERSONAL_INTEGRATIONS_SETTINGS_PATH}?github_link_success=1")
+    if result.redirect_kind == "personal_finish" and (personal_redirect := _personal_finish_redirect(result)):
+        return personal_redirect
 
     target = landing_url(result.next_url, result.team_id)
     params: dict[str, str] = {}
