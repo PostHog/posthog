@@ -37,6 +37,7 @@ A clear request goes straight to creation, for example "only show the new greeti
 Ask only when the request leaves open something that changes the flag:
 
 - Is the feature new, or already live for some people? A new feature's flag starts off. An already-live feature's flag starts on for the people who have it today.
+- For a kill switch on a live feature, should the flag start on or off? Always ask this one, even when the request is clear. Recommend on, with a key named for the feature, such as `file-preview-panel`. Turning it off hides the feature, and the key reads clearly in code. The other way is a `disable-` flag that starts off and hides the feature when turned on.
 - What should people without the flag see?
 - Who should get it first?
 
