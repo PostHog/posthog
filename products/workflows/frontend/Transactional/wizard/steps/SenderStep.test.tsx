@@ -116,6 +116,10 @@ describe('the transactional email wizard without a verified sender', () => {
             )
         )
         expect(createdTemplates).toEqual([expect.objectContaining({ name: 'Password reset' })])
+        expect(createdTemplates[0].content.email).toMatchObject({
+            subject: 'Reset your password',
+            html: '<p>Reset it here.</p>',
+        })
         expect(createdTemplates[0].content.email.from).toEqual({})
         expect(makeTransactionalCalls).toBe(0)
     })
