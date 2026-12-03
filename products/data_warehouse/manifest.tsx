@@ -307,7 +307,6 @@ export const manifest: ProductManifest = {
             // The generated list otherwise follows product membership and leaves them out.
             sceneKeys: [
                 'DataOps',
-                'Models',
                 'NodeDetail',
                 'SQLEditor',
                 'Sources',
@@ -364,7 +363,6 @@ export const manifest: ProductManifest = {
             // The generated list otherwise follows product membership and leaves them out.
             sceneKeys: [
                 'DataOps',
-                'Models',
                 'NodeDetail',
                 'SQLEditor',
                 'Sources',

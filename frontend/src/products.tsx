@@ -176,7 +176,6 @@ export const productRoutes: Record<string, [string, string]> = {
     '/data-catalog': ['DataCatalog', 'dataCatalog'],
     '/data-catalog/metrics/:name': ['DataCatalogMetric', 'dataCatalogMetric'],
     '/data-catalog/new-metric': ['DataCatalogNewMetric', 'dataCatalogNewMetric'],
-    '/models': ['Models', 'models'],
     '/models/:id': ['NodeDetail', 'nodeDetail'],
     '/models/:id/:tab': ['NodeDetail', 'nodeDetail'],
     '/warehouse': ['Warehouse', 'warehouse'],
@@ -574,6 +573,21 @@ export const productRedirects: Record<
             : '/customer_analytics/dashboard'
         return combineUrl(defaultTab, searchParams, hashParams).url
     },
+    '/models': (_params, searchParams, hashParams): string => {
+        const catalogTabs: Record<string, string> = {
+            models: 'tables',
+            'data-quality': 'data-quality',
+            lineage: 'lineage',
+            usage: 'usage',
+        }
+        const { tab, ...otherParams } = searchParams
+        const catalogTab = Object.hasOwn(catalogTabs, tab) ? catalogTabs[tab] : undefined
+        return combineUrl(
+            urls.dataCatalog(),
+            catalogTab ? { ...otherParams, tab: catalogTab } : otherParams,
+            hashParams
+        ).url
+    },
     '/data-warehouse': () => urls.sources(),
     '/data-warehouse/new': () => urls.dataWarehouseSourceNew(),
     '/data-management/sources/new': () => urls.dataWarehouseSourceNew(),
@@ -962,12 +976,6 @@ export const productConfiguration: Record<string, any> = {
     },
     DataCatalogMetric: { projectBased: true, name: 'Metric' },
     DataCatalogNewMetric: { projectBased: true, name: 'New metric' },
-    Models: {
-        name: 'Models',
-        projectBased: true,
-        description: 'Create and manage views and materialized views for transforming and organizing your data.',
-        iconType: 'data_modeling',
-    },
     NodeDetail: { name: 'Model detail', projectBased: true },
     DataOps: {
         name: 'Data ops',
@@ -2918,7 +2926,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
         sceneKey: 'DataOps',
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',
@@ -3799,7 +3806,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
         flag: FEATURE_FLAGS.MANAGED_VIEWSETS,
         sceneKeys: [
             'DataOps',
-            'Models',
             'NodeDetail',
             'SQLEditor',
             'Sources',

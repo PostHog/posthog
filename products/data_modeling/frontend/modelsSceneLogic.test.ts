@@ -92,19 +92,6 @@ describe('modelsSceneLogic', () => {
         logic?.unmount()
     })
 
-    it.each([
-        ['/models', {}],
-        ['/models?tab=lineage&search=%2Borders%2B&node_id=n1', { tab: 'lineage', search: '+orders+', node_id: 'n1' }],
-        ['/models?tab=data-quality&status=failing', { tab: 'data-quality', status: 'failing' }],
-        ['/models?tab=models', { tab: 'tables' }],
-        ['/models?tab=nope', {}],
-    ])('%s opens the data catalog with %j', async (path, searchParams) => {
-        await mount(path)
-
-        expect(router.values.location.pathname.endsWith('/data-catalog')).toBe(true)
-        expect(router.values.searchParams).toEqual(searchParams)
-    })
-
     it('counts models whose last run failed and models that are suspended', async () => {
         await mount('/models')
         await expectLogic(lineageDataLogic).toDispatchActions(['loadNodesSuccess'])

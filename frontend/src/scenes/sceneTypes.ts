@@ -131,7 +131,6 @@ export enum Scene {
     McpGatewayAgent = 'McpGatewayAgent',
     McpGatewayMember = 'McpGatewayMember',
     McpGatewayServer = 'McpGatewayServer',
-    Models = 'Models',
     NodeDetail = 'NodeDetail',
     MoveToPostHogCloud = 'MoveToPostHogCloud',
     NewTab = 'NewTab',

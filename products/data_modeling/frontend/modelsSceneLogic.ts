@@ -1,9 +1,7 @@
 import { MakeLogicType, actions, afterMount, connect, kea, path, reducers, selectors } from 'kea'
-import { router, urlToAction } from 'kea-router'
 
 import type { DataWarehouseSavedQuerySummary } from 'scenes/data-warehouse/saved_queries/dataWarehouseViewsLogic'
 import { dataWarehouseViewsLogic } from 'scenes/data-warehouse/saved_queries/dataWarehouseViewsLogic'
-import { urls } from 'scenes/urls'
 
 import { DataModelingEdge, DataModelingNode, DataModelingNodeType } from '~/types'
 
@@ -16,20 +14,6 @@ import { servingSuspension } from './suspension'
 const MODEL_NODE_TYPES = new Set<DataModelingNodeType>(['view', 'matview', 'endpoint'])
 
 export type ModelsSceneTab = 'overview' | 'models' | 'lineage' | 'data-quality' | 'usage'
-
-const MODELS_SCENE_TABS: ModelsSceneTab[] = ['overview', 'models', 'lineage', 'data-quality', 'usage']
-
-function isModelsSceneTab(tab: unknown): tab is ModelsSceneTab {
-    return typeof tab === 'string' && (MODELS_SCENE_TABS as string[]).includes(tab)
-}
-
-const DATA_CATALOG_TAB_FOR: Record<ModelsSceneTab, string | undefined> = {
-    overview: undefined,
-    models: 'tables',
-    'data-quality': 'data-quality',
-    lineage: 'lineage',
-    usage: 'usage',
-}
 
 /** One row of the overview's attention table: a broken model, why, and what it holds up. */
 export interface AttentionModel {
@@ -235,14 +219,6 @@ export const modelsSceneLogic = kea<modelsSceneLogicType>([
                 !nodes.some((node) => MODEL_NODE_TYPES.has(node.type)) && savedQueries.length === 0,
         ],
     }),
-    urlToAction(() => ({
-        [urls.models()]: (_, searchParams) => {
-            const requestedTab: ModelsSceneTab = isModelsSceneTab(searchParams.tab) ? searchParams.tab : 'overview'
-            const { tab: _tab, ...otherParams } = searchParams
-            const catalogTab = DATA_CATALOG_TAB_FOR[requestedTab]
-            router.actions.replace(urls.dataCatalog(), catalogTab ? { ...otherParams, tab: catalogTab } : otherParams)
-        },
-    })),
     afterMount(({ actions, cache, values }) => {
         // Mounting dataWarehouseViewsLogic already starts this load, so only refresh when it was mounted earlier
         if (!values.dataWarehouseSavedQueriesLoading) {

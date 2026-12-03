@@ -128,11 +128,13 @@ describe('todayShellLogic', () => {
         ['/data-management/events', '/data-management'],
         ['/data-management-old', null],
         ['/replay/abc', '/replay/home'],
+        ['/models/abc', '/data-catalog'],
     ])('selects the product for %s', (path, href) => {
         const products = [
             { path: 'Data management', href: '/data-management' },
             { path: 'Destinations', href: '/data-management/destinations?tab=all' },
             { path: 'Session replay', href: '/replay/home' },
+            { path: 'Data catalog', href: '/data-catalog' },
         ]
         expect(navProductHrefForPath(path, products)).toBe(href)
     })
