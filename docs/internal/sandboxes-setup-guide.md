@@ -22,6 +22,7 @@ Before `hogli tasks:setup`:
 3. On your laptop, install Tailscale and connect it to the PostHog tailnet, with Funnel and HTTPS certificates enabled for the machine
 
 After `tasks:setup` changes anything, re-activate flox, then restart `hogli start`.
+An interactive `tasks:setup` ends by offering to start the Funnel.
 
 Then open Tasks in PostHog and create a task, or keep using `hogli tasks:run "<prompt>" --wait`.
 
@@ -56,7 +57,8 @@ Gotchas:
 ### Modal token
 
 Use only the shared **"Modal Development Token"** in the **General** vault of PostHog's 1Password.
-When both keys are unset and the 1Password CLI (`op`) is installed, `hogli tasks:setup` writes `op://` references to that item into `.env.local`, and `hogli start` / `hogli up` resolve them through `op run`. `tasks:setup` itself never runs `op`. Without `op` (on a devbox, say), copy the two values from that item by hand.
+When both keys are unset and the 1Password CLI (`op`) is installed, `hogli tasks:setup` writes `op://` references to that item into `.env.local`, and `hogli start` resolves them through `op run`. `tasks:setup` itself never runs `op`.
+A token in `~/.modal.toml` also works: with one there and none in the env files, `tasks:setup` writes no Modal keys. Without either (on a devbox, say), copy the two values from that item by hand.
 
 Do not create a personal Modal token (`modal token new`): we keep to one shared token to avoid token sprawl.
 
@@ -64,9 +66,9 @@ Do not create a personal Modal token (`modal token new`): we keep to one shared 
 
 Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` with your staff dev mode token. You don't need to run the Go ai-gateway locally.
 
-- `hogli tasks:setup` mints a 7-day token through `hogli gateway:token`, which you approve in your browser at `https://us.posthog.com/settings/user-ai-gateway-dev-mode`.
-- The token has a spend cap, lasts at most 7 days, is attributed to you, and can be revoked on that settings page.
-- Every sandbox shares it and can spend up to its cap, so keep the cap small (`hogli gateway:token --cap 10 --ttl 7d`, then put the token in `SANDBOX_AI_GATEWAY_DEV_TOKEN`) and don't run untrusted repositories or content while it is set. See [Which gateway a sandbox run uses](#which-gateway-a-sandbox-run-uses) for what dev token runs skip.
+- `hogli tasks:setup` mints a token capped at $50 for 7 days, which you approve in your browser at `https://us.posthog.com/settings/user-ai-gateway-dev-mode`.
+- The token is attributed to you and can be revoked on that settings page.
+- Every sandbox shares it and can spend up to its cap, so don't run untrusted repositories or content while it is set. For a smaller cap, mint one with `hogli gateway:token --cap 10 --ttl 7d` and put it in `SANDBOX_AI_GATEWAY_DEV_TOKEN`. See [Which gateway a sandbox run uses](#which-gateway-a-sandbox-run-uses) for what dev token runs skip.
 - It is stored in `SANDBOX_AI_GATEWAY_DEV_TOKEN`, a dev-only setting. With `DEBUG` on the worker passes it straight to the sandbox; with `DEBUG` off the worker refuses to provision runs.
 - When it expires, run `hogli tasks:setup --refresh-token`, then re-activate flox and restart `hogli start`. Restarting only the worker keeps the old token, because the stack takes its env from the flox shell.
 
@@ -76,19 +78,20 @@ Sandbox runs call the production gateway at `https://ai-gateway.us.posthog.com` 
 
 It plans, asks, then writes these keys:
 
-| Key                                     | Value                                                                                 |
-| --------------------------------------- | ------------------------------------------------------------------------------------- |
-| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                        |
-| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | `op://` references to the shared Modal token, in `.env.local`. Values you set stay    |
-| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                   |
-| `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is |
-| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing or within a day of expiry                    |
-| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                                                  |
-| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                                        |
+| Key                                     | Value                                                                                                              |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `SANDBOX_PROVIDER`                      | `MODAL_DOCKER`                                                                                                     |
+| `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` | `op://` references to the shared Modal token, in `.env.local`. Values you set stay, and `~/.modal.toml` skips them |
+| `SANDBOX_AI_GATEWAY_URL`                | `https://ai-gateway.us.posthog.com`                                                                                |
+| `SANDBOX_AI_GATEWAY_PRODUCTS`           | `*`, which routes every product (DEBUG-only). An explicit list you set stays as it is                              |
+| `SANDBOX_AI_GATEWAY_DEV_TOKEN`          | Your dev mode token, minted when missing, dead, or within 2 hours of expiry                                        |
+| `SANDBOX_JWT_PRIVATE_KEY`               | A key generated for this machine, written quoted, when missing or still the `.env.example` value                   |
+| `SANDBOX_API_URL`                       | `https://<machine>.<tailnet>.ts.net`                                                                               |
+| `SANDBOX_MCP_URL`                       | `https://<machine>.<tailnet>.ts.net:10000/mcp`                                                                     |
 
-- It writes each key to the file where it wins. `flox activate` sources `.env` into the shell, so a value in `.env` beats `.env.local`.
-- It backs up each file it changes to `<file>.bak-tasks-setup-<date>`, and comments out legacy keys (`SANDBOX_LLM_GATEWAY_URL`, and `SANDBOX_AI_GATEWAY_WORKER_URL` when it points at a local gateway) instead of deleting them.
-- It masks secrets, and ends with the steps left for you and the restart command.
+- It writes each key to the file where it wins, and adds new keys under a `# Tasks (written by hogli tasks:setup)` header. `flox activate` sources `.env` into the shell, so a value in `.env` beats `.env.local`.
+- It backs up each file it changes to `<file>.bak-tasks-setup-<date>`. It comments out legacy keys (`SANDBOX_LLM_GATEWAY_URL`, and `SANDBOX_AI_GATEWAY_WORKER_URL` when it points at a local gateway) and dead tunnel URLs in other keys instead of deleting them.
+- It masks secrets, and ends with the steps left for you and the restart command. In a terminal, it then offers to start the Funnel when it isn't up yet (not on a devbox).
 
 | Flag                  | Does                                                                                     |
 | --------------------- | ---------------------------------------------------------------------------------------- |
@@ -119,12 +122,14 @@ Plan
            .env.local · all products (DEBUG)
   keep     SANDBOX_AI_GATEWAY_DEV_TOKEN phe_…5e6f
            .env.local · live
+  keep     SANDBOX_JWT_PRIVATE_KEY      …----
+           .env · per-machine key
   keep     SANDBOX_API_URL              https://<machine>.<tailnet>.ts.net
            .env · Tailscale Funnel on port 443
   keep     SANDBOX_MCP_URL              https://<machine>.<tailnet>.ts.net:10000/mcp
            .env · Tailscale Funnel on port 10000
 
-1 to update · 7 unchanged
+1 to update · 8 unchanged
 
 [DRY-RUN] Nothing changed.
 ```
@@ -133,14 +138,16 @@ Plan
 
 Modal sandboxes run in the cloud and can't reach `localhost`. `hogli tasks:funnel up` serves your stack through [Tailscale Funnel](https://tailscale.com/kb/1223/funnel). It only runs on your laptop.
 
-| Public port | Service | Local target                                             |
-| ----------- | ------- | -------------------------------------------------------- |
-| `443`       | API     | The token gate, a loopback-only Caddy listener on `8011` |
-| `10000`     | MCP     | The MCP server on `8787`                                 |
+| Public port | Service | Local target                                           |
+| ----------- | ------- | ------------------------------------------------------ |
+| `443`       | API     | The API gate, a loopback-only Caddy listener on `8011` |
+| `10000`     | MCP     | The MCP gate, a loopback-only Caddy listener on `8012` |
 
-- `up` starts both Funnels and waits until Tailscale's public relays serve them, since a sandbox that starts earlier can fail TLS. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28787` to the box, lends the dev token and the Modal token to the box's memory, and runs `hogli tasks:setup --yes --json --funnel-host <laptop>` there under `devbox-secrets run`. The tokens never appear in arguments, output or the box's env files. `--dry-run` changes nothing, and it exits 1 when steps remain.
+- `up` starts both Funnels and waits until Tailscale's public relays serve them, since a sandbox that starts earlier can fail TLS. With `--devbox <name>` it also supervises a `coder port-forward` from laptop ports `28011` and `28012` to the box's `8011` and `8012`, lends the dev token and the Modal token to the box's memory, and runs `hogli tasks:setup --yes --json --funnel-host <laptop>` there under `devbox-secrets run`. The tokens never appear in arguments, output or the box's env files. `--dry-run` changes nothing, and it exits 1 when steps remain.
+- `up` publishes even when the stack is down, and then names `hogli start` as a step left. It refuses only when `8011` or `8012` answer without filtering: restart `hogli start` so the stack runs the gates.
+- `up --devbox` refuses a shared devbox before it publishes anything.
 - `down` removes only the Funnels and port forward that `up` started. `--dry-run` shows what it would remove.
-- `status` shows the Funnels, the port forward and the gate probes. `--json` prints the same. It exits 1 when anything is unhealthy.
+- `status` prints one row each for `tailscale`, `forward` (devbox only), `stack`, `funnel` and `public`, then the fix for each failing row. `--json` prints the same. It exits 1 when anything is unhealthy.
 
 `up` refuses to touch Funnel ports that already serve something it didn't create. Remove those with `tailscale funnel --https=<port> off` first.
 Its state lives in `~/.hogli/tasks-funnel.json`, and the port forward's log in `~/.hogli/tasks-funnel-forward.log`.
@@ -156,22 +163,23 @@ Funnel
   ✓ public     5 checks pass
 ```
 
-#### Why the token gate
+#### Why the gates
 
-A Funnel URL is on the public internet, so the gate keeps the web app, `/login` and `/admin` private:
+A Funnel URL is on the public internet, so the gates keep the web app, `/login` and `/admin` private:
 
-- It passes only `/api/*` and `/oauth/introspect/` requests that carry an `Authorization` or `X-Task-Run-Token` header, and strips their cookies.
-- It blocks the account APIs that work without a token, such as `/api/login`, `/api/signup` and `/api/reset`.
-- Everything else gets a 404. Django still checks the token on every view that needs one.
+- The API gate passes `/api/*` and `/oauth/introspect/` requests only with an `Authorization: Bearer pha_…` header. It also passes a run's event stream with any bearer token.
+- It blocks the account APIs, such as `/api/login`, `/api/signup` and `/api/reset`, and every `internal` API route.
+- It strips cookies and `X-Internal` headers from what it passes.
+- The MCP gate passes `/mcp` only with an `Authorization: Bearer pha_…` header.
+- Everything else gets a 404, including notebook callbacks. Django and the MCP server still check the token.
 
-The MCP server is not behind the gate: it has no login or admin pages, and its endpoint answers 401 without a token.
-The gate needs a stack started after it was added: if `status` says the stack isn't running, restart `hogli start` (on the box, for a devbox).
+If `status` says the stack isn't running, restart `hogli start` (on the box, for a devbox).
 Run `hogli tasks:funnel down` when you're done.
 
 ### `hogli tasks:doctor`
 
 It is read-only and prints pass (`✓`), warn (`!`), fail (`✗`) or skip (`-`) for each check, then the commands that fix the problems.
-It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` runs the doctor on the box (with any lent secrets) and adds the laptop's port forward and Funnel checks. Without a Modal token in the env, the `modal` check uses `~/.modal.toml`.
+It exits 1 when a check fails; warnings don't fail it. `--json` prints the same report for agents, and `--devbox <name>` runs the doctor on the box (with any lent secrets) and adds the laptop's port forward and Funnel checks. Without a Modal token in the env, the `modal` check uses `~/.modal.toml`. It skips the check for `op://` references.
 
 | Check              | What it checks                                                                                                                     |
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -181,13 +189,12 @@ It exits 1 when a check fails; warnings don't fail it. `--json` prints the same 
 | `gateway_url`      | `SANDBOX_AI_GATEWAY_URL` is the AI gateway host. The legacy host answers 404 to dev tokens                                         |
 | `gateway_products` | `SANDBOX_AI_GATEWAY_PRODUCTS` is `*` or lists `posthog_code`                                                                       |
 | `dev_token`        | The dev token is live, when it expires, and its remaining budget                                                                   |
-| `funnel_api`       | The API Funnel answers 404 without a token, so the gate is in place                                                                |
-| `funnel_mcp`       | The MCP Funnel answers 401 without a token                                                                                         |
+| `funnel_api`       | The API Funnel answers 404 without a token and passes a sandbox token, so the gate is in place                                     |
+| `funnel_mcp`       | The MCP Funnel answers 404 without a token and passes a sandbox token                                                              |
 | `funnel_public`    | The Funnel is public, not only served on the tailnet                                                                               |
 | `shell`            | This shell holds the same values as the env files                                                                                  |
 | `worker`           | The running Temporal worker has the current env (Linux only)                                                                       |
 | `devbox`           | With `--devbox`: the port forward runs and the box's Funnel URLs point at this laptop. On the box: which host the Funnel URLs name |
-| `org_plan`         | Local orgs and their PostHog Code plan. Under `DEBUG` local dev counts as paid anyway, so a warning here is harmless               |
 | `legacy_keys`      | No leftover legacy gateway keys                                                                                                    |
 | `stale_urls`       | No dead tunnel URLs left in env files                                                                                              |
 
@@ -199,43 +206,42 @@ Tasks
   ✓ modal             accepted (…1a2b)
   ✗ gateway_url       https://gateway.us.posthog.com is the legacy gateway
   ✓ gateway_products  * (all)
-  ✓ dev_token         phe_…5e6f expires in 5d 21h, $23.84 of $25.00 left
-  ✓ funnel_api        https://<machine>.<tailnet>.ts.net gated (404)
-  ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp gated (401)
+  ✓ dev_token         phe_…5e6f expires in 5d 21h, $43.84 of $50.00 left
+  ✓ funnel_api        https://<machine>.<tailnet>.ts.net ok
+  ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp ok
   ✓ legacy_keys       none
   ! stale_urls        OBJECT_STORAGE_PUBLIC_ENDPOINT (.env): dead tunnel URL
   ✓ funnel_public     public on 443, 10000
   ✓ shell             matches env files
   - worker            unreadable on darwin
   - devbox            not on a devbox
-  - org_plan          Postgres unreachable
 
 Needs you:
   • hogli tasks:setup
-  • replace OBJECT_STORAGE_PUBLIC_ENDPOINT
 ```
 
 ### `hogli tasks:run` and `hogli tasks:logs`
 
 `hogli tasks:run "<prompt>"` creates a task and starts a cloud run on your local stack, as the first local user in their first team.
 
-| Flag                        | Does                                                                                                         |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `--wait`                    | Follow the run and print the agent's reply, or the error with its setup fix                                  |
-| `--smoke`                   | Use a prompt that reads the project name over MCP and passes only on `PONG <project name>`. Implies `--wait` |
-| `--repo org/name`           | Give the run a repository. Without it, the run has none                                                      |
-| `--user-email`, `--team-id` | Run as another local user, or in another team                                                                |
-| `--timeout <seconds>`       | Stop waiting after this long (600 by default)                                                                |
-| `--devbox <name>`           | Use the stack on a devbox                                                                                    |
-| `--json`                    | Print one JSON object at the end, for agents                                                                 |
+| Flag                        | Does                                                                                                                                        |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--wait`                    | Follow the run and print the agent's reply, or the error with its setup fix                                                                 |
+| `--smoke`                   | Use a prompt that reads the project name over MCP and passes only on `PONG <project name>`. Implies `--wait` and runs without GitHub access |
+| `--repo org/name`           | Give the run a repository. Without it, the run has none                                                                                     |
+| `--user-email`, `--team-id` | Run as another local user, or in another team                                                                                               |
+| `--timeout <seconds>`       | Stop waiting after this long (600 by default)                                                                                               |
+| `--devbox <name>`           | Use the stack on a devbox                                                                                                                   |
+| `--json`                    | Print one JSON object at the end, for agents                                                                                                |
 
 It exits 1 when the run fails and 2 when waiting times out. `--wait` also returns when the agent's turn ends while the run stays `in_progress`.
 
-`hogli tasks:logs <run-id>` prints the run's conversation: prompts, agent replies, condensed tool calls, and errors such as an MCP server that didn't connect.
+`hogli tasks:logs <run-id>` prints the run's whole conversation: prompts, agent replies, condensed tool calls, and errors such as an MCP server that didn't connect.
 `--follow` keeps printing until the run ends. It takes the same `--timeout`, `--devbox` and `--json` flags.
 
-Both wrap `python manage.py dev_task_run`, which only runs with `DEBUG` on.
-When a run fails with a known setup error, such as the free plan, a missing gateway token or an MCP server that didn't connect, the output ends with the command that fixes it.
+Both print their help when called without arguments.
+Both wrap `python manage.py dev_task_run`, which only runs with `DEBUG` on and skips Django's system checks.
+When a run fails with a known setup error, such as a missing gateway token or an MCP server that didn't connect, the output ends with the command that fixes it.
 
 ## Troubleshooting local Modal runs
 
@@ -248,7 +254,7 @@ Start with `hogli tasks:doctor`; most problems map to one of its checks.
 | Model calls fail with an auth error                         | `dev_token`                          | The token expired or ran out of budget. Run `hogli tasks:setup --refresh-token`, then restart as below                                                                               |
 | A change to the env doesn't take effect                     | `shell`, `worker`                    | Re-activate flox, then restart `hogli start`. Restarting only the worker keeps the old env                                                                                           |
 | A value in `.env.local` is ignored                          | `shadowing`                          | `.env` wins over `.env.local`. Keep the key in one file only                                                                                                                         |
-| "isn't included in the free plan"                           | `org_plan`                           | Local dev counts as paid only with `DEBUG` on. Check that the stack runs inside flox                                                                                                 |
+| "isn't included in the free plan"                           | none                                 | Local dev counts as paid only with `DEBUG` on. Check that the stack runs inside flox                                                                                                 |
 | "MCP server didn't connect (CONNECT_TIMEOUT …)" on a devbox | `funnel_mcp`                         | Update your branch: the MCP server now calls the API over loopback on devboxes. Then check `hogli tasks:funnel status`                                                               |
 | The sandbox can't reach the API or MCP                      | `funnel_api`, `funnel_mcp`, `devbox` | Run `hogli tasks:funnel up` (with `--devbox` for a devbox). A 502 means the Funnel is up but the local service is down                                                               |
 | The first run times out while creating the sandbox          | none                                 | A cold image build on Modal can outlast sandbox creation. Retry once the image has built; later runs reuse the layer cache                                                           |
@@ -810,7 +816,7 @@ cd packages/agent/packages/agent && pnpm build
 | "Task workflow execution blocked"                                                                             | The `tasks` feature flag is not enabled for this user/org                                                                                                                                                                                                                                                                                                                                                              |
 | Sandbox image build fails                                                                                     | With `MODAL_DOCKER`, read the build logs under the `posthog-sandbox-modal-docker-*` apps in the Modal dashboard. With Docker, check disk space and delete old images with `docker system prune`                                                                                                                                                                                                                        |
 | Agent server health check fails                                                                               | Read `/tmp/agent-server.log` inside the sandbox, as described in the [debugging-local-task-agent-runs](../../.agents/skills/debugging-local-task-agent-runs/SKILL.md) skill                                                                                                                                                                                                                                            |
-| `SANDBOX_JWT_PRIVATE_KEY` missing                                                                             | Re-run `python manage.py setup_background_agents` — it will auto-fill from `.env.example`                                                                                                                                                                                                                                                                                                                              |
+| `SANDBOX_JWT_PRIVATE_KEY` missing                                                                             | Run `hogli tasks:setup`, which generates a key for this machine                                                                                                                                                                                                                                                                                                                                                        |
 | Port conflict on sandbox host port (Docker provider)                                                          | DockerSandbox maps container port 47821 to a dynamic host port. Check sandbox logs or TaskRun state for the assigned port; if another process uses it, stop that process or restart Docker                                                                                                                                                                                                                             |
 | MCP Store connectors don't mount in Docker sandbox runs (agent lists only `posthog` and `posthog-code-tools`) | Known local-dev gap: store-connector proxy URLs are built from `SANDBOX_API_URL`/`SITE_URL` and, unlike sandbox env vars, are not rewritten to `host.docker.internal` for Docker. The agent SDK drops unreachable servers silently. Affects loop and workflow connectors locally; prod URLs are public so it never applies there                                                                                       |
 | `... sandbox is for local development only` (RuntimeError at import)                                          | The `docker` / `MODAL_DOCKER` providers require `DEBUG=1` (or `TEST=1`, which pytest sets). `DEBUG=1` is normally injected by the flox env (`.flox/env/manifest.toml` `[vars]`) — this fires when you're outside `flox activate` or explicitly unset `DEBUG` (e.g. to escape the cloud-DEBUG guard). Keep `DEBUG` on and use `CLOUD_DEPLOYMENT=E2E` for cloud-mode dev instead. See [dev-env-vars.md](dev-env-vars.md) |
