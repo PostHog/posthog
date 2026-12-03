@@ -176,6 +176,14 @@ export interface DataNodeLogicProps {
 
 export const AUTOLOAD_INTERVAL = 30000
 const LOAD_MORE_ROWS_LIMIT = 10000
+// An exact deduplicated count over `persons` runs out of memory on large projects, so the persons total is an estimate.
+// It subtracts two `uniq` estimates over the raw rows: a person who was deleted and later recreated is not counted until
+// ClickHouse merges the old row away, and with many deleted ids the difference can be far off or below zero.
+// DataTableCount labels every persons total "about" for these reasons, not only large ones.
+const PERSONS_COUNT_QUERY: HogQLQuery = {
+    kind: NodeKind.HogQLQuery,
+    query: 'SELECT uniq(id) - uniqIf(id, is_deleted = 1) FROM raw_persons',
+}
 
 // Backoff before each ask for a slow run's scan, holding at 30 s: the job starts with the run, so
 // the early asks are close together.
@@ -1685,7 +1693,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
                             captureQueryTelemetry: props.captureQueryTelemetry,
                         })
                         // Extract count from first row, first column
-                        return response?.results?.[0]?.[0] || 0
+                        return Math.max(0, response?.results?.[0]?.[0] || 0)
                     } catch (error) {
                         if (props.captureQueryTelemetry !== false) {
                             posthog.captureException(error, { action: 'load total count in dataNodeLogic' })
@@ -2203,10 +2211,7 @@ export const dataNodeLogic = kea<dataNodeLogicType>([
             (query: DataNode): DataNode | null => {
                 // Create a simplified version of the query for counting
                 if (isActorsQuery(query)) {
-                    return {
-                        kind: NodeKind.HogQLQuery,
-                        query: 'SELECT count(*) from persons',
-                    } as HogQLQuery
+                    return PERSONS_COUNT_QUERY
                 }
 
                 if (isEventsQuery(query)) {
