@@ -9,12 +9,17 @@ TICKERS_ENDPOINT = "coins_tickers"
 MARKET_CHART_ENDPOINT = "coins_market_chart"
 OHLC_ENDPOINT = "coins_ohlc"
 
+# The endpoints that fan out over the configured exchange list.
+EXCHANGE_TICKERS_ENDPOINT = "exchanges_tickers"
+EXCHANGE_VOLUME_CHART_ENDPOINT = "exchanges_volume_chart"
+
 # Top-level endpoints whose body has to be reshaped into rows rather than being a row list already,
 # named so the row builders and the routing in coingecko.py reference them without repeating the
 # string.
 EXCHANGE_RATES_ENDPOINT = "exchange_rates"
 GLOBAL_MARKET_CAP_CHART_ENDPOINT = "global_market_cap_chart"
 FEAR_AND_GREED_CHART_ENDPOINT = "global_fear_and_greed_chart"
+SUPPORTED_VS_CURRENCIES_ENDPOINT = "supported_vs_currencies"
 
 # /global/market_cap_chart takes a relative `days` window from a fixed enum rather than a from/to
 # range. `days=1` is served at hourly granularity and every larger value at daily, so 1 is left out:
@@ -22,7 +27,8 @@ FEAR_AND_GREED_CHART_ENDPOINT = "global_fear_and_greed_chart"
 # /global/fear_and_greed_chart takes the same enum and is always daily, so it reuses these options.
 GLOBAL_CHART_DAYS_OPTIONS = ("7", "14", "30", "90", "180", "365", "max")
 
-# /coins/{id}/tickers is fixed at 100 items per page, unlike the 250 the other list endpoints take.
+# /coins/{id}/tickers and /exchanges/{id}/tickers are fixed at 100 items per page, unlike the 250 the
+# other list endpoints take.
 TICKERS_PAGE_SIZE = 100
 
 # Days per request for the timeseries endpoints. /coins/{id}/ohlc/range caps a daily-interval
@@ -30,10 +36,16 @@ TICKERS_PAGE_SIZE = 100
 # than guessing a larger one.
 CHART_WINDOW_DAYS = 180
 
+# /exchanges/{id}/volume_chart/range refuses a from/to range longer than 31 days.
+EXCHANGE_VOLUME_CHART_WINDOW_DAYS = 31
+
 # Each coin costs a request per page (tickers) or per date window (timeseries), so an unbounded
 # coin list can burn a whole month of credits in one sync. CoinGecko lists far more coins than a
 # sync can walk, so the coin list is a deliberate pick rather than a slice of the whole catalog.
 MAX_COINS = 25
+
+# The same request cost applies to the exchange fan-out, so the exchange list is capped the same way.
+MAX_EXCHANGES = 25
 
 # How far back the timeseries endpoints reach on a first sync when no start date is set. The Demo
 # plan only serves the past 365 days, so this default is the most history every plan can fetch.
@@ -68,14 +80,21 @@ class CoinGeckoEndpointConfig:
     should_sync_default: bool = True
     # jsonpath to the rows inside the response envelope. None means the body is a bare array.
     data_selector: str | None = None
-    # Whether ``path`` carries a ``{coin_id}`` placeholder, making the endpoint a fan-out over the
-    # configured coin list instead of a single top-level fetch.
+    # Whether ``path`` carries an ``{id}`` placeholder filled from the configured coin list, making
+    # the endpoint a fan-out instead of a single top-level fetch.
     per_coin: bool = False
+    # The same fan-out, over the configured exchange list instead.
+    per_exchange: bool = False
     # Date-range size per request for the timeseries endpoints, so a long backfill is split into
     # windows the API accepts. None for the snapshot endpoints.
     window_days: int | None = None
     # Timestamp column the timeseries endpoints are keyed, partitioned and filtered on.
     date_field: str | None = None
+    # Whether the timeseries endpoint takes its from/to range as UNIX seconds rather than ISO dates.
+    epoch_range: bool = False
+    # Days before the watermark an incremental run re-reads, for endpoints whose recent values are
+    # revised after they are first served.
+    revision_days: int = 0
     # Whether CoinGecko serves the endpoint only to paid plans. A Demo key gets a 401 back, so these
     # endpoints are gated on the configured plan rather than offered to everyone.
     pro_only: bool = False
@@ -137,7 +156,7 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
     # ``tickers`` envelope. A ticker carries no id, so key on the coin, the exchange and the pair.
     TICKERS_ENDPOINT: CoinGeckoEndpointConfig(
         name=TICKERS_ENDPOINT,
-        path="/coins/{coin_id}/tickers",
+        path="/coins/{id}/tickers",
         per_coin=True,
         paginated=True,
         page_size=TICKERS_PAGE_SIZE,
@@ -149,7 +168,7 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
     # `from`/`to` filter makes this a genuinely incremental endpoint.
     MARKET_CHART_ENDPOINT: CoinGeckoEndpointConfig(
         name=MARKET_CHART_ENDPOINT,
-        path="/coins/{coin_id}/market_chart/range",
+        path="/coins/{id}/market_chart/range",
         per_coin=True,
         window_days=CHART_WINDOW_DAYS,
         date_field="timestamp",
@@ -163,7 +182,7 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
     # Daily OHLC candles per coin, in USD. Requires a Pro key on the Analyst plan or above.
     OHLC_ENDPOINT: CoinGeckoEndpointConfig(
         name=OHLC_ENDPOINT,
-        path="/coins/{coin_id}/ohlc/range",
+        path="/coins/{id}/ohlc/range",
         per_coin=True,
         window_days=CHART_WINDOW_DAYS,
         date_field="timestamp",
@@ -171,6 +190,38 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
         # `interval` is required here, and `daily` is what the 180-day window above is sized for.
         extra_params={"vs_currency": "usd", "interval": "daily"},
         should_sync_default=False,
+    ),
+    # Trading pairs listed on each configured exchange, which is the exchange side of the
+    # coin-to-exchange lookup that coins_tickers covers from the coin side. Paginated at a fixed 100
+    # per page under a ``tickers`` envelope. A ticker carries no id, so key on the exchange and the
+    # pair.
+    EXCHANGE_TICKERS_ENDPOINT: CoinGeckoEndpointConfig(
+        name=EXCHANGE_TICKERS_ENDPOINT,
+        path="/exchanges/{id}/tickers",
+        per_exchange=True,
+        paginated=True,
+        page_size=TICKERS_PAGE_SIZE,
+        data_selector="tickers",
+        primary_keys=["exchange_id", "base", "target"],
+        # The default volume_desc order shifts while a sync pages through it. CoinGecko documents
+        # base_target as the order that keeps pagination stable.
+        extra_params={"order": "base_target"},
+        should_sync_default=False,
+    ),
+    # Daily trading volume in BTC per configured exchange. A bare array of [timestamp, volume] points.
+    # Requires a Pro key on the Analyst plan or above.
+    EXCHANGE_VOLUME_CHART_ENDPOINT: CoinGeckoEndpointConfig(
+        name=EXCHANGE_VOLUME_CHART_ENDPOINT,
+        path="/exchanges/{id}/volume_chart/range",
+        per_exchange=True,
+        window_days=EXCHANGE_VOLUME_CHART_WINDOW_DAYS,
+        date_field="timestamp",
+        epoch_range=True,
+        # CoinGecko revises a day's volume for up to 2 days after it is first served.
+        revision_days=2,
+        primary_keys=["exchange_id", "timestamp"],
+        should_sync_default=False,
+        pro_only=True,
     ),
     # Market-wide totals: active coins, exchange count, total market cap and volume per currency,
     # and per-coin market cap dominance. One object under a `data` envelope, so one row per sync.
@@ -210,6 +261,12 @@ COINGECKO_ENDPOINTS: dict[str, CoinGeckoEndpointConfig] = {
         name=EXCHANGE_RATES_ENDPOINT,
         path="/exchange_rates",
         data_selector="rates",
+    ),
+    # Every currency code that the vs_currency parameter of the price endpoints accepts. A bare array
+    # of codes, mapped onto a row per code.
+    SUPPORTED_VS_CURRENCIES_ENDPOINT: CoinGeckoEndpointConfig(
+        name=SUPPORTED_VS_CURRENCIES_ENDPOINT,
+        path="/simple/supported_vs_currencies",
     ),
     # Derivatives venues with open interest, 24h volume and contract counts. Paginated.
     "derivatives_exchanges": CoinGeckoEndpointConfig(
@@ -269,11 +326,12 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
 # write a second row for every day in that overlap, so merge is the only valid incremental mode.
 MERGE_ONLY_ENDPOINTS = tuple(name for name, config in COINGECKO_ENDPOINTS.items() if config.date_field)
 
-# The per-coin endpoints can only sync once coin IDs are configured, so they start disabled rather
-# than queueing a sync that can only fail.
+# The per-coin and per-exchange endpoints can only sync once their IDs are configured, so they start
+# disabled rather than queueing a sync that can only fail.
 SHOULD_SYNC_DEFAULT = {name: config.should_sync_default for name, config in COINGECKO_ENDPOINTS.items()}
 
 PER_COIN_ENDPOINTS = tuple(name for name, config in COINGECKO_ENDPOINTS.items() if config.per_coin)
+PER_EXCHANGE_ENDPOINTS = tuple(name for name, config in COINGECKO_ENDPOINTS.items() if config.per_exchange)
 
 # Endpoints a Demo key can't reach at all, so they are offered only to a source configured with a
 # Pro key rather than queueing a sync that can only 401.

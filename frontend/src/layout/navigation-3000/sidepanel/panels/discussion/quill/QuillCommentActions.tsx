@@ -38,11 +38,7 @@ export function QuillCommentActions({ comment }: { comment: CommentType }): JSX.
         !comment.slack_thread
 
     return (
-        // The toolbar shows on hover, so it stays shown while one of its menus is open.
-        <ThreadItemActions
-            aria-label="Comment actions"
-            className="has-[[data-popup-open]]:pointer-events-auto has-[[data-popup-open]]:opacity-100"
-        >
+        <ThreadItemActions aria-label="Comment actions">
             <QuillEmojiPickerPopover
                 onSelect={(emoji) => sendEmojiReaction(emoji, comment.id)}
                 trigger={<ThreadItemAction label="Add reaction" data-attr="comment-react-button" />}

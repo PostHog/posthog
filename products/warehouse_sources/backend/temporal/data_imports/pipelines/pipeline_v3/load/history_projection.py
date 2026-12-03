@@ -7,10 +7,11 @@ run's final batch writes the staged rows as versions and publishes the history t
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 import pyarrow as pa
 import structlog
+from asgiref.sync import async_to_sync
 
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
@@ -31,12 +32,18 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.table import DeltaTableRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.hogql_schema import HogQLSchema
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.load.idempotency import (
+    is_batch_already_processed,
+    mark_batch_as_processed,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import (
     ROW_ORDER_COLUMNS_KEY,
+    SCD2_PROJECTION,
     SCD2_VALID_FROM_COLUMN_KEY,
     ExportSignalMessage,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.reader import (
+    read_parquet,
     read_parquet_first_values,
 )
 
@@ -104,3 +111,40 @@ class HistoryProjection:
             logger=logger,
             writes_history=True,
         )
+
+
+def stage_history_projection(
+    signal: ExportSignalMessage,
+    job: ExternalDataJob,
+    schema: ExternalDataSchema,
+    verify_ownership: Callable[[], None] | None,
+    attempt: int,
+) -> pa.Table | None:
+    """Stage this batch for the history table. Returns the batch it read, or None when it was staged already."""
+    history = HistoryProjection(schema, job)
+    if is_batch_already_processed(
+        signal.team_id,
+        signal.schema_id,
+        signal.run_uuid,
+        signal.batch_index,
+        delta_table_ref=history.staging,
+        is_first_attempt=attempt <= 1,
+        projection=SCD2_PROJECTION,
+    ):
+        return None
+    batch = read_parquet(signal.s3_path)
+    stamped = history.stamp(batch)
+    if verify_ownership is not None:
+        verify_ownership()
+    async_to_sync(history.stage)(stamped, signal)
+    mark_batch_as_processed(
+        signal.team_id, signal.schema_id, signal.run_uuid, signal.batch_index, projection=SCD2_PROJECTION
+    )
+    return batch
+
+
+def publish_history_projection(
+    signal: ExportSignalMessage, job: ExternalDataJob, schema: ExternalDataSchema
+) -> PostLoadResult:
+    """Write the run's staged versions into the history table and publish it."""
+    return async_to_sync(HistoryProjection(schema, job).finalize_and_publish)(signal)
