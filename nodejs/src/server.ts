@@ -1,5 +1,5 @@
+import { createIntegrationSource } from '~/cdp/services/managers/create-integration-source'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
-import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { initializePrometheusLabels } from '~/common/api/router'
 import { defaultConfig } from '~/common/config/config'
 import { createIngestionRedisConnectionConfig, createPosthogRedisConnectionConfig } from '~/common/config/redis-pools'
@@ -156,7 +156,7 @@ export class PluginServer implements NodeServer {
                 this.config.CDP_MMDB_ENABLED,
                 capabilities.cdpApi ? 'optional' : 'disabled'
             )
-            cdpServices = await this.createCdpSharedServices({ geoipMode })
+            cdpServices = await this.createCdpSharedServices({ geoipMode, teamManager })
         }
 
         // 3. CDP services (posthog redis, quota limiting)
@@ -617,7 +617,13 @@ export class PluginServer implements NodeServer {
         return { teamManager }
     }
 
-    private async createCdpSharedServices({ geoipMode }: { geoipMode: MmdbMode }): Promise<{
+    private async createCdpSharedServices({
+        geoipMode,
+        teamManager,
+    }: {
+        geoipMode: MmdbMode
+        teamManager: TeamManager
+    }): Promise<{
         geoipService: GeoIPService
         personRepository: PersonReadRepository
         consistentPersonReader: ConsistentPersonReader | undefined
@@ -651,7 +657,12 @@ export class PluginServer implements NodeServer {
         const encryptedFields = new EncryptedFields(this.config.ENCRYPTION_SALT_KEYS)
         const integrationManager = new IntegrationManagerService(
             this.pubsub!,
-            new PostgresIntegrationSource(this.postgres!, encryptedFields)
+            createIntegrationSource({
+                postgres: this.postgres!,
+                encryptedFields,
+                teamManager,
+                config: this.config,
+            })
         )
         const internalCaptureService = new InternalCaptureService(this.config)
 

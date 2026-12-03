@@ -1,5 +1,5 @@
+import { createIntegrationSource } from '~/cdp/services/managers/create-integration-source'
 import { IntegrationManagerService } from '~/cdp/services/managers/integration-manager.service'
-import { PostgresIntegrationSource } from '~/cdp/services/managers/postgres-integration-source'
 import { EncryptedFields } from '~/cdp/utils/encryption-utils'
 import { GroupTypeManager } from '~/common/groups/group-type-manager'
 import { PostgresGroupRepository } from '~/common/groups/repositories/postgres-group-repository'
@@ -98,7 +98,7 @@ export async function createHub(config: Partial<PluginsServerConfig> = {}): Prom
     const encryptedFields = new EncryptedFields(serverConfig.ENCRYPTION_SALT_KEYS)
     const integrationManager = new IntegrationManagerService(
         pubSub,
-        new PostgresIntegrationSource(postgres, encryptedFields)
+        createIntegrationSource({ postgres, encryptedFields, teamManager, config: serverConfig })
     )
     const quotaLimiting = new QuotaLimiting(posthogRedisPool, teamManager)
 
