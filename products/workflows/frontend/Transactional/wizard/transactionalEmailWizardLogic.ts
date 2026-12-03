@@ -22,7 +22,7 @@ import {
 import type { MessageTemplateContentApi } from 'products/messaging/frontend/generated/api.schemas'
 
 import type { UserType } from '../../../../../frontend/src/types'
-import { offersTestSender } from '../../Channels/sandboxSender'
+import { offersTestSender, TEST_SENDER_SENSITIVE_REASON } from '../../Channels/sandboxSender'
 import { sandboxSenderLogic } from '../../Channels/sandboxSenderLogic'
 import type { EmailSendingSuspensionStatusApi } from '../../generated/api.schemas'
 import { NEW_TEMPLATE } from '../../TemplateLibrary/constants'
@@ -35,9 +35,6 @@ import { cleanVariableName, transactionalEditorGlobals, variablesInEmail } from 
 export type TransactionalEmailWizardStep = 'name' | 'sender' | 'content' | 'send'
 
 export const TRANSACTIONAL_EMAIL_WIZARD_STEPS: TransactionalEmailWizardStep[] = ['name', 'sender', 'content', 'send']
-
-export const TEST_SENDER_SENSITIVE_REASON =
-    "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
 
 export interface TransactionalEmailDraft {
     name: string

@@ -279,6 +279,44 @@ describe('messageTemplateTestSendLogic', () => {
             )
         })
 
+        it('sends nothing when the template is marked sensitive while the test sender is being set up', async () => {
+            let release = (): void => {}
+            const held = new Promise<void>((resolve) => (release = resolve))
+            let statusRequests = 0
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/workflow_email_sandbox/status/': async () => {
+                        statusRequests++
+                        await held
+                        return [
+                            200,
+                            {
+                                integration_id: 42,
+                                from_address: 'team-997@test-sender.example.com',
+                                display_name: 'Your team via PostHog',
+                                organization_blocked: false,
+                                adoption_enabled: true,
+                            },
+                        ]
+                    },
+                },
+            })
+            render(
+                <Provider>
+                    <TemplatePageModal />
+                </Provider>
+            )
+
+            fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
+            await waitFor(() => expect(statusRequests).toBe(1))
+            templateLogic.actions.setTemplateValue('sensitive', true)
+            release()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(capturedBody).toBeNull()
+            expect(mockToast.success).not.toHaveBeenCalled()
+        })
+
         it('does not offer the PostHog test sender for a sensitive template', async () => {
             render(
                 <Provider>

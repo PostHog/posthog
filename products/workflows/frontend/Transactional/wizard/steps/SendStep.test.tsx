@@ -12,7 +12,8 @@ import { EditorRef, emailTemplaterLogic } from 'scenes/hog-functions/email-templ
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import { TEST_SENDER_SENSITIVE_REASON, transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/sandboxSender'
+import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 import { NameStep } from './NameStep'
 import { SendStep } from './SendStep'
 
@@ -158,7 +159,7 @@ describe('SendStep', () => {
         expect(screen.queryByText('Sent from the PostHog test sender.')).not.toBeInTheDocument()
     })
 
-    it('sends nothing when the email is marked sensitive while the editor hands over its edit', async () => {
+    it('sends nothing when the email is marked sensitive right after the click', async () => {
         fireEvent.click(await screen.findByText('Send me a test'))
         logic.actions.updateDraft({ sensitive: true })
         await expectLogic(logic).toFinishAllListeners()

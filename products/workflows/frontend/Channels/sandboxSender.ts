@@ -14,6 +14,9 @@ export function canAdoptSandboxSender(status: WorkflowEmailSandboxStatusApi | nu
     return !!status?.adoption_enabled && !status.organization_blocked && !!status.from_address
 }
 
+export const TEST_SENDER_SENSITIVE_REASON =
+    "The PostHog test sender can't send sensitive emails, because it keeps a copy of each email."
+
 export function offersTestSender(
     integrations: IntegrationType[] | null,
     canAdoptSandbox: boolean,

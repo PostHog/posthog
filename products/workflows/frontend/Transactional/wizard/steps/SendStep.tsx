@@ -5,9 +5,10 @@ import { LemonBanner, LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 import { senderFrom } from 'scenes/hog-functions/email-templater/emailSenderFields'
 import { userLogic } from 'scenes/userLogic'
 
+import { TEST_SENDER_SENSITIVE_REASON } from '../../../Channels/sandboxSender'
 import { testSenderResultBanner } from '../../../TemplateLibrary/emailTestFlow'
 import { TransactionalEmailApiExample } from '../../../TemplateLibrary/TransactionalEmailApiExample'
-import { TEST_SENDER_SENSITIVE_REASON, transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function SendStep(): JSX.Element {
     const { draft, senders, variables, sendsFromTestSender, testSendResult, testSendResultLoading } =
