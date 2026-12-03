@@ -1165,8 +1165,7 @@ export const errorTrackingIssueSceneLogic = kea<errorTrackingIssueSceneLogicType
             (eventsQuery: import('~/queries/schema').EventsQuery): string => JSON.stringify(eventsQuery),
         ],
 
-        // The events list can select an exception before the initial event query returns. The card shows
-        // that exception at once, because the page prefers it to the initial event in any case.
+        // The page prefers a selected exception to the initial event, so the card does not wait for both.
         exceptionLoading: [
             (s) => [s.issueLoading, s.initialEventLoading, s.selectedEvent, s.initialEvent],
             (
