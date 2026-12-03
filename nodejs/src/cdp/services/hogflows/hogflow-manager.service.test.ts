@@ -1,5 +1,7 @@
 import '~/tests/helpers/mocks/date.mock'
 
+import { register } from 'prom-client'
+
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { closeHub, createHub } from '~/common/utils/db/hub'
@@ -152,6 +154,33 @@ describe('HogFlowManager', () => {
 
                 const refreshed = await manager.getHogFlowsForTeam(teamId1)
                 expect(refreshed.find((item) => item.id === hogFlows[1].id)).toBe(unchangedFlow)
+            } finally {
+                jest.spyOn(Date, 'now').mockReturnValue(baseNow)
+            }
+        }, 10000)
+
+        it('reads a hot flow in full again once its last full read is ten minutes old', async () => {
+            const refreshedRows = async (): Promise<number> =>
+                ((await register.getSingleMetric('cdp_hogflow_manager_refreshes')?.get())?.values ?? []).reduce(
+                    (sum, { value }) => sum + value,
+                    0
+                )
+            const baseNow = Date.now()
+            const id = hogFlows[0].id
+            try {
+                const firstRead = (await manager.getHogFlows([id]))[id]
+                let flow = firstRead
+                // A 55 s step passes the background refresh age with its jitter and stays under the hard cap
+                for (let step = 1; step <= 11; step++) {
+                    expect(flow).toBe(firstRead)
+                    jest.spyOn(Date, 'now').mockReturnValue(baseNow + step * 55_000)
+                    const before = await refreshedRows()
+                    await manager.getHogFlows([id])
+                    await waitForExpect(async () => expect(await refreshedRows()).toBeGreaterThan(before))
+                    flow = (await manager.getHogFlows([id]))[id]
+                }
+                expect(flow).not.toBe(firstRead)
+                expect(flow).toEqual(firstRead)
             } finally {
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow)
             }

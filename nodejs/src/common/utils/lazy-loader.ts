@@ -180,7 +180,6 @@ export class LazyLoader<T> {
         return values
     }
 
-    /** The cached value of a key, without loading it or touching its deadlines. Undefined when not cached. */
     public peek(key: string): T | null | undefined {
         return this.cache[key]?.value
     }
