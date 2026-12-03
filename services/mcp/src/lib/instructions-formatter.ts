@@ -338,7 +338,7 @@ export class InstructionsFormatter {
     }
 
     private featureFlagsLaunchSections(ctx: InstructionsContext): string[] {
-        return ctx.featureFlagsLaunchEnabled ? [FEATURE_FLAGS_LAUNCH.trim()] : []
+        return ctx.featureFlagsLaunchEnabled ? [FEATURE_FLAGS_LAUNCH] : []
     }
 
     private inboxNudgeSections(ctx: InstructionsContext, execSyntax: boolean): string[] {
@@ -626,7 +626,7 @@ export class InstructionsFormatter {
                 ...(claudeChat ? [] : this.inboxFirstSections(ctx, true)),
                 // The full nudge passes the same cap, so claude.ai gets its short form.
                 ...this.inboxNudgeSections(ctx, true),
-                ...this.featureFlagsLaunchSections(ctx),
+                ...(claudeChat ? [] : this.featureFlagsLaunchSections(ctx)),
                 ...this.metricDiscoverySections(ctx, METRIC_DISCOVERY_COMPACT, { learnAnalytics: !!learnSection }),
                 ...(ctx.cliLearnLayout ? [QUERY_TOOL_ROUTING] : []),
                 CLI_SCHEMA_DRILLDOWN,

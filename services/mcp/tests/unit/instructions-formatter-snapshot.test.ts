@@ -5,7 +5,12 @@ import { describe, expect, it } from 'vitest'
 
 import { PostHogMCP } from '@posthog/mcp-analytics'
 
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
+import {
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_FEATURE_FLAGS_LAUNCH_FLAG,
+    MCP_INBOX_FIRST_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+} from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
@@ -173,7 +178,7 @@ describe('InstructionsFormatter prompt snapshots', () => {
         const state = {
             allTools: tools.map((name) => ({ name })),
             clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeCode' }),
-            toolFeatureFlags: { 'feature-flags-mcp-launch': flag },
+            toolFeatureFlags: { [MCP_FEATURE_FLAGS_LAUNCH_FLAG]: flag },
         } as unknown as ResolvedState
 
         expect(new InstructionsBuilder(STATIC_CTX.guidelines).buildContext(state).featureFlagsLaunchEnabled).toBe(
@@ -190,11 +195,24 @@ describe('InstructionsFormatter prompt snapshots', () => {
             name: 'exec',
             render: (ctx: InstructionsContext) => new InstructionsFormatter().buildExecCommandReference(ctx),
         },
+        {
+            name: 'compact exec',
+            render: (ctx: InstructionsContext) => new InstructionsFormatter().buildCompactExecCommandReference(ctx),
+        },
     ])('renders the feature flags launch section in $name instructions only when it is enabled', ({ render }) => {
-        const line = 'load the `creating-feature-flags` skill before you create it'
+        const line = 'load the `posthog:creating-feature-flags` skill before you create it'
 
         expect(render({ ...STATIC_CTX, featureFlagsLaunchEnabled: true })).toContain(line)
         expect(render(STATIC_CTX)).not.toContain(line)
+    })
+
+    it('leaves the feature flags launch section out of the claude.ai command reference', () => {
+        const rendered = new InstructionsFormatter().buildCompactExecCommandReference(
+            { ...STATIC_CTX, featureFlagsLaunchEnabled: true },
+            { claudeChat: true }
+        )
+
+        expect(rendered).not.toContain('### Feature flags')
     })
 
     // `notebooks-add-cell` is flag-gated, so the Python-in-a-notebook guidance has to
@@ -361,7 +379,11 @@ describe('InstructionsFormatter prompt snapshots', () => {
                 'inbox-reports-claim',
             ].map((name) => ({ name })),
             clientProfile: new MCPClientProfile({ vendorClient: 'ClaudeAI', userAgent: 'Claude-User' }),
-            toolFeatureFlags: { [MCP_EXEC_SKILLS_FEATURE_FLAG]: true, [MCP_INBOX_FIRST_FLAG]: true },
+            toolFeatureFlags: {
+                [MCP_EXEC_SKILLS_FEATURE_FLAG]: true,
+                [MCP_INBOX_FIRST_FLAG]: true,
+                [MCP_FEATURE_FLAGS_LAUNCH_FLAG]: true,
+            },
             renderUiEnabled: true,
             requestContext: { mcpConsumer: undefined },
             sessionContext: null,
