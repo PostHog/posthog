@@ -19,9 +19,9 @@ from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
 from posthog.test.fixtures import create_app_metric2
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import WAREHOUSE_ACCESS_SCOPES
-from products.access_control.backend.models.access_control import AccessControl
-from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.product_analytics.backend.facade.models import Insight
 
 
@@ -53,7 +53,7 @@ class TestMetalytics(NonAtomicBaseTest):
         self.other_user = User.objects.create_and_join(self.organization, "viewer@example.com", None)
 
         self.dashboards = {
-            name: Dashboard.objects.create(team=self.team, name=name, created_by=creator)
+            name: create_dashboard(team_id=self.team.pk, name=name, created_by_id=creator.pk)
             for name, creator in [("shared", self.other_user), ("secret", self.other_user), ("own", self.user)]
         }
         self.insights = {
@@ -61,7 +61,7 @@ class TestMetalytics(NonAtomicBaseTest):
             for name in ("shared", "secret")
         }
         self.instance_ids = {
-            **{f"dashboard {name}": f"Dashboard:{dashboard.id}" for name, dashboard in self.dashboards.items()},
+            **{f"dashboard {name}": f"Dashboard:{dashboard_id}" for name, dashboard_id in self.dashboards.items()},
             "insight shared": f"Insight:{self.insights['shared'].short_id}",
             "insight secret": f"Insight:{self.insights['secret'].id}",
             "insight secret by short id": f"Insight:{self.insights['secret'].short_id}",
@@ -73,16 +73,16 @@ class TestMetalytics(NonAtomicBaseTest):
         }
         for instance_id in self.instance_ids.values():
             _view(self.team.pk, instance_id, self.other_user.pk)
-        _view(self.team.pk + 1000, f"Dashboard:{self.dashboards['shared'].id}", self.other_user.pk)
+        _view(self.team.pk + 1000, f"Dashboard:{self.dashboards['shared']}", self.other_user.pk)
         create_app_metric2(team_id=self.team.pk, app_source="hog_function", instance_id="run-1")
 
     def _rule(self, resource: str, resource_id: str | None, access_level: str) -> None:
-        AccessControl.objects.create(
-            team=self.team,
+        create_access_control(
+            team_id=self.team.pk,
             resource=resource,
             resource_id=resource_id,
             access_level=access_level,
-            organization_member=self.organization_membership,
+            organization_member_id=self.organization_membership.id,
         )
 
     @parameterized.expand(
@@ -115,7 +115,7 @@ class TestMetalytics(NonAtomicBaseTest):
         self, _name: str, rules: list[tuple[str, str | None, str]], hidden: list[str]
     ) -> None:
         object_ids = {
-            **{("dashboard", name): str(dashboard.id) for name, dashboard in self.dashboards.items()},
+            **{("dashboard", name): str(dashboard_id) for name, dashboard_id in self.dashboards.items()},
             **{("insight", name): str(insight.id) for name, insight in self.insights.items()},
             ("experiment_saved_metric", "987654"): "987654",
         }
@@ -139,7 +139,7 @@ class TestMetalytics(NonAtomicBaseTest):
         ]
     )
     def test_metalytics_for_one_object_follows_its_access(self, _name: str, key: str, expected_views: int) -> None:
-        self._rule("dashboard", str(self.dashboards["secret"].id), "none")
+        self._rule("dashboard", str(self.dashboards["secret"]), "none")
         self._rule("insight", str(self.insights["secret"].id), "none")
 
         response = execute_hogql_query(
