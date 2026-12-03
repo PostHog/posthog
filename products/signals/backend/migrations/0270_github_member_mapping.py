@@ -13,7 +13,7 @@ import posthog.uuidt
 class Migration(migrations.Migration):
     dependencies = [
         ("posthog", "1468_role_external_reference_sync_state"),
-        ("signals", "0268_signalteamconfig_auto_close_inactive_reports_after_days"),
+        ("signals", "0269_signalscoutconfig_spend_limit"),
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
     ]
 
