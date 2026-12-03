@@ -426,14 +426,6 @@ LOCAL_MODAL_CPU_BILLING_SAMPLER = Path("products/tasks/backend/sandbox/images/cp
 LOCAL_MODAL_MEMORY_WATCHDOG = Path("products/tasks/backend/sandbox/images/memory_watchdog.py")
 # The base image builds the agent-shadow observer from source in its first stage.
 LOCAL_MODAL_AGENT_SHADOW_DIR = Path("packages/agent/agent-shadow")
-LOCAL_MODAL_IMAGE_INPUTS = (
-    "products/tasks/backend/sandbox/images",
-    "packages/agent/agent-shadow",
-    "packages/owners-yaml/owners_yaml",
-    "products/signals/scripts/score_assignees.py",
-    "products/notebooks/backend/kernel_package.py",
-    "products/notebooks/backend/sandbox/kernel",
-)
 
 
 # One entry per registry-backed template, so a worker serving every template evicts nothing.
@@ -793,7 +785,7 @@ def _published_image_for_checkout(registry_image: str) -> str | None:
         return None
     try:
         reference, revision = _published_master_image(registry_image)
-        _git("diff", "--quiet", revision, "--", *LOCAL_MODAL_IMAGE_INPUTS)
+        _git("diff", "--quiet", revision, "--", "products/tasks/backend/sandbox/images")
     except Exception as error:
         logger.info(f"Building {registry_image} locally: inputs differ from {registry_image}:master ({error})")
         return None
