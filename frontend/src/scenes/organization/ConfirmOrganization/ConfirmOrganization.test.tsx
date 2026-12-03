@@ -39,11 +39,11 @@ describe('ConfirmOrganization', () => {
         expect(email).toBeVisible()
         expect(email.closest('.ph-no-capture')).not.toBeNull()
         expect(email.closest('.ph-replay-block')).not.toBeNull()
-        expect(screen.queryByRole('textbox', { name: 'Email' })).not.toBeInTheDocument()
+        expect(screen.queryByDisplayValue('spike@example.com')).not.toBeInTheDocument()
     })
 
     it('keeps the organization name example outside the empty field', () => {
-        const input = screen.getByRole('textbox', { name: 'Organization name' })
+        const input = screen.getByLabelText('Organization name')
 
         expect(input).toHaveValue('')
         expect(input).not.toHaveAttribute('placeholder')
