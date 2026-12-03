@@ -3553,9 +3553,9 @@ Diffed against: <https://www.clockodo.com/en/api/>
 - [x] `/v2/nonbusinessdays (+ /nonbusinessgroups)` — public holiday calendars and their groups, needed for working-day normalization (medium)
 - [x] `/v2/holidaysquota and /v2/holidayscarry` — leave entitlement and carry-over balances per user and year (medium)
 - [x] `/v2/overtimecarry` — overtime carried into each year, required for correct cumulative overtime totals (medium)
-- [ ] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
-- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low)
-- [ ] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
+- [x] `/v2/worktimes/changerequests` — attendance correction requests and their approval state (low)
+- [ ] `/v2/entriestexts` — lookup of reusable entry description texts referenced by entries (low). Skipped: `/v3/entriesTexts` is an autocomplete search that needs a `mode`, has no paging and returns at most 800 texts; entries hold their text inline, not a reference to it.
+- [x] `/v2/users/access/customers-projects and /users/access/services` — per-user access scoping, useful to explain gaps in who books to what (low)
 
 Note: Endpoint list taken from the API doc index navigation. Excluded /register, /webhooks, and /clock (ephemeral running-timer state). Source config is static, no dynamic discovery.
 
