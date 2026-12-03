@@ -3,14 +3,17 @@
 The PostHog key comes from ``POSTHOG_PERSONAL_API_KEY`` (it needs the ``query:read`` scope) so it
 never appears in the process list.
 
-The recorded intents and arguments are sent to the model provider through the AI gateway, which
-records each request in the project that owns its credential, so run this only on a project whose
-data may go to both. Outside the dev stack, set ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1``
-and ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``.
+The recorded intents and arguments are sent to the model provider through the AI gateway. Outside
+the dev stack, set ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1`` and
+``AI_GATEWAY_API_KEY=$(hogli gateway:token)``. The gateway records each request in the project that
+owns its credential. The recorded calls stay off that record, except with a developer-mode token,
+which cannot opt out. With that credential, run this only on a project whose data may be read in
+the gateway's developer project.
 
 A generated file is derived from real usage, so ``--out`` must be outside this public repository.
 Each intent is text an MCP client recorded: ``run_mcp_evals`` refuses the file until someone has
-read it and set ``reviewed: true``.
+read it and set ``reviewed: true``. A recorded request can ask for a change, and the run acts with
+your server credential, so give it a read-only one.
 """
 
 import os
@@ -25,8 +28,7 @@ from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 import httpx
 
-from posthog.llm.gateway_client import GatewayNotConfiguredError, build_async_anthropic_client
-
+from products.mcp_analytics.backend.agent_evals.model_client import ModelUnavailable, eval_model_client
 from products.mcp_analytics.backend.agent_evals.scenario_generation import (
     DEFAULT_DRAFT_MODEL,
     CallSample,
@@ -73,9 +75,9 @@ class Command(BaseCommand):
             # Checked here so the HTTP client never rejects it, because its error would quote the value.
             raise CommandError(f"{KEY_ENV} contains a control character")
         try:
-            model_client = build_async_anthropic_client(ai_product="mcp_analytics", ai_stage="eval_scenario_draft")
-        except GatewayNotConfiguredError as unset:
-            raise CommandError(str(unset)) from None
+            model_client = eval_model_client("eval_scenario_draft")
+        except ModelUnavailable as unavailable:
+            raise CommandError(str(unavailable)) from None
         for name in ("days", "limit", "concurrency"):
             if cast(int, options[name]) <= 0:
                 raise CommandError(f"--{name} must be a positive integer")

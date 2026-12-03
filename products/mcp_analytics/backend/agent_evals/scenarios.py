@@ -64,7 +64,8 @@ class ScenarioFile(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     version: Literal[1]
-    reviewed: bool = True
+    # A hand-written file may leave this out, because its author read it. A file holding recorded text may not.
+    reviewed: bool | None = None
     scenarios: tuple[Scenario, ...] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -78,7 +79,8 @@ class ScenarioFile(BaseModel):
 
 def load_scenarios(path: Path) -> ScenarioFile:
     scenario_file = ScenarioFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
-    if not scenario_file.reviewed:
+    recorded = any(scenario.source == "recorded" for scenario in scenario_file.scenarios)
+    if scenario_file.reviewed is False or (recorded and scenario_file.reviewed is None):
         raise ValueError(
             f"{path} was generated and nobody has reviewed it: read each scenario, then set `reviewed: true`"
         )

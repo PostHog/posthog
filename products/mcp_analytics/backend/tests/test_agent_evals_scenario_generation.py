@@ -283,6 +283,18 @@ class TestScenariosYaml(SimpleTestCase):
 
             assert load_scenarios(path).scenarios == scenarios
 
+    @parameterized.expand([("says_nobody_reviewed_it", "reviewed: false\n"), ("does_not_say", "")])
+    def test_a_file_with_a_recorded_scenario_is_refused_when_it(self, _name: str, review_line: str) -> None:
+        recorded = Scenario(
+            id="a-ok-1", intent="Plain request here.", success_criteria="Plain answer here.", source="recorded"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "scenarios.yaml"
+            path.write_text(scenarios_yaml((recorded,)).replace("reviewed: false\n", review_line))
+
+            with self.assertRaisesMessage(ValueError, "set `reviewed: true`"):
+                load_scenarios(path)
+
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
 
@@ -323,11 +335,19 @@ class TestGenerateCommand(SimpleTestCase):
         assert API_KEY not in str(raised.exception)
         assert "hunter2" not in str(raised.exception)
 
-    @override_settings(AI_GATEWAY_URL="", AI_GATEWAY_API_KEY="")
-    def test_without_a_gateway_the_command_fails_before_any_request(self) -> None:
+    @parameterized.expand(
+        [
+            ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
+        ]
+    )  # fmt: skip
+    def test_the_command_fails_before_any_request_for_a_gateway(
+        self, _name: str, url: str, key: str, message: str
+    ) -> None:
         with (
+            override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY=key),
             mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
-            self.assertRaisesMessage(CommandError, "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
+            self.assertRaisesMessage(CommandError, message),
         ):
             self._run(host="https://unreachable.invalid")
 
@@ -363,13 +383,23 @@ class TestGenerateCommand(SimpleTestCase):
         def handler(request: httpx.Request) -> httpx.Response:
             return httpx.Response(200, json={"results": [["t", "Check it again", "{}", None]]})
 
+        def make_drafter(model_client: anthropic.AsyncAnthropic, model: str) -> Drafter:
+            self.drafting_client = model_client
+            return drafter
+
         client = _client(handler)
         with (
             mock.patch.dict("os.environ", {"POSTHOG_PERSONAL_API_KEY": API_KEY}),
             mock.patch.object(generate_mcp_eval_scenarios.httpx, "Client", lambda **kwargs: client),
-            mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", lambda client, model: drafter),
+            mock.patch.object(generate_mcp_eval_scenarios, "make_drafter", make_drafter),
         ):
             return self._run(**options)
+
+    @override_settings(**GATEWAY)
+    def test_drafting_asks_the_gateway_to_keep_the_recorded_calls_off_its_record(self) -> None:
+        self._run_with(_fixed(DRAFT), host="http://localhost:8010")
+
+        assert self.drafting_client.default_headers["X-PostHog-Privacy-Mode"] == "true"
 
     @override_settings(**GATEWAY)
     def test_a_run_writes_private_scenarios_the_runner_loads_once_reviewed(self) -> None:
