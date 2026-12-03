@@ -2559,10 +2559,12 @@ class FeatureFlagSerializer(
         stored_key = instance.key if instance is not None else None
         candidate_key = self._saved_flag_key()
         if instance is not None:
+            sent_deleted = self.initial_data.get("deleted") if isinstance(self.initial_data, Mapping) else None
+            # A field validator can't read the validated value, so this reads the raw value as BooleanField does.
             restoring = (
                 instance.deleted
-                and isinstance(self.initial_data, Mapping)
-                and self.initial_data.get("deleted") is False
+                and isinstance(sent_deleted, bool | int | str)
+                and sent_deleted in serializers.BooleanField.FALSE_VALUES
             )
             candidate_key = _key_after_save(instance, candidate_key, restoring)
         self._targeting_checked_key = candidate_key
@@ -2958,6 +2960,8 @@ class FeatureFlagSerializer(
         )
         if not answers_change and sent_contexts is None:
             return
+        if self._can_read_every_targeting_property():
+            return
         dependents = _transitive_dependent_flags(instance)
         if not dependents:
             return
@@ -2970,7 +2974,7 @@ class FeatureFlagSerializer(
         keys = set().union(*(self._unreadable_keys(dependent.filters or {}, dependent.key) for dependent in dependents))
         if keys:
             raise serializers.ValidationError(
-                f"Flags that depend on this flag use properties you don't have access to ({', '.join(sorted(keys))}). "
+                "Flags that depend on this flag use properties you don't have access to. "
                 "Ask someone with access to make this change.",
                 code="restricted_property",
             )
@@ -3045,6 +3049,14 @@ class FeatureFlagSerializer(
         if not props or (restricted := self._restricted_property_names) is None:
             return set()
         return {prop.key for prop in props if prop.is_restricted(restricted)}
+
+    def _can_read_every_targeting_property(self) -> bool:
+        try:
+            restricted = self._restricted_property_names
+        except serializers.ValidationError:
+            # A member who left the organization has unknown restrictions. _unreadable_keys raises the refusal.
+            return False
+        return restricted is None or not (restricted.person or any(restricted.group.values()))
 
     def _property_restrictions_apply(self) -> bool:
         if self.context.get(APPROVED_FLAG_CHANGE_REPLAY):

@@ -9544,7 +9544,26 @@ class TestFeatureFlagPropertyAccessControl(APIBaseTest):
         self.assertEqual(response.status_code, expected_status, response.json())
         if expected_status == 400:
             self.assertEqual(response.json()["code"], "restricted_property")
-            self.assertIn("salary", response.json()["detail"])
+            # The dependent flag may be hidden from the member, so the error doesn't name what it targets.
+            self.assertNotIn("salary", response.json()["detail"])
+
+    def test_member_who_can_read_every_property_skips_the_dependent_lookup(self):
+        dependency = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="dependency",
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+
+        with patch("products.feature_flags.backend.api.feature_flag._transitive_dependent_flags") as walk:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/feature_flags/{dependency.id}/",
+                {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
+        walk.assert_not_called()
 
     def test_flag_with_null_properties_does_not_break_the_dependent_lookup(self):
         FeatureFlag.objects.create(
