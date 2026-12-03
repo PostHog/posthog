@@ -15,7 +15,7 @@ import { project } from './steps/03-project'
 import { agentsMd } from './steps/04-agents-md'
 import { install } from './steps/05-install'
 import { review } from './steps/06-review'
-import { countEvents, eventsContext, verify } from './steps/07-verify'
+import { countedEvents, countEvents, countFailed, eventsContext, failedEvents, verify } from './steps/07-verify'
 import { products } from './steps/08-products'
 import { mcp } from './steps/09-mcp'
 import { connected } from './steps/10-connected'
@@ -48,20 +48,21 @@ async function doneSteps(run: SetupRun): Promise<DoneStep[]> {
 }
 
 // The count covers the last day at most, so a folder connected long ago doesn't scan every event
-// since. A count that fails, such as without query:read, leaves the summary without it.
+// since. A failure that can't pass, such as a missing query:read, leaves the summary without a count.
 // The count is optional, so a slow query can't hold up `hog setup`.
 const SUMMARY_QUERY_TIMEOUT_MS = 5_000
 
 async function recentEvents(run: SetupRun): Promise<EventsContext | undefined> {
     const { state, context } = run
-    if (!state || !context.loggedIn || context.events?.count != null) {
+    const checked = context.events !== undefined && context.events.status !== 'not_checked'
+    if (!state || !context.loggedIn || checked) {
         return context.events
     }
 
-    const events = eventsContext(Math.max(state.startedAt, run.ctx.runtime.now() - SUMMARY_EVENTS_WINDOW_MS), null)
+    const events = eventsContext(Math.max(state.startedAt, run.ctx.runtime.now() - SUMMARY_EVENTS_WINDOW_MS))
     return countEvents(run, events, SUMMARY_QUERY_TIMEOUT_MS).then(
-        (count) => ({ ...events, count }),
-        () => events
+        (count) => countedEvents(events, count),
+        (error: unknown) => (countFailed(error) ? failedEvents(events, error.message) : events)
     )
 }
 
@@ -70,6 +71,8 @@ const READ_PROXY = 'hog skills read instrument-reverse-proxy'
 const CONNECTED =
     'PostHog is set up in this folder. The PostHog section in `AGENTS.md` lists the commands for later PostHog work.'
 const NO_EVENTS = "PostHog hasn't received any events yet. Run the app and use it, then run `hog setup` to check again."
+const eventsCheckFailed = (error: string): string =>
+    `hog couldn't check whether PostHog has received events: ${error} This doesn't mean no events arrived. Run \`${SETUP_COMMAND}\` to check again.`
 const SUGGEST_PROXY = `If the app uses posthog-js and its \`api_host\` is still a PostHog host, also tell the user, without commands, that a reverse proxy sends PostHog's browser requests through the app's own domain, so events, feature flags, and surveys keep loading where requests to PostHog's domains are blocked, and that you can set one up. Don't set one up unless they ask: it can need a DNS change and an organization admin. If they ask, run \`${READ_PROXY}\` and follow it.`
 const FOLLOW_UPS = `When the user asks for something the message offers, use \`context\`: a product's \`command\` in \`context.products\`, \`hog skills add <name...>\` with names from \`context.skills\`, \`context.mcp.command\` for the MCP server, and \`${SETUP_COMMAND}\` to check for events again.`
 
@@ -130,16 +133,25 @@ function doneMessage(run: SetupRun, events: EventsContext | undefined): string {
 
     const status = [
         `PostHog is set up in this app, in project ${context.projectId ?? 'unknown'}${region}.`,
-        events?.count === 0
-            ? "PostHog hasn't received any events from the app yet. Start the app and click around a few pages, then tell me and I'll check again."
-            : events?.count
-              ? `PostHog has received ${events.count} ${events.count === 1 ? 'event' : 'events'} since setup started.`
-              : '',
+        eventsMessage(events),
     ]
         .filter(Boolean)
         .join('\n')
 
     return `${status}\n\nIf you want, I can also:\n${offers.map((offer) => `- ${offer}`).join('\n')}`
+}
+
+function eventsMessage(events: EventsContext | undefined): string {
+    switch (events?.status) {
+        case 'found':
+            return `PostHog has received ${events.count} ${events.count === 1 ? 'event' : 'events'} since setup started.`
+        case 'none':
+            return "PostHog hasn't received any events from the app yet. Start the app and click around a few pages, then tell me and I'll check again."
+        case 'failed':
+            return `I couldn't check whether PostHog has received events from the app: ${events.error} Tell me when you want me to check again.`
+        default:
+            return ''
+    }
 }
 
 // Only the call that finishes setup has the lists, and a person at a terminal sees them printed.
@@ -148,7 +160,9 @@ function finishedForAgent(run: SetupRun): boolean {
 }
 
 function doneInstructions(events: EventsContext | undefined): string {
-    return [CONNECTED, events?.count === 0 ? NO_EVENTS : ''].filter(Boolean).join(' ')
+    const eventsNote =
+        events?.status === 'none' ? NO_EVENTS : events?.status === 'failed' ? eventsCheckFailed(events.error) : ''
+    return [CONNECTED, eventsNote].filter(Boolean).join(' ')
 }
 
 // Once connected, `hog setup` reports the folder instead of a step.
