@@ -158,6 +158,7 @@ from products.signals.backend.facade.tasks import (
     sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
+    sweep_signal_scout_fleet,
     sweep_stuck_research_reports,
     sync_pending_signals_refund_credits,
 )
@@ -481,6 +482,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="*/10"),
         recover_incomplete_spend.s(),
         name="recover signals spend",
+        expires_seconds=10 * 60,
+    )
+
+    # Sync canonical signals scout fleet changes to projects nobody visits - every 10 minutes
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="*/10"),
+        sweep_signal_scout_fleet.s(),
+        name="sweep signals scout fleet",
         expires_seconds=10 * 60,
     )
 
