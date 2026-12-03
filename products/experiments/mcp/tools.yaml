@@ -267,8 +267,15 @@ tools:
             - holdout_id
             - allow_unknown_events
             - exposure_criteria
+            - only_count_matured_users
             - tags
         param_overrides:
+            only_count_matured_users:
+                description: >
+                    The "Require completed conversion or retention window" setting. When true, metrics leave out
+                    participants whose conversion or retention window hasn't elapsed yet. Metrics without a window are
+                    unaffected. Omit to use the project's default. Stored as false when exposure_criteria use a
+                    warehouse-native exposure.
             feature_flag:
                 description: >
                     Variant split, rollout scope, payloads, and experience continuity for the auto-created feature flag,
@@ -315,6 +322,7 @@ tools:
                 - running_time_calculation
                 - parameters.variant_notes
                 - parameters.variant_screenshot_media_ids
+                - only_count_matured_users
                 - metrics
                 - metrics_secondary
                 - conclusion
@@ -1560,6 +1568,15 @@ tools:
                to a known event is the expected default; flipping
                the flag is the exception.
 
+            6. If changing only_count_matured_users on a launched
+               (non-draft) experiment, you MUST warn the user
+               BEFORE making the change and get explicit
+               confirmation. The change resets the results: the
+               results and chart history from before the change
+               stop showing, and new results use the new setting.
+               Do NOT silently apply the change — even if the
+               user asked directly.
+
 
             Update an experiment by ID. If you don't have the ID, load the finding-experiments skill to resolve the
             user's reference first. Metrics can be changed at any time including while running. Cannot add/remove
@@ -1585,6 +1602,7 @@ tools:
             - saved_metrics_ids
             - stats_config
             - exposure_criteria
+            - only_count_matured_users
             - holdout_id
             - conclusion
             - conclusion_comment
@@ -1598,6 +1616,10 @@ tools:
                 aliases:
                     - experimentId
                     - experiment_id
+            only_count_matured_users:
+                description: >
+                    When true, metrics leave out participants whose conversion or retention window hasn't elapsed yet.
+                    Stored as false with a warehouse-native exposure.
             feature_flag:
                 description:
                     Flag variants, rollout, and payloads. Omitted settings are preserved. Running experiments require
@@ -1628,6 +1650,7 @@ tools:
                 - parameters.variant_notes
                 - parameters.variant_screenshot_media_ids
                 - excluded_variants
+                - only_count_matured_users
                 - metrics
                 - metrics_secondary
                 - saved_metrics.*.id

@@ -23,8 +23,8 @@ A window without a unit is ignored and the metric counts events until the experi
 
 The experiment setting "Require completed conversion or retention window" (`only_count_matured_users`) counts only people whose whole window has passed.
 Creation turns it on when the team's default is on (`team_defaults.only_count_matured_users` in `experiment-setup-context`).
-The agent cannot set it: `experiment-create` and `experiment-update` don't expose it.
-For return rate and trial to paid, when the team default is off, recommend it in the summary and tell the user to turn it on in the experiment's Settings tab.
+For return rate and trial to paid, when the setting is off, recommend it in the summary, and set `only_count_matured_users: true` with `experiment-update` once the user agrees.
+On a launched experiment the change resets the results, so follow the `experiment-update` rules before you make it.
 
 ## Which template is primary
 
