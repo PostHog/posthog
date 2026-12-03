@@ -225,8 +225,8 @@ class TestLLMSkillAPI(APIBaseTest):
         [
             # Named by its directory under products/signals/skills/.
             ("skill_directory", "signals-scout-logs"),
-            # Named by the frontmatter of a loose entry point, which its path does not carry.
-            ("loose_entry_point", "adding-warehouse-person-properties"),
+            # Named by its directory under products/customer_analytics/skills/.
+            ("second_product_directory", "adding-warehouse-person-properties"),
         ]
     )
     def test_create_skill_rejects_a_bundled_skill_name(self, _label, skill_name):

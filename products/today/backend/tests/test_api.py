@@ -32,6 +32,7 @@ from products.signals.backend.facade import api as signals
 from products.signals.backend.models import SignalActorKind, SignalReport, SignalReportArtefact
 from products.today.backend.logic import highlights, pinned
 from products.today.backend.logic.jev import JevPick
+from products.today.backend.models import TodayPlaces
 from products.today.backend.temporal.inputs import (
     ComputeHighlightsInputs,
     FinalizeHighlightsInputs,
@@ -303,6 +304,8 @@ class TestTodayAPI(TodayTeamScopedTestMixin, APIBaseTest):
             ("pins with today read", "get", "pulse_pins", ["today:read"], status.HTTP_200_OK),
             ("saving pins with today read", "put", "pulse_pins", ["today:read"], status.HTTP_403_FORBIDDEN),
             ("saving pins with today write", "put", "pulse_pins", ["today:write"], status.HTTP_200_OK),
+            ("places with today read", "get", "places", ["today:read"], status.HTTP_200_OK),
+            ("saving places with today read", "put", "places", ["today:read"], status.HTTP_403_FORBIDDEN),
         ]
     )
     def test_a_scoped_key_reads_data_only_with_its_underlying_scope(
@@ -545,3 +548,224 @@ class TestTodayHighlightsAPI(TodayTeamScopedTestMixin, APIBaseTest):
             response = self.client.put(f"/api/projects/{self.team.id}/today/pulse_pins/", {"pins": pins}, format="json")
 
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+
+SEED_PLACES = [
+    {
+        "id": "analytics",
+        "name": "Analytics",
+        "icon": "analytics",
+        "builtin": "analytics",
+        "items": [{"id": "i1", "kind": "link", "label": "Product analytics", "href": "/insights"}],
+        "show_pinned": True,
+        "show_recents": True,
+        "all_products": False,
+    },
+    {
+        "id": "people",
+        "name": "People",
+        "icon": "people",
+        "items": [],
+        "show_pinned": True,
+        "show_recents": True,
+        "all_products": False,
+    },
+]
+
+
+class TestTodayPlacesAPI(TodayTeamScopedTestMixin, APIBaseTest):
+    def _url(self, path: str = "") -> str:
+        return f"/api/projects/{self.team.id}/today/places/{path}"
+
+    def _call(self, method: str, path: str = "", body: dict | None = None) -> "_MonkeyPatchedResponse":
+        with patch("products.today.backend.feature_flags.feature_enabled_or_false", return_value=True):
+            return getattr(self.client, method)(self._url(path), body, format="json")
+
+    def _seed(self) -> None:
+        response = self._call("put", body={"places": SEED_PLACES, "rail_display": "icons-labels", "base_version": 0})
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+    def test_an_agent_builds_and_rearranges_a_place_that_the_next_read_returns(self) -> None:
+        assert self._call("post", "create/", {"name": "Growth"}).status_code == status.HTTP_400_BAD_REQUEST
+        self._seed()
+
+        created = self._call(
+            "post",
+            "create/",
+            {
+                "name": "Growth",
+                "icon": "rocket",
+                "position": 0,
+                "items": [
+                    {"kind": "link", "label": "Experiments", "href": "/experiments"},
+                    {"kind": "section", "label": "Flags"},
+                    {"kind": "link", "label": "Feature flags", "href": "/feature_flags"},
+                ],
+            },
+        )
+        assert created.status_code == status.HTTP_201_CREATED, created.json()
+        growth = created.json()
+        experiments, flags_section, _flags = growth["items"]
+
+        added = self._call(
+            "post",
+            f"{growth['id']}/items/",
+            {"items": [{"kind": "link", "label": "Surveys", "href": "/surveys"}], "position": 2},
+        )
+        assert [item["label"] for item in added.json()["items"]] == ["Experiments", "Flags", "Surveys", "Feature flags"]
+        renamed = self._call("patch", f"{growth['id']}/items/{flags_section['id']}/", {"label": "Rollouts"})
+        assert renamed.json()["items"][1]["label"] == "Rollouts"
+        moved = self._call(
+            "post", f"{growth['id']}/items/{experiments['id']}/move/", {"to_place_id": "people", "position": 0}
+        )
+        assert moved.status_code == status.HTTP_200_OK, moved.json()
+
+        rail = self._call("get").json()
+        assert [place["name"] for place in rail["places"]] == ["Growth", "Analytics", "People"]
+        assert [item["label"] for item in rail["places"][0]["items"]] == ["Rollouts", "Surveys", "Feature flags"]
+        assert [item["label"] for item in rail["places"][2]["items"]] == ["Experiments"]
+
+        assert {"key": "rocket", "label": "Rocket"} in self._call("get", "icons/").json()["icons"]
+        assert self._call("put", f"{growth['id']}/icon/", {"icon": "bolt"}).json()["icon"] == "bolt"
+        assert self._call("put", f"{growth['id']}/icon/", {}).json()["icon"] == "star"
+        surveys = rail["places"][0]["items"][1]
+        with_icon = self._call("put", f"{growth['id']}/icon/", {"item_id": surveys["id"], "icon": "heart"}).json()
+        assert with_icon["items"][1]["icon"] == "heart"
+        heading = self._call("put", f"{growth['id']}/icon/", {"item_id": with_icon["items"][0]["id"], "icon": "heart"})
+        assert heading.status_code == status.HTTP_400_BAD_REQUEST
+
+        assert self._call("put", "display/", {"rail_display": "icons"}).json()["rail_display"] == "icons"
+        reset = self._call("post", "reset/")
+        assert reset.status_code == status.HTTP_200_OK
+        assert reset.json()["places"] is None
+        assert reset.json()["rail_display"] == "icons"
+
+    def test_places_are_hidden_without_the_custom_places_flag(self) -> None:
+        with patch(
+            "products.today.backend.feature_flags.feature_enabled_or_false",
+            side_effect=lambda flag, *_args, **_kwargs: flag != "today-custom-places",
+        ):
+            response = self.client.get(self._url())
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_a_save_from_an_old_version_is_refused_with_the_current_rail(self) -> None:
+        self._seed()
+        self._call("post", "create/", {"name": "Growth"})
+
+        stale = self._call("put", body={"places": SEED_PLACES, "rail_display": "icons", "base_version": 1})
+
+        assert stale.status_code == status.HTTP_409_CONFLICT
+        assert [place["name"] for place in stale.json()["places"]] == ["Analytics", "People", "Growth"]
+
+    def test_a_key_scoped_only_to_an_environment_cannot_reach_the_project_rail(self) -> None:
+        self._seed()
+        environment = Team.objects.create(organization=self.organization, project=self.project, parent_team=self.team)
+        raw_key = "today_places_environment_key"
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="Today",
+            secure_value=hash_key_value(raw_key),
+            scopes=["today:read", "today:write"],
+            scoped_teams=[environment.id],
+        )
+        self.client.logout()
+        url = f"/api/projects/{environment.id}/today/places/"
+        auth = f"Bearer {raw_key}"
+
+        with patch("products.today.backend.feature_flags.feature_enabled_or_false", return_value=True):
+            read = self.client.get(url, HTTP_AUTHORIZATION=auth)
+            reset = self.client.post(f"{url}reset/", HTTP_AUTHORIZATION=auth)
+
+        assert (read.status_code, reset.status_code) == (status.HTTP_403_FORBIDDEN, status.HTTP_403_FORBIDDEN)
+        assert TodayPlaces.objects.unscoped().get(user_id=self.user.id).places is not None
+
+    @parameterized.expand(
+        [
+            (
+                "two items sharing an id",
+                {},
+                [
+                    {"id": "same", "kind": "link", "label": "Docs", "href": "/insights"},
+                    {**{"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}, "label": "Other"},
+                ],
+            ),
+            ("an unknown tile icon", {"icon": "constructor"}, []),
+            (
+                "an unknown link icon",
+                {},
+                [{**{"id": "same", "kind": "link", "label": "Docs", "href": "/insights"}, "icon": "__proto__"}],
+            ),
+            ("a reserved place id", {"id": "display"}, []),
+            ("a place id with a slash", {"id": "my/place"}, []),
+            (
+                "an item id that is too long",
+                {},
+                [{"id": "x" * 65, "kind": "link", "label": "Docs", "href": "/insights"}],
+            ),
+        ]
+    )
+    def test_an_invalid_rail_is_refused(self, _name: str, place: dict, items: list[dict]) -> None:
+        self._seed()
+
+        response = self._call(
+            "put",
+            body={
+                "places": [{**SEED_PLACES[1], **place, "items": items}],
+                "rail_display": "icons-labels",
+                "base_version": 1,
+            },
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert self._call("get").json()["places"][1]["items"] == []
+
+    def test_items_cannot_be_added_or_moved_into_the_chats_place(self) -> None:
+        chats = {**SEED_PLACES[1], "id": "chats", "name": "Chats", "icon": "chats", "builtin": "chats"}
+        source = {
+            **SEED_PLACES[1],
+            "items": [{"id": "flags", "kind": "link", "label": "Flags", "href": "/feature_flags"}],
+        }
+        seeded = self._call("put", body={"places": [source, chats], "rail_display": "icons-labels", "base_version": 0})
+        assert seeded.status_code == status.HTTP_200_OK, seeded.json()
+
+        added = self._call("post", "chats/items/", {"items": [{"kind": "link", "label": "Docs", "href": "/insights"}]})
+        moved = self._call("post", "people/items/flags/move/", {"to_place_id": "chats"})
+
+        assert (added.status_code, moved.status_code) == (status.HTTP_400_BAD_REQUEST, status.HTTP_400_BAD_REQUEST)
+        rail = self._call("get").json()["places"]
+        assert [len(place["items"]) for place in rail] == [1, 0]
+
+    def test_deleting_a_user_removes_only_their_rail(self) -> None:
+        self._seed()
+        leaving = User.objects.create_and_join(self.organization, "today-places-leaving@example.com", "password")
+        self.client.force_login(leaving)
+        self._seed()
+
+        leaving.delete()
+
+        assert list(TodayPlaces.objects.unscoped().values_list("user_id", flat=True)) == [self.user.id]
+
+    @parameterized.expand(
+        [
+            ("script", "javascript:alert(1)"),
+            ("other site", "//evil.example.com"),
+            ("full url", "https://evil.example.com"),
+        ]
+    )
+    def test_links_outside_posthog_are_refused(self, _name: str, href: str) -> None:
+        self._seed()
+
+        added = self._call("post", "people/items/", {"items": [{"kind": "link", "label": "Docs", "href": href}]})
+        replaced = self._call(
+            "put",
+            body={
+                "places": [{**SEED_PLACES[1], "items": [{"id": "x", "kind": "link", "label": "Docs", "href": href}]}],
+                "rail_display": "icons-labels",
+                "base_version": 1,
+            },
+        )
+
+        assert added.status_code == status.HTTP_400_BAD_REQUEST
+        assert replaced.status_code == status.HTTP_400_BAD_REQUEST
+        assert self._call("get").json()["places"][1]["items"] == []

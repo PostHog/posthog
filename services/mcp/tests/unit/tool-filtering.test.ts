@@ -1190,7 +1190,6 @@ describe('Tool Filtering - Feature Flags', () => {
                 'tasks',
                 'tasks-mcp-agent-run-start',
                 'marketing-analytics-mcp',
-                'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
                 'engineering-analytics',
@@ -1207,19 +1206,19 @@ describe('Tool Filtering - Feature Flags', () => {
                 'context-layer',
                 'warehouse-multi-destination',
                 'autoresearch',
-                'marketing-analytics-setup-plan-mcp',
                 'subscription-source-summaries',
                 'web-analytics-content-autopilot',
                 'self-driving-usage-display',
                 'logs-agent-tools',
                 'release-objects',
                 'signals-monitor-pr',
+                'today-custom-places',
             ])
         )
         expect(flags).toContain('ai-observability-composite-validation')
         expect(allFlags).not.toContain('dashboard-widgets')
         expect(allFlags).not.toContain('self-driving-usage-mcp')
-        expect(flags).toHaveLength(38)
+        expect(flags).toHaveLength(37)
     })
 
     it('keeps human and task context wiki tools on separate scopes', () => {

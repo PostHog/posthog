@@ -46,6 +46,7 @@ Passing only `source_id` reads the source's default repo, not the one you picked
 - Report the median and the p95 together. Never report a mean.
 - `ci` counts the latest run per workflow on the PR's current head SHA. Runs from earlier pushes are not in it.
 - A run's conclusion arrives by webhook and can lag. Report `ci.pending` as unsettled, not as a failure.
+- The webhook can also miss a run's final event. A run with no update for a day counts in `ci.inconclusive`, not `ci.pending`, because its outcome will not arrive.
 - Rows include bots and drafts. Exclude `author.is_bot` and `is_draft` for throughput and merge-time questions.
 - A page holds up to 1000 rows. While `truncated` is true, call again with `offset` increased by `limit`, and keep `date_to` fixed. `author` narrows the list to one handle.
 - No tool in this skill returns review or approval data. Do not infer review behavior from its absence.

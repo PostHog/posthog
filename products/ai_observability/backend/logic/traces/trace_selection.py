@@ -29,8 +29,8 @@ from posthog.hogql_queries.utils.query_date_range import QueryDateRange
 from posthog.models import Team
 from posthog.utils import get_delta_mapping_for, relative_date_parse_with_delta_mapping
 
-QuickFilter = Literal["errors", "feedback"]
-QUICK_FILTERS: tuple[QuickFilter, ...] = ("errors", "feedback")
+QuickFilter = Literal["errors", "feedback", "slow", "needs_review"]
+QUICK_FILTERS: tuple[QuickFilter, ...] = ("errors", "feedback", "slow", "needs_review")
 
 TraceOrder = Literal["newest_first", "oldest_first"]
 
