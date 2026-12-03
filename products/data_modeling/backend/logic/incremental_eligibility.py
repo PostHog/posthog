@@ -368,17 +368,17 @@ def _unique(messages: list[str]) -> list[str]:
     return list(dict.fromkeys(messages))
 
 
-def query_resolves(query: str, database: Database) -> bool:
-    """Whether the query parses and resolves against the team's schema.
+def query_parses_but_does_not_resolve(query: str, database: Database) -> bool:
+    """Whether the query parses but does not resolve against the team's schema.
 
-    `check_incremental_eligibility` falls back to the unresolved query when it does not, so a caller
-    that must not read that fallback as a pass asks here first.
+    `check_incremental_eligibility` then falls back to the unresolved query, so neither its blockers nor
+    its lack of them can be trusted. A query that does not parse is a real blocker, so it returns False.
     """
     try:
         node = parse_model_query(query)
     except (ExposedHogQLError, ValueError):
         return False
-    return _resolved_selects(node, database) is not None
+    return _resolved_selects(node, database) is None
 
 
 def _resolved_selects(

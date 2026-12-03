@@ -27,7 +27,7 @@ from products.data_modeling.backend.logic.incremental_eligibility import (
     check_incremental_eligibility,
     definition_database,
     propose_incremental_config,
-    query_resolves,
+    query_parses_but_does_not_resolve,
 )
 from products.data_modeling.backend.logic.node_frequency import FrequencyGraph, build_frequency_graph
 from products.data_modeling.backend.logic.saved_query_materialization import MANAGED_VIEWSET_REFUSAL
@@ -223,8 +223,8 @@ def _incremental_rules(
     result = check_incremental_eligibility(sql, config, column_types=column_types or None, database=schema)
     blockers = tuple(result.blockers)
     warnings = tuple(result.warnings)
-    if not blockers and not query_resolves(sql, schema):
-        # The checks above fell back to the unresolved query, so finding no blocker there is not a pass.
+    if query_parses_but_does_not_resolve(sql, schema):
+        # The checks above fell back to the unresolved query, so neither a pass nor a blocker from them holds.
         return ModeEligibility(
             warnings=warnings,
             unchecked=(QUERY_UNRESOLVED_UNCHECKED,),

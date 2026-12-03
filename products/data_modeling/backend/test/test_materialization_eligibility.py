@@ -185,12 +185,25 @@ class TestDiagnoseMaterializationEligibility(BaseTest):
             (NOT_FULLY_CHECKED, (STANDARD_CHECK_FAILED_UNCHECKED,))
         }
 
-    def test_a_query_that_does_not_match_the_project_tables_is_not_fully_checked(self) -> None:
-        self._view("orphan", {"kind": "HogQLQuery", "query": "SELECT day, c FROM no_such_table"})
+    @parameterized.expand(
+        [("without_keys", None), ("with_keys_the_raw_query_cannot_check", {**DAY_KEY, "incremental_key": "missing"})]
+    )
+    def test_a_query_that_does_not_match_the_project_tables_is_not_fully_checked(
+        self, _name: str, incremental_config: dict | None
+    ) -> None:
+        self._view(
+            "orphan",
+            {"kind": "HogQLQuery", "query": "SELECT * FROM no_such_table"},
+            incremental_config=incremental_config,
+        )
 
         incremental = self._diagnose()["orphan"].incremental
 
-        assert (incremental.status, incremental.unchecked) == (NOT_FULLY_CHECKED, (QUERY_UNRESOLVED_UNCHECKED,))
+        assert (incremental.status, incremental.blockers, incremental.unchecked) == (
+            NOT_FULLY_CHECKED,
+            (),
+            (QUERY_UNRESOLVED_UNCHECKED,),
+        )
 
     def test_a_materialized_view_is_not_told_to_materialize(self) -> None:
         view = self._view("daily", {"kind": "HogQLQuery", "query": DAILY_COUNTS}, columns=DAILY_COUNTS_COLUMNS)
