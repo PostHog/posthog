@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -29,6 +29,7 @@ from products.data_modeling.backend.logic.node_suspension import (
     suspension_reset_at,
     suspension_state,
 )
+from products.data_modeling.backend.logic.unchanged_inputs import DATE_PARSING_WARNING, skips_unchanged_builds
 from products.data_modeling.backend.models import (
     DAG,
     DataModelingJob,
@@ -43,14 +44,16 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.datawarehouse_saved_query_column_annotation import (
     DataWarehouseSavedQueryColumnAnnotation,
 )
+from products.data_modeling.backend.presentation.views.node import NodeViewSet
 from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseCredential,
     DataWarehouseTable,
     ExternalDataSchema,
     ExternalDataSource,
     WarehouseColumnAnnotation,
 )
 from products.warehouse_sources.backend.facade.testing import WarehouseAccessControlTestMixin
-from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
+from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind, ExternalDataSourceType
 
 
 def _managed_viewset(team: Team) -> DataWarehouseManagedViewSet:
@@ -1006,6 +1009,153 @@ class TestNodeViewSet(APIBaseTest):
         self.view_node.refresh_from_db()
         self.assertFalse(get_declared_pin(self.view_node))
 
+    def _skip_unchanged_changes(self) -> list[dict[str, bool]]:
+        return [
+            {"before": change["before"], "after": change["after"]}
+            for log in ActivityLog.objects.filter(
+                scope="DataWarehouseSavedQuery", item_id=str(self.saved_query.id)
+            ).order_by("created_at")
+            for change in (log.detail or {}).get("changes", [])
+            if change["field"] == "skip_unchanged_builds"
+        ]
+
+    def test_a_materialized_view_opts_in_and_out_of_skipping_unchanged_builds(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.properties = {"system": {"last_run_status": "Completed"}}
+        self.view_node.save(update_fields=["type", "properties"])
+        node_in_another_dag = Node.objects.create(
+            team=self.team,
+            dag=DAG.objects.create(team=self.team, name="another_dag"),
+            saved_query=self.saved_query,
+            type=NodeType.MAT_VIEW,
+        )
+        self.assertFalse(self._node_payload()["skip_unchanged_builds"])
+
+        for enabled in (True, True, False):
+            response = self.client.patch(
+                self._node_url(self.view_node), data={"skip_unchanged_builds": enabled}, format="json"
+            )
+            self.assertEqual(response.status_code, 200, response.json())
+            self.assertEqual(response.json()["skip_unchanged_builds"], enabled)
+            self.view_node.refresh_from_db()
+            node_in_another_dag.refresh_from_db()
+            self.assertEqual(
+                self.view_node.properties["system"],
+                {"last_run_status": "Completed", **({"skip_unchanged_builds": True} if enabled else {})},
+            )
+            self.assertEqual(skips_unchanged_builds(node_in_another_dag.properties), enabled)
+
+        # A write that changes nothing logs nothing.
+        self.assertEqual(
+            self._skip_unchanged_changes(), [{"before": False, "after": True}, {"before": True, "after": False}]
+        )
+
+    def test_opting_in_keeps_what_a_run_stored_after_the_request_read_the_node(self):
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        read_node = NodeViewSet.get_object
+
+        def read_then_a_run_finishes(viewset: NodeViewSet) -> Node:
+            node = read_node(viewset)
+            Node.objects.filter(pk=node.pk).update(properties={"system": {"last_run_status": "Completed"}})
+            return node
+
+        with patch.object(NodeViewSet, "get_object", read_then_a_run_finishes):
+            response = self.client.patch(
+                self._node_url(self.view_node), data={"skip_unchanged_builds": True}, format="json"
+            )
+
+        self.assertEqual(response.status_code, 200, response.json())
+        self.view_node.refresh_from_db()
+        self.assertEqual(
+            self.view_node.properties["system"], {"last_run_status": "Completed", "skip_unchanged_builds": True}
+        )
+
+    @parameterized.expand([(NodeType.VIEW,), (NodeType.ENDPOINT,), (NodeType.TABLE,)])
+    def test_only_a_materialized_view_can_skip_unchanged_builds(self, node_type):
+        node = self.table_node if node_type == NodeType.TABLE else self.view_node
+        node.type = node_type
+        node.save(update_fields=["type"])
+
+        written = self.client.patch(self._node_url(node), data={"skip_unchanged_builds": True}, format="json")
+        checked = self.client.get(f"{self._node_url(node)}skip_unchanged_eligibility/")
+
+        self.assertEqual((written.status_code, checked.status_code), (400, 400), (written.json(), checked.json()))
+        self.assertEqual(written.json()["attr"], "skip_unchanged_builds")
+        # A client that sends back the false it read, as a full PUT does, is not refused.
+        cleared = self.client.patch(self._node_url(node), data={"skip_unchanged_builds": False}, format="json")
+        self.assertEqual(cleared.status_code, 200, cleared.json())
+        node.refresh_from_db()
+        self.assertNotIn("skip_unchanged_builds", node.properties.get("system", {}))
+        self.assertEqual(self._skip_unchanged_changes(), [])
+
+    def _synced_import(self, name: str) -> None:
+        credential = DataWarehouseCredential.objects.create(team=self.team, access_key="fake", access_secret="fake")
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="source_id",
+            connection_id="connection_id",
+            status=ExternalDataSource.Status.COMPLETED,
+            source_type=ExternalDataSourceType.STRIPE,
+            prefix="",
+        )
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name=name,
+            format="Parquet",
+            credential=credential,
+            url_pattern=f"https://example.com/{name}/*.parquet",
+            columns={
+                "id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True},
+                "seen": {"hogql": "StringDatabaseField", "clickhouse": "String", "schema_valid": True},
+            },
+            external_data_source=source,
+        )
+        ExternalDataSchema.objects.create(
+            name=name,
+            team=self.team,
+            source=source,
+            table=table,
+            last_synced_at=datetime(2026, 8, 1, 12, tzinfo=UTC),
+            initial_sync_complete=True,
+        )
+
+    @parameterized.expand(
+        [
+            (
+                "reads_a_posthog_table",
+                "SELECT distinct_id FROM events",
+                200,
+                {"eligible": False, "reason": "reads events, which is not an import or a model", "warnings": []},
+            ),
+            (
+                "parses_dates_from_text",
+                "SELECT id, toDateTime(seen) AS seen_at FROM orders_raw",
+                200,
+                {"eligible": True, "reason": None, "warnings": [DATE_PARSING_WARNING]},
+            ),
+            # The check cannot tell a broken query from one that failed to compile for a moment.
+            ("does_not_resolve", "SELECT missing_column FROM orders_raw", 400, None),
+        ]
+    )
+    def test_skip_unchanged_eligibility_says_why_a_view_always_builds_or_may_drift(
+        self, _name, query, expected_status, expected
+    ):
+        self._synced_import("orders_raw")
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        self.saved_query.query = {"query": query, "kind": "HogQLQuery"}
+        self.saved_query.table = DataWarehouseTable.objects.create(
+            team=self.team, name="test_view", format="Parquet", url_pattern="https://example.com/test_view/*.parquet"
+        )
+        self.saved_query.save()
+
+        response = self.client.get(f"{self._node_url(self.view_node)}skip_unchanged_eligibility/")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected is not None:
+            self.assertEqual(response.json(), expected)
+
     @parameterized.expand(["table", "managed_view"])
     def test_cadence_is_only_writable_on_views_the_team_owns(self, kind):
         node = self.table_node if kind == "table" else self._create_managed_node()
@@ -1697,6 +1847,32 @@ class TestNodeWatching(WarehouseAccessControlTestMixin):
         assert response.status_code == expected_status
         subscribed = NodeSubscription.objects.for_team(self.team.id).filter(user=self.viewer_user, subscribed=True)
         assert not subscribed.exists()
+
+    @parameterized.expand([("the_view", "warehouse_view"), ("a_table_it_reads", "warehouse_table")])
+    def test_skip_eligibility_refuses_a_caller_who_cannot_read(self, _name, denied_resource):
+        table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name="orders",
+            format="Parquet",
+            credential=DataWarehouseCredential.objects.create(team=self.team, access_key="fake", access_secret="fake"),
+            url_pattern="https://example.com/orders/*.parquet",
+            columns={"id": {"hogql": "IntegerDatabaseField", "clickhouse": "Int64", "schema_valid": True}},
+        )
+        self.saved_query.query = {"query": "SELECT id FROM orders", "kind": "HogQLQuery"}
+        self.saved_query.save()
+        self.view_node.type = NodeType.MAT_VIEW
+        self.view_node.save(update_fields=["type"])
+        denied_id = self.saved_query.id if denied_resource == "warehouse_view" else table.id
+        self._create_access_control(
+            self.viewer_user, resource=denied_resource, resource_id=str(denied_id), access_level="none"
+        )
+        self.client.force_login(self.viewer_user)
+
+        with patch("posthog.hogql.database.database._evaluate_warehouse_access_control_flag", return_value=True):
+            response = self.client.get(self._url(self.view_node, "skip_unchanged_eligibility/"))
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert "eligible" not in response.json()
 
     def test_a_metric_hidden_after_access_loss_can_still_be_unwatched(self):
         metric = Node.objects.create(

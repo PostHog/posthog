@@ -394,6 +394,86 @@ export const SuspendedWithRunHistory: Story = {
     },
 }
 
+const unchangedRun = {
+    id: 'run-unchanged',
+    status: 'Completed',
+    trigger: 'scheduled',
+    run_mode: 'unchanged',
+    rows_materialized: 0,
+    rows_expected: null,
+    error: null,
+    created_at: '2026-09-13T12:00:00Z',
+    last_run_at: '2026-09-13T12:00:02Z',
+    updated_at: '2026-09-13T12:00:02Z',
+}
+
+const skipUnchangedBuildsMocks = {
+    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [
+        200,
+        { ...node, type: 'matview', skip_unchanged_builds: true },
+    ],
+    '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
+        200,
+        { eligible: false, reason: 'reads events, which is not an import or a model', warnings: [] },
+    ],
+    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+        200,
+        { ...savedQuery, is_materialized: true, status: 'Completed', sync_frequency: '1hour' },
+    ],
+    '/api/projects/:team_id/data_modeling_jobs/': () => [
+        200,
+        {
+            count: 2,
+            next: null,
+            results: [
+                unchangedRun,
+                {
+                    ...unchangedRun,
+                    id: 'run-full',
+                    run_mode: 'full_refresh',
+                    rows_materialized: 1204,
+                    created_at: '2026-09-13T11:00:00Z',
+                    last_run_at: '2026-09-13T11:00:41Z',
+                    updated_at: '2026-09-13T11:00:41Z',
+                },
+            ],
+        },
+    ],
+}
+
+const SKIP_UNCHANGED_BUILDS_PARAMETERS = {
+    pageUrl: urls.nodeDetail(node.id, 'materialization'),
+    featureFlags: [FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS],
+    testOptions: { snapshotBrowsers: [] },
+}
+
+export const SkipUnchangedBuilds: Story = {
+    parameters: { ...SKIP_UNCHANGED_BUILDS_PARAMETERS, msw: { mocks: { get: skipUnchangedBuildsMocks } } },
+}
+
+export const SkipUnchangedBuildsWithWarning: Story = {
+    parameters: {
+        ...SKIP_UNCHANGED_BUILDS_PARAMETERS,
+        msw: {
+            mocks: {
+                get: {
+                    ...skipUnchangedBuildsMocks,
+                    '/api/projects/:team_id/data_modeling_nodes/:id/skip_unchanged_eligibility/': () => [
+                        200,
+                        {
+                            eligible: true,
+                            reason: null,
+                            warnings: [
+                                'This model reads dates from text. A date with no year takes its year from the day the model is built, so the result can change when no source has changed.',
+                            ],
+                        },
+                    ],
+                },
+            },
+        },
+    },
+}
+
 export const NarrowSuspendedWithRunHistory: Story = {
     ...SuspendedWithRunHistory,
     decorators: NarrowView.decorators,
@@ -453,6 +533,14 @@ export const QuillSuspendedWithRunHistory: Story = {
 export const QuillNarrowSuspendedWithRunHistory: Story = {
     ...QuillSuspendedWithRunHistory,
     decorators: NarrowView.decorators,
+}
+
+export const QuillSkipUnchangedBuilds: Story = {
+    parameters: {
+        ...SkipUnchangedBuilds.parameters,
+        ...QUILL_PARAMETERS,
+        featureFlags: [...QUILL_PARAMETERS.featureFlags, ...SKIP_UNCHANGED_BUILDS_PARAMETERS.featureFlags],
+    },
 }
 
 export const QuillWarehouseTable: Story = {

@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from django.db import transaction
 from django.db.models import OuterRef, Subquery
 
 from posthog.hogql import ast
@@ -41,6 +42,7 @@ from posthog.dataclasses import frozen
 from posthog.models import Team
 from posthog.ph_client import feature_enabled_or_false
 
+from products.data_modeling.backend.facade.contracts import SkipEligibility
 from products.data_modeling.backend.facade.system_tables import DATA_MODELING_ALLOWED_SYSTEM_TABLES
 from products.data_modeling.backend.logic.incremental import get_incremental_config
 from products.data_modeling.backend.logic.incremental_filter import WINDOW_START_PLACEHOLDER, parse_model_query
@@ -464,6 +466,32 @@ def set_skip_unchanged_builds(node: Node, enabled: bool) -> None:
         system.pop(_SKIP_UNCHANGED_BUILDS_KEY, None)
     node.properties = properties
     node.save(update_fields=["properties"])
+
+
+def write_skip_unchanged_builds(team_id: int, saved_query_id: UUID, enabled: bool) -> bool:
+    """Set the opt-in on every node of the saved query, and return whether any node changed.
+
+    A saved query can have nodes in several DAGs, and a DAG run reads the opt-in from its own node.
+    The rows are locked and read again, so the write keeps what a run stored in their properties
+    after the caller read them. Schedule writes lock a DAG before its nodes, so a caller that also
+    writes the schedule in the same transaction must do that first.
+    """
+    changed = False
+    with transaction.atomic():
+        nodes = Node.objects.select_for_update().filter(team_id=team_id, saved_query_id=saved_query_id).order_by("id")
+        for node in nodes:
+            if skips_unchanged_builds(node.properties) != enabled:
+                set_skip_unchanged_builds(node, enabled)
+                changed = True
+    return changed
+
+
+def skip_eligibility(team_id: int, saved_query_id: UUID, *, now: datetime) -> SkipEligibility:
+    saved_query = DataWarehouseSavedQuery.objects.select_related("team").get(team_id=team_id, id=saved_query_id)
+    captured = capture_inputs(saved_query.team, saved_query, now=now)
+    if isinstance(captured, Ineligible):
+        return SkipEligibility(reason=captured.reason)
+    return SkipEligibility(reason=None, warnings=captured.warnings)
 
 
 def is_skip_unchanged_builds_enabled(team: Team) -> bool:

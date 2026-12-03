@@ -996,6 +996,8 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
                     return
                 }
                 cadenceWritten = true
+                // pinned: analytics event name, renaming breaks dashboards
+                posthog.capture('materialized view pin changed', { pinned: !!values.pinDraft })
                 if (!values.refreshModeChanged) {
                     // Keep the draft on screen until both reloads land, so the picker never shows the old
                     // pin state between the write and the fresh bounds.

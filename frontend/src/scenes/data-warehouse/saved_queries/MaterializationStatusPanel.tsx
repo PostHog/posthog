@@ -20,6 +20,7 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
+import { SkipUnchangedBuildsSwitch } from 'products/data_modeling/frontend/skipUnchangedBuilds/SkipUnchangedBuildsSwitch'
 import { SERVING_ENGINE, suspendedScheduleMessage } from 'products/data_modeling/frontend/suspension'
 import {
     DataModelingJobsListEngine,
@@ -34,6 +35,8 @@ import { dataWarehouseViewsLogic } from './dataWarehouseViewsLogic'
 import { DEFAULT_JOBS_PAGE_SIZE, materializationJobsLogic } from './materializationJobsLogic'
 import {
     MATERIALIZATION_LOG_LEVELS,
+    UNCHANGED_RUN_EXPLANATION,
+    UNCHANGED_RUN_LABEL,
     computeJobDuration,
     formatWatermark,
     getMaterializationStatusMessage,
@@ -53,6 +56,16 @@ const STATUS_TAG_TYPES: Record<string, LemonTagType> = {
     Running: 'warning',
     Cancelled: 'muted',
     Skipped: 'muted',
+}
+
+function UnchangedRunLabel(): JSX.Element {
+    return (
+        <Tooltip title={UNCHANGED_RUN_EXPLANATION}>
+            <span tabIndex={0} data-attr="materialization-run-unchanged">
+                {UNCHANGED_RUN_LABEL}
+            </span>
+        </Tooltip>
+    )
 }
 
 interface MaterializationStatusPanelProps {
@@ -133,6 +146,7 @@ export function MaterializationStatusPanel({
     const { updatingDataWarehouseSavedQuery, materializationActionLoading } = useValues(dataWarehouseViewsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const managedWarehouseEnabled = !!featureFlags[FEATURE_FLAGS.MANAGED_TRINO_QUERY]
+    const skipUnchangedBuildsEnabled = !!featureFlags[FEATURE_FLAGS.DATA_MODELING_SKIP_UNCHANGED_BUILDS]
 
     const { timezone } = useValues(teamLogic)
     const { user } = useValues(userLogic)
@@ -264,6 +278,14 @@ export function MaterializationStatusPanel({
                                             onUnpin={() => setPinDraft(false)}
                                         />
                                     ) : null}
+                                    {kind !== 'endpoint' &&
+                                        skipUnchangedBuildsEnabled &&
+                                        !savedQuery.managed_viewset_kind && (
+                                            <SkipUnchangedBuildsSwitch
+                                                savedQueryId={savedQuery.id}
+                                                disabledReason={materializationAccessReason ?? undefined}
+                                            />
+                                        )}
                                     {showRunActions && (
                                         <div className="flex flex-wrap items-center gap-2">
                                             <MaterializationRunActions viewId={viewId} kind={kind} />
@@ -461,6 +483,9 @@ export function MaterializationStatusPanel({
                                 if (run_mode === 'incremental') {
                                     return 'Incremental'
                                 }
+                                if (run_mode === 'unchanged') {
+                                    return <UnchangedRunLabel />
+                                }
                                 if (run_mode === 'full_refresh') {
                                     return full_refresh_reason ? (
                                         <div className="max-w-28 @min-[48rem]/materialization:max-w-60">
@@ -503,6 +528,9 @@ export function MaterializationStatusPanel({
                                     rows_materialized === 0
                                 ) {
                                     return '~'
+                                }
+                                if (run_mode === 'unchanged') {
+                                    return <UnchangedRunLabel />
                                 }
                                 const count = humanFriendlyNumber(rows_materialized)
                                 if (!run_mode) {

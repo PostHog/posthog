@@ -232,6 +232,8 @@ export interface NodeApi {
     sync_frequency?: SavedQuerySyncFrequencyEnumApi
     /** Pin this view to its own cadence. A pinned view does not refresh more often when downstream views or endpoints need fresher data, so they read data up to one pinned interval old. Requires a cadence. Set false to refresh as often as downstream views need again. */
     pinned?: boolean
+    /** Skip a scheduled run of this materialized view when nothing it reads has changed since its last build. A skipped run writes nothing and ends as a completed run with run mode `unchanged`. Manual runs always build. Only materialized views accept it. The `skip_unchanged_eligibility` action says whether the view can skip at all. */
+    skip_unchanged_builds?: boolean
     /** Engines this node is suspended for after repeated materialization failures. Suspended engines are skipped by scheduled DAG runs until the node is resumed. */
     readonly suspended: NodeApiSuspended
     /** The endpoint version this node's materialization backs, or null for nodes that are not endpoints. */
@@ -323,6 +325,8 @@ export interface PatchedNodeApi {
     sync_frequency?: SavedQuerySyncFrequencyEnumApi
     /** Pin this view to its own cadence. A pinned view does not refresh more often when downstream views or endpoints need fresher data, so they read data up to one pinned interval old. Requires a cadence. Set false to refresh as often as downstream views need again. */
     pinned?: boolean
+    /** Skip a scheduled run of this materialized view when nothing it reads has changed since its last build. A skipped run writes nothing and ends as a completed run with run mode `unchanged`. Manual runs always build. Only materialized views accept it. The `skip_unchanged_eligibility` action says whether the view can skip at all. */
+    skip_unchanged_builds?: boolean
     /** Engines this node is suspended for after repeated materialization failures. Suspended engines are skipped by scheduled DAG runs until the node is resumed. */
     readonly suspended?: PatchedNodeApiSuspended
     /** The endpoint version this node's materialization backs, or null for nodes that are not endpoints. */
@@ -450,6 +454,18 @@ export interface NodeRunResponseApi {
     node_ids: string[]
     /** Nodes the run selected but left out, because their query doesn't compile or they depend on one that doesn't. Their sources can't be checked against your access, so they don't run. */
     skipped: NodeRunSkippedNodeApi[]
+}
+
+export interface NodeSkipUnchangedEligibilityApi {
+    /** True when a scheduled run can skip because nothing the view reads has changed. False when every scheduled run rebuilds the view, whatever `skip_unchanged_builds` says. */
+    eligible: boolean
+    /**
+     * Why every scheduled run rebuilds the view, for example a table it reads that no sync tracks, or a function such as now() whose value changes between runs. Null when `eligible` is true.
+     * @nullable
+     */
+    reason: string | null
+    /** Ways the view can change while nothing it reads changes, which a skipped run does not see. For example, a date parsed from text with no year takes its year from the day of the build. The view can still skip. Empty when `eligible` is false. */
+    warnings: string[]
 }
 
 export interface NodeWatchingApi {

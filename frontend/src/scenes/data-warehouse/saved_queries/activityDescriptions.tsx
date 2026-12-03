@@ -154,6 +154,13 @@ function describeChange(change: ActivityChange): JSX.Element | null {
             </>
         )
     }
+    if (change.field === 'skip_unchanged_builds') {
+        return change.after ? (
+            <>turned on skipping scheduled rebuilds when nothing the view reads has changed</>
+        ) : (
+            <>turned off skipping scheduled rebuilds when nothing the view reads has changed</>
+        )
+    }
     if (change.field === 'is_test') {
         return change.after ? <>marked the view as a test view</> : <>unmarked the view as a test view</>
     }

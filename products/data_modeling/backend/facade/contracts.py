@@ -586,6 +586,16 @@ class IncrementalFilterError(ValueError):
     """
 
 
+@frozen
+class SkipEligibility:
+    """Whether a scheduled run of the model can skip, as the model stands now."""
+
+    # Why every scheduled run builds the model. None when a run can skip.
+    reason: str | None
+    # Ways the model can change that a skip does not see. Only a model that can skip has them.
+    warnings: tuple[str, ...] = ()
+
+
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class EligibilityResult:
     eligible: bool

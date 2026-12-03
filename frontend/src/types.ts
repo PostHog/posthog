@@ -6383,8 +6383,9 @@ export interface DataModelingJob {
     id: string
     saved_query_id: string
     status: DataModelingJobStatus
-    /** full_refresh: rows_materialized is the whole table. incremental: only the rows synced. Null: unknown (old run) */
-    run_mode?: 'full_refresh' | 'incremental' | null
+    /** full_refresh: rows_materialized is the whole table. incremental: only the rows synced. unchanged: nothing the
+     * model reads had changed, so the run wrote nothing. Null: unknown (old run) */
+    run_mode?: 'full_refresh' | 'incremental' | 'unchanged' | null
     rows_materialized: number
     rows_expected: number | null
     error: string | null
