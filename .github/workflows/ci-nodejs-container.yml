@@ -4,6 +4,7 @@ on:
     workflow_dispatch:
     # paths mirror the changes job's dorny filter, which still gates push events.
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - 'nodejs/**'
             - 'common/hogvm/typescript/**'
@@ -40,7 +41,11 @@ jobs:
         timeout-minutes: 5
         # Skipped on trunk-merge/** branches: merge-queue PRs are ephemeral, nothing
         # pulls images pushed for them, and each constituent PR already built its own.
-        if: github.repository_owner == 'PostHog' && !startsWith(github.head_ref, 'trunk-merge/')
+        if: >-
+            github.repository_owner == 'PostHog' && !startsWith(github.head_ref, 'trunk-merge/') && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            )
         name: Determine need to run node Docker build
         outputs:
             node_files: ${{ steps.filter.outputs.node_files }}

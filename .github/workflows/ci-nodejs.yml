@@ -1,6 +1,7 @@
 name: Node.js CI
 on:
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
     push:
         branches:
             - master
@@ -42,7 +43,9 @@ jobs:
             github.repository == 'PostHog/posthog' &&
             github.event.pull_request.head.repo.full_name == github.repository &&
             github.actor != 'dependabot[bot]' &&
-            !startsWith(github.head_ref, 'trunk-merge/')
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true ||
+            !contains(github.event.pull_request.labels.*.name, 'no-ci'))
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         permissions: {}
@@ -57,7 +60,13 @@ jobs:
     # See .github/actions/paths-filter/README.md for filter semantics
     changes:
         # Push and schedule runs only belong in this repo. Mirrors run CI on their own PRs only.
-        if: github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')
+        if: >-
+            (github.repository == 'PostHog/posthog' || (github.event_name != 'push' && github.event_name != 'schedule')) && (
+            github.event_name != 'pull_request'
+            || github.event.pull_request.draft != true
+            || startsWith(github.head_ref, 'trunk-merge/')
+            || !contains(github.event.pull_request.labels.*.name, 'no-ci')
+            )
         runs-on: ubuntu-24.04
         timeout-minutes: 10
         name: Determine need to run Node.js checks
