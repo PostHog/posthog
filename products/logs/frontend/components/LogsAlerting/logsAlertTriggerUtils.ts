@@ -24,6 +24,7 @@ export function countEnabledAdvancedOptions(alertForm: LogsAlertFormType): numbe
     return (
         Number(alertForm.evaluationPeriods > 1 || alertForm.datapointsToAlarm > 1) +
         Number(alertForm.cooldownMinutes > 0) +
+        Number(!alertForm.sendResolved) +
         Number(alertForm.scheduleRestriction !== null)
     )
 }
