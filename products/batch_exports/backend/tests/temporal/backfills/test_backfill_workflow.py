@@ -1,5 +1,6 @@
 import uuid
 import datetime as dt
+from collections.abc import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -10,10 +11,13 @@ from django.conf import settings
 import pytest_asyncio
 import temporalio.client
 import temporalio.common
+import temporalio.worker
 import temporalio.exceptions
 from asgiref.sync import sync_to_async
 
-from products.batch_exports.backend.models.batch_export import BatchExportBackfill
+from posthog.models import Team
+
+from products.batch_exports.backend.models.batch_export import BatchExport, BatchExportBackfill
 from products.batch_exports.backend.temporal.backfill_batch_export import (
     BackfillBatchExportInputs,
     BackfillBatchExportWorkflow,
@@ -84,6 +88,7 @@ async def run_backfill_workflow(
     inputs = BackfillBatchExportInputs(
         team_id=team_id,
         batch_export_id=batch_export_id_str,
+        backfill_id=str(uuid.uuid4()),
         start_at=start_at.isoformat() if start_at else None,
         end_at=end_at.isoformat() if end_at else None,
         start_delay=start_delay,
@@ -455,8 +460,12 @@ async def test_backfill_batch_export_workflow_fails_when_schedule_deleted_after_
 
 
 async def test_backfill_batch_export_workflow_is_cancelled_on_repeated_failures(
-    temporal_worker, failing_s3_batch_export, temporal_client, ateam, generate_events
-):
+    temporal_worker: temporalio.worker.Worker,
+    failing_s3_batch_export: BatchExport,
+    temporal_client: temporalio.client.Client,
+    ateam: Team,
+    generate_events: Callable[..., Awaitable[None]],
+) -> None:
     """Test BackfillBatchExportWorkflow will be cancelled on repeated failures."""
     start_at = dt.datetime(2023, 1, 1, 0, 0, 0, tzinfo=dt.UTC)
     end_at = dt.datetime(2023, 1, 1, 1, 0, 0, tzinfo=dt.UTC)
@@ -467,6 +476,7 @@ async def test_backfill_batch_export_workflow_is_cancelled_on_repeated_failures(
     inputs = BackfillBatchExportInputs(
         team_id=ateam.pk,
         batch_export_id=str(failing_s3_batch_export.id),
+        backfill_id=str(uuid.uuid4()),
         start_at=start_at.isoformat(),
         end_at=end_at.isoformat(),
         start_delay=0.1,
@@ -499,8 +509,12 @@ async def test_backfill_batch_export_workflow_is_cancelled_on_repeated_failures(
 
 
 async def test_backfill_batch_export_workflow_no_start_at(
-    temporal_worker, temporal_schedule_hourly, temporal_client, ateam, generate_events
-):
+    temporal_worker: temporalio.worker.Worker,
+    temporal_schedule_hourly: temporalio.client.ScheduleHandle,
+    temporal_client: temporalio.client.Client,
+    ateam: Team,
+    generate_events: Callable[..., Awaitable[None]],
+) -> None:
     """Test BackfillBatchExportWorkflow executes all backfill runs and updates model."""
     start_at = None
     end_at = dt.datetime(2023, 1, 1, 1, 0, 0, tzinfo=dt.UTC)
@@ -513,6 +527,7 @@ async def test_backfill_batch_export_workflow_no_start_at(
     inputs = BackfillBatchExportInputs(
         team_id=ateam.pk,
         batch_export_id=desc.id,
+        backfill_id=str(uuid.uuid4()),
         start_at=start_at,
         end_at=end_at.isoformat(),
         start_delay=0.1,
@@ -538,10 +553,8 @@ async def test_backfill_batch_export_workflow_no_start_at(
         expected_is_earliest_backfill=True,
     )
 
-    await assert_backfill_completed(desc.id)
-
-    backfills = await afetch_batch_export_backfills(batch_export_id=desc.id)
-    backfill = backfills.pop()
+    backfill = await assert_backfill_completed(desc.id)
+    assert str(backfill.id) == inputs.backfill_id
 
     for backfill_id in event_backfill_ids:
         assert backfill_id == str(backfill.id)

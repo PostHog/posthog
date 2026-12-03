@@ -25,7 +25,7 @@ import datetime as dt
 from collections.abc import Mapping, Sequence
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import Coalesce
@@ -592,7 +592,9 @@ def backfill_batch_export(
     the export.
     """
     service = _service()
-    return service.backfill_export(_get_temporal_client(), str(export_id), team_id, start_at, end_at)
+    return service.backfill_export(
+        _get_temporal_client(), str(export_id), team_id, start_at, end_at, backfill_id=str(uuid4())
+    )
 
 
 def list_supported_intervals() -> tuple[str, ...]:

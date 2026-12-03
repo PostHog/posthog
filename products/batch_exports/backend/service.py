@@ -4,9 +4,10 @@ import typing
 import datetime as dt
 from dataclasses import Field, asdict, dataclass, field, fields
 from typing import Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.conf import settings
+from django.db import connection, transaction
 
 import structlog
 import temporalio
@@ -943,7 +944,7 @@ def unpause_batch_export(
     start_at = batch_export.last_paused_at
     end_at = batch_export.last_updated_at
 
-    backfill_export(temporal, batch_export_id, batch_export.team_id, start_at, end_at)
+    backfill_export(temporal, batch_export_id, batch_export.team_id, start_at, end_at, backfill_id=str(uuid4()))
 
 
 def delete_batch_export(instance: BatchExport):
@@ -1096,7 +1097,7 @@ def backfill_export(
     team_id: int,
     start_at: dt.datetime | None,
     end_at: dt.datetime | None,
-    backfill_id: str | None = None,
+    backfill_id: str,
 ) -> str:
     """Starts a backfill for given team and batch export covering given date range.
 
@@ -1107,8 +1108,7 @@ def backfill_export(
         start_at: From when to backfill.
         end_at: Up to when to backfill, if None it will backfill until it has caught up with realtime
                 and then unpause the underlying BatchExport.
-        backfill_id: Pre-generated UUID for the backfill model. If provided, the Temporal workflow
-                     will use this ID when creating the BatchExportBackfill record.
+        backfill_id: Pre-generated UUID the Temporal workflow uses when creating the BatchExportBackfill record.
     """
     try:
         batch_export = BatchExport.objects.select_related("destination").get(id=batch_export_id, team_id=team_id)
@@ -1448,17 +1448,20 @@ def sync_batch_export(batch_export: BatchExport, created: bool):
     return batch_export
 
 
-async def aget_or_create_batch_export_backfill(
+_BACKFILL_ADMISSION_LOCK_KEY = int.from_bytes(b"BEBF", "big")
+
+
+def get_or_create_batch_export_backfill(
     batch_export_id: UUID,
     team_id: int,
     start_at: str | None,
     end_at: str | None,
-    status: str = BatchExportRun.Status.RUNNING,
+    status: str = BatchExportBackfill.Status.RUNNING,
     backfill_id: str | None = None,
 ) -> BatchExportBackfill:
     """Create a BatchExportBackfill, or return an existing one if a backfill_id is provided and already exists.
 
-    We use `aget_or_create` to handle the rare case (which we have seen in production) where the Temporal activity
+    We use `get_or_create` to handle the rare case (which we have seen in production) where the Temporal activity
     retries due to a timeout, but the previous attempt has committed the row to Postgres.
 
     Args:
@@ -1470,22 +1473,32 @@ async def aget_or_create_batch_export_backfill(
         backfill_id: Pre-generated UUID for the backfill. If provided, will be used as the model's primary key.
     """
 
-    defaults: dict = {
-        "status": status,
-        "start_at": dt.datetime.fromisoformat(start_at) if start_at else None,
-        "end_at": dt.datetime.fromisoformat(end_at) if end_at else None,
-    }
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [_BACKFILL_ADMISSION_LOCK_KEY, team_id])
 
-    if backfill_id is not None:
-        backfill, _created = await BatchExportBackfill.objects.aget_or_create(
-            id=backfill_id,
-            team_id=team_id,
-            batch_export_id=batch_export_id,
-            defaults=defaults,
+        # Count on the writer: a replica can miss the backfill committed by the previous lock holder.
+        backfills = BatchExportBackfill.objects.using(connection.alias)
+        active = backfills.filter(
+            team_id=team_id, status__in=(BatchExportBackfill.Status.STARTING, BatchExportBackfill.Status.RUNNING)
         )
-    else:
-        backfill = BatchExportBackfill(**defaults, team_id=team_id, batch_export_id=batch_export_id)
-        await backfill.asave()
+        at_capacity = active.count() >= settings.BATCH_EXPORT_MAX_CONCURRENT_BACKFILLS_PER_TEAM
+        defaults: dict[str, typing.Any] = {
+            "status": BatchExportBackfill.Status.FAILED if at_capacity else status,
+            "finished_at": dt.datetime.now(dt.UTC) if at_capacity else None,
+            "start_at": dt.datetime.fromisoformat(start_at) if start_at else None,
+            "end_at": dt.datetime.fromisoformat(end_at) if end_at else None,
+        }
+
+        if backfill_id is not None:
+            backfill, _created = backfills.get_or_create(
+                id=backfill_id,
+                team_id=team_id,
+                batch_export_id=batch_export_id,
+                defaults=defaults,
+            )
+        else:
+            backfill = backfills.create(**defaults, team_id=team_id, batch_export_id=batch_export_id)
 
     return backfill
 

@@ -33,13 +33,14 @@ from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.temporal.common.logger import get_write_only_logger
 
 from products.batch_exports.backend.events_table import batch_exports_read_new_events_table
+from products.batch_exports.backend.facade.contracts import InvalidBackfillRequestError, TooManyConcurrentBackfillsError
 from products.batch_exports.backend.models.batch_export import BatchExport, BatchExportBackfill, BatchExportRun
 from products.batch_exports.backend.service import (
     BackfillBatchExportInputs,
     BackfillDetails,
-    aget_or_create_batch_export_backfill,
     align_timestamp_to_interval,
     coerce_config_to_declared_types,
+    get_or_create_batch_export_backfill,
     unpause_batch_export,
     update_batch_export_backfill,
 )
@@ -107,7 +108,7 @@ async def create_batch_export_backfill_model(inputs: CreateBatchExportBackfillIn
     model instance to represent them in our database.
     """
 
-    backfill = await aget_or_create_batch_export_backfill(
+    backfill = await database_sync_to_async(get_or_create_batch_export_backfill)(
         batch_export_id=uuid.UUID(inputs.batch_export_id),
         start_at=inputs.start_at,
         end_at=inputs.end_at,
@@ -116,6 +117,12 @@ async def create_batch_export_backfill_model(inputs: CreateBatchExportBackfillIn
         backfill_id=inputs.backfill_id,
     )
 
+    if backfill.status == BatchExportBackfill.Status.FAILED:
+        raise TooManyConcurrentBackfillsError(
+            "This team reached its concurrent backfill limit. Try again after another backfill finishes."
+        )
+    if backfill.status not in (BatchExportBackfill.Status.STARTING, BatchExportBackfill.Status.RUNNING):
+        raise InvalidBackfillRequestError(f"Backfill is already {backfill.status}.")
     return str(backfill.id)
 
 
@@ -925,7 +932,12 @@ class BackfillBatchExportWorkflow(PostHogWorkflow):
                 initial_interval=dt.timedelta(seconds=10),
                 maximum_interval=dt.timedelta(seconds=60),
                 maximum_attempts=0,
-                non_retryable_error_types=["NotNullViolation", "IntegrityError"],
+                non_retryable_error_types=[
+                    "NotNullViolation",
+                    "IntegrityError",
+                    "TooManyConcurrentBackfillsError",
+                    "InvalidBackfillRequestError",
+                ],
             ),
         )
 

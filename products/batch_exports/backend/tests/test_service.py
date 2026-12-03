@@ -1,10 +1,22 @@
 import uuid
 import datetime as dt
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from queue import Queue
 
 import pytest
 
-from temporalio.converter import JSONPlainPayloadConverter
+from django.db import connection, transaction
+from django.test import override_settings
 
+from temporalio.converter import JSONPlainPayloadConverter
+from temporalio.testing import ActivityEnvironment
+
+from posthog.models import Organization, Team
+from posthog.sync import database_sync_to_async
+from posthog.test.waiting import wait_until
+
+from products.batch_exports.backend.facade.contracts import InvalidBackfillRequestError
 from products.batch_exports.backend.facade.enums import IncrementalMode
 from products.batch_exports.backend.models.batch_export import (
     BatchExport,
@@ -33,10 +45,14 @@ from products.batch_exports.backend.service import (
     RedshiftCopyInputs,
     S3BatchExportInputs,
     S3CompatibleBatchExportInputs,
-    aget_or_create_batch_export_backfill,
     align_timestamp_to_interval,
     get_batch_export_model,
+    get_or_create_batch_export_backfill,
     migrate_batch_export_model,
+)
+from products.batch_exports.backend.temporal.backfill_batch_export import (
+    CreateBatchExportBackfillInputs,
+    create_batch_export_backfill_model,
 )
 from products.batch_exports.backend.temporal.pipeline.internal_stage import BatchExportInsertIntoInternalStageInputs
 
@@ -362,8 +378,8 @@ async def batch_export(ateam):
     await destination.adelete()
 
 
-async def test_creates_new_backfill(ateam, batch_export):
-    backfill = await aget_or_create_batch_export_backfill(
+async def test_creates_new_backfill(ateam: Team, batch_export: BatchExport) -> None:
+    backfill = await database_sync_to_async(get_or_create_batch_export_backfill)(
         batch_export_id=batch_export.id,
         team_id=ateam.id,
         start_at="2024-01-01T00:00:00+00:00",
@@ -376,9 +392,9 @@ async def test_creates_new_backfill(ateam, batch_export):
     assert await BatchExportBackfill.objects.filter(id=backfill.id).aexists()
 
 
-async def test_creates_new_backfill_with_preset_id(ateam, batch_export):
+async def test_creates_new_backfill_with_preset_id(ateam: Team, batch_export: BatchExport) -> None:
     backfill_id = str(uuid.uuid4())
-    backfill = await aget_or_create_batch_export_backfill(
+    backfill = await database_sync_to_async(get_or_create_batch_export_backfill)(
         batch_export_id=batch_export.id,
         team_id=ateam.id,
         start_at="2024-01-01T00:00:00+00:00",
@@ -389,35 +405,98 @@ async def test_creates_new_backfill_with_preset_id(ateam, batch_export):
     assert str(backfill.id) == backfill_id
 
 
-async def test_returns_existing_backfill_on_retry_with_same_id(ateam, batch_export):
-    backfill_id = str(uuid.uuid4())
-    kwargs = {
-        "batch_export_id": batch_export.id,
-        "team_id": ateam.id,
-        "start_at": "2024-01-01T00:00:00+00:00",
-        "end_at": "2024-01-02T00:00:00+00:00",
-        "backfill_id": backfill_id,
-    }
+@override_settings(BATCH_EXPORT_MAX_CONCURRENT_BACKFILLS_PER_TEAM=1)
+async def test_activity_retry_reuses_its_last_slot(batch_export: BatchExport) -> None:
+    env = ActivityEnvironment()
+    inputs = CreateBatchExportBackfillInputs(
+        team_id=batch_export.team_id,
+        batch_export_id=str(batch_export.pk),
+        start_at="2024-01-01T00:00:00+00:00",
+        end_at="2024-01-02T00:00:00+00:00",
+        status=BatchExportBackfill.Status.STARTING,
+        backfill_id=str(uuid.uuid4()),
+    )
+    first = await env.run(create_batch_export_backfill_model, inputs)
+    assert first == inputs.backfill_id
+    env.info = replace(env.info, attempt=2)
+    assert await env.run(create_batch_export_backfill_model, inputs) == first
+    row = await BatchExportBackfill.objects.aget(batch_export=batch_export)
+    assert str(row.pk) == first
+    assert row.status == BatchExportBackfill.Status.STARTING
 
-    first = await aget_or_create_batch_export_backfill(**kwargs)
-    second = await aget_or_create_batch_export_backfill(**kwargs)
+    row.status = BatchExportBackfill.Status.CANCELLED
+    await row.asave(update_fields=["status"])
+    with pytest.raises(InvalidBackfillRequestError, match="Cancelled"):
+        await env.run(create_batch_export_backfill_model, inputs)
 
-    assert str(first.id) == str(second.id)
-    assert await BatchExportBackfill.objects.filter(id=backfill_id).acount() == 1
+
+@pytest.mark.django_db(transaction=True)
+@override_settings(BATCH_EXPORT_MAX_CONCURRENT_BACKFILLS_PER_TEAM=1)
+def test_workers_competing_for_the_last_team_slot(batch_export: BatchExport, aorganization: Organization) -> None:
+    second_export = BatchExport.objects.create(
+        team_id=batch_export.team_id, destination_id=batch_export.destination_id, interval="hour", name="Second export"
+    )
+    other_team = Team.objects.create(organization=aorganization, name="Other team")
+    other_export = BatchExport.objects.create(
+        team=other_team, destination_id=batch_export.destination_id, interval="hour"
+    )
+    backend_pid: Queue[int] = Queue()
+
+    def admit(export: BatchExport) -> BatchExportBackfill:
+        return get_or_create_batch_export_backfill(
+            export.pk,
+            export.team_id,
+            None,
+            None,
+            status=BatchExportBackfill.Status.STARTING,
+            backfill_id=str(uuid.uuid4()),
+        )
+
+    def competing_worker() -> BatchExportBackfill:
+        try:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_backend_pid()")
+                backend_pid.put(cursor.fetchone()[0])
+            return admit(second_export)
+        finally:
+            connection.close()
+
+    assert admit(other_export).status == BatchExportBackfill.Status.STARTING
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            first = admit(batch_export)
+            future = pool.submit(competing_worker)
+            pid = backend_pid.get(timeout=10)
+
+            def blocked_or_done() -> bool:
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                    return cursor.fetchone()[0] or future.done()
+
+            wait_until(blocked_or_done)
+        second = future.result(timeout=10)
+
+    assert first.status == BatchExportBackfill.Status.STARTING
+    second.refresh_from_db()
+    assert second.status == BatchExportBackfill.Status.FAILED
+    assert second.finished_at is not None
+    first.status = BatchExportBackfill.Status.COMPLETED
+    first.save(update_fields=["status"])
+    assert admit(second_export).status == BatchExportBackfill.Status.STARTING
 
 
-async def test_creates_backfill_without_id_does_not_deduplicate(ateam, batch_export):
-    kwargs = {
-        "batch_export_id": batch_export.id,
-        "team_id": ateam.id,
-        "start_at": "2024-01-01T00:00:00+00:00",
-        "end_at": "2024-01-02T00:00:00+00:00",
-    }
-
-    first = await aget_or_create_batch_export_backfill(**kwargs)
-    second = await aget_or_create_batch_export_backfill(**kwargs)
-
-    assert first.id != second.id
+async def test_creates_backfill_without_id_does_not_deduplicate(batch_export: BatchExport) -> None:
+    env = ActivityEnvironment()
+    inputs = CreateBatchExportBackfillInputs(
+        team_id=batch_export.team_id,
+        batch_export_id=str(batch_export.pk),
+        start_at="2024-01-01T00:00:00+00:00",
+        end_at="2024-01-02T00:00:00+00:00",
+        status=BatchExportBackfill.Status.STARTING,
+    )
+    first = await env.run(create_batch_export_backfill_model, inputs)
+    second = await env.run(create_batch_export_backfill_model, inputs)
+    assert first != second
 
 
 @pytest.mark.parametrize(

@@ -1,15 +1,25 @@
+import asyncio
 import datetime as dt
+from typing import Any
 
 import pytest
-from unittest.mock import ANY, patch
 
+from django.test import override_settings
 from django.test.client import Client as HttpClient
 
+from asgiref.sync import async_to_sync
 from rest_framework import status
+from temporalio.client import (
+    Client as TemporalClient,
+    WorkflowFailureError,
+)
+from temporalio.exceptions import ActivityError, ApplicationError, RetryState
 
+from posthog.models import Team, User
 from posthog.temporal.common.schedule import describe_schedule
 
-from products.batch_exports.backend.service import batch_export_delete_schedule
+from products.batch_exports.backend.models.batch_export import BatchExportBackfill
+from products.batch_exports.backend.service import BackfillBatchExportInputs, batch_export_delete_schedule
 from products.batch_exports.backend.tests.api.operations import (
     create_batch_export_ok,
     get_batch_export_ok,
@@ -225,9 +235,11 @@ def test_pause_non_existent_batch_export(client: HttpClient, temporal, organizat
     assert resp.status_code == status.HTTP_400_BAD_REQUEST
 
 
-def test_unpause_can_trigger_a_backfill(client: HttpClient, temporal, organization, team, user, s3_batch_export_data):
-    """Test unpausing a BatchExport can trigger a backfill."""
-
+@pytest.mark.django_db(transaction=True)
+@override_settings(BATCH_EXPORT_MAX_CONCURRENT_BACKFILLS_PER_TEAM=1)
+def test_unpause_resumes_schedule_even_when_temporal_rejects_the_backfill(
+    client: HttpClient, temporal: TemporalClient, team: Team, user: User, s3_batch_export_data: dict[str, Any]
+) -> None:
     client.force_login(user)
     batch_export = create_batch_export_ok(
         client,
@@ -242,17 +254,32 @@ def test_unpause_can_trigger_a_backfill(client: HttpClient, temporal, organizati
 
     pause_batch_export_ok(client, team.pk, batch_export_id)
 
-    with patch("products.batch_exports.backend.service.backfill_export") as mock_backfill:
-        unpause_batch_export_ok(client, team.pk, batch_export_id, backfill=True)
+    BatchExportBackfill.objects.create(
+        team=team, batch_export_id=batch_export_id, status=BatchExportBackfill.Status.RUNNING
+    )
+    unpause_batch_export_ok(client, team.pk, batch_export_id, backfill=True)
 
     data = get_batch_export_ok(client, team.pk, batch_export_id)
     assert batch_export["last_updated_at"] < data["last_updated_at"]
     start_at = dt.datetime.strptime(data["last_paused_at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=dt.UTC)
     end_at = dt.datetime.strptime(data["last_updated_at"], "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=dt.UTC)
-    mock_backfill.assert_called_once_with(
-        ANY,
-        batch_export["id"],
-        team.pk,
-        start_at,
-        end_at,
+    workflow_id = f"{batch_export_id}-Backfill-{start_at.isoformat()}-{end_at.isoformat()}"
+    handle = temporal.get_workflow_handle(workflow_id)
+    with pytest.raises(WorkflowFailureError) as exc:
+        async_to_sync(asyncio.wait_for)(handle.result(), timeout=60)
+    assert isinstance(exc.value.cause, ActivityError)
+    assert exc.value.cause.retry_state == RetryState.NON_RETRYABLE_FAILURE
+    assert isinstance(exc.value.cause.cause, ApplicationError)
+    assert exc.value.cause.cause.type == "TooManyConcurrentBackfillsError"
+    rejected = BatchExportBackfill.objects.get(
+        team=team, batch_export_id=batch_export_id, start_at=start_at, end_at=end_at
     )
+    history = async_to_sync(handle.fetch_history)()
+    payloads = history.events[0].workflow_execution_started_event_attributes.input.payloads
+    (submitted,) = async_to_sync(temporal.data_converter.decode)(payloads, [BackfillBatchExportInputs])
+    assert submitted.backfill_id == str(rejected.pk)
+    assert rejected.status == BatchExportBackfill.Status.FAILED
+    assert rejected.finished_at is not None
+    assert not rejected.runs.exists()
+    assert data["paused"] is False
+    assert describe_schedule(temporal, batch_export_id).schedule.state.paused is False

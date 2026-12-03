@@ -4,7 +4,7 @@ The facade reaches this module through a call-time import, because it imports th
 and the Temporal client, neither of which may load on the ``django.setup()`` path.
 """
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from django.db.models import QuerySet
 
@@ -84,6 +84,7 @@ def retry_run(team_id: int, export_id: UUID, run_id: UUID) -> str:
         team_id,
         run.data_interval_start,
         run.data_interval_end,
+        backfill_id=str(uuid4()),
     )
 
 
