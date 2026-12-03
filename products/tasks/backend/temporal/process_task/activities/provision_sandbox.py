@@ -1726,6 +1726,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

@@ -2618,6 +2618,7 @@ class TestLogsAlertAPI(APIBaseTest):
                     "condition": {"threshold_count": 5, "threshold_operator": "above", "window_minutes": 10},
                 },
                 "grouping": {"mode": "by_result_labels", "keys": ["service_name"]},
+                "send_resolved": False,
             }
         )
 
@@ -2641,6 +2642,7 @@ class TestLogsAlertAPI(APIBaseTest):
             "max_instances": 100,
             "on_overflow": "degrade_visible",
         }
+        assert created["send_resolved"] is False
         alert = LogsAlertConfiguration.objects.get(pk=created["legacy_configuration_id"])
         assert (alert.platform_owned, alert.filters, alert.threshold_count, alert.window_minutes, alert.created_by) == (
             True,
@@ -2916,10 +2918,11 @@ class TestLogsAlertAPI(APIBaseTest):
                 {"runbook_url": "http://example.com/runbook"},
                 status.HTTP_400_BAD_REQUEST,
             ),
+            ("no_resolve_message", "send_resolved", False, status.HTTP_201_CREATED),
         ]
     )
-    def test_creating_a_labelled_or_annotated_alert(
-        self, _name: str, field: str, value: dict[str, str], expected_status: int
+    def test_creating_an_alert_with_platform_only_settings(
+        self, _name: str, field: str, value: Any, expected_status: int
     ) -> None:
         alerts_before = LogsAlertConfiguration.objects.filter(team=self.team).count()
 
@@ -2935,11 +2938,13 @@ class TestLogsAlertAPI(APIBaseTest):
             assert response.json()["attr"] == field
             assert LogsAlertConfiguration.objects.filter(team=self.team).count() == alerts_before
 
-    @parameterized.expand([("labels",), ("annotations",)])
-    def test_a_source_owned_alert_rejects(self, field: str) -> None:
+    @parameterized.expand(
+        [("labels", {"team": "checkout"}), ("annotations", {"team": "checkout"}), ("send_resolved", False)]
+    )
+    def test_a_source_owned_alert_rejects(self, field: str, value: Any) -> None:
         created = self._create_on_logs()
 
-        response = self.client.patch(f"{self.base_url}{created['id']}/", {field: {"team": "checkout"}}, format="json")
+        response = self.client.patch(f"{self.base_url}{created['id']}/", {field: value}, format="json")
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
         assert response.json()["attr"] == field

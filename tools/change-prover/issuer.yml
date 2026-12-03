@@ -9,4 +9,6 @@ paths:
     - .github/workflows/dependency-proof-trigger.yml
     - .github/workflows/revert-proof.yml
     - .github/workflows/revert-proof-trigger.yml
+    - .github/workflows/timing-manifest-proof.yml
+    - .github/workflows/timing-manifest-proof-trigger.yml
     - .nvmrc
