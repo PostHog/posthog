@@ -33,8 +33,10 @@ _PUBLIC_TOKEN_FORMS = re.compile(r"phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-
 # A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
 _REPLAY_SESSION_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
-# A header holds several cookies, so the pairs after the first value go too.
-_COOKIE_PAIRS = re.compile(r"(?:;[ \t]*+[^\s;=,\"'<>\\]++=[^\s&#\"'<>\\,;]*+)*+")
+# A header holds several cookies, so the pairs after the first value go too. A cookie value may be quoted.
+_COOKIE_QUOTED_VALUE = re.compile(r"\"[^\"\s;\\]*+\"")
+_COOKIE_PAIRS = re.compile(r"(?:;[ \t]*+[^\s;=,\"'<>\\]++=(?:\"[^\"\s;\\]*+\"|[^\s&#\"'<>\\,;]*+))*+")
+_URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _VALUE = r"[^\s&#\"'<>\\,;]+"
 _QUOTE = r"\s*+(?:\\?[\"']\s*+)?+"
 _PARAM_START = r"(?:(?<=[?&#;])|(?<=%3[Ff])|(?<=%2[36]))"
@@ -92,7 +94,8 @@ def _redact_assignments(text: str) -> str:
         name = unquote(match["name"]).lower()
         if not is_credential_name(name) or (value := _CREDENTIAL_VALUE.match(text, position)) is None:
             continue
-        if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0]) is not None:
+        # A sentence can end right after the id, so trailing punctuation does not count against it.
+        if name == "sessionid" and _REPLAY_SESSION_ID.fullmatch(value[0].rstrip(".:)]")) is not None:
             continue
         authorization = name in _SCHEMED_NAMES
         scheme = value["scheme"] or ""
@@ -100,12 +103,21 @@ def _redact_assignments(text: str) -> str:
         custom_scheme = authorization and not scheme and value[0] != REDACTED
         if custom_scheme:
             position = _second_word_end(text, value.end())
-        elif name in _COOKIE_NAMES:
-            position = _COOKIE_PAIRS.match(text, value.end()).end()
+        # In a URL, a `;` after the value starts the next parameter, not another cookie.
+        elif name in _COOKIE_NAMES and not _URL_PARAMETER_START.search(
+            text, max(0, match.start("name") - 3), match.start("name")
+        ):
+            position = _cookie_end(text, value.end())
         else:
             position = value.end()
     parts.append(text[position:])
     return "".join(parts)
+
+
+def _cookie_end(text: str, start: int) -> int:
+    if text[start - 1 : start] == "=" and (quoted := _COOKIE_QUOTED_VALUE.match(text, start)) is not None:
+        start = quoted.end()
+    return _COOKIE_PAIRS.match(text, start).end()
 
 
 def _second_word_end(text: str, start: int) -> int:
