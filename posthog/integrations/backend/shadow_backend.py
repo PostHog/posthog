@@ -27,7 +27,14 @@ import structlog
 from posthog.credentials_service.callers import CredentialsCaller
 from posthog.dataclasses import frozen
 from posthog.integrations import rollout
-from posthog.integrations.backend.protocol import NewIntegration, RowFilter, RowScope, StorageBackend, TokenRefresh
+from posthog.integrations.backend.protocol import (
+    KindScope,
+    NewIntegration,
+    RowFilter,
+    RowScope,
+    StorageBackend,
+    TokenRefresh,
+)
 from posthog.integrations.backend.service_backend import ServiceBackend, ServiceIntegrationRecord, UnreturnedSecrets
 from posthog.integrations.backend.service_transport import (
     IntegrationKindForbidden,
@@ -75,6 +82,14 @@ SHADOW_ATTEMPTS = 1
 # The result of one read as plain data: one row or not found (get, find), rows (get_many, list), or a value (exists, count).
 ExpectedResult = Expected | NotFound | tuple[Expected, ...] | bool | int
 ObservedResult = Observed | NotFound | tuple[Observed, ...] | bool | int
+# Runs the read again on the shadow backend, with the scope narrowed to the enrolled kinds and, for
+# `get_many`, the ids of the enrolled rows that the primary returned.
+Repeat = Callable[[StorageBackend, RowScope, tuple[int, ...]], object]
+
+# Secret keys that `resolve` never returns, so the snapshot does not keep them. Keep in sync with
+# `exposedCredentials` in services/credentials-service/src/integrations/record.ts.
+WITHHELD_SECRET_KEYS = frozenset({"refresh_token"})
+WITHHELD_OAUTH_SECRET_KEYS = WITHHELD_SECRET_KEYS | {"client_secret"}
 
 
 @frozen
@@ -83,6 +98,7 @@ class _Sample:
 
     operation: str
     team_id: int
+    scope: RowScope
     # The kinds that the flags must hold. Empty means the read cannot be attributed to a kind.
     kinds: frozenset[str]
     # True when the result cannot be split by kind (one row, not found, or a value), so every kind must be enrolled.
@@ -90,19 +106,26 @@ class _Sample:
     expected: ExpectedResult = field(repr=False)
     # False for `get_many`, whose dict has no order.
     ordered: bool
-    # Runs the same read on the shadow backend.
-    repeat: Callable[[StorageBackend], object] = field(repr=False)
+    repeat: Repeat = field(repr=False)
     # True when the result had too many rows to copy. The job only counts `skipped_large` after the flag gate.
     too_large: bool = False
 
 
-def shadow_service_backend() -> ServiceBackend:
-    """The service backend of the shadow reads. A short timeout, no retry, and no cache of decrypted secrets."""
+def shadow_service_backend(*, session: requests.Session | None = None) -> ServiceBackend:
+    """The service backend of the shadow reads.
+
+    A short timeout, no retry and no cache of decrypted secrets. Each resolve token names the enrolled
+    kinds, so the service decrypts no row of another kind, and a list of more rows than a sample holds
+    stops before it resolves any secret.
+    """
     return ServiceBackend(
+        session=session,
         caller=CredentialsCaller.INTEGRATIONS_SHADOW,
         timeout_seconds=SHADOW_TIMEOUT_SECONDS,
         attempts=SHADOW_ATTEMPTS,
         cache_resolved=False,
+        claim_scope_kinds=True,
+        max_rows=MAX_TEAM_ROWS,
     )
 
 
@@ -153,11 +176,13 @@ class ShadowReadBackend:
     # Shadowed reads
 
     def get(self, scope: RowScope, *, team_id: int, id: int) -> IntegrationRecord:
-        def repeat(backend: StorageBackend) -> object:
-            return backend.get(scope, team_id=team_id, id=id)
+        def repeat(backend: StorageBackend, shadow_scope: RowScope, _ids: tuple[int, ...]) -> object:
+            return backend.get(shadow_scope, team_id=team_id, id=id)
 
         def admit() -> bool:
-            return self._get_limiter.admit(("get", team_id, id))
+            # The primary accepts `"12"` for 12, so both spellings share one limiter entry.
+            row_id = _canonical_id(id)
+            return row_id is not None and self._get_limiter.admit(("get", team_id, row_id))
 
         try:
             record = self.primary.get(scope, team_id=team_id, id=id)
@@ -170,16 +195,20 @@ class ShadowReadBackend:
 
     def get_many(self, scope: RowScope, *, team_id: int, ids: Sequence[int]) -> dict[int, IntegrationRecord]:
         records = self.primary.get_many(scope, team_id=team_id, ids=ids)
-        wanted = tuple(ids)
 
         def admit() -> bool:
-            # Every id starts its interval, also after one id is admitted.
-            admitted = [self._get_limiter.admit(("get_many", team_id, id)) for id in wanted]
+            # Keyed on the rows the primary returned, not on the requested ids, which have no bound. A
+            # result above the row limit is refused later, so the limiter needs one more key than that.
+            found = builtins.list(records)[: MAX_TEAM_ROWS + 1]
+            # Every row starts its interval, also after one row is admitted.
+            admitted = [self._get_limiter.admit(("get_many", team_id, row_id)) for row_id in found]
             return any(admitted)
 
-        self._offer(
-            "get_many", team_id, scope, admit, records, lambda b: b.get_many(scope, team_id=team_id, ids=wanted)
-        )
+        def repeat(backend: StorageBackend, shadow_scope: RowScope, row_ids: tuple[int, ...]) -> object:
+            # Only the enrolled rows that the primary returned, so the shadow resolves no other row.
+            return backend.get_many(shadow_scope, team_id=team_id, ids=row_ids)
+
+        self._offer("get_many", team_id, scope, admit, records, repeat)
         return records
 
     def find(self, scope: RowScope, row_filter: RowFilter) -> IntegrationRecord | None:
@@ -189,7 +218,7 @@ class ShadowReadBackend:
             scope,
             row_filter,
             NOT_FOUND if record is None else record,
-            lambda b: b.find(scope, row_filter),
+            lambda backend, shadow_scope, _ids: backend.find(shadow_scope, row_filter),
         )
         return record
 
@@ -202,19 +231,31 @@ class ShadowReadBackend:
             scope,
             row_filter,
             records,
-            lambda b: b.list(scope, row_filter, newest_first=newest_first),
+            lambda backend, shadow_scope, _ids: backend.list(shadow_scope, row_filter, newest_first=newest_first),
             newest_first=newest_first,
         )
         return records
 
     def exists(self, scope: RowScope, row_filter: RowFilter) -> bool:
         found = self.primary.exists(scope, row_filter)
-        self._offer_query("exists", scope, row_filter, found, lambda b: b.exists(scope, row_filter))
+        self._offer_query(
+            "exists",
+            scope,
+            row_filter,
+            found,
+            lambda backend, shadow_scope, _ids: backend.exists(shadow_scope, row_filter),
+        )
         return found
 
     def count(self, scope: RowScope, row_filter: RowFilter) -> int:
         counted = self.primary.count(scope, row_filter)
-        self._offer_query("count", scope, row_filter, counted, lambda b: b.count(scope, row_filter))
+        self._offer_query(
+            "count",
+            scope,
+            row_filter,
+            counted,
+            lambda backend, shadow_scope, _ids: backend.count(shadow_scope, row_filter),
+        )
         return counted
 
     # Primary only
@@ -286,7 +327,7 @@ class ShadowReadBackend:
         scope: RowScope,
         row_filter: RowFilter,
         result: object,
-        repeat: Callable[[StorageBackend], object],
+        repeat: Repeat,
         *,
         newest_first: bool = False,
     ) -> None:
@@ -297,7 +338,8 @@ class ShadowReadBackend:
 
         def admit() -> bool:
             where = json.dumps(dict(row_filter.where), sort_keys=True, default=str)
-            key: Hashable = (operation, team_id, scope, row_filter.external_id, where, newest_first)
+            # A hash, so the limiter keeps a fixed size per entry for filter values of any length.
+            key: Hashable = (operation, team_id, hash((scope, row_filter.external_id, where, newest_first)))
             return self._query_limiter.admit(key)
 
         self._offer(operation, team_id, scope, admit, result, repeat)
@@ -309,7 +351,7 @@ class ShadowReadBackend:
         scope: RowScope,
         admit: Callable[[], bool],
         result: object,
-        repeat: Callable[[StorageBackend], object],
+        repeat: Repeat,
     ) -> None:
         """Steps 1 to 6 of "Shadow reads" in the README. Each step catches its own errors, so none reaches the caller."""
         if _failed_or_false("off_everywhere", lambda: not self._flag_off_everywhere()):
@@ -336,6 +378,7 @@ class ShadowReadBackend:
         sample = _Sample(
             operation=operation,
             team_id=team_id,
+            scope=scope,
             kinds=kinds,
             every_kind_required=every_kind_required,
             expected=() if too_large else expected,
@@ -403,9 +446,15 @@ class ShadowReadBackend:
         """The same read on the shadow backend, or None after a failure that it counted."""
         try:
             with metrics.measure_duration():
-                answer = sample.repeat(self._shadow())
+                answer = sample.repeat(
+                    self._shadow(), _narrowed_scope(sample.scope, enrolled), _row_ids(sample, enrolled)
+                )
         except Exception as error:
-            if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
+            # When the primary found no row, a row of a kind that the token does not name is out of the
+            # scope too, so the service refusing it agrees with the primary.
+            if isinstance(error, IntegrationNotFound) and (
+                not isinstance(error, IntegrationKindForbidden) or sample.expected is NOT_FOUND
+            ):
                 return NOT_FOUND
             outcome = _service_error_outcome(error)
             _count_each(enrolled, outcome)
@@ -509,6 +558,29 @@ def _snapshot(result: object) -> ExpectedResult:
     return _expected(cast(IntegrationRecord, result))
 
 
+def _canonical_id(id: int | str) -> int | None:
+    # The primary converts an id with `int()` and finds no row when that fails.
+    try:
+        return int(id)
+    except (TypeError, ValueError):
+        return None
+
+
+def _narrowed_scope(scope: RowScope, enrolled: frozenset[str]) -> RowScope:
+    """The scope of the read, with only the enrolled kinds, so the shadow reads no row of another kind."""
+    if scope.kinds is None:
+        kinds = tuple(KindScope(kind=kind) for kind in sorted(enrolled))
+    else:
+        kinds = tuple(kind for kind in scope.kinds if kind.kind in enrolled)
+    return RowScope(kinds=kinds, source_rows=scope.source_rows)
+
+
+def _row_ids(sample: _Sample, enrolled: frozenset[str]) -> tuple[int, ...]:
+    if not isinstance(sample.expected, tuple):
+        return ()
+    return tuple(row.id for row in sample.expected if row.kind in enrolled)
+
+
 def _loaded_row_version(record: IntegrationRecord) -> int | None:
     # A deferred model field loads with a query on read. Only a value that the row already holds is used.
     loaded = getattr(record, "__dict__", None)
@@ -518,7 +590,11 @@ def _loaded_row_version(record: IntegrationRecord) -> int | None:
 
 def _expected(record: IntegrationRecord) -> Expected:
     config = record.config if isinstance(record.config, Mapping) else {}
-    readable, unreadable_keys = split_unreadable(copy.deepcopy(record.sensitive_config))
+    # Every key counts for `unreadable`, because the service refuses the whole row when one key is
+    # unreadable. Only the keys that `resolve` returns are copied.
+    readable, unreadable_keys = split_unreadable(record.sensitive_config)
+    withheld = WITHHELD_OAUTH_SECRET_KEYS if record.auth_type == "oauth" else WITHHELD_SECRET_KEYS
+    secrets = {key: copy.deepcopy(value) for key, value in readable.items() if key not in withheld}
     return Expected(
         id=record.id,
         team_id=record.team_id,
@@ -530,7 +606,7 @@ def _expected(record: IntegrationRecord) -> Expected:
         auth_type=record.auth_type,
         display_name=record.display_name,
         config=copy.deepcopy(dict(config)),
-        secrets=readable,
+        secrets=secrets,
         row_version=_loaded_row_version(record),
         unreadable=bool(unreadable_keys),
     )
@@ -585,6 +661,8 @@ def _service_error_outcome(error: Exception) -> ShadowOutcome:
     if isinstance(error, IntegrationServiceUnavailable | requests.Timeout | requests.ConnectionError):
         return ShadowOutcome.UNAVAILABLE
     if isinstance(error, IntegrationServiceError):
+        if error.code == "too_many_rows":
+            return ShadowOutcome.SKIPPED_LARGE
         if error.status == 403:
             return ShadowOutcome.FORBIDDEN
         if error.status == 429:

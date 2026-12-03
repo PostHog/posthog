@@ -15,7 +15,6 @@ from parameterized import parameterized
 from posthoganalytics import FeatureFlagResult
 from prometheus_client import REGISTRY
 
-from posthog.credentials_service.callers import CredentialsCaller
 from posthog.integrations import IntegrationManager, rollout
 from posthog.integrations.backend import (
     DjangoBackend,
@@ -27,6 +26,7 @@ from posthog.integrations.backend import (
 from posthog.integrations.backend.fake_backend import FakeBackend
 from posthog.integrations.backend.protocol import KindScope, NewIntegration, RowFilter, RowScope, StorageBackend
 from posthog.integrations.backend.service_backend import ServiceBackend
+from posthog.integrations.backend.shadow_backend import MAX_TEAM_ROWS, shadow_service_backend
 from posthog.integrations.contracts import (
     CrossTeamFilter,
     FrozenIntegrationRecord,
@@ -311,13 +311,23 @@ class TestShadowReadBackend(_ShadowTestBase):
             ("exists_match", "exists", {}, "match"),
             ("count_mismatch", "count", None, "mismatch"),
             ("get_many_match", "get_many", {}, "match"),
+            # `resolve` never returns a refresh token, so a service that returns one differs.
+            (
+                "withheld_secret_returned",
+                "withheld",
+                {"sensitive_config": {"access_token": "a", "refresh_token": "r"}},
+                "mismatch",
+            ),
         ]
     )
     def test_the_job_counts_the_outcome_of_the_compare(
         self, _name: str, read: str, changes: dict[str, Any] | None, outcome: str
     ) -> None:
         # A value that still looks like ciphertext after the decrypt is a secret Django cannot read.
-        sensitive_config = {"access_token": "gAAAAAnot-decryptable"} if read == "unreadable" else None
+        sensitive_config = {
+            "unreadable": {"access_token": "gAAAAAnot-decryptable"},
+            "withheld": {"access_token": "a", "refresh_token": "r"},
+        }.get(read)
         row = self._row("T1", sensitive_config=sensitive_config)
         if changes is not None:
             self._mirror(self.fake, row, **changes)
@@ -327,6 +337,7 @@ class TestShadowReadBackend(_ShadowTestBase):
         {
             "get": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
             "unreadable": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
+            "withheld": lambda: self.backend.get(SLACK, team_id=self.team.id, id=row.id),
             "list": lambda: self.backend.list(SLACK, team_filter),
             "find": lambda: self.backend.find(SLACK, team_filter),
             "exists": lambda: self.backend.exists(SLACK, team_filter),
@@ -498,6 +509,16 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         assert len(self.shadow.calls) == 1 + repeats
 
+    def test_both_spellings_of_an_id_share_one_limiter_entry(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+
+        self.backend.get(SLACK, team_id=self.team.id, id=cast(int, str(row.id)))
+        self.backend.get(SLACK, team_id=self.team.id, id=row.id)
+        self.worker.drain()
+
+        assert self.shadow.calls == ["get"]
+
     @parameterized.expand(
         [
             ("create", lambda b, t, r: b.create(NewIntegration(team_id=t, kind="slack", external_id="N", config={}))),
@@ -572,15 +593,81 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         self.session: Any = self.stub
 
     def _backend(self) -> ShadowReadBackend:
-        # The same options as `shadow_service_backend`, with the session of the test.
-        shadow = ServiceBackend(
-            session=self.session,
-            caller=CredentialsCaller.INTEGRATIONS_SHADOW,
-            timeout_seconds=2,
-            attempts=1,
-            cache_resolved=False,
-        )
-        return self._wrapper(shadow)
+        return self._wrapper(shadow_service_backend(session=self.session))
+
+    def _resolved_refs(self) -> list[list[str]]:
+        return [claims["refs"] for _method, path, claims, _headers in self.stub.calls if path == "/resolve"]
+
+    def test_the_shadow_resolves_only_the_enrolled_kinds(self) -> None:
+        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack"]}
+        slack = self._row("T1")
+        self._mirror(self.fake, slack)
+        self._mirror(self.fake, self._row("G1", kind="github"))
+        before = _sample("slack", "match")
+
+        self._backend().list(EVERY_KIND, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert _sample("slack", "match") - before == 1
+        assert {tuple(claims.get("kinds", ())) for _m, _p, claims, _h in self.stub.calls} == {("slack",)}
+        assert self._resolved_refs() == [[str(slack.id)]]
+
+    def test_get_many_resolves_only_the_rows_the_primary_returned(self) -> None:
+        row = self._row("T1")
+        self._mirror(self.fake, row)
+        before = _sample("slack", "match")
+
+        self._backend().get_many(SLACK, team_id=self.team.id, ids=[row.id, *range(10**6, 10**6 + 500)])
+        self.worker.drain()
+
+        assert (_sample("slack", "match") - before, self._resolved_refs()) == (1, [[str(row.id)]])
+
+    def test_a_get_of_a_row_of_another_kind_matches_without_decrypting_it(self) -> None:
+        github = self._row("G1", kind="github")
+        self._mirror(self.fake, github)
+        before = _sample("slack", "match")
+
+        with self.assertRaises(IntegrationNotFound):
+            self._backend().get(SLACK, team_id=self.team.id, id=github.id)
+        self.worker.drain()
+
+        # The token names only slack, so the service refuses the github row before it decrypts it.
+        resolve_kinds = [claims.get("kinds") for _m, path, claims, _h in self.stub.calls if path == "/resolve"]
+        assert (_sample("slack", "match") - before, resolve_kinds) == (1, [["slack"]])
+
+    def test_a_service_list_above_the_row_limit_resolves_nothing(self) -> None:
+        self._mirror(self.fake, self._row("T1"))
+        for index in range(MAX_TEAM_ROWS):
+            self.fake.seed(team_id=self.team.id, kind="slack", external_id=f"S{index}")
+        before = _sample("slack", "skipped_large")
+
+        self._backend().list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        assert (_sample("slack", "skipped_large") - before, self._resolved_refs()) == (1, [])
+
+    def test_a_listed_row_of_another_team_is_not_resolved(self) -> None:
+        self._row("T1")
+        page = {
+            "results": [
+                {
+                    "team_id": self.team.id + 1,
+                    "reference": "5",
+                    "legacy_id": 5,
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                }
+            ],
+            "next": None,
+        }
+        session = _CannedSession(response(200, page))
+        self.session = session
+        before = _sample("slack", "error")
+
+        self._backend().list(SLACK, RowFilter(team_id=self.team.id))
+        self.worker.drain()
+
+        # Only the list request: no resolve token names the other team.
+        assert (_sample("slack", "error") - before, len(session.timeouts)) == (1, 1)
 
     @parameterized.expand(
         [
