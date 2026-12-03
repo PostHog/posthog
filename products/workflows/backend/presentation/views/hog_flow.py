@@ -77,7 +77,6 @@ from posthog.permissions import (
     get_authenticator_scoped_team_ids,
     get_authenticator_scopes,
     is_service_auth,
-    request_subject,
 )
 from posthog.ph_client import feature_enabled_or_false
 from posthog.plugins.plugin_server_api import (
@@ -4153,7 +4152,7 @@ def _refuse_launch_without_experiment_access(context: dict[str, Any], team: Team
     if not authorization.check(
         resource=Resource(type=ResourceType.EXPERIMENT, project_id=team.pk),
         action=Action.EDIT,
-        subject=request_subject(request),
+        subject=Subject(user_id=user.pk),
     ):
         raise serializers.ValidationError(
             {"actions": "Publishing an A/B test starts an experiment. Ask for edit access to experiments."}
