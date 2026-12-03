@@ -56,11 +56,11 @@ REGION_PROXY_RATE_LIMIT = "300/minute"
 # Matches the state parameter allowed by the auth endpoint's RFC 7636 spec.
 SAFE_STATE_RE = re.compile(r"^[A-Za-z0-9_\-]{1,256}$")
 CODE_CHALLENGE_RE = re.compile(r"[A-Za-z0-9_\-]+")
-AUTH_CODE_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
+SINGLE_USE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 
 
-def is_well_formed_auth_code(code: object) -> TypeGuard[str]:
-    return isinstance(code, str) and AUTH_CODE_RE.fullmatch(code) is not None
+def is_well_formed_token(token: object) -> TypeGuard[str]:
+    return isinstance(token, str) and SINGLE_USE_TOKEN_RE.fullmatch(token) is not None
 
 
 # Mirrors PersonalAPIKey.label's CharField(max_length=40) - keep in sync if that ever changes.

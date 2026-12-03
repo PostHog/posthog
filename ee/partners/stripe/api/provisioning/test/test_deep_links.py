@@ -25,6 +25,11 @@ class TestDeepLinks(StripeProvisioningTestBase):
             timeout=600,
         )
 
+    def test_malformed_token_is_rejected_without_a_cache_read(self):
+        with patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()):
+            res = self.client.get(f"{LOGIN_URL}?token={'a' * 129}")
+        assert res["Location"] == "/?error=expired_or_invalid_token"
+
     def test_failed_link_read_keeps_the_token_out_of_the_error_report(self):
         with (
             patch("ee.partners.stripe.api.provisioning.login.provisioning_cache", UnreachableCache()),

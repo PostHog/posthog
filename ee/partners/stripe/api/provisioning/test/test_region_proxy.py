@@ -167,7 +167,7 @@ class TestRegionProxy(StripeProvisioningTestBase):
 
         with (
             patch("ee.partners.stripe.api.provisioning.region_proxy.get_instance_region", return_value="US"),
-            patch("ee.partners.stripe.api.provisioning.region_proxy.provisioning_cache", _unreachable_cache()),
+            patch("ee.partners.stripe.api.provisioning.region_proxy.cache", _unreachable_cache()),
             patch("ee.partners.stripe.api.provisioning.region_proxy.requests.request") as proxied,
         ):
             res = self._get_signed_with_bearer(f"{BASE_PATH}/provisioning/resources/{self.team.id}", token=token)

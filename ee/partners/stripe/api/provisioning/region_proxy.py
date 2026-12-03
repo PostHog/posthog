@@ -23,7 +23,10 @@ from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from django.conf import settings
+from django.core.cache import cache
+from django.core.cache.backends.base import BaseCache
 from django.http import HttpRequest, HttpResponse
+from django.utils.connection import ConnectionProxy
 
 import requests
 import structlog
@@ -35,7 +38,7 @@ from posthog.utils import get_instance_region
 
 from ee.partners.stripe.api.provisioning import AUTH_CODE_CACHE_PREFIX
 from ee.partners.stripe.api.provisioning.analytics import capture_region_proxy_event
-from ee.partners.stripe.api.provisioning.constants import is_well_formed_auth_code, provisioning_cache
+from ee.partners.stripe.api.provisioning.constants import is_well_formed_token, provisioning_cache
 
 logger = structlog.get_logger(__name__)
 
@@ -166,7 +169,7 @@ def _proxy_to_region(request: HttpRequest, target_domain: str) -> HttpResponse:
 _CACHE_UNAVAILABLE = object()
 
 
-def _cache_get(key: str) -> Any:
+def _cache_get(store: BaseCache | ConnectionProxy, key: str) -> Any:
     """Read from the cache, returning ``_CACHE_UNAVAILABLE`` on a backend failure.
 
     The proxy decides whether to forward before authentication or DRF's
@@ -175,7 +178,7 @@ def _cache_get(key: str) -> Any:
     for its own check instead.
     """
     try:
-        return provisioning_cache.get(key)
+        return store.get(key)
     except Exception:
         logger.warning("stripe_provisioning.proxy.cache_unavailable", operation="get")
         return _CACHE_UNAVAILABLE
@@ -184,7 +187,7 @@ def _cache_get(key: str) -> Any:
 def _cache_set(key: str, value: Any, timeout: int) -> None:
     """Best-effort memo: losing it costs the next request a DB lookup, nothing more."""
     try:
-        provisioning_cache.set(key, value, timeout=timeout)
+        cache.set(key, value, timeout=timeout)
     except Exception:
         logger.warning("stripe_provisioning.proxy.cache_unavailable", operation="set")
 
@@ -203,9 +206,9 @@ def _should_proxy_token_lookup(request: HttpRequest, current_region: str) -> boo
 
     if grant_type == "authorization_code":
         code = payload.get("code", "")
-        if not is_well_formed_auth_code(code):
+        if not is_well_formed_token(code):
             return False
-        cached = _cache_get(f"{AUTH_CODE_CACHE_PREFIX}{code}")
+        cached = _cache_get(provisioning_cache, f"{AUTH_CODE_CACHE_PREFIX}{code}")
         # An unreachable cache can't confirm the code is local, and handling it
         # here would need that same cache to succeed. Forwarding gives a code
         # minted in the other region a working path, and turns one minted here
@@ -230,7 +233,8 @@ def _bearer_exists_locally(token_value: str) -> bool:
     # is sufficient - rainbow tables against 2^256 random inputs are a non-issue.
     token_hash = hashlib.sha256(token_value.encode("utf-8")).hexdigest()
     cache_key = f"{BEARER_EXISTS_CACHE_PREFIX}{token_hash}"
-    cached = _cache_get(cache_key)
+    # A replica miss on this memo costs one DB lookup, so it stays off the primary-only provisioning cache.
+    cached = _cache_get(cache, cache_key)
     if cached is not None and cached is not _CACHE_UNAVAILABLE:
         return bool(cached)
 

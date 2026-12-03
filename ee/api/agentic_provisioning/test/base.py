@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
 from posthog.test.base import APIBaseTest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from django.conf import settings
 from django.core.cache import caches
@@ -126,9 +126,16 @@ def use_lagging_redis_replica(test: "TestCase", region_proxy_module: str) -> Non
     test.enterContext(override_settings(CACHES={**settings.CACHES, **lagging, PROVISIONING_CACHE_ALIAS: primary_only}))
     test.addCleanup(_delete_lagging_replica_keys)
     test.enterContext(patch(f"{region_proxy_module}.get_instance_region", return_value="US"))
-    test.enterContext(
-        patch(f"{region_proxy_module}.requests.request", side_effect=AssertionError("forwarded to the other region"))
-    )
+    test.enterContext(patch(f"{region_proxy_module}.requests.request", side_effect=_other_region))
+
+
+def _other_region(*, url: str, **_kwargs: Any) -> MagicMock:
+    if "/oauth/token" in url:
+        raise AssertionError("forwarded an auth code to the other region")
+    body = {"error": "invalid_token"}
+    response = MagicMock(status_code=401, content=json.dumps(body).encode(), headers={})
+    response.json.return_value = body
+    return response
 
 
 def _delete_lagging_replica_keys() -> None:

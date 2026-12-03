@@ -53,7 +53,7 @@ from ee.partners.stripe.api.provisioning.constants import (
     PAY_AS_YOU_GO_SERVICE_ID,
     STRIPE_CONTRACTED_SCOPES,
     SUPPORTED_VERSIONS,
-    is_well_formed_auth_code,
+    is_well_formed_token,
     provisioning_cache,
 )
 from ee.partners.stripe.api.provisioning.core import (
@@ -302,7 +302,7 @@ class OAuthTokenView(StripeProvisioningAPIView):
         if not code:
             capture_provisioning_event("token_exchange", "missing_code", grant_type="authorization_code")
             raise SpecError("invalid_request", "code is required")
-        if not is_well_formed_auth_code(code):
+        if not is_well_formed_token(code):
             capture_provisioning_event("token_exchange", "invalid_code", grant_type="authorization_code")
             raise SpecError("invalid_grant", "Invalid or expired authorization code")
 
