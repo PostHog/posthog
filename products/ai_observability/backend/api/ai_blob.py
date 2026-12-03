@@ -15,6 +15,7 @@ from rest_framework.request import Request
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.streaming import ClosableAsyncStream, streaming_response
+from posthog.models.uploaded_media import is_inline_safe_content_type
 from posthog.storage import object_storage
 from posthog.storage.object_storage import ObjectStorageRangeNotSatisfiable, StoredObjectStream
 
@@ -29,9 +30,29 @@ from products.ai_observability.backend.facade.limits import get_ai_event_limits
 if TYPE_CHECKING:
     from posthog.models import User
 
-SCRIPTABLE_IMAGE_MIMES = {"image/svg+xml"}
-INLINE_MIME_PREFIXES = ("image/", "audio/", "video/")
-INLINE_MIMES = {"application/pdf"}
+# The sender of an event declares a blob's type, so only exact types a browser renders without
+# running script are served inline. Images beyond these come from the uploaded media allowlist.
+INLINE_MIMES = frozenset(
+    {
+        "image/heic",
+        "image/heif",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4",
+        "audio/aac",
+        "audio/ogg",
+        "audio/opus",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/webm",
+        "audio/flac",
+        "video/mp4",
+        "video/webm",
+        "video/ogg",
+        "video/quicktime",
+        "application/pdf",
+    }
+)
 SINGLE_BYTE_RANGE = re.compile(r"^bytes=(\d+-\d*|-\d+)$")
 CACHE_CONTROL = "private, max-age=86400, immutable"
 STREAM_RETRY_AFTER_SECONDS = "5"
@@ -40,9 +61,7 @@ ETAG_PRECONDITION_HEADERS = ("HTTP_IF_MATCH", "HTTP_IF_NONE_MATCH")
 
 def _disposition(content_type: str | None) -> tuple[str, bool]:
     base_type = (content_type or "").split(";")[0].strip().lower()
-    is_inline = base_type not in SCRIPTABLE_IMAGE_MIMES and (
-        base_type.startswith(INLINE_MIME_PREFIXES) or base_type in INLINE_MIMES
-    )
+    is_inline = is_inline_safe_content_type(base_type) or base_type in INLINE_MIMES
     return (base_type, False) if is_inline else ("application/octet-stream", True)
 
 
