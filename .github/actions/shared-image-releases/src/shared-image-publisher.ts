@@ -11,7 +11,6 @@ import {
 
 export interface PublisherBudgets extends Omit<HistoryBudgets, 'retryDelaysMs'>, RegistryBudgets {
   retryDelaysMs?: number[]
-  maxChannels: number
   concurrency: number
   totalMs: number
   channelMs: number
@@ -203,7 +202,7 @@ async function advanceChannel(selected: ResolvedChannel, force: string[], contex
 export async function publishChannels(options: PublisherOptions): Promise<ChannelResult[]> {
   if (!/^[0-9]{12}\.dkr\.ecr\.[a-z]{2}(?:-[a-z]+)+-[0-9]+\.amazonaws\.com$/.test(options.registry)) throw new Error('Invalid authenticated ECR registry hostname')
   const {budgets} = options
-  for (const name of ['fetchMs', 'comparisonMs', 'maxBuffer', 'registryMs', 'copySeconds', 'readbackSeconds', 'maxChannels', 'concurrency', 'totalMs', 'channelMs'] as const) {
+  for (const name of ['fetchMs', 'comparisonMs', 'maxBuffer', 'registryMs', 'copySeconds', 'readbackSeconds', 'concurrency', 'totalMs', 'channelMs'] as const) {
     const value = budgets[name]
     if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid publisher budget: ${name}`)
   }
@@ -226,7 +225,6 @@ export async function publishChannels(options: PublisherOptions): Promise<Channe
     }))
   )
   const requests = validateRequests(policy, options.force, options.bootstrap, channels.map(channel => channel.key))
-  if (channels.length > budgets.maxChannels) throw new Error(`Channel fan-out ${channels.length} exceeds budget ${budgets.maxChannels}`)
   const seeds = new Map<string, Bootstrap>(requests.bootstrap?.map(seed => [seed.channel, seed]))
   const selected = requests.bootstrap ? channels.filter(channel => seeds.has(channel.key)) : channels
   const results: ChannelResult[] = []

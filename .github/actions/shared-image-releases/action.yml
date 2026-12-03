@@ -18,7 +18,7 @@ inputs:
         description: Verified ordered alias for the executing revision
         required: false
     shared-image-budgets:
-        description: Numeric fetch, comparison, registry, copy, readback, fan-out and total budgets
+        description: Numeric fetch, comparison, registry, copy, readback, concurrency, channel and total budgets
         required: false
     shared-image-regctl:
         description: Absolute path to the checksum-verified regctl executable
