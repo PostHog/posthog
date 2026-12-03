@@ -14,7 +14,7 @@ import { dayjs } from 'lib/dayjs'
 import { pluralize } from 'lib/utils/strings'
 
 import { PanelHostContext } from '../panels/core/panelHostContext'
-import { AnnotationsContext } from './annotationsContext'
+import { useAnnotationsContext } from './annotationsContext'
 import type { ChartAnnotation } from './annotationSettings'
 
 const COLLAPSED_COUNT = 4
@@ -87,7 +87,7 @@ function singleEmoji(annotations: ChartAnnotation[]): string | null {
 }
 
 export function AnnotationMarkers(): JSX.Element | null {
-    const context = useContext(AnnotationsContext)
+    const context = useAnnotationsContext()
     const { scales, dimensions, labels, axis } = useChartLayout()
     const timezone = useContext(PanelHostContext).timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
     const inZone = (value: string | number): dayjs.Dayjs => dayjs(value).tz(timezone)

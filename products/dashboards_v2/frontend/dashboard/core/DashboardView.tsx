@@ -20,8 +20,7 @@ import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia,
 import { pngHoggie } from 'lib/brand/hoggies'
 import { getJSHeapMemory } from 'lib/utils/dom'
 
-import { type AnnotationActions, AnnotationsContext } from '../../annotations/annotationsContext'
-import type { ChartAnnotation } from '../../annotations/annotationSettings'
+import { AnnotationsContext, useAnnotationsContext } from '../../annotations/annotationsContext'
 import { FilterBar } from '../../filters/bar/FilterBar'
 import {
     type ActiveFilters,
@@ -182,12 +181,6 @@ export type DashboardViewProps = DashboardController & {
     header?: ReactNode
     /** The project's timezone, which charts draw their time axes in. Left out, it is the browser's. */
     timezone?: string
-    /**
-     * Annotations time-series charts can mark, such as the project's. Left out, charts draw none and the menus offer no
-     * annotation settings. Keep the array stable between renders, or every chart redraws.
-     */
-    annotations?: ChartAnnotation[]
-    annotationActions?: AnnotationActions
 }
 
 /** A whole dashboard: tabs and grid. Its own state is only what the screen and a drag in progress decide. */
@@ -242,14 +235,7 @@ function EmptyTab({ gridId, canAdd }: { gridId: string; canAdd: boolean }): JSX.
     )
 }
 
-function DashboardViewContent({
-    header,
-    surface,
-    timezone,
-    annotations,
-    annotationActions,
-    ...props
-}: DashboardViewProps): JSX.Element {
+function DashboardViewContent({ header, surface, timezone, ...props }: DashboardViewProps): JSX.Element {
     const controller = useStableController(props)
     const { width, containerRef, mounted } = useContainerWidth()
     const stacked = width > 0 && width < GRID.stackBelowPx
@@ -438,9 +424,11 @@ function DashboardViewContent({
 
     useUndoShortcut(history, isAbleTo)
     const boardAnnotationSettings = props.dashboard.annotations
+    // A host turns annotations on by wrapping the view in a provider, such as `ProjectAnnotations`; the board adds its settings.
+    const hostAnnotations = useAnnotationsContext()
     const annotationsValue = useMemo(
-        () => (annotations ? { ...annotationActions, annotations, settings: boardAnnotationSettings ?? {} } : null),
-        [annotations, annotationActions, boardAnnotationSettings]
+        () => (hostAnnotations ? { ...hostAnnotations, settings: boardAnnotationSettings ?? {} } : null),
+        [hostAnnotations, boardAnnotationSettings]
     )
 
     return (

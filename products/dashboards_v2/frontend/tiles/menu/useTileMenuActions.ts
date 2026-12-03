@@ -1,11 +1,10 @@
 import posthog from 'posthog-js'
-import { useContext } from 'react'
 
 // TODO(2026-11-27): Replace with quill once it can; the app does not mount quill's ToastProvider yet.
 // oxlint-disable-next-line no-restricted-imports
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 
-import { AnnotationsContext } from '../../annotations/annotationsContext'
+import { useAnnotationsContext } from '../../annotations/annotationsContext'
 import { exportActions } from '../../dashboard/actions/dashboardImage'
 import { jsonEntries, tileDocument } from '../../dashboard/actions/dashboardJson'
 import { useDashboard } from '../../dashboard/core/dashboardContext'
@@ -30,7 +29,7 @@ import { backgroundColorAction, colorThemeAction, showAction } from './appearanc
  */
 export function useContentTileActions(id: string, panel: SavedPanel): MenuAction[] {
     const { panels, disabledReasonFor, onEdit, tileActions, refreshTile } = useDashboard()
-    const annotationDefaults = useContext(AnnotationsContext)?.settings
+    const annotationDefaults = useAnnotationsContext()?.settings
     const definition = findPanel(panels, panel.type)
     const actions = useTileImageActions(id)
     if (definition?.refreshable(panel)) {

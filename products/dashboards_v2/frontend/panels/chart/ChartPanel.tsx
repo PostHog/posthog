@@ -4,7 +4,7 @@ import clsx from 'clsx'
 import { Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { AnnotationMarkers } from '../../annotations/AnnotationMarkers'
-import { AnnotationsContext } from '../../annotations/annotationsContext'
+import { AnnotationsContext, useAnnotationsContext } from '../../annotations/annotationsContext'
 import { mergeAnnotationSettings } from '../../annotations/annotationSettings'
 import { COMPARE_FILTER_TYPE } from '../../filters/compare/compareFilterSpec'
 import { FilterControlsContext, FiltersContext } from '../../filters/filtersContext'
@@ -132,7 +132,7 @@ function ChartData({
     defaultClick?: string
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
-    const annotations = useContext(AnnotationsContext)
+    const annotations = useAnnotationsContext()
     const ownAnnotations = panel.config.annotations
     const chartAnnotations = useMemo(
         () =>

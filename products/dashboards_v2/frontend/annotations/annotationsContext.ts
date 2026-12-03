@@ -1,4 +1,4 @@
-import { createContext } from 'react'
+import { createContext, useContext } from 'react'
 
 import type { AnnotationSettings, ChartAnnotation } from './annotationSettings'
 
@@ -14,3 +14,7 @@ export type ChartAnnotations = AnnotationActions & {
 }
 
 export const AnnotationsContext = createContext<ChartAnnotations | null>(null)
+
+export function useAnnotationsContext(): ChartAnnotations | null {
+    return useContext(AnnotationsContext)
+}
