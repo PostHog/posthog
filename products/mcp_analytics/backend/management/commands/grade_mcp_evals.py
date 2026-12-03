@@ -4,7 +4,7 @@ The same trials can be graded again by other graders to compare them. ``judge`` 
 through the AI gateway, which ``run_mcp_evals`` says how to reach. ``jev`` sends the request,
 the success criteria and the agent's answer to a System One model. On TypeSafe, which is approved
 only for experiments that send no customer data, grade runs against synthetic or PostHog-owned
-projects.
+projects. The scenario text is data too, so ``jev`` refuses scenarios drafted from recorded usage.
 """
 
 import json
@@ -77,6 +77,8 @@ class Command(BaseCommand):
         if missing:
             raise CommandError(f"report has trials for scenarios it does not record: {', '.join(missing)}")
 
+        _keep_recorded_text_from_jev(names, run)
+
         judge_model = cast(str, options["judge_model"])
         grader_settings = GraderSettings(
             judge_model=judge_model, allow_recorded_prompts=cast(bool, options["allow_recorded_prompts"])
@@ -124,3 +126,12 @@ async def _grade_all(
             return await grade_trial(scenarios[trial.scenario_id], trial, graders)
 
     return tuple(await asyncio.gather(*(bounded(trial) for trial in trials)))
+
+
+def _keep_recorded_text_from_jev(names: list[str], run: AgentRunReport) -> None:
+    recorded = sorted(scenario.id for scenario in run.scenarios if scenario.source == "recorded")
+    if "jev" in names and recorded:
+        raise CommandError(
+            f"jev cannot grade {', '.join(recorded)}: scenarios drafted from recorded usage can quote "
+            "a customer, and TypeSafe may receive no customer data"
+        )
