@@ -411,12 +411,12 @@ class TestMiddlewareVerification(BaseTest):
         assert isinstance(response, HttpResponseRedirect)
         self.assertIn("accounts.google.com", response.url)
 
+    @parameterized.expand([(ADMIN_API_PATH,), ("/admin/auth_check",)])
     @override_settings(
         ADMIN_AUTH_GOOGLE_OAUTH2_KEY="test_client_id",
         ADMIN_AUTH_GOOGLE_OAUTH2_SECRET="test_secret",
         ADMIN_OAUTH2_COOKIE_SECURE=False,
     )
-    @parameterized.expand([(ADMIN_API_PATH,), ("/admin/auth_check",)])
     def test_unverified_status_paths_return_403_without_starting_sign_in(self, path):
         # No /admin/api/ route exists right now, but the middleware still branches on that
         # prefix (ee/middleware.py) to answer 403 instead of redirecting to Google. The
