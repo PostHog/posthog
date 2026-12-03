@@ -505,6 +505,43 @@ export const SavedViews: Story = {
     },
 }
 
+export const CascadingDropdown: Story = {
+    beforeEach: () => {
+        const report = structuredClone(layout)
+        const week = report.blocks.find((block) => block.variable === 'week')!
+        Object.assign(week, {
+            input_kind: 'query_select',
+            node_id: 'growth-table',
+            option_column: 'week',
+            title: 'Week from results',
+        })
+        report.blocks = report.blocks.filter((block) => block.kind !== 'cell' || block.node_id !== 'growth-table')
+        saved = { ...saved, app_draft: report, app_published: report }
+    },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=app` },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByLabelText('Week from results', {}, { timeout: 60000 }))
+        await userEvent.click(await within(document.body).findByText('2026-10-05'))
+        await waitFor(() => expect(canvas.getByLabelText('Week from results')).toHaveTextContent('2026-10-05'))
+    },
+}
+
+export const DateRange: Story = {
+    beforeEach: () => {
+        const report = structuredClone(layout)
+        const range = report.blocks.find((block) => block.variable === 'week')!
+        Object.assign(range, {
+            title: 'Reporting period',
+            input_kind: 'date_range',
+            end_variable: 'end_week',
+            width: 6,
+        })
+        saved = { ...saved, app_draft: report, app_published: report }
+    },
+    parameters: { pageUrl: `${urls.notebook(SHORT_ID)}?view=app` },
+}
+
 export const Notebook: Story = {
     parameters: { pageUrl: urls.notebook(SHORT_ID), testOptions: { waitForSelector: '.MarkdownNotebook' } },
     beforeEach: () => {

@@ -20,6 +20,7 @@ from parameterized import parameterized
 
 from posthog.api.authentication import password_reset_token_generator
 from posthog.constants import AvailableFeature
+from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
 from posthog.models import Comment, Organization, Team, User
 from posthog.models.app_metrics2.sql import TRUNCATE_APP_METRICS2_TABLE_SQL
 from posthog.models.messaging import MessagingRecord, get_email_hashes
@@ -41,7 +42,6 @@ from posthog.tasks.email import (
     send_email_verification_code,
     send_external_data_failure_digest,
     send_fatal_plugin_error,
-    send_feature_flags_secure_api_key_exposed,
     send_hog_function_disabled,
     send_hog_function_filters_uncompilable,
     send_hog_functions_daily_digest,
@@ -134,6 +134,10 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
         assert len(mocked_email_messages) == 1
         assert mocked_email_messages[0].send.call_count == 1
         assert mocked_email_messages[0].html_body
+        message = mocked_email_messages[0]
+        assert message.campaign_key == f"invite_email_{invite_analytics_id(invite.id)}"
+        assert message.to[0]["distinct_id"] == invite_distinct_id(invite.id)
+        assert str(invite.id) not in message.campaign_key + message.to[0]["distinct_id"]
 
     def test_send_invite_delegation_uses_dedicated_template_and_subject(self, MockEmailMessage: MagicMock) -> None:
         """Delegation invites route to the delegation_invite template with a custom subject."""
@@ -247,27 +251,6 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
 
         assert len(mocked_email_messages) == 2
         assert (mocked_email_messages[0].campaign_key == mocked_email_messages[1].campaign_key) is deduped
-
-    @parameterized.expand([(True, False), (False, True), (False, False)])
-    def test_feature_flags_key_exposed_email_carries_signing_secret_replacement(
-        self, MockEmailMessage: MagicMock, replaced: bool, grace_window_ended: bool
-    ) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
-        self.organization_membership.save()
-
-        send_feature_flags_secure_api_key_exposed(
-            self.team.id, "phs_...abc123", "", signing_secret_replaced=replaced, grace_window_ended=grace_window_ended
-        )
-
-        assert len(mocked_email_messages) == 1
-        message = mocked_email_messages[0]
-        # Cloud sends render from message.properties alone (the Workflows template), so
-        # the flags must reach them, and the Django paragraphs must track them too.
-        assert message.properties["signing_secret_replaced"] is replaced
-        assert message.properties["grace_window_ended"] is grace_window_ended
-        assert ("We replaced it" in message.html_body) is replaced
-        assert ("We removed it immediately" in message.html_body) is grace_window_ended
 
     @parameterized.expand(
         [
@@ -2415,7 +2398,38 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
             message.properties["url"]
             == f"{settings.SITE_URL}/project/{self.team.pk}/settings/environment-secret-api-keys"
         )
+        assert (
+            message.properties["conversations_settings_url"]
+            == f"{settings.SITE_URL}/project/{self.team.pk}/settings/environment-conversations"
+        )
         assert message.html_body
+
+    @parameterized.expand([(True, False), (False, True), (False, False)])
+    def test_project_secret_key_exposed_email_carries_signing_secret_replacement(
+        self, MockEmailMessage: MagicMock, replaced: bool, grace_window_ended: bool
+    ) -> None:
+        mocked_email_messages = mock_email_messages(MockEmailMessage)
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        key, _ = create_project_secret_api_key(team=self.team, created_by=self.user, label="Production key")
+
+        send_project_secret_api_key_exposed(
+            self.team.id,
+            key.id,
+            "phs_...abcd",
+            "",
+            signing_secret_replaced=replaced,
+            grace_window_ended=grace_window_ended,
+        )
+
+        assert len(mocked_email_messages) == 1
+        message = mocked_email_messages[0]
+        # Cloud sends render from message.properties alone (the Workflows template), so
+        # the flags must reach them, and the Django paragraphs must track them too.
+        assert message.properties["signing_secret_replaced"] is replaced
+        assert message.properties["grace_window_ended"] is grace_window_ended
+        assert ("We replaced it" in message.html_body) is replaced
+        assert ("We removed it immediately" in message.html_body) is grace_window_ended
 
     def test_send_project_secret_api_key_exposed_respects_opt_out(self, MockEmailMessage: MagicMock) -> None:
         mocked_email_messages = mock_email_messages(MockEmailMessage)

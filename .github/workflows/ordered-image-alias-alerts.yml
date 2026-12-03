@@ -7,6 +7,8 @@ on:
             - Build and deploy node container image
             - Build and deploy rust container images
             - Credentials Service Container Image CD
+            - LLM Analytics Container Image CD
+            - AEO Container Image CD
         types: [completed]
         branches: [master]
 

@@ -1,4 +1,14 @@
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@posthog/quill'
+import { IconInfo } from '@posthog/icons'
+import {
+    Button,
+    Card,
+    CardContent,
+    CardHeader,
+    CardTitle,
+    Tooltip,
+    TooltipContent,
+    TooltipTrigger,
+} from '@posthog/quill'
 
 import { humanFriendlyCurrency } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
@@ -13,6 +23,15 @@ import { engineLabel } from './utils'
 // A maximum from the 90th-percentile cost per check, since most checks cost less and a budget needs the top end.
 const upTo = ({ high }: CostRange, precision: number): string => `up to about ${humanFriendlyCurrency(high, precision)}`
 
+const Info = ({ label, children }: { label: string; children: string }): JSX.Element => (
+    <Tooltip>
+        <TooltipTrigger delay={0} render={<Button size="icon-xs" aria-label={label} />}>
+            <IconInfo />
+        </TooltipTrigger>
+        <TooltipContent className="max-w-80">{children}</TooltipContent>
+    </Tooltip>
+)
+
 export const AiVisibilitySetupCostPanel = ({
     prompts,
     engines,
@@ -25,13 +44,14 @@ export const AiVisibilitySetupCostPanel = ({
     return (
         <Card size="sm" data-attr="ai-visibility-setup-cost-panel" data-checks={estimate.checksPerRun}>
             <CardHeader>
-                <CardTitle role="heading" aria-level={4}>
+                <CardTitle role="heading" aria-level={4} className="flex items-center gap-1">
                     Estimated cost
+                    <Info label="About the estimated cost">
+                        Each check asks the engine with web search on. It runs its own searches and reads the pages, so
+                        you see the same answer your buyers see, and that's what a check pays for. Keywords don't add
+                        checks.
+                    </Info>
                 </CardTitle>
-                <CardDescription>
-                    Each check asks the engine with web search on. It runs its own searches and reads the pages, so you
-                    see the same answer your buyers see, and that's what a check pays for. Keywords don't add checks.
-                </CardDescription>
             </CardHeader>
             <CardContent className="flex flex-col gap-4">
                 <ul className="m-0 flex list-none flex-col gap-3 p-0">
@@ -70,7 +90,16 @@ export const AiVisibilitySetupCostPanel = ({
                         <dd className="m-0 tabular-nums">{upTo(estimate.perRun, 2)}</dd>
                     </div>
                     <div className="flex items-baseline justify-between gap-3">
-                        <dt className="font-semibold">Per month</dt>
+                        <dt className="flex items-center gap-1 font-semibold">
+                            Per month
+                            <Info label="How the cost is estimated">
+                                {`Approximate maximums from measured checks, using a long answer (the 90th percentile). It's usually less. A month counts 30 daily runs, 10 every 72 hours, or about 4 weekly ones.${
+                                    estimate.unpriced.length > 0
+                                        ? ` ${estimate.unpriced.map(engineLabel).join(' and ')} ${estimate.unpriced.length === 1 ? "isn't" : "aren't"} included.`
+                                        : ''
+                                }`}
+                            </Info>
+                        </dt>
                         <dd
                             className="m-0 text-lg font-semibold tabular-nums"
                             data-attr="ai-visibility-setup-cost-month"
@@ -80,16 +109,6 @@ export const AiVisibilitySetupCostPanel = ({
                     </div>
                 </dl>
             </CardContent>
-
-            <CardFooter className="text-xs text-muted-foreground">
-                <p className="m-0">
-                    Approximate maximums from measured checks, using a long answer (the 90th percentile). It's usually
-                    less. A month counts 30 daily runs, 10 every 72 hours, or about 4 weekly ones.
-                    {estimate.unpriced.length > 0
-                        ? ` ${estimate.unpriced.map(engineLabel).join(' and ')} ${estimate.unpriced.length === 1 ? "isn't" : "aren't"} included.`
-                        : ''}
-                </p>
-            </CardFooter>
         </Card>
     )
 }

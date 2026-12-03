@@ -10,6 +10,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from posthog.dataclasses import frozen
+
 from products.feature_flags.backend.facade.sdk_calls import FLAG_SDK_CALLS
 
 if TYPE_CHECKING:
@@ -99,8 +101,15 @@ def cleanup_plan(conclusion: str, variants: list[dict]) -> CleanupPlan:
     )
 
 
-def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPlan) -> tuple[str, str]:
-    """Return (title, description) — the task title and the agent's full instructions."""
+@frozen
+class CleanupPrompt:
+    title: str
+    description: str
+
+
+def build_cleanup_prompt(
+    experiment: Experiment, flag_key: str, plan: CleanupPlan, assignee_login: str | None = None
+) -> CleanupPrompt:
     title = f"Clean up feature flag {flag_key} after experiment {experiment.id}"
     remove = ", ".join(f'"{k}"' for k in plan.remove_variants) or "(none)"
     keep_line = (
@@ -109,6 +118,14 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
         else "- Keep the winning variant's code path (decide per site — see the note below)."
     )
     variants = ", ".join(variant_keys(experiment.feature_flag.variants or [])) or "(boolean / none)"
+    assign_lines = (
+        [
+            f'After opening the pull request, assign it to the GitHub user "{assignee_login}", who ended the experiment: `gh pr edit --add-assignee {assignee_login}`.',
+            "If that command fails, leave the pull request unassigned.",
+        ]
+        if assignee_login
+        else []
+    )
 
     description = "\n".join(
         [
@@ -145,6 +162,7 @@ def build_cleanup_prompt(experiment: Experiment, flag_key: str, plan: CleanupPla
             "## Output",
             f'Open a draft pull request titled "{title}". In the description, summarise what you removed and anything you left for manual review.',
             'Describe the outcome accurately: when the baseline is kept because the experiment lost or was inconclusive, say the change was rolled back. Do not describe the kept variant as having "won".',
+            *assign_lines,
         ]
     )
-    return title, description
+    return CleanupPrompt(title=title, description=description)

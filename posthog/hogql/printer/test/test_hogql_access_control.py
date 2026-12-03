@@ -634,6 +634,7 @@ class TestAccessControlIntegration(BaseTest):
             ("_ticket_tagged_items",),
             ("_ticket_assignments",),
             ("_ticket_assignee_roles",),
+            ("_replay_scanner_sweep_states",),
         ]
     )
     def test_query_without_user_fails_on_scoped_table(self, table: str) -> None:

@@ -3,7 +3,7 @@ import time
 from datetime import timedelta
 from typing import Any, cast
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 from django.core.cache import cache
 from django.db import OperationalError
@@ -21,7 +21,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.slack_app.backend.api import _app_mention_ignore_reason
+from products.slack_app.backend.api import SLACK_MENTION_DROPPED_EVENT, _app_mention_ignore_reason
 from products.slack_app.backend.models import SlackSettings, SlackUserProfileCache
 from products.slack_app.backend.tests.helpers import sign_slack_request
 
@@ -1420,7 +1420,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             ("followup_with_partial_scopes", "channels:read,chat:write", True),
         ]
     )
-    @patch("products.slack_app.backend.api._post_slack_user_feedback")
+    @patch("products.slack_app.backend.api.posthoganalytics.capture")
+    @patch.object(SlackIntegration, "client", new_callable=PropertyMock)
     @patch("products.slack_app.backend.api.asyncio.run")
     @patch("products.slack_app.backend.api.sync_connect")
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
@@ -1431,7 +1432,8 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         seed_pending_picker: bool,
         mock_sync_connect,
         mock_asyncio_run,
-        mock_post_feedback,
+        mock_slack_client,
+        mock_capture,
     ):
         if scope_value is None:
             self.posthog_code_integration.config = {}
@@ -1473,10 +1475,21 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_sync_connect.assert_not_called()
         mock_sync_connect.return_value.get_workflow_handle.assert_not_called()
         mock_asyncio_run.assert_not_called()
-        mock_post_feedback.assert_called_once()
+        mock_slack_client.return_value.chat_postMessage.assert_called_once()
 
-        feedback_text = mock_post_feedback.call_args.args[4]
+        feedback_text = mock_slack_client.return_value.chat_postMessage.call_args.kwargs["text"]
         assert "missing" in feedback_text.lower() and "reconnect" in feedback_text.lower()
+        dropped = next(
+            c.kwargs["properties"]
+            for c in mock_capture.call_args_list
+            if c.kwargs["event"] == SLACK_MENTION_DROPPED_EVENT
+        )
+        assert (dropped["drop_reason"], dropped["replied"], dropped["reply_surface"]) == (
+            "missing_scopes",
+            True,
+            "thread",
+        )
+        assert dropped["admin_notice_queued"] is True
         # The message enumerates scopes that are actually missing (e.g. app_mentions:read is
         # never in a pre-2026-05-04 install). Scopes the install already has must not appear.
         assert "app_mentions:read" in feedback_text

@@ -163,11 +163,6 @@ CONSTANCE_CONFIG = {
         "Whether teams are on an allow list to bypass rate limiting. Comma separated list of team-ids",
         str,
     ),
-    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS": (
-        get_from_env("TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS", ""),
-        "Comma-separated team IDs that skip the transactional email send rate limits. Unlike RATE_LIMITING_ALLOW_LIST_TEAMS, no other limit is lifted.",
-        str,
-    ),
     "FLAGS_LOG_BODIES_TEAMS": (
         get_from_env("FLAGS_LOG_BODIES_TEAMS", "{}"),
         'Per-team /flags request and response body logging. JSON object mapping team_id (string) to a non-empty list of flag-key wildcard patterns; the response is filtered to flags matching any pattern. "{}" disables logging entirely. Examples: \'{"123": ["my-feature", "checkout-*"]}\' logs only matching flag keys for team 123. To capture every flag (rare, noisy), use [\\"*\\"] explicitly. The Rust feature-flags service polls this every ~60s. Limits: at most 100 teams, 50 patterns per team, 256 bytes per pattern.',
@@ -267,10 +262,10 @@ CONSTANCE_CONFIG = {
     ),
     "REALTIME_COHORT_JOIN_OPEN": (
         False,
-        "Whether a project in this region joins the realtime cohorts beta when a member opts in. "
+        "Whether a project in this region joins the real-time cohorts beta when a member opts in. "
         "Turning it off stops new joins within about a minute. Projects already in keep access. "
         "Turn it on only once ingestion's PERSON_MERGE_EVENTS_TEAM_ALLOWLIST is * (every team) in this region, because "
-        "realtime cohorts miss the person merges of a project that list leaves out.",
+        "real-time cohorts miss the person merges of a project that list leaves out.",
         bool,
     ),
     "WORKOS_RADAR_LOGIN_MODE": (
@@ -344,7 +339,6 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "STRICT_CACHING_TEAMS",
     "RATE_LIMIT_ENABLED",
     "RATE_LIMITING_ALLOW_LIST_TEAMS",
-    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS",
     "FLAGS_LOG_BODIES_TEAMS",
     "FLAG_EVALUATIONS_READS_FORCE_EVENTS",
     "FLAG_EVALUATIONS_UNION_DISABLED",

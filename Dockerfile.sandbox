@@ -4,7 +4,7 @@
 # packages, toolchains) go first so they stay cached. COPY statements that
 # reference repo files go last since they invalidate on every change.
 
-FROM python:3.14.7-slim-trixie@sha256:51dafde81dbdb6ebde285137a295cf18a47ca95234fe388a343719cb97305b3d
+FROM python:3.14.10-slim-trixie@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
 SHELL ["/bin/bash", "-e", "-o", "pipefail", "-c"]
 

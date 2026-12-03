@@ -12,6 +12,7 @@ from typing import Any, cast
 from uuid import UUID
 
 from django.db.models import Case, Exists, FloatField, Max, OuterRef, Prefetch, Q, QuerySet, Subquery, Value, When
+from django.db.models.fields.json import KeyTransform, KeyTransformIn
 from django.db.models.functions import Coalesce
 
 from posthog.helpers.full_text_search import build_rank
@@ -31,6 +32,7 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformAlertEvents,
     PlatformAlertHistory,
     PlatformAlertListHistory,
+    PlatformAlertReader,
     PlatformAlertRuntime,
     PlatformAlertSnapshot,
     PlatformCheckEntry,
@@ -40,13 +42,20 @@ from products.alerts_platform.backend.facade.contracts import (
     PlatformControlHistory,
     PlatformLastCheck,
     RuleMetadata,
+    SourceKind,
 )
 from products.alerts_platform.backend.facade.enums import (
     PlatformAlertCheckStatus,
+    PlatformAlertKind,
     PlatformAlertOwner,
     PlatformAlertState,
 )
-from products.alerts_platform.backend.logic import alert_destinations, platform_alert_events
+from products.alerts_platform.backend.logic import (
+    alert_destinations,
+    managed_clients,
+    platform_alert_events,
+    source_configs,
+)
 from products.alerts_platform.backend.models import PlatformAlert, PlatformAlertConfiguration, PlatformAlertThread
 
 
@@ -81,6 +90,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         name=configuration.name,
         enabled=configuration.enabled,
         source_kind=configuration.source_kind,
+        alert_kind=configuration.alert_kind,
         source_config=configuration.source_config,
         check_interval_minutes=configuration.check_interval_minutes,
         recurrence_unit=configuration.recurrence_unit,
@@ -88,6 +98,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         evaluation_periods=configuration.evaluation_periods,
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
+        send_resolved=configuration.send_resolved,
         schedule_restriction=configuration.schedule_restriction,
         next_check_at=configuration.next_check_at,
         consecutive_failures=configuration.consecutive_failures,
@@ -111,19 +122,51 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
 _HELD = PlatformAlertConfiguration.held()
 
 
-def _readable(team_id: int, source_kinds: Sequence[str]) -> QuerySet[PlatformAlertConfiguration]:
-    """Configurations of the given kinds belonging to `team_id`, instances prefetched.
+def _readable(
+    team_id: int,
+    source_kinds: Sequence[str],
+    where: Q,
+    reader: PlatformAlertReader | None,
+) -> QuerySet[PlatformAlertConfiguration]:
+    """Configurations of the given kinds belonging to `team_id` that match `where`, instances prefetched.
 
     The caller resolves which kinds it may read, because that depends on the caller's grants
     rather than on anything this product knows.
     """
     instances = PlatformAlert.objects.for_team(team_id, canonical=True).order_by("grouping_key")
-    return (
-        PlatformAlertConfiguration.objects.for_team(team_id, canonical=True)
-        .filter(source_kind__in=list(source_kinds))
-        .prefetch_related(Prefetch("alerts", queryset=instances))
-        .order_by("-created_at", "-id")
+    rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
+        where, source_kind__in=list(source_kinds)
     )
+    if reader is not None:
+        rows = rows.filter(_held_if_read_only(source_kinds))
+        rows = rows.filter(_viewable_objects(rows, team_id, source_kinds, reader))
+    return rows.prefetch_related(Prefetch("alerts", queryset=instances)).order_by("-created_at", "-id")
+
+
+def _held_if_read_only(source_kinds: Sequence[str]) -> Q:
+    read_only = [kind for kind in source_kinds if (spec := source_configs.spec(SourceKind(kind))) and spec.read_only]
+    return (~Q(source_kind__in=read_only) | _HELD) if read_only else Q()
+
+
+def _viewable_objects(
+    rows: QuerySet[PlatformAlertConfiguration],
+    team_id: int,
+    source_kinds: Sequence[str],
+    reader: PlatformAlertReader,
+) -> Q:
+    viewable = Q()
+    for source_kind in source_kinds:
+        registered = source_configs.spec(SourceKind(source_kind))
+        access = registered.object_access if registered is not None else None
+        if access is None:
+            continue
+        key = access.source_config_key
+        object_ids = rows.filter(source_kind=source_kind).values_list(KeyTransform(key, "source_config"), flat=True)
+        watched = {object_id for object_id in object_ids.distinct() if object_id is not None}
+        allowed = access.viewable(team_id=team_id, object_ids=watched, reader=reader) if watched else ()
+        watched_in = Q(KeyTransformIn(KeyTransform(key, "source_config"), list(allowed))) if allowed else Q(pk__in=[])
+        viewable &= ~Q(source_kind=source_kind) | watched_in
+    return viewable
 
 
 def list_configurations(
@@ -136,6 +179,7 @@ def list_configurations(
     configuration_ids: Collection[UUID] | None = None,
     created_by_uuid: UUID | None = None,
     held_only: bool = False,
+    reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationPage:
     """One page of configurations, newest first, with the total behind it. With a
     `legacy_configuration_id`, only the copy of that source row. With `configuration_ids`, only those.
@@ -144,17 +188,20 @@ def list_configurations(
 
     The page is taken in the database rather than in the caller, so a team with many alerts
     costs one page rather than all of them. Slicing keeps the prefetch, which resolves over the
-    page's rows alone.
+    page's rows alone. With a `reader`, a kind whose source checks each alert's object asks the
+    source about the objects of every alert that matches the filters, not only the page's, so the
+    total counts only what the reader may view.
     """
-    readable = _readable(team_id, source_kinds)
+    where = Q()
     if legacy_configuration_id is not None:
-        readable = readable.filter(legacy_configuration_id=legacy_configuration_id)
+        where &= Q(legacy_configuration_id=legacy_configuration_id)
     if configuration_ids is not None:
-        readable = readable.filter(id__in=list(configuration_ids))
+        where &= Q(id__in=list(configuration_ids))
     if created_by_uuid is not None:
-        readable = readable.filter(created_by__uuid=created_by_uuid)
+        where &= Q(created_by__uuid=created_by_uuid)
     if held_only:
-        readable = readable.filter(_HELD)
+        where &= _HELD
+    readable = _readable(team_id, source_kinds, where, reader)
     return PlatformAlertConfigurationPage(
         configurations=tuple(_configuration_view(row) for row in readable[offset : offset + limit]),
         total=readable.count(),
@@ -187,10 +234,12 @@ def owned_copies_by_legacy_id(
 def native_configuration_keys(
     *, team_id: int, source_kind: str, created_by_uuid: UUID | None = None
 ) -> tuple[tuple[datetime, UUID], ...]:
-    """`(created_at, id)` of every configuration of a kind with no source row, newest first, without
-    loading the rest of each row. With `created_by_uuid`, only the ones that user created."""
+    """`(created_at, id)` of every threshold configuration of a kind with no source row, newest first,
+    without loading the rest of each row. With `created_by_uuid`, only the ones that user created.
+
+    A source's own API reads these as its alerts, and an appearance alert has no shape there."""
     rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
-        source_kind=source_kind, legacy_configuration_id__isnull=True
+        source_kind=source_kind, legacy_configuration_id__isnull=True, alert_kind=PlatformAlertKind.THRESHOLD
     )
     if created_by_uuid is not None:
         rows = rows.filter(created_by__uuid=created_by_uuid)
@@ -272,13 +321,15 @@ def native_configuration_matches(
     source_config_contains: Mapping[str, Any] | None = None,
     created_by_id: int | None = None,
 ) -> tuple[NativeConfigurationMatch, ...]:
-    """Every configuration of a kind with no source row, and with `owned_copies` also the copies the
+    """Every threshold configuration of a kind with no source row, and with `owned_copies` also the copies the
     platform owns, or with `search` only the ones whose name matches it, both tiers included. A source
     decides the tiers across its own rows and these."""
     wanted = Q(legacy_configuration_id__isnull=True)
     if owned_copies:
         wanted |= Q(owner=PlatformAlertOwner.PLATFORM)
-    rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(wanted, source_kind=source_kind)
+    rows = PlatformAlertConfiguration.objects.for_team(team_id, canonical=True).filter(
+        wanted, source_kind=source_kind, alert_kind=PlatformAlertKind.THRESHOLD
+    )
     if source_config_contains:
         rows = rows.filter(source_config__contains=dict(source_config_contains))
     if created_by_id is not None:
@@ -397,6 +448,7 @@ def enabled_native_configurations(
         team_id__in=list(team_ids),
         source_kind=source_kind,
         enabled=True,
+        alert_kind=PlatformAlertKind.THRESHOLD,
     )
     if created_by_id is not None:
         rows = rows.filter(created_by_id=created_by_id)
@@ -530,18 +582,20 @@ def count_configurations(
     exclude_id: UUID | None = None,
     source_config_contains: Mapping[str, Any] | None = None,
     held_only: bool = False,
+    alert_kind: PlatformAlertKind = PlatformAlertKind.THRESHOLD,
 ) -> int:
     """How many alerts of a kind a team has on the platform, whoever owns them. With `held_only`, only
     the ones with no source row and the copies the platform owns. With
     `exclude_id`, the alert an edit is checked for is left out, by its platform id or a copy's source
-    row id. With `source_config_contains`, only the ones whose `source_config` holds that object."""
+    row id. With `source_config_contains`, only the ones whose `source_config` holds that object. Only
+    `alert_kind` alerts count, so a source's caps never count another kind's alerts."""
     configurations = _configurations_matching(
         team_id=team_id,
         source_kind=source_kind,
         enabled_only=enabled_only,
         check_interval_minutes=check_interval_minutes,
         source_config_contains=source_config_contains,
-    )
+    ).filter(alert_kind=alert_kind)
     if exclude_id is not None:
         configurations = configurations.exclude(Q(id=exclude_id) | Q(legacy_configuration_id=exclude_id))
     if held_only:
@@ -575,8 +629,8 @@ def held_configuration(
     """The configuration whose settings the platform holds under the public id `public_id`: one with no
     source row by its own id, or a copy the platform owns by its source row's id. None otherwise. With
     `lock`, its row stays locked until the caller's transaction ends."""
-    rows = _readable(team_id, source_kinds).filter(
-        PlatformAlertConfiguration.with_destination_alert_ids([public_id]), _HELD
+    rows = _readable(
+        team_id, source_kinds, PlatformAlertConfiguration.with_destination_alert_ids([public_id]) & _HELD, None
     )
     if lock:
         rows = rows.select_for_update(no_key=True)
@@ -585,13 +639,18 @@ def held_configuration(
 
 
 def get_configuration(
-    *, team_id: int, source_kinds: Sequence[str], configuration_id: UUID, lock: bool = False
+    *,
+    team_id: int,
+    source_kinds: Sequence[str],
+    configuration_id: UUID,
+    lock: bool = False,
+    reader: PlatformAlertReader | None = None,
 ) -> PlatformAlertConfigurationView | None:
-    """One configuration, or None when it does not exist or the caller may not read its kind.
+    """One configuration, or None when it does not exist or the caller may not read it.
 
     With `lock`, the row stays locked until the caller's transaction ends, so a delete waits for it.
     """
-    rows = _readable(team_id, source_kinds).filter(id=configuration_id)
+    rows = _readable(team_id, source_kinds, Q(id=configuration_id), reader)
     if lock:
         rows = rows.select_for_update(no_key=True)
     row = rows.first()
@@ -681,6 +740,8 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             "grouping",
             "labels",
             "annotations",
+            "send_resolved",
+            "managed_via",
         )
     )
     return {
@@ -699,8 +760,10 @@ def runtime_by_public_id(*, team_id: int, public_ids: Collection[UUID]) -> dict[
             grouping=Grouping.from_stored(grouping),
             labels=labels,
             annotations=annotations,
+            send_resolved=send_resolved,
+            managed_via=managed_clients.managed_via_of(managed_via),
         )
-        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations in rows
+        for public_id, state, check_status, last_notified_at, consecutive_failures, next_check_at, grouping, labels, annotations, send_resolved, managed_via in rows
     }
 
 

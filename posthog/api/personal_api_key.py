@@ -82,6 +82,17 @@ def validate_personal_api_key_scopes(
                     )
 
 
+def normalize_personal_api_key_scopes(
+    scopes: list[str], requesting_user: User, *, existing_scopes: list[str] | None = None
+) -> list[str]:
+    """Translate renamed scopes, drop the retired ones the key already holds, and validate the rest."""
+    if existing_scopes is not None:
+        existing_scopes = translate_renamed_scopes(existing_scopes)
+    scopes = _drop_retired_scopes(translate_renamed_scopes(scopes), existing_scopes)
+    validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
+    return scopes
+
+
 class _KeepExpiry(Enum):
     """Default for `roll(expires_at=...)`, so "not passed" differs from `None` (never expires)."""
 
@@ -92,6 +103,13 @@ def validate_future_expiry(expires_at: datetime | None) -> datetime | None:
     if expires_at is not None and expires_at <= timezone.now():
         raise serializers.ValidationError("Expiry date must be in the future.")
     return expires_at
+
+
+def validate_expiry_change(expires_at: datetime | None, key: PersonalAPIKey) -> datetime | None:
+    # Leaving an already-expired value untouched on edit must not block saving other fields
+    if expires_at == key.expires_at:
+        return expires_at
+    return validate_future_expiry(expires_at)
 
 
 class PersonalAPIKeyRollSerializer(serializers.Serializer):
@@ -232,18 +250,16 @@ class PersonalAPIKeySerializer(serializers.ModelSerializer):
         return description or None
 
     def validate_expires_at(self, expires_at: datetime | None) -> datetime | None:
-        # Leaving an already-expired value untouched on edit must not block saving other fields
-        if self.instance is not None and expires_at == self.instance.expires_at:
-            return expires_at
+        if self.instance is not None:
+            return validate_expiry_change(expires_at, self.instance)
         return validate_future_expiry(expires_at)
 
-    def validate_scopes(self, scopes):
-        requesting_user = self.context["request"].user
-        existing_scopes = translate_renamed_scopes(self.instance.scopes or []) if self.instance is not None else None
-        scopes = _drop_retired_scopes(translate_renamed_scopes(scopes), existing_scopes)
-        validate_personal_api_key_scopes(scopes, requesting_user, existing_scopes=existing_scopes)
-
-        return scopes
+    def validate_scopes(self, scopes: list[str]) -> list[str]:
+        return normalize_personal_api_key_scopes(
+            scopes,
+            self.context["request"].user,
+            existing_scopes=self.instance.scopes or [] if self.instance is not None else None,
+        )
 
     def validate_scoped_teams(self, scoped_teams):
         try:

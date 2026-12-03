@@ -1,10 +1,12 @@
 """The scanner model serializer and its validation."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
+from django.db.models import Exists, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 import structlog
@@ -19,30 +21,38 @@ from posthog.api.tagged_item import TaggedItemSerializerMixin
 from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX
 from posthog.models.tag import tagify
-from posthog.permissions import get_authenticator_scopes
+from posthog.models.team import Team
+from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
 from products.authorization.backend.facade import api as authorization
-from products.authorization.backend.facade.contracts import Subject
-from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import require_ai_consent
+from products.replay_vision.backend.core.scanners.stored_config import parse_experiment_config
+from products.replay_vision.backend.facade.enums import ScannerProvider
+from products.replay_vision.backend.models.replay_observation import ReplayObservation, snapshot_version
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
     ScannerModel,
-    ScannerProvider,
     ScannerType,
-    config_experiment_scope,
+)
+from products.replay_vision.backend.models.replay_scanner_sweep_state import (
+    ReplayScannerSweepState,
+    load_sweep_state_or_default,
 )
 from products.replay_vision.backend.models.vision_alert import VisionAlertConfiguration
 from products.replay_vision.backend.prompt_questions import question_fields_for_save, scanner_question
 from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, MIN_SAMPLING_RATE
 from products.replay_vision.backend.queries.filter_errors import REDACTED_FILTER_ERROR
+from products.replay_vision.backend.queries.recent_recordings import has_recent_recordings
 from products.replay_vision.backend.quota import (
     FREE_CREDITS_USED_CODE,
+    QuotaState,
     ScannerBudget,
     ScannerSpend,
     compute_scanner_budgets,
@@ -53,6 +63,7 @@ from products.replay_vision.backend.quota import (
 from products.replay_vision.backend.scanner_access import (
     SCANNER_CREATOR_LOST_ACCESS_CODE,
     accessible_experiment_ids,
+    accessible_observations,
     can_read_targeted_experiment,
     creator_can_scan,
     is_experiment_accessible,
@@ -65,6 +76,15 @@ from products.replay_vision.backend.scanner_dashboard import (
     scanners_ready_for_dashboard,
 )
 from products.replay_vision.backend.scanner_lifecycle import scanner_lifecycle_properties
+from products.replay_vision.backend.scanner_status import (
+    ObservationPresence,
+    ScannerStatus,
+    ScannerStatusInputs,
+    ScannerStatusReason,
+    ScannerStatusResult,
+    no_matches_possible,
+    scanner_status,
+)
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
@@ -140,6 +160,22 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
+_EVER_OBSERVED_LOOKBACK_ROWS = 200
+
+
+def _consume_the_launch_marker(instance: ReplayScanner, validated_data: dict[str, Any], *, was_enabled: bool) -> None:
+    """Clear a scope's launch marker on the enable that honours it.
+
+    The launch receiver clears the marker when it starts a scanner, so a later turn-off and
+    relaunch does not start it again. An enable by hand has to do the same. Written into
+    `validated_data` rather than into the validated attrs, because a scope in the attrs would also
+    retire the row's legacy store.
+    """
+    scope = validated_data.get("scope", instance.scope)
+    if was_enabled or not validated_data.get("enabled"):
+        return
+    if isinstance(scope, dict) and scope.get("start_on_launch"):
+        validated_data["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
 
 
 class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
@@ -298,11 +334,13 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         help_text="Increments on every config-changing save. Observations snapshot this value.",
     )
     estimated_monthly_observations = serializers.IntegerField(
+        source="sweep_state.estimated_monthly_observations",
         read_only=True,
         allow_null=True,
         help_text="Latest projected observations/month for this scanner. Null until first computed.",
     )
     estimated_at = serializers.DateTimeField(
+        source="sweep_state.estimated_at",
         read_only=True,
         allow_null=True,
         help_text=(
@@ -380,6 +418,29 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "repeat the offer if the user declines."
         ),
     )
+    status = serializers.SerializerMethodField(
+        help_text=(
+            "What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, "
+            "so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the "
+            "project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. "
+            "`quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters "
+            "fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: "
+            "the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day or more "
+            "after its last edit, sweeps since that edit found nothing to observe, see `status_reason`. "
+            "`throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. "
+            "Only callers who can read session recordings get `replay_off`, `no_recordings` or `no_matches`."
+        ),
+    )
+    status_reason = serializers.SerializerMethodField(
+        help_text=(
+            "Why the scanner has its `status`, or null when no reason applies. For `off`: the same values as "
+            "`disabled_reason`, null when it was created off. For `limit_reached`: `free_credits_used` when the "
+            "organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: "
+            "`experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, "
+            "`filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an "
+            "observation, otherwise `no_matches_since_change`."
+        ),
+    )
     disabled_reason = serializers.ChoiceField(
         choices=ScannerDisabledReason.choices,
         read_only=True,
@@ -393,8 +454,19 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ),
     )
     last_swept_at = serializers.DateTimeField(
+        source="sweep_state.last_swept_at",
         read_only=True,
         help_text="Watermark for the scanner's last scheduled fire. Mirrors Temporal schedule state for recovery.",
+    )
+    filter_error = serializers.CharField(
+        source="sweep_state.filter_error",
+        read_only=True,
+        allow_null=True,
+        style={"base_template": "textarea.html"},
+        help_text=(
+            "Why the scanner's recording filter cannot run, from the last sweep or estimate that tried it. "
+            "Cleared when the filter changes or a sweep runs it."
+        ),
     )
     created_by = UserBasicSerializer(
         read_only=True,
@@ -439,6 +511,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "limit_reached",
             "sweep_throttle_factor",
             "sweep_interval_minutes",
+            "status",
+            "status_reason",
             "dashboard_id",
             "dashboard_suggested",
             "last_swept_at",
@@ -464,6 +538,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "limit_reached",
             "sweep_throttle_factor",
             "sweep_interval_minutes",
+            "status",
+            "status_reason",
             "dashboard_id",
             "dashboard_suggested",
             "last_swept_at",
@@ -484,7 +560,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
 
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_estimated_monthly_credits(self, scanner: ReplayScanner) -> int | None:
-        return projected_monthly_credits(scanner.model, scanner.estimated_monthly_observations, scanner.credit_limit)
+        return projected_monthly_credits(
+            scanner.model, scanner.sweep_state.estimated_monthly_observations, scanner.credit_limit
+        )
 
     def _page_scanners(self) -> list[ReplayScanner] | None:
         """The list page's scanners, or None when serializing a single scanner."""
@@ -512,7 +590,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         budgets = self.context.get("_scanner_budgets")
         if budgets is None:
             budgets = compute_scanner_budgets(
-                self.context["get_team"]().organization_id, self._page_scanner_ids(scanner)
+                self.context["get_team"]().organization_id,
+                self._page_scanner_ids(scanner),
+                org_state=self._org_quota_state(),
             )
             self.context["_scanner_budgets"] = budgets
         # Indexed, not `.get(default)` like `_scanner_spend`: a missing entry means the page id list didn't
@@ -545,31 +625,162 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     @extend_schema_field(serializers.IntegerField())
     def get_sweep_throttle_factor(self, scanner: ReplayScanner) -> int:
         return current_sweep_throttle_factor(
-            scanner.fast_read_bytes_by_hour,
-            scanner.sweep_read_bytes_by_hour,
+            scanner.sweep_state.fast_read_bytes_by_hour,
+            scanner.sweep_state.sweep_read_bytes_by_hour,
             scanner.sweep_throttle_factor_override,
             datetime.now(UTC),
         )
 
+    def _scanner_status(self, scanner: ReplayScanner) -> ScannerStatusResult:
+        statuses = self.context.setdefault("_scanner_statuses", {})
+        if scanner.id not in statuses:
+            budget = self._scanner_budget(scanner)
+            sweep_state = scanner.sweep_state
+            # Project-wide checks are skipped for a scanner that can't scan anyway, so an off page reads nothing.
+            can_scan = scanner.enabled and scanner.sampling_rate > 0
+            can_read_recordings = can_scan and self._can_read_recordings()
+            # Both describe the project's recordings, so a viewer who can't read recordings learns neither.
+            replay_off = can_read_recordings and self.context["get_team"]().session_recording_opt_in is False
+            statuses[scanner.id] = scanner_status(
+                ScannerStatusInputs(
+                    enabled=scanner.enabled,
+                    disabled_reason=scanner.disabled_reason,
+                    sampling_rate=scanner.sampling_rate,
+                    limit_reached=budget.blocked,
+                    stopped_by_free_credits=budget.free_credits_bound,
+                    has_filter_error=bool(sweep_state.filter_error),
+                    sweep_interval=self._sweep_interval(scanner),
+                    sweep_pause_reason=sweep_state.sweep_pause_reason,
+                    created_at=scanner.created_at,
+                    last_swept_at=sweep_state.last_swept_at,
+                    throttle_factor=self.get_sweep_throttle_factor(scanner),
+                    updated_at=scanner.updated_at,
+                    replay_off=replay_off,
+                    has_recent_recordings=self._team_has_recent_recordings()
+                    if can_read_recordings and not replay_off
+                    else None,
+                    quota_exhausted=self._org_quota_state().exhausted if can_scan else False,
+                    observation_presence=self._page_observation_presence(scanner).get(scanner.id)
+                    if can_read_recordings
+                    else None,
+                ),
+                datetime.now(UTC),
+            )
+        return statuses[scanner.id]
+
+    def _can_read_recordings(self) -> bool:
+        if "_can_read_recordings" not in self.context:
+            request = self.context.get("request")
+            # No request means internal serialization with no viewer, and a key without the recordings scope is denied even when its owner is not.
+            self.context["_can_read_recordings"] = request is None or (
+                not scopes_caller_lacks(request, ["session_recording:read"])
+                and authorization.check(
+                    resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=self.context["get_team"]().id),
+                    action=Action.VIEW,
+                )
+            )
+        return self.context["_can_read_recordings"]
+
+    def _team_has_recent_recordings(self) -> bool | None:
+        if "_team_has_recent_recordings" not in self.context:
+            self.context["_team_has_recent_recordings"] = has_recent_recordings(self.context["get_team"]())
+        return self.context["_team_has_recent_recordings"]
+
+    def _org_quota_state(self) -> QuotaState:
+        # One snapshot per request, shared by the budgets and the status, so a page reads the org's usage once.
+        if "_org_quota_state" not in self.context:
+            self.context["_org_quota_state"] = quota_state(self.context["get_team"]().organization_id)
+        return self.context["_org_quota_state"]
+
+    def _page_observation_presence(self, scanner: ReplayScanner) -> dict[UUID, ObservationPresence]:
+        """Shared across the list's children, so the no-matches check costs one query per page."""
+        presence = self.context.get("_scanner_observation_presence")
+        if presence is None:
+            now = datetime.now(UTC)
+            page = self._page_scanners() or [scanner]
+            for s in page:
+                # The page's other scanners have not reached `to_representation` yet, so guard their rows here.
+                load_sweep_state_or_default(s)
+            ids = [
+                s.id
+                for s in page
+                if s.enabled
+                and s.sampling_rate > 0
+                and no_matches_possible(s.updated_at, s.sweep_state.last_swept_at, now)
+                # Without the date its version last changed, the lookup below would read an edited scanner's whole history; a never-edited one matches on its first observation.
+                and (s.version_changed_at is not None or s.scanner_version == 1)
+                # Its observations are filtered out below for this viewer, so any answer would read as matching nothing.
+                and self._can_view_scanner_experiment(s)
+            ]
+            presence = {}
+            if ids:
+                observations = ReplayObservation.objects.filter(scanner_id=OuterRef("pk"))
+                if self.user_access_control is not None:
+                    # A viewer denied an experiment must not learn from its observations whether it matched.
+                    observations = accessible_observations(
+                        cast(UserAccessControl, self.user_access_control), scanner.team_id, observations
+                    )
+                rows = (
+                    ReplayScanner.all_origins.filter(team_id=scanner.team_id, id__in=ids)
+                    .annotate(
+                        # The snapshot version is checked too, because a backfill started before an edit keeps creating observations from the old version.
+                        current=Exists(
+                            observations.annotate(snapshot_version=snapshot_version()).filter(
+                                # Versions only increase, so this bound limits the rows read and the version check alone decides the answer.
+                                created_at__gte=Coalesce(OuterRef("version_changed_at"), OuterRef("created_at")),
+                                snapshot_version=OuterRef("scanner_version"),
+                            )
+                        ),
+                        # Looked for among the newest rows only, because the access filter reads snapshots no index covers and a scanner whose history the viewer cannot see would otherwise be read in full.
+                        ever=Exists(
+                            observations.filter(
+                                pk__in=Subquery(
+                                    ReplayObservation.objects.filter(scanner_id=OuterRef(OuterRef("pk")))
+                                    .order_by("-created_at")
+                                    .values("pk")[:_EVER_OBSERVED_LOOKBACK_ROWS]
+                                )
+                            )
+                        ),
+                    )
+                    .values_list("id", "current", "ever")
+                )
+                presence = {
+                    scanner_id: ObservationPresence(since_current_version=current, ever=ever)
+                    for scanner_id, current, ever in rows
+                }
+            self.context["_scanner_observation_presence"] = presence
+        return presence
+
+    @extend_schema_field(serializers.ChoiceField(choices=ScannerStatus.choices))
+    def get_status(self, scanner: ReplayScanner) -> str:
+        return self._scanner_status(scanner).status
+
+    @extend_schema_field(serializers.ChoiceField(choices=ScannerStatusReason.choices, allow_null=True))
+    def get_status_reason(self, scanner: ReplayScanner) -> str | None:
+        return self._scanner_status(scanner).reason
+
     @extend_schema_field(serializers.IntegerField(allow_null=True))
     def get_sweep_interval_minutes(self, scanner: ReplayScanner) -> int | None:
+        interval = self._sweep_interval(scanner)
+        return None if interval is None else int(interval.total_seconds() // 60)
+
+    def _sweep_interval(self, scanner: ReplayScanner) -> timedelta | None:
         if not scanner.enabled:
             return None
-        interval = sweep_interval(
+        return sweep_interval(
             SweepCadenceInputs(
                 created_at=scanner.created_at,
                 updated_at=scanner.updated_at,
-                last_found_candidates_at=scanner.last_found_candidates_at,
-                sweep_paused_until=scanner.sweep_paused_until,
+                last_found_candidates_at=scanner.sweep_state.last_found_candidates_at,
+                sweep_paused_until=scanner.sweep_state.sweep_paused_until,
                 # The stored factor, not the live one, so the interval shown is the one the schedule runs at.
                 throttle_factor=scheduled_sweep_throttle_factor(
-                    scanner.sweep_throttle_factor, scanner.sweep_throttle_factor_override
+                    scanner.sweep_state.sweep_throttle_factor, scanner.sweep_throttle_factor_override
                 ),
                 has_enabled_alert=scanner.id in self._page_alerting_scanner_ids(scanner),
             ),
             datetime.now(UTC),
         )
-        return None if interval is None else int(interval.total_seconds() // 60)
 
     def _page_alerting_scanner_ids(self, scanner: ReplayScanner) -> set[UUID]:
         # Shared across the list's children, so a page costs one query rather than one per scanner.
@@ -723,6 +934,68 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         ):
             attrs.pop("scope")
 
+    def _refuse_turning_on_a_scope_waiting_for_launch(self, attrs: dict[str, Any]) -> None:
+        """Refuse enabling a scope-based scanner whose experiment has not launched.
+
+        `_validate_scope` returns early when the scope is unchanged, which an enable leaves it, so
+        the launch check there never runs for this edit. The experiment type refuses the same
+        transition in `_validate_experiment_scanner`.
+        """
+        if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
+            return
+        stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
+        if not stored or stored.get("kind") != ExperimentScope.kind:
+            return
+        # The read path redacts a scope this caller cannot view, so answering with the experiment's
+        # launch status here would disclose what that redaction hides. Such a caller takes the same
+        # path as a scanner with no scope.
+        if not self._can_view_scope(stored):
+            return
+        experiment_id = stored.get("experiment_id")
+        if not isinstance(experiment_id, int):
+            return
+        get_team = self.context.get("get_team")
+        if get_team is None:  # no request context; the endpoint path always has one
+            return
+        from products.experiments.backend.facade.replay import experiment_status  # noqa: PLC0415
+
+        status = experiment_status(get_team(), experiment_id=experiment_id)
+        if status is not None and status.start_date is None:
+            raise serializers.ValidationError(
+                {"enabled": "This experiment hasn't launched. Turn the scanner on after launch."}
+            )
+
+    def _check_the_scope_is_watchable(
+        self, attrs: dict[str, Any], scope: dict[str, Any], *, team: Team, experiment_id: int
+    ) -> None:
+        """Refuse a scope whose experiment cannot be watched, and hold the launch marker.
+
+        A draft has no exposures to read, so a scope waiting for launch takes the checks a draft
+        can answer. The rule `_validate_experiment_scanner` applies, so both stores agree.
+        """
+        # Deferred for the same reason as in `_validate_experiment_scanner`: the experiments replay
+        # facade circles back into this package's importers.
+        from products.experiments.backend.facade.replay import (  # noqa: PLC0415
+            experiment_status,
+            resolve_exposure_linkage,
+            validate_draft_experiment_scope,
+        )
+
+        enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
+        status = experiment_status(team, experiment_id=experiment_id)
+        waits_for_launch = (
+            status is not None and status.start_date is None and not enabled and scope.get("start_on_launch") is True
+        )
+        # Rejects a variant the experiment's flag does not define, so an unwatchable scope cannot be stored.
+        if waits_for_launch:
+            validate_draft_experiment_scope(team, experiment_id=experiment_id, variants=scope.get("variants"))
+            return
+        resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        if scope.get("start_on_launch"):
+            # Only a draft has a launch to wait for. A stale key would turn the scanner on at a
+            # later relaunch.
+            attrs["scope"] = {k: v for k, v in scope.items() if k != "start_on_launch"}
+
     def _validate_scope(self, attrs: dict[str, Any]) -> None:
         """Access-check a written scope, and hold the keys that are fixed after creation.
 
@@ -732,6 +1005,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         """
         self._refuse_a_legacy_write_that_moves_the_scope(attrs)
         self._refuse_clearing_the_store_a_scope_mirrors(attrs)
+        self._refuse_turning_on_a_scope_waiting_for_launch(attrs)
         if "scope" not in attrs:
             return
         if attrs["scope"] is None:
@@ -754,12 +1028,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # so a caller cannot probe for an experiment they may not see.
         if not is_experiment_accessible(self.user_access_control, team.id, experiment_id):
             raise serializers.ValidationError({"scope": "Experiment not found."})
-        # Deferred for the same reason as in `_validate_experiment_scanner`: the experiments replay
-        # facade circles back into this package's importers.
-        from products.experiments.backend.facade.replay import resolve_exposure_linkage  # noqa: PLC0415
-
-        # Rejects a variant the experiment's flag does not define, so an unwatchable scope cannot be stored.
-        resolve_exposure_linkage(team, experiment_id=experiment_id, variants=scope.get("variants"))
+        self._check_the_scope_is_watchable(attrs, scope, team=team, experiment_id=experiment_id)
         if self.instance is None:
             return
         stored = self.instance.scope if isinstance(self.instance.scope, dict) else None
@@ -988,7 +1257,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         team = self.context["get_team"]()
         config = attrs.get("scanner_config", getattr(self.instance, "scanner_config", None)) or {}
         enabled = attrs.get("enabled", self.instance.enabled if self.instance is not None else True)
-        if self.instance is not None and config_experiment_scope(config) == self.instance.experiment_scope():
+        if (
+            self.instance is not None
+            and parse_experiment_config(config).experiment_scope() == self.instance.experiment_scope()
+        ):
             # Unchanged scope (the restore already required experiment access on updates): the
             # linkage was checked when the scope was written. Only the launch can have moved since.
             experiment_id = config.get("experiment_id")
@@ -1090,6 +1362,8 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         return query
 
     def to_representation(self, instance: ReplayScanner) -> dict[str, Any]:
+        # One scanner without its sweep-state row must not fail the whole list.
+        load_sweep_state_or_default(instance)
         data = super().to_representation(instance)
         # `is not None` (not falsy) so empty-dict queries still revalidate against future schema changes.
         if data.get("query") is not None:
@@ -1101,7 +1375,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # Don't disclose an experiment (its id and variants) to a viewer who can't access it: a
         # scanner is viewable at a coarser grain than its targeted experiment. Mirrors the write-side
         # check in validate_experiment_targeting — a caller without experiment access sees null.
+        experiment_hidden = False
         if data.get("experiment_targeting") and not self._can_view_targeted_experiment(data["experiment_targeting"]):
+            experiment_hidden = True
             data["experiment_targeting"] = None
             # The query error can quote the experiment's exposure filter, so a denied caller gets the fact only.
             if data.get("filter_error"):
@@ -1113,6 +1389,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         if instance.scanner_type == ScannerType.EXPERIMENT and isinstance(data.get("scanner_config"), dict):
             experiment_id = data["scanner_config"].get("experiment_id")
             if experiment_id is not None and not self._can_view_targeted_experiment({"experiment_id": experiment_id}):
+                experiment_hidden = True
                 data["scanner_config"] = {
                     key: value
                     for key, value in data["scanner_config"].items()
@@ -1122,9 +1399,18 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                     data["filter_error"] = REDACTED_FILTER_ERROR
         # Same rule for the scope column: it carries the same experiment id the older stores do.
         if isinstance(data.get("scope"), dict) and not self._can_view_scope(data["scope"]):
+            experiment_hidden = True
             data["scope"] = None
             if data.get("filter_error"):
                 data["filter_error"] = REDACTED_FILTER_ERROR
+        # Every pause reason is hidden, because hiding only the experiment's would leave a null reason that names it.
+        if experiment_hidden and (
+            data.get("status") == ScannerStatus.PAUSED
+            or data.get("status_reason") == ScannerStatusReason.EXPERIMENT_DELETED
+        ):
+            data["status_reason"] = None
+        if experiment_hidden and data.get("disabled_reason") == ScannerDisabledReason.EXPERIMENT_DELETED:
+            data["disabled_reason"] = None
         return data
 
     @extend_schema_field(serializers.CharField(allow_null=True))
@@ -1149,6 +1435,10 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             return "An experiment"
         return f"An experiment, {len(variants)} variant{'s' if len(variants) != 1 else ''}"
 
+    def _can_view_scanner_experiment(self, scanner: ReplayScanner) -> bool:
+        experiment_id = experiment_id_of(scanner)
+        return experiment_id is None or self._can_view_targeted_experiment({"experiment_id": experiment_id})
+
     def _can_view_scope(self, scope: dict[str, Any]) -> bool:
         if scope.get("kind") != ExperimentScope.kind:
             return True
@@ -1162,9 +1452,11 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         if get_team is None:  # no request context (e.g. internal serialization); don't over-redact
             return True
         page_access = self._page_experiment_access(get_team().id)
-        if experiment_id in page_access:
-            return page_access[experiment_id]
-        return is_experiment_accessible(self.user_access_control, get_team().id, experiment_id)
+        if experiment_id not in page_access:
+            page_access[experiment_id] = is_experiment_accessible(
+                self.user_access_control, get_team().id, experiment_id
+            )
+        return page_access[experiment_id]
 
     def _page_experiment_access(self, team_id: int) -> dict[int, bool]:
         """Whether the caller may view each experiment the list page targets, checked in one query.
@@ -1245,6 +1537,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         # The UI PATCHes the whole form on save, so edits are detected by comparing values, not keys.
         before = {field: getattr(instance, field) for field in validated_data}
         was_enabled = instance.enabled
+        _consume_the_launch_marker(instance, validated_data, was_enabled=was_enabled)
         if takes_over:
             # Set after `before`, so the handover is not reported as an edit.
             validated_data["created_by"] = acting_user(self.context)
@@ -1270,13 +1563,12 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 self._reraise_unique_name_violation(e)
         if limit_changed:
             # A changed limit starts a fresh notification cycle: reaching the new limit is news.
-            # Targeted update because the model save deliberately never writes this sweep-owned column.
-            ReplayScanner.objects.filter(pk=scanner.pk).update(limit_notified_period_start=None)
-            scanner.limit_notified_period_start = None
+            ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(limit_notified_period_start=None)
         # Model save clears `estimated_at` when volume inputs change. Re-enables only refresh inline when
         # the background refresher has fallen behind, so a stale number never enters the quota sum.
-        needs_refresh = scanner.estimated_at is None or (
-            scanner.enabled and not was_enabled and timezone.now() - scanner.estimated_at >= ESTIMATE_STALE_AFTER
+        estimated_at = scanner.sweep_state.estimated_at
+        needs_refresh = estimated_at is None or (
+            scanner.enabled and not was_enabled and timezone.now() - estimated_at >= ESTIMATE_STALE_AFTER
         )
         if needs_refresh:
             lifecycle._refresh_estimate_fail_soft(scanner)

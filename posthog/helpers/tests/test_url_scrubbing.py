@@ -18,12 +18,11 @@ from parameterized import parameterized
 
 from posthog.helpers.url_scrubbing import REDACTED, scrub_log_event, scrub_log_text
 
-CASES = json.loads((Path(__file__).parents[3] / "common" / "log-scrubbing" / "cases.json").read_text())
-TEXT_CASES = [
-    *CASES["text"],
-    ["Authorization: Api-Key fake0token0value0x1 status=503", "Authorization: [REDACTED] status=503"],
-    ["Proxy-Authorization: Api-Key fake0token0value0x1 status=503", "Proxy-Authorization: [REDACTED] status=503"],
-]
+CASES_DIR = Path(__file__).parents[3] / "common" / "log-scrubbing"
+SHARED_CASES = json.loads((CASES_DIR / "cases.json").read_text())
+PENDING_RUST_CASES = json.loads((CASES_DIR / "cases-pending-rust.json").read_text())
+TEXT_CASES = [*SHARED_CASES["text"], *PENDING_RUST_CASES["text"]]
+FIELD_CASES = [*SHARED_CASES["fields"], *PENDING_RUST_CASES["fields"]]
 
 
 class _Result(NamedTuple):
@@ -99,7 +98,7 @@ class TestScrubLogText(SimpleTestCase):
         assert scrub_log_text(text) == expected
         assert scrub_log_text(expected) == expected
 
-    @parameterized.expand([(str(index), *case) for index, case in enumerate(CASES["fields"])])
+    @parameterized.expand([(str(index), *case) for index, case in enumerate(FIELD_CASES)])
     def test_scrubs_shared_field_cases(self, _name: str, fields: dict, expected: dict) -> None:
         assert json.loads(json.dumps(scrub_log_event(None, "info", fields))) == expected
 

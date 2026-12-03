@@ -14,6 +14,7 @@ from posthog.models.personal_api_key import (
     get_organization_ids_in_key_scope,
     get_organization_personal_api_keys,
 )
+from posthog.models.user import UserType
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 THIS_ORG = "this_org"
@@ -85,6 +86,19 @@ class TestGetOrganizationPersonalAPIKeys(BaseTest):
             param("inactive_owner", owner_is_active=False, expected_listed=False),
             param("member_key_blocked_by_org", members_can_use_keys=False, expected_listed=False),
             param(
+                "service_account_key_when_org_blocks_member_keys",
+                members_can_use_keys=False,
+                user_type=UserType.SERVICE_ACCOUNT,
+                expected_listed=True,
+            ),
+            param(
+                "inactive_service_account_key",
+                members_can_use_keys=False,
+                user_type=UserType.SERVICE_ACCOUNT,
+                owner_is_active=False,
+                expected_listed=False,
+            ),
+            param(
                 "member_key_blocked_by_org_owner_admin_elsewhere",
                 members_can_use_keys=False,
                 admin_elsewhere=True,
@@ -121,6 +135,7 @@ class TestGetOrganizationPersonalAPIKeys(BaseTest):
         has_security_settings=True,
         level=OrganizationMembership.Level.MEMBER,
         admin_elsewhere=False,
+        user_type=UserType.HUMAN,
     ):
         self.organization.available_product_features = (
             [{"key": AvailableFeature.ORGANIZATION_SECURITY_SETTINGS, "name": "organization_security_settings"}]
@@ -132,6 +147,7 @@ class TestGetOrganizationPersonalAPIKeys(BaseTest):
         OrganizationMembership.objects.filter(user=self.member, organization=self.organization).update(level=level)
         if admin_elsewhere:
             self.member.join(organization=self.other_org, level=OrganizationMembership.Level.ADMIN)
+        self.member.type = user_type
         self.member.is_active = owner_is_active
         self.member.save()
         with time_machine.travel("2026-11-01T00:00:00Z", tick=False):

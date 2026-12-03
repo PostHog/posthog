@@ -11,9 +11,8 @@ import { urls } from 'scenes/urls'
 import { Experiment, FeatureFlagType } from '~/types'
 
 import { hasEnded, isLaunched } from 'products/experiments/frontend/experimentStatus'
+import { featureFlagEligibleForExperiment } from 'products/experiments/frontend/utils'
 import { isV1FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
-
-import { featureFlagEligibleForExperiment } from './utils'
 
 interface ExperimentFlagKeyInputProps {
     flagKey: string

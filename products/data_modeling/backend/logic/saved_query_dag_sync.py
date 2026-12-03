@@ -648,8 +648,3 @@ def unlink_table(team_id: int, saved_query_id: UUID | str, table_id: UUID) -> No
 def promote_view_nodes_to_matview(saved_query: "DataWarehouseSavedQuery") -> int:
     """Repair one saved query's nodes, for the path that just linked its table."""
     return _promote_view_nodes(Node.objects.filter(team_id=saved_query.team_id, saved_query=saved_query))
-
-
-def promote_dag_view_nodes_to_matview(dag: DAG) -> int:
-    """Repair a whole DAG's nodes, for the tier conversion."""
-    return _promote_view_nodes(Node.objects.filter(dag=dag))

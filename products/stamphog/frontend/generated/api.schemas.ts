@@ -228,10 +228,10 @@ export interface CodeReviewApprovalPullRequestRoutingApi {
 }
 
 /**
- * * `pending` - Waiting for Stamphog
+ * * `pending` - Waiting for auto-approval
  * * `open` - Waiting for a person
  * * `approved` - Approved by a person
- * * `stamphog_approved` - Approved by Stamphog
+ * * `stamphog_approved` - Auto-approved
  * * `merged` - Merged
  * * `closed` - Closed
  */
@@ -290,10 +290,10 @@ export interface CodeReviewApprovalBroadcastRequestApi {
     readonly id: string
     /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
      *
-     * * `pending` - Waiting for Stamphog
+     * * `pending` - Waiting for auto-approval
      * * `open` - Waiting for a person
      * * `approved` - Approved by a person
-     * * `stamphog_approved` - Approved by Stamphog
+     * * `stamphog_approved` - Auto-approved
      * * `merged` - Merged
      * * `closed` - Closed */
     readonly status: BroadcastRequestStatusEnumApi
@@ -704,7 +704,7 @@ export interface CodeReviewApprovalRoutingPullRequestApi {
      * @nullable
      */
     summary?: string | null
-    /** Whether a standing stamphog approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
+    /** Whether a standing auto-approval (posted at the head, or kept there because the diff did not change) covers the head this routing run decided on. That is the head routing last decided on with latest_per_pr, which is usually but not always the merged head. */
     auto_approved?: boolean
 }
 

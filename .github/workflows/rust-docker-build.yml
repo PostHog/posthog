@@ -85,7 +85,6 @@ jobs:
                 type=semver,pattern={{version}}
                 type=semver,pattern={{major}}.{{minor}}
                 type=sha
-            timeout-minutes: 30
             require-ecr: ${{ vars.CD_DEPLOY_ENABLED == 'true' }}
         secrets:
             AWS_ECR_SHARED_SERVICES_PUBLISH_IAM_ROLE: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_MASTER_PUBLISH_IAM_ROLE }}

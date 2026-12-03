@@ -106,6 +106,8 @@ export const OAUTH_SCOPES_SUPPORTED = [
     'external_data_source:write',
     'feature_flag:read',
     'feature_flag:write',
+    'feature_request:read',
+    'feature_request:write',
     'file_system:read',
     'file_system:write',
     'file_system_shortcut:read',
@@ -275,6 +277,7 @@ export const OAUTH_SCOPES_HIDDEN = [
 // `<legacy>:<action>` satisfies a required `<new>:<action>`.
 export const LEGACY_SCOPE_FALLBACKS: ReadonlyMap<string, string> = new Map([
     ['account_note', 'account'],
+    ['feature_request', 'customer_analytics'],
     ['inbox', 'task'],
     ['messaging_preference', 'hog_flow'],
     ['transactional_email', 'hog_flow'],
