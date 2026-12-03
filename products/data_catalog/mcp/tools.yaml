@@ -91,11 +91,11 @@ tools:
             Propose only joins that the code states: an ORM relation that the database does not enforce (origin 'orm'),
             a column that stores the id of a record in another source of this project, such as users.stripe_customer_id
             to the Stripe customer table (origin 'vendor_id'), or the column whose value the code passes to PostHog
-            identify (target_kind 'persons', origin 'identify'). Do not send a join to persons for any other column.
-            A few minutes later, each join is checked once against the synced data, and the ones that match become
-            relationship proposals for review.
-            A join that you already sent stays stored once. A 400 stores nothing from the batch, and names each refused
-            join by its position in 'candidates': fix or drop those and send the batch again.
+            identify (target_kind 'persons', origin 'identify'). Do not send a join to persons for any other column. A
+            few minutes later, each join is checked once against the synced data, and the ones that match become
+            relationship proposals for review. A join that you already sent stays stored once. A 400 stores nothing from
+            the batch, and names each refused join by its position in 'candidates': fix or drop those and send the batch
+            again.
         feature_flag: warehouse-catalog-hints
     data-catalog-metric-approve:
         operation: data_catalog_metrics_approve_create
