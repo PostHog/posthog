@@ -233,7 +233,9 @@ class TestABTestSteps(APIBaseTest):
         experiment = Experiment.objects.get(id=config["experiment_id"], team=self.team)
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
         assert config == {"experiment_id": experiment.id}
-        assert experiment.feature_flag.key == f"workflow-ab-{flow_id}-{STEP_ID}" and len(experiment.name) == 400
+        assert (
+            experiment.feature_flag.key.startswith(f"workflow-ab-{flow_id}-{STEP_ID}-") and len(experiment.name) == 400
+        )
         assert experiment.start_date is not None and experiment.feature_flag.active
         assert [(v["key"], v["rollout_percentage"]) for v in variants] == [("control", 50), ("test", 50)]
         assert experiment.feature_flag.ensure_experience_continuity and experiment.only_count_matured_users
@@ -464,6 +466,44 @@ class TestABTestSteps(APIBaseTest):
         flow = HogFlow.objects.get(team=self.team)
         assert flow.status == "draft" and "arms" in flow.actions[1]["config"]
         assert not Experiment.objects.filter(team=self.team).exists()
+
+    @parameterized.expand(
+        [
+            ("resending_the_same_edges", lambda edges: edges, 200),
+            ("unwiring_the_challenger", lambda edges: edges[:2], 400),
+            ("moving_the_challenger", lambda edges: [*edges[:2], {**edges[2], "to": "exit_a"}], 400),
+        ]
+    )
+    def test_a_running_test_keeps_its_arm_edges(self, _name: str, change, expected: int):
+        flow_id, _ = self._publish(_graph())
+
+        with _flag(True):
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                {"edges": change(_graph()["edges"])},
+                format="json",
+            )
+
+        assert response.status_code == expected, response.json()
+
+    def test_publishing_two_tests_whose_ids_match_once_cleaned_gives_each_its_own_flag(self):
+        graph = _graph()
+        second = {**deepcopy(graph["actions"][1]), "id": "ab-1"}
+        graph["actions"][1]["id"] = "ab.1"
+        graph["actions"].append(second)
+        graph["edges"] = [
+            {"from": "trigger_node", "to": "ab.1", "type": "continue"},
+            {"from": "ab.1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab.1", "to": "ab-1", "type": "branch", "index": 1},
+            {"from": "ab-1", "to": "exit_a", "type": "branch", "index": 0},
+            {"from": "ab-1", "to": "exit_b", "type": "branch", "index": 1},
+        ]
+
+        _, response = self._publish(graph)
+
+        assert response.status_code == 200, response.json()
+        keys = {experiment.feature_flag.key for experiment in Experiment.objects.filter(team=self.team)}
+        assert len(keys) == 2
 
     def test_a_running_test_keeps_its_experiment(self):
         flow_id, _ = self._publish(_graph())

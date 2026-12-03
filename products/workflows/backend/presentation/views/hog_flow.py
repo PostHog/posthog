@@ -170,6 +170,7 @@ from products.workflows.backend.facade.ab_tests import (
     AB_TEST_DEFAULT_GOAL_WINDOW,
     ab_tests_enabled,
     refuse_empty_conversion_goal,
+    refuse_rewiring_launched_ab_tests,
     validate_ab_test_step,
 )
 from products.workflows.backend.facade.activity import (
@@ -4837,6 +4838,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             raise serializers.ValidationError({"actions": "Exactly one trigger action is required"})
 
         data["trigger"] = trigger_actions[0]["config"]
+
+        stored_flow = instance or self.context.get("instance")
+        if stored_flow is not None:
+            refuse_rewiring_launched_ab_tests(
+                stored_flow.actions, stored_flow.edges, actions, data.get("edges", stored_flow.edges), data["trigger"]
+            )
 
         # Store the exit condition that actually runs rather than reject one that never fires. The builder
         # shows the exit options only for event triggers, so a value kept from before a trigger change has
