@@ -1,6 +1,7 @@
 import type { JSONContent } from '@tiptap/core'
 
 import { EmailBlockStyle, EmailPageStyle, EmailSides, SECTION_PADDING, resolvePageStyle } from './emailDocument'
+import { safeSocialAttrs, socialNetwork } from './emailSocialIcons'
 import {
     isEmptyCondition,
     oldEditorBlockHtml,
@@ -222,6 +223,31 @@ function dividerContent(node: JSONContent, outer: EmailSides): Content {
     }
 }
 
+/** The old editor's own social block, so "Use old editor" keeps the icons editable there. */
+function socialContent(node: JSONContent, outer: EmailSides): Content | null {
+    const { icons, iconStyle, iconSize, spacing } = safeSocialAttrs(node.attrs)
+    if (!icons.length) {
+        return null
+    }
+    const style = styleOf(node)
+    return {
+        type: 'social',
+        values: {
+            icons: {
+                iconType: iconStyle,
+                icons: icons.map((icon) => ({
+                    name: socialNetwork(icon.network)?.label ?? icon.network,
+                    url: icon.url,
+                })),
+            },
+            iconSize,
+            spacing,
+            align: style.textAlign ?? 'center',
+            containerPadding: sidesCss(addSides(style.padding ?? DEFAULT_BLOCK_SIDES, outer)),
+        },
+    }
+}
+
 function textContent(node: JSONContent, page: EmailPageStyle, contentWidth: number, outer: EmailSides): Content | null {
     const style = styleOf(node)
     const { kind, html } = oldEditorBlockHtml(node, page, contentWidth)
@@ -262,6 +288,8 @@ function blockContentOf(
             return buttonContent(node, page, outer)
         case 'horizontalRule':
             return dividerContent(node, outer)
+        case 'emailSocial':
+            return socialContent(node, outer)
         case 'emailHtml':
             return {
                 type: 'html',

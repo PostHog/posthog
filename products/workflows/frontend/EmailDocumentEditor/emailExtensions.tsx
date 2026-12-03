@@ -10,13 +10,15 @@ import { LinkExtension } from 'lib/components/RichContentEditor/LinkExtension'
 
 import { EmailHtmlBlockView } from './components/EmailHtmlBlockView'
 import { EmailImageBlockView } from './components/EmailImageBlockView'
+import { EmailSocialBlockView } from './components/EmailSocialBlockView'
 import { EmailVariableChip } from './components/EmailVariableChip'
 import { EmailBlockStyle, SECTION_PADDING } from './emailDocument'
+import { DEFAULT_SOCIAL_ICON_SIZE, DEFAULT_SOCIAL_SPACING } from './emailSocialIcons'
 import { parseLiquidOutput } from './emailVariables'
 import { lineHeightCss, safeColor, safeEmailLink, safeEmailStyle, safeEmailVisibility } from './renderEmailHtml'
 
 const COLUMN_BLOCKS =
-    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml'
+    'paragraph | heading | bulletList | orderedList | blockquote | horizontalRule | emailImage | emailButton | emailSpacer | emailHtml | emailSocial'
 const STYLED_BLOCKS = [
     'paragraph',
     'bulletList',
@@ -29,6 +31,7 @@ const STYLED_BLOCKS = [
     'emailColumn',
     'emailSection',
     'emailHtml',
+    'emailSocial',
 ]
 
 function sidesCss(sides: EmailBlockStyle['padding']): string | undefined {
@@ -340,6 +343,31 @@ export const EmailHtmlBlock = Node.create({
     },
 })
 
+export const EmailSocial = Node.create({
+    name: 'emailSocial',
+    group: 'block',
+    atom: true,
+    draggable: true,
+    selectable: true,
+    addAttributes() {
+        return {
+            icons: { default: [] },
+            iconStyle: { default: 'circle' },
+            iconSize: { default: DEFAULT_SOCIAL_ICON_SIZE },
+            spacing: { default: DEFAULT_SOCIAL_SPACING },
+        }
+    },
+    parseHTML() {
+        return [{ tag: 'div[data-email-social]' }]
+    },
+    renderHTML({ HTMLAttributes }) {
+        return ['div', mergeAttributes(HTMLAttributes, { 'data-email-social': '' })]
+    },
+    addNodeView() {
+        return ReactNodeViewRenderer(EmailSocialBlockView)
+    },
+})
+
 export const EmailColumn = Node.create({
     name: 'emailColumn',
     content: `(${COLUMN_BLOCKS})+`,
@@ -559,6 +587,7 @@ export const emailSchemaExtensions = [
     EmailImage,
     EmailSpacer,
     EmailHtmlBlock,
+    EmailSocial,
     EmailColumn,
     withCanvasStyle(EmailColumns),
     withCanvasStyle(EmailSection),

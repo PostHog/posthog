@@ -15,6 +15,7 @@ import {
     isEmailDocEmpty,
     resolvePageStyle,
 } from './emailDocument'
+import { safeSocialAttrs, socialIconHref, socialIconUrl, socialNetwork } from './emailSocialIcons'
 import { changesLiquidValue, htmlToEmailText } from './htmlToEmailText'
 import { encodeLiquidQuotes } from './liquidQuotes'
 
@@ -299,6 +300,9 @@ export function safeEmailDoc(node: JSONContent): JSONContent {
     }
     if (attrs && node.type === 'emailSpacer' && 'backgroundColor' in attrs) {
         attrs.backgroundColor = safeColor(attrs.backgroundColor) || null
+    }
+    if (attrs && node.type === 'emailSocial') {
+        Object.assign(attrs, safeSocialAttrs(attrs))
     }
     return {
         ...node,
@@ -598,6 +602,21 @@ function renderImage(node: JSONContent, ctx: RenderContext): string {
     return blockCell({ ...style, borderRadius: undefined, borderWidth: undefined }, inner, NO_SIDES)
 }
 
+/** The icons as an email writes them. Its own function, so the canvas shows the same markup the email sends. */
+export function socialIconsHtml(rawAttrs: Record<string, any> | undefined, align: EmailTextAlign = 'center'): string {
+    const { icons, iconStyle, iconSize, spacing } = safeSocialAttrs(rawAttrs)
+    const cells = icons.map((icon, index) => {
+        const label = socialNetwork(icon.network)?.label ?? icon.network
+        const image = `<img src="${escapeAttribute(socialIconUrl(icon.network, iconStyle))}" alt="${escapeAttribute(label)}" width="${iconSize}" height="${iconSize}" style="display:block;border:0;outline:none;text-decoration:none;width:${iconSize}px;height:${iconSize}px" />`
+        const href = safeEmailLink(socialIconHref(icon))
+        const linked = href ? `<a href="${escapeAttribute(href)}" target="_blank">${image}</a>` : image
+        return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="display:inline-table;vertical-align:top;margin:0 ${index === icons.length - 1 ? 0 : spacing}px 0 0"><tr><td>${linked}</td></tr></table>`
+    })
+    // Each icon is its own inline table so they wrap on a narrow screen. Outlook on Windows ignores inline tables, so
+    // it gets one row of cells.
+    return `<div style="text-align:${align};font-size:0;line-height:0"><!--[if mso]><table role="presentation" align="${align}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->${cells.join(`<!--[if mso]></td><td style="padding-left:${spacing}px"><![endif]-->`)}<!--[if mso]></td></tr></table><![endif]--></div>`
+}
+
 function buttonHoverClass(style: EmailBlockStyle, background: string, color: string, ctx: RenderContext): string {
     const hoverBackground = safeColor(style.hoverBackgroundColor)
     const hoverColor = safeColor(style.hoverColor)
@@ -858,6 +877,14 @@ function renderBlock(node: JSONContent, parentCtx: RenderContext): string {
         }
         case 'emailImage':
             return renderImage(node, ctx)
+        case 'emailSocial':
+            return safeSocialAttrs(node.attrs).icons.length
+                ? blockCell(
+                      { ...style, borderRadius: undefined, borderWidth: undefined },
+                      socialIconsHtml(node.attrs, style.textAlign ?? 'center'),
+                      DEFAULT_BLOCK_SIDES
+                  )
+                : ''
         case 'emailButton':
             return renderButton(node, ctx)
         case 'emailColumns':

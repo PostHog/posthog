@@ -97,6 +97,32 @@ describe('renderEmailHtml', () => {
         expect(renderEmailHtml(doc(spacer('red"><script>'), paragraph('x')))).not.toContain('<script>')
     })
 
+    it('links social icons we host, writes an email address as mailto, and drops a link or network it cannot trust', () => {
+        const social = (icons: Record<string, any>[]): JSONContent => ({
+            type: 'emailSocial',
+            attrs: { icons, iconStyle: 'circle-white', iconSize: 999 },
+        })
+        const html = renderEmailHtml(
+            doc(
+                social([
+                    { network: 'github', url: 'https://example.com/gh?a=1&b="x"' },
+                    { network: 'email', url: 'hello@example.com' },
+                    { network: 'x', url: 'javascript:alert(1)' },
+                    { network: 'myspace', url: 'https://example.com/old' },
+                ])
+            )
+        )
+
+        expect(html).toContain(
+            '<a href="https://example.com/gh?a=1&amp;b=&quot;x&quot;" target="_blank"><img src="http://localhost/static/email/social/circle-white/github.png" alt="GitHub" width="64" height="64"'
+        )
+        expect(html).toContain('<a href="mailto:hello@example.com" target="_blank">')
+        expect(html).toContain('<img src="http://localhost/static/email/social/circle-white/x.png" alt="X"')
+        expect(html).not.toContain('javascript:')
+        expect(html).not.toContain('myspace')
+        expect(renderEmailHtml(doc(social([]), paragraph('x')))).not.toContain('inline-table')
+    })
+
     it('drops block style values the editor could not have written, in the email and on the canvas', () => {
         const forged = {
             color: 'red;position:fixed;inset:0',
