@@ -289,7 +289,7 @@ tools:
             beta, described below. 'serving' means the state is briefly unavailable, so read the cohort again later.
 
 
-            Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails with "Realtime
+            Realtime cohorts are in beta. On a project that hasn't joined the beta, the call fails with "Real-time
             cohorts aren't available for this project." API keys can't join the beta. Ask the user to open the Cohorts
             page in PostHog, which shows whether the project can join and offers the beta when it can.
         param_overrides:

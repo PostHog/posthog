@@ -51,7 +51,7 @@ const MOCK_COHORTS = {
         },
     ],
 }
-const REFUSAL_DETAIL = "Realtime can't be turned on for cohort 'Realtime off', because it is a static cohort."
+const REFUSAL_DETAIL = "Real-time can't be turned on for cohort 'Realtime off', because it is a static cohort."
 const blankScene = (): any => ({ scene: { component: () => null, logic: null } })
 const scenes: any = { [Scene.Dashboards]: blankScene }
 
