@@ -17,6 +17,7 @@ import logging
 from dataclasses import field as dataclass_field
 from typing import Literal
 
+from django.db import transaction
 from django.db.models import F, Q
 
 from prometheus_client import Counter
@@ -68,6 +69,16 @@ from products.conversations.backend.services.identity import (
     identity_claim_has_expired,
     verify_identity_claim_hash,
     verify_identity_hash,
+)
+from products.conversations.backend.services.widget_attachments import (
+    StagedWidgetAttachment,
+    WidgetAttachmentUnavailable,
+    activate_staged_attachments,
+    build_widget_message,
+    resolve_staged_attachments,
+    widget_attachments_context,
+    widget_message_body,
+    widget_uploader,
 )
 
 logger = logging.getLogger(__name__)
@@ -378,6 +389,13 @@ class WidgetTicketsTeamThrottle(WidgetTeamPollThrottle):
         return False
 
 
+def _attachment_unavailable_response() -> Response:
+    return Response(
+        {"error": "An attachment was not found, has expired, or is already on a message. Upload it again."},
+        status=status.HTTP_400_BAD_REQUEST,
+    )
+
+
 class WidgetMessageView(APIView):
     """
     POST /api/conversations/v1/widget/message
@@ -457,7 +475,16 @@ class WidgetMessageView(APIView):
         else:
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
-        message_content = serializer.validated_data["message"]
+        message_text = serializer.validated_data.get("message", "")
+        staged_attachments: list[StagedWidgetAttachment] = []
+        attachment_ids = serializer.validated_data.get("attachment_ids")
+        if attachment_ids:
+            uploader = widget_uploader(widget_session_id=widget_session_id, verified_distinct_id=verified_distinct_id)
+            # Checked before the ticket is created, so a bad ID does not leave an empty ticket behind.
+            try:
+                staged_attachments = resolve_staged_attachments(team, uploader, attachment_ids)
+            except WidgetAttachmentUnavailable:
+                return _attachment_unavailable_response()
         traits = serializer.validated_data.get("traits", {})
         session_id = serializer.validated_data.get("session_id")
         session_context = serializer.validated_data.get("session_context", {})
@@ -565,18 +592,27 @@ class WidgetMessageView(APIView):
                 capture_exception(e, {"ticket_id": str(ticket.id)})
 
         # Create message
-        comment = Comment.objects.create(
-            team=team,
-            scope="conversations_ticket",
-            item_id=str(ticket.id),
-            content=message_content,
-            item_context={
-                "author_type": "customer",
-                "distinct_id": distinct_id,
-                "distinct_id_verified": verified_distinct_id is not None,
-                "is_private": False,
-            },
-        )
+        try:
+            # One transaction, so an upload that another message takes first rolls this message back.
+            with transaction.atomic():
+                attachments = activate_staged_attachments(team, staged_attachments)
+                message_content, message_rich_content = build_widget_message(message_text, attachments)
+                comment = Comment.objects.create(
+                    team=team,
+                    scope="conversations_ticket",
+                    item_id=str(ticket.id),
+                    content=message_content,
+                    rich_content=message_rich_content,
+                    item_context={
+                        "author_type": "customer",
+                        "distinct_id": distinct_id,
+                        "distinct_id_verified": verified_distinct_id is not None,
+                        "is_private": False,
+                        **widget_attachments_context(attachments),
+                    },
+                )
+        except WidgetAttachmentUnavailable:
+            return _attachment_unavailable_response()
 
         # tickets + messages caches are invalidated by the post_save signal
         # via transaction.on_commit (see signals.py). Only unread_count needs
@@ -657,6 +693,10 @@ class WidgetMessagesView(APIView):
         else:
             return Response({"error": "Forbidden"}, status=status.HTTP_403_FORBIDDEN)
 
+        # A widget session is a value the client picks, so only a signed identity gets the URLs
+        # of the files that customers uploaded.
+        viewer_verified = verified_distinct_id is not None
+
         ticket_fields = {
             "ticket_id": str(ticket.id),
             "ticket_status": ticket.status,
@@ -668,7 +708,13 @@ class WidgetMessagesView(APIView):
         last_message_at_str = ticket.last_message_at.isoformat() if ticket.last_message_at else None
         use_cache = limit == 50  # Only cache the limit used by widget polling
         if use_cache:
-            cached = get_cached_messages(team.id, ticket_id, last_message_at=last_message_at_str, after=after_str)
+            cached = get_cached_messages(
+                team.id,
+                ticket_id,
+                last_message_at=last_message_at_str,
+                after=after_str,
+                viewer_verified=viewer_verified,
+            )
             if cached is not None:
                 response_data = {**ticket_fields, **cached}
                 return Response(response_data)
@@ -712,11 +758,13 @@ class WidgetMessagesView(APIView):
             else:
                 author_name = "Support"
 
+            body = widget_message_body(m.content, m.rich_content, m.item_context, show_attachment_urls=viewer_verified)
             message_list.append(
                 {
                     "id": str(m.id),
-                    "content": m.content,
-                    "rich_content": m.rich_content,
+                    "content": body.content,
+                    "rich_content": body.rich_content,
+                    "attachments": body.attachments,
                     "author_type": author_type,
                     "author_name": author_name,
                     "created_at": m.created_at.isoformat(),
@@ -730,7 +778,14 @@ class WidgetMessagesView(APIView):
 
         # Cache the response
         if use_cache:
-            set_cached_messages(team.id, ticket_id, messages_page, last_message_at=last_message_at_str, after=after_str)
+            set_cached_messages(
+                team.id,
+                ticket_id,
+                messages_page,
+                last_message_at=last_message_at_str,
+                after=after_str,
+                viewer_verified=viewer_verified,
+            )
 
         response_data = {**ticket_fields, **messages_page}
         return Response(response_data)

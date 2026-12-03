@@ -1928,6 +1928,20 @@ class WidgetTeamWriteThrottle(_WidgetTeamTokenThrottle):
     scope = "widget_team_write"
 
 
+class WidgetUploadIPThrottle(_CountedWidgetThrottle):
+    """Rate limit widget file uploads per client IP.
+
+    The key ignores widget_session_id, because a client chooses that value and can send a new one
+    with each upload.
+    """
+
+    scope = "widget_upload_ip"
+    rate = "20/minute"
+
+    def get_cache_key(self, request: "Request", view: "APIView") -> str:
+        return self.cache_format % {"scope": self.scope, "ident": self.get_ident(request)}
+
+
 WIDGET_POLL_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamPollThrottle)
 WIDGET_WRITE_THROTTLES = (WidgetUserBurstThrottle, WidgetTeamWriteThrottle)
 
