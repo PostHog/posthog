@@ -466,7 +466,8 @@ class SlackChannelSettings(UUIDModel):
         blank=True,
         help_text="The repository, as owner/name, that tasks started in this channel use.",
     )
-    # ``ask`` and ``never`` make each author's mode stricter. ``auto`` applies only to authors who never picked a mode.
+    # Replaces each author's own mode and the workspace default. Only project admins change it, because it
+    # overrides the choice of everyone who posts in the channel.
     untagged_question_mode = models.CharField(
         max_length=16,
         null=True,

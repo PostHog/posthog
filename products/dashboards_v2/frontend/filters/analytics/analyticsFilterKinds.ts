@@ -21,6 +21,7 @@ import type { FeaturedProperty, PropertyValues } from '../property/propertyFilte
 import { createTimeFilter } from '../time/createTimeFilter'
 import { createVariableFilter } from '../variable/createVariableFilter'
 import type { VariableOptionsLoader } from '../variable/VariableFilter'
+import { PROPERTY_KINDS, loadPropertyValues, pickerVariant } from './propertySuggestions'
 
 /**
  * Recent values of an event property, most common first. Person properties get no suggestions, so they are typed. The
@@ -75,7 +76,16 @@ const PROPERTY_FILTER = createPropertyFilter({
         { key: '$device_type', label: 'Device type' },
         { key: '$geoip_country_name', label: 'Country' },
     ],
-    search: { label: 'More properties', load: searchProjectProperties },
+    search: {
+        label: 'More properties',
+        load: searchProjectProperties,
+        taxonomy: {
+            kinds: PROPERTY_KINDS,
+            variant: pickerVariant,
+            values: loadPropertyValues,
+            namespace: () => String(ApiConfig.getCurrentProjectId()),
+        },
+    },
     values: eventPropertyValues,
 })
 

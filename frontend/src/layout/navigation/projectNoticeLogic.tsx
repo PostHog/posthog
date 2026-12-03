@@ -10,6 +10,7 @@ import { ProductSetupStatus } from 'lib/components/ProductEmptyState/types'
 import { reverseProxyCheckerLogic } from 'lib/components/ReverseProxyChecker/reverseProxyCheckerLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonBannerProps } from 'lib/lemon-ui/LemonBanner/LemonBanner'
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { Link } from 'lib/lemon-ui/Link'
 import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
@@ -58,6 +59,7 @@ export interface ProjectNoticeBlueprint {
     action?: LemonBannerProps['action']
     type?: LemonBannerProps['type']
     onClose?: LemonBannerProps['onClose']
+    alignItems?: LemonBannerProps['alignItems']
     mountNoEventsBannerLogic?: boolean
 }
 
@@ -162,7 +164,7 @@ function buildBillingAlertAction(
 
     return {
         to: getBillingAlertBillingUrl(billingAlert),
-        children: 'Manage billing',
+        children: billingAlert.buttonCTA || 'Manage billing',
         onClick: () => billingLogic.actions.reportBillingAlertActionClicked(billingAlert),
     }
 }
@@ -209,6 +211,22 @@ function buildBillingAlertNotice(
         billingAlert.contactSupport ||
         !isCurrentBillingAlertBillingUrl(billingAlert, currentLocation)
     const action = buildBillingAlertAction(billingAlert, canAccessBilling)
+
+    if (billingAlert.layout === 'stacked') {
+        return {
+            message: (
+                <div className="flex flex-col gap-2">
+                    <div className="font-semibold">{billingAlert.title}</div>
+                    {billingAlert.message && <div className="font-normal">{billingAlert.message}</div>}
+                    {billingAlert.detail && <div className="font-normal text-secondary">{billingAlert.detail}</div>}
+                    {showButton && action && <LemonButton type="secondary" {...action} className="self-start" />}
+                </div>
+            ),
+            type: billingAlert.status,
+            alignItems: 'start',
+            onClose: billingAlert.onClose,
+        }
+    }
 
     return {
         message: (

@@ -11,6 +11,7 @@ import { isTaskRunSandbox } from "../../server/memory-watchdog";
 import type { ProcessSpawnedCallback } from "../../types";
 import { Logger } from "../../utils/logger";
 import { buildMemoryKillHooksConfig } from "./memory-kill-hook";
+import type { CodexSandboxPolicy } from "./session-config";
 
 export interface ChatgptAuthTokens {
   accessToken: string;
@@ -56,6 +57,7 @@ export interface CodexOptions {
   refreshChatgptAuthTokens?: () => Promise<ChatgptAuthTokens>;
   /** Extra codex `-c key=value` config overrides. */
   configOverrides?: Record<string, string | number | boolean>;
+  toolOnly?: boolean;
   /**
    * Additional writable roots. Currently only honored per-thread via prompt
    * params; accepted here so hosts can pass it uniformly.
@@ -86,6 +88,7 @@ export interface CodexAppServerProcessOptions {
   httpHeaders?: Record<string, string>;
   /** Extra codex `-c key=value` config overrides (e.g. auto_compact_token_limit). */
   configOverrides?: Record<string, string | number | boolean>;
+  toolOnly?: boolean;
   /** Per-session context wiki mount forwarded to the subprocess env. */
   contextWiki?: ContextWikiEnv;
   logger?: Logger;
@@ -151,6 +154,25 @@ const BASE_URL_ARG = "model_providers.posthog.base_url=";
 function redactBaseUrlArg(arg: string): string {
   return arg.startsWith(BASE_URL_ARG) ? `${BASE_URL_ARG}"[REDACTED]"` : arg;
 }
+
+// Codex has no setting that removes `apply_patch`; under this pair it rejects every patch. A turn's
+// policy replaces the process default, so the adapter sends the pair on every turn too.
+export const TOOL_ONLY_APPROVAL_POLICY = "never";
+export const TOOL_ONLY_SANDBOX_POLICY: CodexSandboxPolicy = {
+  type: "readOnly",
+  networkAccess: false,
+};
+
+const TOOL_ONLY_CONFIG = [
+  "features.shell_tool=false",
+  `sandbox_mode="read-only"`,
+  `approval_policy="${TOOL_ONLY_APPROVAL_POLICY}"`,
+  // Both write files under CODEX_HOME.
+  "features.image_generation=false",
+  "features.memories=false",
+  // A search query can carry what the model read out to the web.
+  `web_search="disabled"`,
+];
 
 export function buildAppServerArgs(
   options: CodexAppServerProcessOptions,
@@ -269,6 +291,11 @@ export function buildAppServerArgs(
       "-c",
       `${key}=${typeof value === "string" ? `"${value}"` : value}`,
     );
+  }
+
+  // Last, so no earlier override can widen them.
+  if (options.toolOnly) {
+    for (const override of TOOL_ONLY_CONFIG) args.push("-c", override);
   }
 
   return args;

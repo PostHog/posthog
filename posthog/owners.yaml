@@ -48,6 +48,8 @@ rules:
       owners: team-analytics
     - match: ['/helpers/ai_signup_attribution.py', '/helpers/tests/test_ai_signup_attribution.py']
       owners: team-growth
+    - match: ['/helpers/url_scrubbing.py', '/helpers/tests/test_url_scrubbing.py']
+      owners: team-security
     - match: '/hogql/'
       owners: team-data-tools
     - match: ['/hogql_client/', '/hogql_service/']

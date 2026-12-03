@@ -14,6 +14,7 @@ export type TraceDrawerListId =
     | 'cluster-traces'
     | 'clusters'
     | 'eval-suggestions'
+    | 'evaluation-overview'
     | 'session-turns'
     | 'error-traces'
     | 'tool-traces'
@@ -112,6 +113,14 @@ export const TRACE_DRAWER_LISTS: Record<TraceDrawerListId, TraceDrawerListConfig
         pathMatcher: /^\/ai-evals\/evaluations$/,
         backTo: 'evaluations',
         backLabel: 'Back to evaluations',
+        rowClick: false,
+    },
+    // Shares its path with eval suggestions, so the page mounts only one of the two lists at a time.
+    'evaluation-overview': {
+        pathMatcher: /^\/ai-evals\/evaluations$/,
+        backTo: 'evaluations',
+        backLabel: 'Back to evaluations',
+        detailTab: 'evals',
         rowClick: false,
     },
     // The split and the full page show the same conversation, so one list serves both.

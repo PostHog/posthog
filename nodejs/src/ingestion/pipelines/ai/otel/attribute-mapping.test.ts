@@ -136,11 +136,14 @@ describe('mapOtelAttributes', () => {
         expect(event.event).toBe(expectedEvent)
     })
 
-    it.each(['unknown', 'rerank', ''])('keeps $ai_span when llm.request.type is "%s"', (requestType) => {
-        const event = createEvent('$ai_span', { 'llm.request.type': requestType, $ai_parent_id: 'parent-1' })
-        mapOtelAttributes(event)
-        expect(event.event).toBe('$ai_span')
-    })
+    it.each(['unknown', 'rerank', '', 'constructor', 'toString', '__proto__'])(
+        'keeps $ai_span when llm.request.type is "%s"',
+        (requestType) => {
+            const event = createEvent('$ai_span', { 'llm.request.type': requestType, $ai_parent_id: 'parent-1' })
+            mapOtelAttributes(event)
+            expect(event.event).toBe('$ai_span')
+        }
+    )
 
     it('does not reclassify already-classified events', () => {
         const event = createEvent('$ai_generation', { 'llm.request.type': 'embedding' })
@@ -436,6 +439,17 @@ describe('mapOtelAttributes', () => {
 
             expect(event.properties!.$ai_input).toEqual([{ role: expectedRole, content: 'body' }])
         })
+
+        it.each(['gen_ai.unknown.message', 'constructor', 'toString', '__proto__'])(
+            'skips an entry whose event name "%s" is not a mapped input name',
+            (eventName) => {
+                const events = [{ content: 'body', 'event.name': eventName }]
+                const event = createEvent('$ai_generation', { events: JSON.stringify(events) })
+                mapOtelAttributes(event)
+
+                expect(event.properties!.$ai_input).toBeUndefined()
+            }
+        )
 
         it('does not throw on malformed `events` JSON and still strips the property', () => {
             const event = createEvent('$ai_generation', { events: 'not { valid json' })

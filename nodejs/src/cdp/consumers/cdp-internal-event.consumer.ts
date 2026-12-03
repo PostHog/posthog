@@ -59,32 +59,8 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
             groupId: 'cdp-internal-events-consumer',
             topic: KAFKA_CDP_INTERNAL_EVENTS,
         })
-        this.hogFunctionPipeline = new HogFunctionInvocationPipeline(config, {
-            organizationAdmission: this.organizationAdmission,
-            hogFunctionManager: this.hogFunctionManager,
-            hogInputsService: this.hogInputsService,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            cdpUsageReporter: this.cdpUsageReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
-        this.hogFlowPipeline = new HogFlowInvocationPipeline(config, {
-            organizationAdmission: this.organizationAdmission,
-            hogFlowManager: this.hogFlowManager,
-            hogFlowExecutor: this.hogFlowExecutor,
-            hogWatcher: this.hogWatcher,
-            hogWatcherMirror: this.hogWatcherMirror,
-            hogMasker: this.hogMasker,
-            hogFunctionMonitoringService: this.hogFunctionMonitoringService,
-            workflowsActivationReporter: this.workflowsActivationReporter,
-            quotaLimiting: deps.quotaLimiting,
-            redis: this.redis,
-            valkeyShadow: this.valkeyShadow,
-        })
+        this.hogFunctionPipeline = this.createHogFunctionInvocationPipeline(config)
+        this.hogFlowPipeline = this.createHogFlowInvocationPipeline(config)
     }
 
     public async processBatch(
@@ -98,13 +74,14 @@ export class CdpInternalEventsConsumer extends CdpConsumerBase {
 
         const ownSlackMessages = await this.findOwnSlackMessages(invocationGlobals)
 
-        const [hogInvocations, hogflowInvocations] = await Promise.all([
-            this.hogFunctionPipeline.buildInvocations(invocationGlobals, {
+        const [hogInvocations, hogflowInvocations] = await this.buildAllOrRelease([
+            this.hogFunctionPipeline.buildInvocationsWithRelease(invocationGlobals, {
                 hogTypes: this.hogTypes,
                 filterFn: (fn) => getInternalEventFilterEventIds(fn.filters) !== null,
                 invocationFilterFn: (fn, globals) => hasMatchingInternalEventFilter(fn.filters, globals.event.event),
             }),
-            this.hogFlowPipeline.buildInvocations(invocationGlobals, {
+            this.hogFlowPipeline.buildInvocationsWithRelease(invocationGlobals, {
+                triggerTypes: ['internal-event'],
                 eligibilityFn: (flow, globals) =>
                     flow.trigger.type === 'internal-event' &&
                     hasMatchingInternalEventFilter(flow.trigger.filters, globals.event.event) &&
