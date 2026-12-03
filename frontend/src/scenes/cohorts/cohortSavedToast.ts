@@ -10,6 +10,7 @@ import {
     cohortAudienceProperties,
     messageAudienceAccessDisabledReason,
 } from 'products/workflows/frontend/MessageAudience/messageAudience'
+import { openMessageAudience } from 'products/workflows/frontend/MessageAudience/messageAudienceWarnings'
 
 /** Opens a broadcast for the cohort, or nothing when the user cannot use workflows. */
 export function emailCohortToastButton(
@@ -24,18 +25,14 @@ export function emailCohortToastButton(
         dataAttr: `message-audience-${source}-broadcast`,
         action: () => {
             const attemptId = captureMessageAudienceClicked(source, 'broadcast')
-            // Loaded on click: this toast ships on every page that can save a cohort, and the dialog doesn't need to.
-            void import('products/workflows/frontend/MessageAudience/messageAudienceWarnings').then(
-                ({ openMessageAudience }) =>
-                    openMessageAudience(
-                        {
-                            properties: cohortAudienceProperties(cohort),
-                            source,
-                            draftSource: { source: 'cohort', source_id: String(cohort.id) },
-                        },
-                        'broadcast',
-                        attemptId
-                    )
+            void openMessageAudience(
+                {
+                    properties: cohortAudienceProperties(cohort),
+                    source,
+                    draftSource: { source: 'cohort', source_id: String(cohort.id) },
+                },
+                'broadcast',
+                attemptId
             )
         },
     }
