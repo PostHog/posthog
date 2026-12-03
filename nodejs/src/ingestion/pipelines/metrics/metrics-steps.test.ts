@@ -375,7 +375,13 @@ describe('metrics ingestion steps', () => {
         const flag = { metric: 'jobs', scope: 'attribute', key: 'request_id', distinct_values: 12000 }
 
         it('warns the team once for each flagged label', async () => {
-            const header = JSON.stringify([flag, flag, { ...flag, key: 'trace_id' }])
+            const header = JSON.stringify([
+                flag,
+                flag,
+                { ...flag, key: 'trace_id' },
+                { ...flag, metric: 'a:attribute:b', key: 'c' },
+                { ...flag, metric: 'a', key: 'b:attribute:c' },
+            ])
 
             expect(await runStep(901, header)).toEqual([
                 {
@@ -394,6 +400,8 @@ describe('metrics ingestion steps', () => {
                     },
                 },
                 expect.objectContaining({ details: expect.objectContaining({ key: 'trace_id' }) }),
+                expect.objectContaining({ details: expect.objectContaining({ metric: 'a:attribute:b' }) }),
+                expect.objectContaining({ details: expect.objectContaining({ metric: 'a' }) }),
             ])
         })
 

@@ -67,7 +67,7 @@ export function createEmitFlaggedLabelsStep<T extends { teamId: number; kafkaHea
                 source: 'capture-apm-metrics',
                 pipelineStep: 'emitFlaggedLabelsStep',
                 // Every capture pod flags on its own, so one label reaches this consumer many times.
-                key: `${flag.metric}:${flag.scope}:${flag.key}`,
+                key: JSON.stringify([flag.metric, flag.scope, flag.key]),
                 details: flag,
             })
         )
