@@ -87,6 +87,33 @@ def restrict_canvas_activity(queryset: QuerySet[ActivityLog], team_id: int, user
     return queryset.exclude(Q(scope="Canvas") & ~Q(item_id__in=visible_ids))
 
 
+def restrict_dashboard_v2_activity(
+    queryset: QuerySet[ActivityLog], team_id: int, user, user_access_control
+) -> QuerySet[ActivityLog]:
+    """Hide activity of v2 boards that the viewer's `dashboard` object rules keep them from opening.
+
+    Lazy import keeps the dashboards product off this module's path.
+    """
+    from products.dashboards.backend.facade import api as dashboards_api  # noqa: PLC0415
+    from products.dashboards.backend.facade.contracts import BoardListAccess  # noqa: PLC0415
+
+    access = user_access_control.list_access_filter("dashboard", include_all_if_admin=True)
+    if access is None:
+        return queryset
+    hidden_ids = dashboards_api.hidden_board_ids(
+        team_id,
+        BoardListAccess(
+            viewer_id=user.id,
+            only_allowed=access.only_allowed,
+            allowed_ids=access.allowed_ids,
+            blocked_ids=access.blocked_ids,
+        ),
+    )
+    if not hidden_ids:
+        return queryset
+    return queryset.exclude(Q(scope="Dashboard") & Q(detail__type="dashboard_v2") & Q(item_id__in=hidden_ids))
+
+
 def restrict_canvas_activity_for_org(queryset: QuerySet[ActivityLog], organization_id, user) -> QuerySet[ActivityLog]:
     """Org-wide equivalent of `restrict_canvas_activity`. The org route has no single
     `team_id`, so deny canvases hidden by channel visibility or source policy across the
@@ -446,6 +473,7 @@ class ActivityLogViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet, mixins
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user, self.user_access_control)
 
         return queryset
 
@@ -748,6 +776,7 @@ class AdvancedActivityLogsViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         queryset = apply_activity_visibility_restrictions(queryset, self.request.user)
         queryset = exclude_loop_activity(queryset)
         queryset = restrict_canvas_activity(queryset, self.team_id, self.request.user)
+        queryset = restrict_dashboard_v2_activity(queryset, self.team_id, self.request.user, self.user_access_control)
 
         return queryset.order_by(*activity_log_ordering(self.request))
 

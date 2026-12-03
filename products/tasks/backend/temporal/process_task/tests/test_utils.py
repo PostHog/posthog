@@ -149,6 +149,10 @@ class TestRunStateResumeCompatibility(SimpleTestCase):
         self.assertEqual(parsed.same_run_resume_idle, expected_idle)
 
 
+LONG_AGO = "2000-01-01T00:00:00+00:00"
+FAR_FUTURE = "2999-01-01T00:00:00+00:00"
+
+
 class TestRunStateSnapshotPaths(SimpleTestCase):
     @parameterized.expand(
         [
@@ -169,6 +173,16 @@ class TestRunStateSnapshotPaths(SimpleTestCase):
             ("workspace_path", {"snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR}, True),
             ("legacy_tmp_path", {"snapshot_mount_path": "/tmp"}, False),
             ("no_path", {}, False),
+            (
+                "not_expired",
+                {"snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR, "snapshot_expires_at": FAR_FUTURE},
+                True,
+            ),
+            (
+                "expired",
+                {"snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR, "snapshot_expires_at": LONG_AGO},
+                False,
+            ),
         ]
     )
     def test_resume_snapshot_is_usable(self, _name: str, state: dict[str, str], expected: bool) -> None:
@@ -219,6 +233,29 @@ class TestRunStateSnapshotPaths(SimpleTestCase):
                     "snapshot_external_id": "im-dir",
                     "snapshot_kind": RESUME_SNAPSHOT_KIND,
                     "snapshot_mount_path": "/tmp",
+                },
+                {},
+            ),
+            (
+                "keeps_expiry",
+                {
+                    "snapshot_external_id": "im-dir",
+                    "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR,
+                    "snapshot_expires_at": FAR_FUTURE,
+                },
+                {
+                    "snapshot_external_id": "im-dir",
+                    "snapshot_kind": RESUME_SNAPSHOT_KIND,
+                    "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR,
+                    "snapshot_expires_at": FAR_FUTURE,
+                },
+            ),
+            (
+                "expired",
+                {
+                    "snapshot_external_id": "im-dir",
+                    "snapshot_mount_path": DEFAULT_SANDBOX_WORKING_DIR,
+                    "snapshot_expires_at": LONG_AGO,
                 },
                 {},
             ),
