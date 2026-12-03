@@ -58,6 +58,7 @@ export function ToolsSetupState({ tracesHref, 'data-attr': dataAttr }: ToolsSetu
         onOrder: () => {},
         onOpen: () => {},
         traceShares: exampleTraceShares(tools),
+        lastBucketPartial: false,
         'data-attr': `${dataAttr}-setup-example`,
     })
     return (

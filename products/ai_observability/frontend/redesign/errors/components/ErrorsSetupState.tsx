@@ -65,6 +65,7 @@ export function ErrorsSetupState({ tracesHref, 'data-attr': dataAttr }: ErrorsSe
         onOrder: () => {},
         onOpen: () => {},
         firstSeen: exampleFirstSeen(errors),
+        lastBucketPartial: false,
         timezone: 'UTC',
         'data-attr': `${dataAttr}-setup-example`,
     })
