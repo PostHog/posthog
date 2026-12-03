@@ -124,7 +124,17 @@ class TestGitProviderFileLinksResolveGithub(APIBaseTest):
         assert response.status_code == 200
         assert response.json() == {"found": True, "url": "https://github.com/o/r/private.py"}
 
-    def test_failed_token_refresh_in_the_fallback_reads_as_not_found(self) -> None:
+    @parameterized.expand(
+        [
+            ("mint_refused", GitHubIntegrationError("mint failed"), 0),
+            ("mint_shed", GitHubEgressBudgetExhausted("shed"), 0),
+            ("mint_unreachable", requests.ConnectionError("down"), 0),
+            ("bad_expiry", Exception("GitHub API response missing expires_at field"), 1),
+        ]
+    )
+    def test_failed_token_refresh_in_the_fallback_reads_as_not_found(
+        self, _name: str, error: Exception, expected_captures: int
+    ) -> None:
         Integration.objects.create(
             team=self.team,
             kind="github",
@@ -139,12 +149,16 @@ class TestGitProviderFileLinksResolveGithub(APIBaseTest):
                 side_effect=lambda scope, **kwargs: scope != POSTHOG_SHARED_TOKEN_SCOPE_ID,
             ),
             patch.object(GitHubIntegration, "access_token_expired", return_value=True),
-            patch.object(GitHubIntegration, "refresh_access_token", side_effect=GitHubIntegrationError("mint failed")),
+            patch.object(GitHubIntegration, "refresh_access_token", side_effect=error),
+            patch(
+                "products.error_tracking.backend.presentation.views.git_provider_file_link_resolver.capture_exception"
+            ) as mock_capture,
         ):
             response = self.client.get(self._url(), self._query())
 
         assert response.status_code == 200
         assert response.json() == {"found": False}
+        assert mock_capture.call_count == expected_captures
 
     def test_malformed_success_body_degrades_to_not_found(self) -> None:
         # A 200 with a non-JSON body must not escape as a 500 — parsing lives inside the guard.

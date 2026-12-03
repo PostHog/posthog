@@ -18,6 +18,7 @@ from posthog.api.utils import action
 from posthog.egress.github.limiter import POSTHOG_SHARED_TOKEN_SCOPE_ID
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, github_request
 from posthog.egress.limiter.policies import Priority
+from posthog.exceptions_capture import capture_exception
 from posthog.integrations import IntegrationManager, IntegrationRecord
 from posthog.models.integration import (
     GitHubIntegration,
@@ -276,8 +277,13 @@ def _fresh_installation_token(github: GitHubIntegration, *, team_id: int) -> str
     if github.access_token_expired():
         try:
             github.refresh_access_token()
-        except GitHubIntegrationError:
+        except (GitHubIntegrationError, GitHubEgressBudgetExhausted, requests.RequestException):
             logger.warning("github_file_link_token_refresh_failed", team_id=team_id)
+            return None
+        except Exception as e:
+            # Anything else, such as a token response without a valid expiry, is unexpected, so it is
+            # reported, but the lookup still degrades to not found.
+            capture_exception(e)
             return None
     return github.integration.sensitive_config.get("access_token")
 
