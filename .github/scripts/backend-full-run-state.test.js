@@ -126,3 +126,49 @@ test('a stacked layer reads its queue entry under its parent branch and master, 
         assert.equal(latestQueueEntry(entries), expected, JSON.stringify(entries))
     }
 })
+
+test('the stage follows the order postmono.toml assumes and reads the history only for a ready run', async () => {
+    const { resolveStage } = require('./backend-full-run-state')
+    const pr = { event: 'pull_request', labels: [], headRef: 'feat/x', draft: false, killSwitch: false }
+    const passed = async () => ({ passed: true, rearmedByQueueKick: false })
+    const cases = [
+        ['schedule', { ...pr, event: 'schedule' }, 'master', false],
+        ['label beats queue and switch', { ...pr, labels: ['run-ci-backend'], headRef: 'trunk-merge/1', killSwitch: true }, 'forced', false],
+        ['queue beats switch', { ...pr, headRef: 'trunk-merge/1', killSwitch: true }, 'queue', false],
+        ['switch beats draft', { ...pr, killSwitch: true, draft: true }, 'unnarrowed', false],
+        ['draft', { ...pr, draft: true }, 'draft', false],
+        ['ready after a full pass', pr, 'ready', true],
+    ]
+    for (const [name, input, stage, fullPass] of cases) {
+        let reads = 0
+        const readHistory = async () => {
+            reads += 1
+            return passed()
+        }
+        const resolved = await resolveStage({ ...input, readHistory })
+        assert.deepEqual([resolved.stage, resolved.fullPass], [stage, fullPass], name)
+        assert.equal(reads, stage === 'ready' ? 1 : 0, `${name}: history reads`)
+    }
+    const failed = await resolveStage({ ...pr, readHistory: async () => null })
+    const rearmed = await resolveStage({ ...pr, readHistory: async () => ({ passed: false, rearmedByQueueKick: true }) })
+    assert.deepEqual([failed.stage, rearmed.stage], ['recovery', 'recovery'])
+})
+
+test('operator skips match a product only by its dashed name', () => {
+    const { operatorSkips } = require('./backend-full-run-state')
+    const skips = operatorSkips(['batch_exports', 'error_tracking'], 'batch-exports, error_tracking, nope', new Set(['error-tracking']))
+    assert.deepEqual(skips, { batch_exports: 'SKIP_PRODUCT_TESTS', error_tracking: 'quarantined' })
+})
+
+test('every stage the resolver names is a stage in postmono.toml', () => {
+    const fs = require('fs')
+    const path = require('path')
+    const policy = fs.readFileSync(path.join(__dirname, '../../postmono.toml'), 'utf-8')
+    const stages = new Set([...policy.matchAll(/^name = "([a-z_]+)"$/gm)].map((match) => match[1]))
+    const source = fs.readFileSync(path.join(__dirname, 'backend-full-run-state.js'), 'utf-8')
+    const named = [...source.matchAll(/stage: '([a-z_]+)'/g)].map((match) => match[1])
+    assert.ok(named.length >= 7)
+    for (const stage of named) {
+        assert.ok(stages.has(stage), `${stage} is no stage in postmono.toml`)
+    }
+})

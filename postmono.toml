@@ -87,6 +87,8 @@ exclude = [
   "packages/llm-normalizer/src/normalizer/recipe/default_recipes/**", "tools/hoglint/**",
   "posthog/test/repo_invariants/**", "posthog/temporal/workflow_catalog.json",
 ]
+# Reach triggers that stay [shared] changes: a quarantine edit already ran Django; the reach adds the lifted units.
+reach_too = [".test_quarantine.json"]
 
 [run_all]
 # Over-run: a [run_all] file runs Django in full, where turbo-discover.js often runs only the selector's subset.
@@ -126,6 +128,9 @@ libs = { kind = "reach", file = "lib-importers.json", triggers = ["packages/owne
 # Over-run: links also count beside a [shared] change, where turbo-discover.js ignores them. Narrowing it needs its
 # own decision.
 links = { kind = "links", file = "links.json" }
+# Units whose skip-mode quarantine entry the head lifts (.github/scripts/quarantine-lifts.js). `reach` is not deferred
+# at ready, so they run after a full pass too.
+quarantine = { kind = "reach", file = "quarantine-lifts.json", triggers = [".test_quarantine.json"] }
 
 # A row defers kinds for groups ("units" or a suite id) to a named `later` stage. "*" is every kind the
 # stage lists nowhere else for that group. `postmono check` refuses a `later` that defers one of the

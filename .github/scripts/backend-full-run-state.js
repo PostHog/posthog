@@ -20,8 +20,17 @@
 // Input:  GH_TOKEN, TRUNK_API_TOKEN, GITHUB_REPOSITORY, PR_NUMBER, BASE_REF
 // Output: key=value lines for GITHUB_OUTPUT on stdout. A failed read exits non-zero and prints
 //         nothing, which the workflow reads as "no full pass", so the run stays full.
+//
+// With `--facts <file>` it writes PostMono's facts.json instead: the stage this run plans for, whether
+// a full run passed, the units an operator skips, and the head it describes. It reads the history
+// only when the stage would be `ready`; a failed read gives `recovery`, which defers less.
+// Further input: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_HEAD_REF,
+//         DISABLE_BACKEND_TEST_SELECTION, SKIP_PRODUCT_TESTS, and the head .test_quarantine.json.
 
 const { execFileSync } = require('child_process')
+const fs = require('fs')
+const path = require('path')
+const { headQuarantinedSkipNames } = require('./quarantine-skips')
 
 const GATE_CHECK_NAME = 'Backend CI on Depot / Test results'
 const GATE_APP_ID = 2492437
@@ -102,7 +111,72 @@ function latestQueueEntry(entries) {
     return entries.filter(Boolean).reduce((latest, entry) => (latest === null || changedAt(entry) > changedAt(latest) ? entry : latest), null)
 }
 
-module.exports = { fullRunState, latestQueueEntry, queueTargetBranches, FULL_RUN_EXTERNAL_ID, GATE_APP_ID, GATE_CHECK_NAME }
+const FORCE_LABEL = 'run-ci-backend'
+const QUEUE_BRANCH_PREFIX = 'trunk-merge/'
+const UNITS_DIR = 'products'
+
+// The stage of this run, in the order postmono.toml's stages assume. The label is a person's request
+// for everything, so it outranks the queue; the kill switch outranks draft, so a draft under the switch
+// narrows nothing. `readHistory` resolves to the full-run lookup, { passed, rearmedByQueueKick }, or null
+// when the read failed. It is called only for a run that reaches `ready`.
+async function resolveStage({ event, labels, headRef, draft, killSwitch, readHistory }) {
+    if (event !== 'pull_request') {
+        return { stage: 'master', fullPass: false, source: event || 'unknown' }
+    }
+    if (labels.includes(FORCE_LABEL)) {
+        return { stage: 'forced', fullPass: false, source: `label ${FORCE_LABEL}` }
+    }
+    if (headRef.startsWith(QUEUE_BRANCH_PREFIX)) {
+        return { stage: 'queue', fullPass: false, source: 'merge queue' }
+    }
+    if (killSwitch) {
+        return { stage: 'unnarrowed', fullPass: false, source: 'DISABLE_BACKEND_TEST_SELECTION' }
+    }
+    if (draft) {
+        return { stage: 'draft', fullPass: false, source: 'draft pull request' }
+    }
+    const history = await readHistory()
+    if (history === null) {
+        return { stage: 'recovery', fullPass: false, source: 'full-run lookup failed' }
+    }
+    if (history.rearmedByQueueKick) {
+        return { stage: 'recovery', fullPass: false, source: 'merge queue kick re-armed full runs' }
+    }
+    return { stage: 'ready', fullPass: history.passed, source: 'pull request' }
+}
+
+// The dashed name is how SKIP_PRODUCT_TESTS and the quarantine file name a product: the unit id with
+// `_` as `-`. Any other name, an underscore one included, skips nothing, so it can only run more.
+function operatorSkips(units, skipProductTests, quarantined) {
+    const byDashed = new Map(units.map((unit) => [unit.replace(/_/g, '-'), unit]))
+    const skips = {}
+    const named = (skipProductTests ?? '').split(',').map((name) => name.trim()).filter(Boolean)
+    for (const [names, reason] of [
+        [named, 'SKIP_PRODUCT_TESTS'],
+        [[...quarantined], 'quarantined'],
+    ]) {
+        for (const name of names) {
+            const unit = byDashed.get(name)
+            if (unit === undefined) {
+                console.error(`Warning: ${reason} names '${name}', which is no product's dashed name, so it skips nothing`)
+                continue
+            }
+            skips[unit] ??= reason
+        }
+    }
+    return skips
+}
+
+module.exports = {
+    fullRunState,
+    latestQueueEntry,
+    operatorSkips,
+    queueTargetBranches,
+    resolveStage,
+    FULL_RUN_EXTERNAL_ID,
+    GATE_APP_ID,
+    GATE_CHECK_NAME,
+}
 
 // -> the pull request's queue entry, or null when Trunk has none for it. Throws on any other answer.
 async function readQueueEntry({ owner, name, number, baseRef, token }) {
@@ -126,13 +200,13 @@ async function readQueueEntry({ owner, name, number, baseRef, token }) {
     return { state: entry.state, stateChangedAt: entry.stateChangedAt }
 }
 
-async function main() {
+// -> { passed, rearmedByQueueKick } for the pull request. Throws on any failed read.
+async function readFullRunState() {
     const [owner, name] = (process.env.GITHUB_REPOSITORY ?? '').split('/')
     const number = process.env.PR_NUMBER ?? ''
     const trunkToken = process.env.TRUNK_API_TOKEN ?? ''
     if (!owner || !name || !/^[0-9]+$/.test(number) || !trunkToken) {
-        console.error('GITHUB_REPOSITORY, PR_NUMBER and TRUNK_API_TOKEN are required')
-        process.exit(1)
+        throw new Error('GITHUB_REPOSITORY, PR_NUMBER and TRUNK_API_TOKEN are required')
     }
     const args = [
         'api',
@@ -153,8 +227,7 @@ async function main() {
     const response = JSON.parse(execFileSync('gh', args, { encoding: 'utf-8', timeout: 60_000 }))
     const pullRequest = response.data?.repository?.pullRequest
     if (response.errors || !pullRequest) {
-        console.error(`Could not read PR ${number}: ${JSON.stringify(response.errors ?? 'no pull request')}`)
-        process.exit(1)
+        throw new Error(`Could not read PR ${number}: ${JSON.stringify(response.errors ?? 'no pull request')}`)
     }
     let queueEntry
     try {
@@ -163,8 +236,7 @@ async function main() {
         )
         queueEntry = latestQueueEntry(entries)
     } catch (error) {
-        console.error(`Could not read the merge queue state of PR ${number}: ${error.message}`)
-        process.exit(1)
+        throw new Error(`Could not read the merge queue state of PR ${number}: ${error.message}`)
     }
     const heads = headsOf(pullRequest)
     const suites = heads.flatMap((commit) => commit?.checkSuites?.nodes ?? [])
@@ -178,14 +250,67 @@ async function main() {
     try {
         state = fullRunState(pullRequest, queueEntry)
     } catch (error) {
-        console.error(`Could not decide whether a full run passed on PR ${number}: ${error.message}`)
+        throw new Error(`Could not decide whether a full run passed on PR ${number}: ${error.message}`)
+    }
+    console.error(
+        `Full backend run already passed: ${state.passed}${state.rearmedByQueueKick ? ' (re-armed by a failed merge queue attempt)' : ''}`
+    )
+    return state
+}
+
+async function writeFacts(file) {
+    let pullRequest = {}
+    try {
+        pullRequest = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf-8')).pull_request ?? {}
+    } catch {
+        // No event payload: not a pull request run, which needs none.
+    }
+    const resolved = await resolveStage({
+        event: process.env.GITHUB_EVENT_NAME ?? '',
+        labels: (pullRequest.labels ?? []).map((label) => label?.name),
+        headRef: process.env.GITHUB_HEAD_REF ?? '',
+        draft: pullRequest.draft === true,
+        killSwitch: process.env.DISABLE_BACKEND_TEST_SELECTION === 'true',
+        readHistory: async () => {
+            try {
+                return await readFullRunState()
+            } catch (error) {
+                console.error(error.message)
+                return null
+            }
+        },
+    })
+    const units = execFileSync('git', ['ls-tree', '-d', '--name-only', `HEAD:${UNITS_DIR}`], { encoding: 'utf-8' })
+        .split('\n')
+        .filter(Boolean)
+    const today = new Date().toISOString().slice(0, 10)
+    const facts = {
+        stage: resolved.stage,
+        full_pass: resolved.fullPass,
+        stage_source: resolved.source,
+        skips: operatorSkips(units, process.env.SKIP_PRODUCT_TESTS, headQuarantinedSkipNames(today)),
+        head: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf-8' }).trim(),
+    }
+    console.error(`Facts: ${JSON.stringify(facts)}`)
+    const temporary = path.join(path.dirname(file), `.${path.basename(file)}.tmp-${process.pid}`)
+    fs.writeFileSync(temporary, JSON.stringify(facts, null, 2) + '\n')
+    fs.renameSync(temporary, file)
+}
+
+async function main() {
+    const factsAt = process.argv.indexOf('--facts')
+    if (factsAt !== -1) {
+        await writeFacts(process.argv[factsAt + 1])
+        return
+    }
+    let state
+    try {
+        state = await readFullRunState()
+    } catch (error) {
+        console.error(error.message)
         process.exit(1)
     }
-    const { passed, rearmedByQueueKick } = state
-    console.error(
-        `Full backend run already passed: ${passed}${rearmedByQueueKick ? ' (re-armed by a failed merge queue attempt)' : ''}`
-    )
-    process.stdout.write(`passed=${passed}\nrearmed_by_queue_kick=${rearmedByQueueKick}\n`)
+    process.stdout.write(`passed=${state.passed}\nrearmed_by_queue_kick=${state.rearmedByQueueKick}\n`)
 }
 
 if (require.main === module) {
