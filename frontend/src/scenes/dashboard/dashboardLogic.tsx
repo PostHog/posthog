@@ -169,10 +169,6 @@ import {
     getTileGroupSectionKey,
 } from 'products/dashboards/frontend/dashboardTileSections'
 import { streamDashboardQueryResults } from 'products/dashboards/frontend/streamDashboardQueryResults'
-import {
-    type DashboardSharingDebugRun,
-    summarizeSharingDebug,
-} from 'products/dashboards/frontend/summarizeSharingDebug'
 import { TileFiltersOverride } from 'products/dashboards/frontend/TileFiltersOverride'
 import { calculateDuplicateLayout, calculateLayouts } from 'products/dashboards/frontend/tileLayouts'
 import { tileLogic } from 'products/dashboards/frontend/tileLogic'
@@ -189,7 +185,6 @@ import type { ZoomRange } from 'products/dashboards/frontend/zoomPreview'
 import { dataRetentionBannerLogic } from 'products/product_analytics/frontend/insights/dataRetention/dataRetentionBannerLogic'
 import { rangeReachesBefore } from 'products/product_analytics/frontend/insights/dataRetention/rangeReachesBefore'
 
-import type { DashboardSharingDebugApi } from '../../../../products/dashboards/frontend/generated/api.schemas'
 import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
 import type { Node } from '../../queries/schema/schema-general'
 import { getResponseBytes, sortDayJsDates } from '../insights/utils'
@@ -967,8 +962,6 @@ export interface dashboardLogicValues {
     previewedDashboardSettings: DashboardSettings | null
     projectTreeRef: ProjectTreeRef
     queryLoadQueue: TaskQueue
-    querySharingDebug: DashboardSharingDebugRun | null
-    querySharingDebugSummary: ReturnType<typeof summarizeSharingDebug> | null
     readOnly: boolean
     redoLayoutDisabledReason: string | null
     refreshEligibilityTick: number
@@ -1213,13 +1206,6 @@ export interface dashboardLogicActions {
             tile: DashboardTile
         }
     }
-    finishQuerySharingDebug: (
-        batchId: string,
-        status: DashboardSharingDebugRun['status']
-    ) => {
-        batchId: string
-        status: 'aborted' | 'complete' | 'partial' | 'running' | 'skipped'
-    }
     forceRefreshIfStale: () => {
         value: true
     }
@@ -1376,19 +1362,6 @@ export interface dashboardLogicActions {
     }
     previewDashboardChangesFailure: () => {
         value: true
-    }
-    receiveQuerySharingDebug: (
-        batchId: string,
-        tileId: number,
-        result: DashboardSharingDebugRun['results'][number]
-    ) => {
-        batchId: string
-        result: {
-            cached: boolean
-            debug?: DashboardSharingDebugApi
-            failed: boolean
-        }
-        tileId: number
     }
     receiveTileFromStream: (data: { order: number; tile: any }) => {
         order: number
@@ -1673,9 +1646,6 @@ export interface dashboardLogicActions {
     setProperties: (properties: AnyPropertyFilter[] | null) => {
         properties: AnyPropertyFilter[] | null
     }
-    setQuerySharingDebug: (run: DashboardSharingDebugRun) => {
-        run: DashboardSharingDebugRun
-    }
     setRefreshError: (
         shortId: InsightShortId,
         error?: Error
@@ -1933,9 +1903,6 @@ export interface dashboardLogicMeta {
         ) => void | Promise<void>
     }
     __keaTypeGenInternalSelectorTypes: {
-        querySharingDebugSummary: (
-            querySharingDebug: DashboardSharingDebugRun | null
-        ) => ReturnType<typeof summarizeSharingDebug> | null
         canUndoLayoutChange: (layoutHistory: LayoutHistory) => boolean
         canRedoLayoutChange: (layoutHistory: LayoutHistory) => boolean
         canEditLayout: (
@@ -2380,13 +2347,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
 
     actions(() => ({
         revealHighlightedInsight: true,
-        setQuerySharingDebug: (run: DashboardSharingDebugRun) => ({ run }),
-        receiveQuerySharingDebug: (
-            batchId: string,
-            tileId: number,
-            result: DashboardSharingDebugRun['results'][number]
-        ) => ({ batchId, tileId, result }),
-        finishQuerySharingDebug: (batchId: string, status: DashboardSharingDebugRun['status']) => ({ batchId, status }),
         /**
          * Dashboard loading and dashboard tile refreshes.
          */
@@ -3154,20 +3114,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
             {
                 copyGroupToDashboard: () => true,
                 copyGroupToDashboardFinished: () => false,
-            },
-        ],
-        querySharingDebug: [
-            null as DashboardSharingDebugRun | null,
-            {
-                setQuerySharingDebug: (_, { run }) => run,
-                receiveQuerySharingDebug: (state, { batchId, tileId, result }) =>
-                    state?.batchId === batchId && state.status === 'running'
-                        ? { ...state, results: { ...state.results, [tileId]: result } }
-                        : state,
-                finishQuerySharingDebug: (state, { batchId, status }) =>
-                    state?.batchId === batchId && state.status === 'running' ? { ...state, status } : state,
-                abortAnyRunningQuery: (state) =>
-                    state?.status === 'running' ? { ...state, status: 'aborted' } : state,
             },
         ],
         dashboardLoading: [
@@ -3996,11 +3942,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
     })),
     selectors(({ cache }) => ({
         queryLoadQueue: [() => [], (): TaskQueue => tileLoadQueue(cache)],
-        querySharingDebugSummary: [
-            (s) => [s.querySharingDebug],
-            (run: DashboardSharingDebugRun | null): ReturnType<typeof summarizeSharingDebug> | null =>
-                run ? summarizeSharingDebug(run) : null,
-        ],
         canUndoLayoutChange: [
             (s) => [s.layoutHistory],
             (layoutHistory: LayoutHistory): boolean => layoutHistory.undo.length > 0,
@@ -6090,24 +6031,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
             let tilesAbortedCount = 0
             const { currentTeamId, dashboardLoadData, dashboard } = values
 
-            if (
-                values.featureFlags[FEATURE_FLAGS.HOGQL_QUERY_SHARING] === true &&
-                values.placement === DashboardPlacement.Dashboard &&
-                !isSharedView() &&
-                (sortedTilesToRefresh.length < 2 || sortedTilesToRefresh.length > 32)
-            ) {
-                actions.setQuerySharingDebug({
-                    batchId: uuid(),
-                    status: 'skipped',
-                    reason:
-                        sortedTilesToRefresh.length === 0
-                            ? 'No insight tiles needed a refresh. Existing results were kept.'
-                            : 'Sharing requires between 2 and 32 insight tiles in one refresh. Tiles use the normal refresh path.',
-                    tiles: [],
-                    results: {},
-                })
-            }
-
             if (sortedTilesToRefresh.length > 0) {
                 // Mark tiles as queued before the breakpoint's await, so there's no render gap
                 // between the refreshDashboardItems reducer wiping refreshStatus to {} and it
@@ -6263,15 +6186,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     }
                     const batchQueryId = uuid()
                     const startedAt = performance.now()
-                    actions.setQuerySharingDebug({
-                        batchId: batchQueryId,
-                        status: 'running',
-                        tiles: sortedTilesToRefresh.map((tile) => ({
-                            id: tile.id,
-                            name: getDashboardTileDisplayName(tile),
-                        })),
-                        results: {},
-                    })
                     cache.disposables.add(
                         () => () => {
                             if (!refreshSignal.aborted) {
@@ -6288,13 +6202,12 @@ export const dashboardLogic = kea<dashboardLogicType>([
                             {
                                 tile_ids: sortedTilesToRefresh.map((tile) => tile.id).join(','),
                                 client_query_id: batchQueryId,
-                                debug: true,
                                 refresh: forceRefresh ? 'force_blocking' : 'blocking',
                                 filters_override: JSON.stringify(refreshFilters),
                                 variables_override: JSON.stringify(urlVariables),
                             },
                             signal,
-                            (result, debug) => {
+                            (result) => {
                                 if (signal.aborted || cache.disposables.isDisposed) {
                                     return
                                 }
@@ -6303,14 +6216,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                                     return
                                 }
                                 releaseBatchTile(tile.id)
-                                actions.receiveQuerySharingDebug(batchQueryId, tile.id, {
-                                    cached: result.insight?.is_cached === true,
-                                    failed:
-                                        'error' in result ||
-                                        !result.insight ||
-                                        !!getInsightQueryError(result.insight as unknown as InsightModel),
-                                    debug,
-                                })
                                 if ('error' in result || !result.insight) {
                                     streamedTiles.add(tile.id)
                                     actions.setRefreshError(tile.insight.short_id)
@@ -6371,7 +6276,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     }
                     if (refreshSignal.aborted) {
                         loadingHere.clear()
-                        actions.finishQuerySharingDebug(batchQueryId, 'aborted')
                         return
                     }
                     if (signal.aborted) {
@@ -6393,14 +6297,6 @@ export const dashboardLogic = kea<dashboardLogicType>([
                     for (let index = 0; index < capacityRetries.length; index++) {
                         await capacityRetries[index]
                     }
-                    actions.finishQuerySharingDebug(
-                        batchQueryId,
-                        signal.aborted
-                            ? 'aborted'
-                            : streamedTiles.size === sortedTilesToRefresh.length && capacityRetries.length === 0
-                              ? 'complete'
-                              : 'partial'
-                    )
                     breakpoint()
                     if (cache.disposables.isDisposed) {
                         return
