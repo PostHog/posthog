@@ -14,7 +14,6 @@ import requests
 from parameterized import parameterized
 from posthoganalytics import FeatureFlagResult
 from prometheus_client import REGISTRY
-from structlog.testing import capture_logs
 
 from posthog.integrations import IntegrationManager, rollout
 from posthog.integrations.backend import (
@@ -22,12 +21,18 @@ from posthog.integrations.backend import (
     ShadowReadBackend,
     configured_backend,
     database_read_aliases,
-    shadow_backend,
     use_backend,
 )
 from posthog.integrations.backend.fake_backend import FakeBackend
-from posthog.integrations.backend.protocol import KindScope, NewIntegration, RowFilter, RowScope, StorageBackend
-from posthog.integrations.backend.service_backend import ServiceBackend, ServiceRowLimitExceeded
+from posthog.integrations.backend.protocol import (
+    KindScope,
+    NewIntegration,
+    RowFilter,
+    RowScope,
+    SourceRows,
+    StorageBackend,
+)
+from posthog.integrations.backend.service_backend import ServiceBackend
 from posthog.integrations.backend.shadow_backend import MAX_TEAM_ROWS, shadow_service_backend
 from posthog.integrations.contracts import (
     CrossTeamFilter,
@@ -35,12 +40,9 @@ from posthog.integrations.contracts import (
     IntegrationNotFound,
     IntegrationPatch,
 )
-from posthog.integrations.enums import AuthType
 from posthog.integrations.references import IntegrationReference
-from posthog.integrations.shadow.outcomes import ShadowOutcome
 from posthog.integrations.shadow.worker import ShadowWorker
 from posthog.integrations.test.credentials_service_stub import CredentialsServiceStub, response, write_signing_key
-from posthog.models import Team
 from posthog.models.integration import ANY, Integration
 
 READS = "integrations_shadow_read_total"
@@ -53,18 +55,6 @@ SHADOW_FLAG_DEFINITION = {"key": rollout.SHADOW_READ_FLAG, "active": True, "dele
 
 def _sample(kind: str, outcome: str) -> float:
     return REGISTRY.get_sample_value(READS, {"kind": kind, "outcome": outcome}) or 0.0
-
-
-def _total(kind: str) -> float:
-    return sum(_sample(kind, outcome.value) for outcome in ShadowOutcome)
-
-
-def _get_missing_by_external_id(backend: ShadowReadBackend, team_id: int, row_id: int) -> None:
-    try:
-        backend.get_by_external_id(SLACK, external_id="T1", id=row_id + 1000)
-    except IntegrationNotFound:
-        return
-    raise AssertionError("Django found a row that does not exist")
 
 
 def _flag(key: str, payload: Any) -> FeatureFlagResult | None:
@@ -82,12 +72,11 @@ class _Clock:
 
 
 class _RecordingBackend:
-    """Sends every call to `backend` and keeps the name and the positional arguments of each method that ran."""
+    """Sends every call to `backend` and keeps the name of each method that ran."""
 
     def __init__(self, backend: StorageBackend) -> None:
         self.backend = backend
         self.calls: list[str] = []
-        self.arguments: list[tuple[Any, ...]] = []
         self.error: Exception | None = None
 
     def __getattr__(self, name: str) -> Any:
@@ -95,7 +84,6 @@ class _RecordingBackend:
 
         def call(*args: Any, **kwargs: Any) -> Any:
             self.calls.append(name)
-            self.arguments.append(args)
             if self.error is not None:
                 raise self.error
             return method(*args, **kwargs)
@@ -170,10 +158,9 @@ class _ShadowTestBase(BaseTest):
         kind: str = "slack",
         config: dict[str, Any] | None = None,
         sensitive_config: dict[str, Any] | None = None,
-        team: Team | None = None,
     ) -> Integration:
         row = Integration.objects._with_auth(ANY).create(
-            team=team or self.team,
+            team=self.team,
             kind=kind,
             integration_id=external_id,
             config=config or {},
@@ -428,6 +415,22 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         assert len(self.shadow.calls) == shadow_calls
 
+    @parameterized.expand(
+        [
+            ("list", lambda b, t: b.list(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+            ("find", lambda b, t: b.find(RowScope(kinds=None, source_rows=SourceRows.INCLUDE), RowFilter(team_id=t))),
+        ]
+    )
+    def test_a_query_that_includes_source_rows_is_not_shadowed(
+        self, _name: str, read: Callable[[ShadowReadBackend, int], object]
+    ) -> None:
+        self._mirror(self.fake, self._row("T1"))
+
+        read(self.backend, self.team.id)
+        self.worker.drain()
+
+        assert self.shadow.calls == []
+
     def test_a_lossy_number_counts_excluded_lossy_number_without_a_service_call(self) -> None:
         row = self._row("T1", config={"big": 2**53 + 1})
         self._mirror(self.fake, row)
@@ -546,26 +549,21 @@ class TestShadowReadBackend(_ShadowTestBase):
             ("update", lambda b, t, r: b.update(SLACK, team_id=t, id=r, patch=IntegrationPatch(errors="x"))),
             ("delete", lambda b, t, r: b.delete(SLACK, team_id=t, id=r)),
             ("find_across_teams", lambda b, t, r: b.find(SLACK, RowFilter(team_ids=(t,)))),
+            ("list_every_team", lambda b, t, r: b.list(SLACK, RowFilter())),
+            ("list_across_teams", lambda b, t, r: b.list_across_teams(SLACK, CrossTeamFilter())),
+            ("get_by_external_id", lambda b, t, r: b.get_by_external_id(SLACK, external_id="T1", id=r)),
             ("count_by_external_ids", lambda b, t, r: b.count_by_external_ids(SLACK, external_ids=["T1"])),
-            ("exists_of_every_team", lambda b, t, r: b.exists(SLACK, RowFilter())),
-            ("count_of_named_teams_and_every_kind", lambda b, t, r: b.count(EVERY_KIND, RowFilter(team_ids=(t,)))),
-            ("list_of_every_kind_across_teams", lambda b, t, r: b.list(EVERY_KIND, RowFilter(team_ids=(t,)))),
-            ("list_across_teams_after_id", lambda b, t, r: b.list_across_teams(SLACK, CrossTeamFilter(after_id=0))),
-            ("list_across_teams_with_limit", lambda b, t, r: b.list_across_teams(SLACK, CrossTeamFilter(limit=10))),
-            ("get_by_external_id_not_found_in_django", _get_missing_by_external_id),
         ]
     )
-    def test_writes_and_unshadowed_reads_never_reach_the_shadow(
+    def test_writes_and_reads_without_a_team_never_reach_the_shadow(
         self, _name: str, operation: Callable[[ShadowReadBackend, int, int], object]
     ) -> None:
         row = self._row("T1")
-        self._mirror(self.fake, row)
-        before = _total("slack")
 
         operation(self.backend, self.team.id, row.id)
         self.worker.drain()
 
-        assert (self.shadow.calls, self.factory_calls, _total("slack") - before) == ([], 0, 0)
+        assert (self.shadow.calls, self.factory_calls) == ([], 0)
 
     def test_a_warehouse_source_row_counts_with_its_real_kind(self) -> None:
         row = Integration._base_manager.create(
@@ -584,280 +582,6 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         assert found.id == row.id
         assert (self.shadow.calls, _sample("stripe", "match") - before) == (["get"], 1)
-
-
-class TestCrossTeamShadowReads(_ShadowTestBase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.fake = FakeBackend()
-        self.shadow = _RecordingBackend(self.fake)
-        self.backend = self._wrapper(cast(StorageBackend, self.shadow))
-        self.other_team = Team.objects.create(organization=self.organization, name="other")
-        # Payloads for one team, which win over `self.payloads`. None turns the flag off for the team.
-        self.team_payloads: dict[tuple[str, int], Any] = {}
-
-        def evaluate(key: str, *_args: Any, groups: dict[str, str], **_kwargs: Any) -> FeatureFlagResult | None:
-            self.flag_evaluations.append(key)
-            team_key = (key, int(groups["project"]))
-            return _flag(key, self.team_payloads[team_key] if team_key in self.team_payloads else self.payloads[key])
-
-        self.enterContext(patch.object(rollout.posthoganalytics, "get_feature_flag_result", evaluate))
-
-    @parameterized.expand(
-        [
-            ("get_by_external_id_match", "get_by_external_id", {}, "match"),
-            ("get_by_external_id_config_mismatch", "get_by_external_id", {"config": {"team": "other"}}, "mismatch"),
-            ("get_by_external_id_missing_in_service", "get_by_external_id", None, "missing_in_service"),
-            ("list_across_teams_match", "list_across_teams", {}, "match"),
-            ("list_across_teams_errors_mismatch", "list_across_teams", {"errors": "TOKEN_EXPIRED"}, "mismatch"),
-            ("list_of_named_teams_match", "list_of_named_teams", {}, "match"),
-            ("list_of_every_team_match", "list_of_every_team", {}, "match"),
-            ("list_of_every_team_missing_in_service", "list_of_every_team", None, "missing_in_service"),
-            ("exists_of_named_teams_match", "exists_of_named_teams", {}, "match"),
-            ("count_of_named_teams_mismatch", "count_of_named_teams", None, "mismatch"),
-        ]
-    )
-    def test_the_job_counts_the_outcome_of_a_read_across_teams(
-        self, _name: str, read: str, changes: dict[str, Any] | None, outcome: str
-    ) -> None:
-        row = self._row("T1", config={"team": "ours"})
-        if changes is not None:
-            self._mirror(self.fake, row, **changes)
-        teams = RowFilter(team_ids=(self.team.id, self.other_team.id))
-        before = _sample("slack", outcome)
-
-        result = {
-            "get_by_external_id": lambda: self.backend.get_by_external_id(SLACK, external_id="T1", id=row.id),
-            "list_across_teams": lambda: self.backend.list_across_teams(SLACK, CrossTeamFilter()),
-            "list_of_named_teams": lambda: self.backend.list(SLACK, teams),
-            "list_of_every_team": lambda: self.backend.list(SLACK, RowFilter(external_id="T1")),
-            "exists_of_named_teams": lambda: self.backend.exists(SLACK, teams),
-            "count_of_named_teams": lambda: self.backend.count(SLACK, teams),
-        }[read]()
-        self.worker.drain()
-
-        assert _sample("slack", outcome) - before == 1
-        assert result in (True, 1, [row], row)
-
-    @parameterized.expand(
-        [
-            ("at_the_cap", 200, None, ["slack"], "match", 1, ["list_across_teams"]),
-            ("over_the_cap_with_a_cached_flag", 201, ["slack"], ["slack"], "skipped_large", 1, []),
-            ("over_the_cap_on_a_cache_miss", 201, None, ["slack"], "skipped_large", 1, []),
-            ("over_the_cap_on_a_cache_miss_with_the_flag_off", 201, None, ["github"], "skipped_large", 0, []),
-        ]
-    )
-    def test_a_result_over_200_rows_counts_skipped_large_only_after_the_flag_gate(
-        self,
-        _name: str,
-        rows: int,
-        cached_kinds: list[str] | None,
-        shadow_kinds: list[str],
-        outcome: str,
-        counted: int,
-        calls: list[str],
-    ) -> None:
-        Integration._base_manager.bulk_create(
-            [
-                Integration(team=team, kind="slack", integration_id=f"T{index}", config={}, sensitive_config={})
-                for index in range(rows)
-                for team in [self.team if index % 2 else self.other_team]
-            ]
-        )
-        for row in Integration._base_manager.filter(kind="slack"):
-            self._mirror(self.fake, row)
-        if cached_kinds is not None:
-            self._prime_shadow_cache(cached_kinds)
-            rollout.shadow_read_settings(self.other_team.id)
-        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": shadow_kinds}
-        before = (_sample("slack", outcome), _total("slack"))
-
-        self.backend.list_across_teams(SLACK, CrossTeamFilter())
-        self.worker.drain()
-
-        delta = (_sample("slack", outcome) - before[0], _total("slack") - before[1])
-        assert (delta, self.shadow.calls) == ((counted, counted), calls)
-
-    def test_only_rows_of_teams_enrolled_on_both_flags_are_compared(self) -> None:
-        third_team = Team.objects.create(organization=self.organization, name="third")
-        self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": ["slack"]}
-        self.team_payloads[(rollout.SHADOW_READ_FLAG, self.other_team.id)] = None
-        self.team_payloads[(rollout.DUAL_WRITE_FLAG, third_team.id)] = {"kinds": ["github"]}
-        self._mirror(self.fake, self._row("T1"))
-        # Only in Django, of teams that are not enrolled, so neither counts as missing in the service.
-        self._row("O1", team=self.other_team)
-        self._row("H1", team=third_team)
-        # Only in the service, of a team that is not enrolled, so it does not count as extra in the service.
-        service_only = self._row("O2", team=self.other_team)
-        self._mirror(self.fake, service_only)
-        Integration._base_manager.filter(id=service_only.id).delete()
-        outcomes = ("match", "mismatch", "missing_in_service", "extra_in_service", "dual_write_off")
-        before = {outcome: _sample("slack", outcome) for outcome in outcomes}
-
-        self.backend.list_across_teams(SLACK, CrossTeamFilter())
-        self.worker.drain()
-
-        counted = {outcome: _sample("slack", outcome) - before[outcome] for outcome in outcomes}
-        assert counted == {
-            "match": 1,
-            "mismatch": 0,
-            "missing_in_service": 0,
-            "extra_in_service": 0,
-            "dual_write_off": 1,
-        }
-
-    def test_a_row_of_another_named_kind_only_in_the_service_counts_extra_in_service(self) -> None:
-        self._mirror(self.fake, self._row("T1"))
-        service_only = self._row("G1", kind="github")
-        self._mirror(self.fake, service_only)
-        Integration._base_manager.filter(id=service_only.id).delete()
-        before = (_sample("slack", "match"), _sample("github", "extra_in_service"))
-
-        self.backend.list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
-        self.worker.drain()
-
-        assert (_sample("slack", "match") - before[0], _sample("github", "extra_in_service") - before[1]) == (1, 1)
-
-    @parameterized.expand(
-        [
-            ("count_above_the_row_limit", "count", (0,), 2, "MAX_CROSS_TEAM_ROWS"),
-            ("exists_with_more_pairs_than_the_limit", "exists", (0, 1), 1, "MAX_CROSS_TEAM_ROWS"),
-            ("list_with_more_rows_than_the_limit", "list", (0,), 2, "MAX_CROSS_TEAM_ROWS"),
-            ("exists_naming_more_teams_than_the_team_limit", "exists", (0, 1), 1, "MAX_CROSS_TEAM_TEAMS"),
-        ]
-    )
-    def test_a_read_over_the_limit_counts_skipped_large_without_a_service_call(
-        self, _name: str, read: str, team_indexes: tuple[int, ...], rows: int, limit: str
-    ) -> None:
-        self.enterContext(patch.object(shadow_backend, limit, 1))
-        teams = [self.team, self.other_team]
-        for index in range(rows):
-            self._row(f"T{index}")
-        before = _sample("slack", "skipped_large")
-
-        getattr(self.backend, read)(SLACK, RowFilter(team_ids=tuple(teams[index].id for index in team_indexes)))
-        self.worker.drain()
-
-        assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
-
-    @parameterized.expand([("list_across_teams",), ("list_of_named_teams",)])
-    def test_the_replay_names_only_the_enrolled_teams_of_each_kind(self, read: str) -> None:
-        self.team_payloads[(rollout.SHADOW_READ_FLAG, self.other_team.id)] = {"kinds": ["slack"]}
-        for row in (self._row("T1"), self._row("G1", kind="github"), self._row("O1", team=self.other_team)):
-            self._mirror(self.fake, row)
-        teams = (self.team.id, self.other_team.id)
-
-        if read == "list_across_teams":
-            self.backend.list_across_teams(SLACK_AND_GITHUB, CrossTeamFilter())
-        else:
-            self.backend.list(SLACK_AND_GITHUB, RowFilter(team_ids=teams))
-        self.worker.drain()
-
-        requested = {
-            (frozenset(kind.kind for kind in scope.kinds), row_filter.team_ids)
-            for scope, row_filter in self.shadow.arguments
-        }
-        assert requested == {(frozenset({"slack"}), teams), (frozenset({"github"}), (self.team.id,))}
-
-    def test_a_list_of_more_teams_than_the_limit_evaluates_the_flags_of_the_first_teams_only(self) -> None:
-        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_TEAMS", 1))
-        for row in (self._row("T1"), self._row("O1", team=self.other_team)):
-            self._mirror(self.fake, row)
-        before = _sample("slack", "skipped_large")
-
-        self.backend.list_across_teams(SLACK, CrossTeamFilter())
-        self.worker.drain()
-
-        assert (_sample("slack", "skipped_large") - before, self.shadow.calls) == (1, [])
-        assert sorted(self.flag_evaluations) == [rollout.DUAL_WRITE_FLAG, rollout.SHADOW_READ_FLAG]
-
-    @parameterized.expand([("count",), ("list_across_teams",)])
-    def test_equal_team_filters_share_one_limiter_interval(self, read: str) -> None:
-        def do_read(team_ids: tuple[int, ...]) -> None:
-            if read == "count":
-                self.backend.count(SLACK, RowFilter(team_ids=team_ids))
-            else:
-                self.backend.list_across_teams(SLACK, CrossTeamFilter(team_ids=team_ids))
-
-        self._mirror(self.fake, self._row("T1"))
-        do_read((self.team.id, self.other_team.id))
-        do_read((self.other_team.id, self.team.id, self.team.id))
-        self.worker.drain()
-
-        assert len(self.shadow.calls) == 1
-
-    def test_a_read_refused_by_the_token_bucket_keeps_no_limiter_interval(self) -> None:
-        def count(index: int) -> None:
-            self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,), where={"index": index}))
-
-        # The bucket starts with 3 tokens and refills one every 10 seconds, so the fourth read waits for the refill.
-        for index in range(4):
-            count(index)
-        self.clock.now += 10
-        count(3)
-        self.worker.drain()
-
-        assert self.shadow.calls == ["count"] * 4
-
-    def test_the_job_loads_the_teams_of_both_flags_with_one_query_each(self) -> None:
-        third_team = Team.objects.create(organization=self.organization, name="third")
-        for index, team in enumerate([self.team, self.other_team, third_team]):
-            self._mirror(self.fake, self._row(f"T{index}", team=team))
-        self.backend.list_across_teams(SLACK, CrossTeamFilter())
-
-        with self.assertNumQueries(2):
-            self.worker.drain()
-
-        assert self.shadow.calls == ["list_across_teams"]
-
-    @parameterized.expand(
-        [
-            ("value_with_a_team_off", "count", {"kinds": []}, 0),
-            ("value_with_every_team_on", "count", {"kinds": ["slack"]}, 1),
-            ("list_with_a_team_off", "list", {"kinds": []}, 1),
-        ]
-    )
-    def test_a_value_needs_every_named_team_enrolled_and_a_list_does_not(
-        self, _name: str, read: str, other_team_payload: dict[str, Any], calls: int
-    ) -> None:
-        self._mirror(self.fake, self._row("T1"))
-        self.team_payloads[(rollout.SHADOW_READ_FLAG, self.other_team.id)] = other_team_payload
-
-        getattr(self.backend, read)(SLACK, RowFilter(team_ids=(self.team.id, self.other_team.id)))
-        self.worker.drain()
-
-        assert len(self.shadow.calls) == calls
-
-    @parameterized.expand(
-        [
-            ("get_by_external_id_inside_its_interval", "get_by_external_id", 60 * 60 - 1, 0),
-            ("get_by_external_id_after_its_interval", "get_by_external_id", 60 * 60, 1),
-            ("list_across_teams_inside_its_interval", "list_across_teams", 60 * 60 - 1, 0),
-            ("list_across_teams_after_its_interval", "list_across_teams", 60 * 60, 1),
-            ("count_inside_its_interval", "count", 60 * 60 - 1, 0),
-            ("count_after_its_interval", "count", 60 * 60, 1),
-        ]
-    )
-    def test_the_cross_team_limiter_admits_a_repeat_read_after_60_minutes(
-        self, _name: str, read: str, elapsed: float, repeats: int
-    ) -> None:
-        row = self._row("T1")
-        self._mirror(self.fake, row)
-
-        def do_read() -> None:
-            if read == "get_by_external_id":
-                self.backend.get_by_external_id(SLACK, external_id="T1", id=row.id)
-            elif read == "list_across_teams":
-                self.backend.list_across_teams(SLACK, CrossTeamFilter())
-            else:
-                self.backend.count(SLACK, RowFilter(team_ids=(self.team.id,)))
-
-        do_read()
-        self.clock.now += elapsed
-        do_read()
-        self.worker.drain()
-
-        assert len(self.shadow.calls) == 1 + repeats
 
 
 class TestShadowReadAcceptance(_ShadowTestBase):
@@ -922,18 +646,19 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
         assert (_sample("slack", "match") - before, self._resolved_refs()) == (1, [[str(row.id)]])
 
-    def test_a_get_of_a_row_of_another_kind_matches_without_decrypting_it(self) -> None:
+    def test_a_get_of_a_row_of_another_kind_counts_forbidden_without_decrypting_it(self) -> None:
         github = self._row("G1", kind="github")
         self._mirror(self.fake, github)
-        before = _sample("slack", "match")
+        before = _sample("slack", "forbidden")
 
         with self.assertRaises(IntegrationNotFound):
             self._backend().get(SLACK, team_id=self.team.id, id=github.id)
         self.worker.drain()
 
-        # The token names only slack, so the service refuses the github row before it decrypts it.
+        # The token names only slack, so the service refuses the github row before it decrypts it. A
+        # refusal never counts as `match`, because a missing policy entry gives the same answer.
         resolve_kinds = [claims.get("kinds") for _m, path, claims, _h in self.stub.calls if path == "/resolve"]
-        assert (_sample("slack", "match") - before, resolve_kinds) == (1, [["slack"]])
+        assert (_sample("slack", "forbidden") - before, resolve_kinds) == (1, [["slack"]])
 
     def test_a_service_list_above_the_row_limit_resolves_nothing(self) -> None:
         self._mirror(self.fake, self._row("T1"))
@@ -1019,109 +744,6 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
 
         # One request with the shadow timeout: the shadow transport does not retry.
         assert (_sample("slack", outcome) - before, session.timeouts) == (1, [2])
-
-    @parameterized.expand(
-        [
-            ("get_by_external_id", "read_by_external_id"),
-            ("list_across_teams", "list_across_teams"),
-            ("list_with_a_config_filter", "list_across_teams"),
-        ]
-    )
-    def test_a_deployment_without_the_cross_team_op_counts_forbidden(self, read: str, refused_op: str) -> None:
-        row = self._row("T1", config={"team": "ours"})
-        self._mirror(self.fake, row)
-        self.stub.refused_ops = {refused_op}
-        backend = self._backend()
-        before = _sample("slack", "forbidden")
-
-        with capture_logs() as logs:
-            result = {
-                "get_by_external_id": lambda: backend.get_by_external_id(SLACK, external_id="T1", id=row.id),
-                "list_across_teams": lambda: backend.list_across_teams(SLACK, CrossTeamFilter()),
-                "list_with_a_config_filter": lambda: backend.list(SLACK, RowFilter(where={"team": "ours"})),
-            }[read]()
-            self.worker.drain()
-
-        assert result in (row, [row])
-        assert _sample("slack", "forbidden") - before == 1
-        failed = [log for log in logs if log["event"] == "integrations_shadow_read_failed"]
-        assert [(log["operation"], log["service_op"], log["kinds"]) for log in failed] == [
-            (read.removesuffix("_with_a_config_filter"), refused_op, ["slack"])
-        ]
-
-    @parameterized.expand([("get_by_external_id",), ("list_of_every_team",)])
-    def test_a_read_by_external_id_asks_the_service_for_the_teams_of_the_sample_only(self, read: str) -> None:
-        other_team = Team.objects.create(organization=self.organization, name="other")
-        row = self._row("T1")
-        self._mirror(self.fake, row)
-        service_only = self._row("T1", team=other_team)
-        self._mirror(self.fake, service_only)
-        Integration._base_manager.filter(id=service_only.id).delete()
-        backend = self._backend()
-        before = _sample("slack", "match")
-
-        if read == "get_by_external_id":
-            backend.get_by_external_id(SLACK, external_id="T1", id=row.id)
-        else:
-            backend.list(SLACK, RowFilter(external_id="T1"))
-        self.worker.drain()
-
-        requested = [
-            query.get("team_id") for _method, path, query, _body in self.stub.requests if "by-external-id" in path
-        ]
-        assert (requested, _sample("slack", "match") - before) == ([[str(self.team.id)]], 1)
-
-    def test_the_service_row_limit_counts_rows_that_the_auth_type_filter_drops(self) -> None:
-        other_team = Team.objects.create(organization=self.organization, name="other")
-        row = self._row("T1")
-        self._mirror(self.fake, row)
-        self._mirror(self.fake, self._row("T1", team=other_team, config={"auth_type": "token"}))
-        oauth_only = RowScope(kinds=(KindScope(kind="slack", auth_types=frozenset({AuthType.OAUTH})),))
-        limited = shadow_service_backend(session=self.session).without_secrets(max_rows=1)
-
-        with self.assertRaises(ServiceRowLimitExceeded):
-            limited.get_by_external_id(oauth_only, external_id="T1", id=row.id)
-
-    def test_a_service_read_past_the_row_limit_counts_skipped_large(self) -> None:
-        self.enterContext(patch.object(shadow_backend, "MAX_CROSS_TEAM_ROWS", 2))
-        self._mirror(self.fake, self._row("T1"))
-        for external_id in ("S1", "S2"):
-            service_only = self._row(external_id)
-            self._mirror(self.fake, service_only)
-            Integration._base_manager.filter(id=service_only.id).delete()
-        backend = self._backend()
-        before = (_sample("slack", "skipped_large"), _total("slack"))
-
-        backend.list_across_teams(SLACK, CrossTeamFilter())
-        self.worker.drain()
-
-        assert (_sample("slack", "skipped_large") - before[0], _total("slack") - before[1]) == (1, 1)
-        assert [claims["ops"] for _method, _path, claims, _headers in self.stub.calls] == [["list_across_teams"]]
-
-    @parameterized.expand(
-        [
-            ("get_by_external_id",),
-            ("list_of_every_team",),
-            ("list_of_named_teams",),
-            ("list_across_teams",),
-        ]
-    )
-    def test_a_read_across_teams_reads_and_compares_no_secret(self, read: str) -> None:
-        row = self._row("T1", sensitive_config={"access_token": "django-token"})
-        self._mirror(self.fake, row, sensitive_config={"access_token": "service-token", "extra": "only-in-service"})
-        backend = self._backend()
-        before = _sample("slack", "match")
-
-        {
-            "get_by_external_id": lambda: backend.get_by_external_id(SLACK, external_id="T1", id=row.id),
-            "list_of_every_team": lambda: backend.list(SLACK, RowFilter(external_id="T1")),
-            "list_of_named_teams": lambda: backend.list(SLACK, RowFilter(team_ids=(self.team.id,))),
-            "list_across_teams": lambda: backend.list_across_teams(SLACK, CrossTeamFilter()),
-        }[read]()
-        self.worker.drain()
-
-        assert _sample("slack", "match") - before == 1
-        assert [path for _method, path, _claims, _headers in self.stub.calls if "resolve" in path] == []
 
 
 class TestConfiguredShadowBackend(SimpleTestCase):
