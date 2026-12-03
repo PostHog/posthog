@@ -34,15 +34,16 @@ def autoship_workflow_ab_tests_task() -> None:
             experiment_id=shipped.experiment_id,
             variant=shipped.variant,
             holdout=shipped.holdout,
+            refused=shipped.refused,
         )
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
 def notify_workflow_ab_test_shipped(
-    team_id: int, hog_flow_id: str, experiment_id: int, variant: str, holdout: bool = False
+    team_id: int, hog_flow_id: str, experiment_id: int, variant: str, holdout: bool = False, refused: bool = False
 ) -> None:
-    """Tell the workflow's creator, in the app and by email, that its A/B test shipped a winner."""
+    """Tell the workflow's creator, in the app and by email, that its A/B test shipped a winner, or found one it couldn't ship."""
     flow = HogFlow.objects.select_related("created_by", "team").filter(team_id=team_id, id=hog_flow_id).first()
     creator = flow.created_by if flow else None
     if flow is None or creator is None or not creator.is_active:
@@ -56,6 +57,7 @@ def notify_workflow_ab_test_shipped(
         flow.name or "", fallback="your workflow", context={"helper": "workflow_ab_test", "field": "name"}
     )
     path = f"/project/{team_id}/workflows/{flow.id}/workflow"
+    kind, to_ship = ("refused", " to ship") if refused else ("shipped", "")
     winner = "Control" if variant == "control" else "Holdout" if holdout else "Challenger"
     note = (
         "The holdout sends nothing, so new people no longer get this branch's messages." if winner == "Holdout" else ""
@@ -65,14 +67,16 @@ def notify_workflow_ab_test_shipped(
             NotificationData(
                 team_id=team_id,
                 notification_type=NotificationType.EXPERIMENT_CONCLUDED,
-                title=f"A/B test in {workflow_name} has a winner"[:100],
-                body=f"{winner} won. New people now get it. {note}".strip(),
+                title=f"A/B test in {workflow_name} has a winner{to_ship}"[:100],
+                body=f"{winner} won, but it couldn't ship automatically. Ship it from the experiment."
+                if refused
+                else f"{winner} won. New people now get it. {note}".strip(),
                 target_type=TargetType.USER,
                 target_id=str(creator.id),
                 resource_type="hog_flow",
                 resource_id=str(flow.id),
                 source_url=path,
-                idempotency_key=f"workflow_ab_test_shipped:{experiment_id}",
+                idempotency_key=f"workflow_ab_test_{kind}:{experiment_id}",
             )
         )
     except Exception:
@@ -82,13 +86,14 @@ def notify_workflow_ab_test_shipped(
     # sanitize_email_string also HTML-escapes, and the template escapes once, so undo that step only.
     name = html.unescape(sanitize_email_string(workflow_name))
     message = EmailMessage(
-        campaign_key=f"workflow_ab_test_shipped_{experiment_id}",
+        campaign_key=f"workflow_ab_test_{kind}_{experiment_id}",
         template_name="workflow_ab_test_shipped",
-        subject=f"Your A/B test in {name} has a winner",
+        subject=f"Your A/B test in {name} has a winner{to_ship}",
         template_context={
             "workflow_name": name,
             "variant": winner,
             "note": note,
+            "refused": refused,
             "workflow_path": path,
             **get_email_team_and_org_context(team=flow.team),
         },

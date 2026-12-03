@@ -3,6 +3,8 @@
 from datetime import datetime, timedelta
 from typing import Any, Final
 
+from django.core.cache import cache
+
 import structlog
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentQuery, ExperimentQueryResponse
@@ -20,6 +22,8 @@ CONTROL: Final = "control"
 TEST: Final = "test"
 # A test ships after 7 days with 100 exposures per variant, or early after 24 hours with 1,000.
 FLOORS: Final = ((timedelta(days=7), 100), (timedelta(hours=24), 1000))
+SPARSE_EVENTS: Final = 5
+REFUSED_TIMEOUT: Final = int(timedelta(days=30).total_seconds())
 WINDOW_UNITS: Final = {
     "second": timedelta(seconds=1),
     "minute": timedelta(minutes=1),
@@ -36,6 +40,8 @@ class MetricResult:
     significant: bool
     # Whether the test variant's rate is above control's.
     test_higher: bool
+    # Whether a higher rate is worse, as for the bounces and complaints go-live adds with the goal "decrease".
+    harm: bool = True
 
 
 @frozen
@@ -44,6 +50,8 @@ class ShippedTest:
     experiment_id: int
     variant: str
     holdout: bool
+    # Experiments refused the ship, so the creator has to ship it.
+    refused: bool = False
 
 
 def pick_winner(
@@ -55,8 +63,10 @@ def pick_winner(
     if not primary.significant:
         return None
     test_wins = primary.test_higher
-    # A guardrail counts a harm, so the winner is worse when its rate is significantly higher.
-    if any(guardrail.significant and guardrail.test_higher == test_wins for guardrail in guardrails):
+    # The winner is worse on a guardrail when it moves the rate the wrong way for that metric's goal.
+    if any(
+        guardrail.significant and (guardrail.test_higher == test_wins) == guardrail.harm for guardrail in guardrails
+    ):
         return None
     return TEST if test_wins else CONTROL
 
@@ -79,8 +89,10 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
             if step.get("type") != AB_TEST_ACTION_TYPE or not experiment_id:
                 continue
             holdout = bool(config.get("holdout"))
+            if cache.get(_refused_key(experiment_id)):
+                continue
             try:
-                variant = _autoship(flow, experiment_id, holdout, now)
+                result = _autoship(flow, experiment_id, holdout, now)
             except Exception:
                 logger.exception(
                     "workflow_ab_test_autoship_failed",
@@ -90,12 +102,16 @@ def autoship_workflow_ab_tests(now: datetime) -> list[ShippedTest]:
                     experiment_id=experiment_id,
                 )
                 continue
-            if variant:
-                shipped.append(ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout))
+            if result:
+                shipped.append(result)
     return shipped
 
 
-def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -> str | None:
+def _refused_key(experiment_id: int) -> str:
+    return f"workflow_ab_test_autoship_refused:{experiment_id}"
+
+
+def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -> ShippedTest | None:
     # Imported here because the experiments facade reaches back into workflows while it loads.
     from products.experiments.backend.facade.experiments import get_experiment  # noqa: PLC0415
     from products.experiments.backend.facade.lifecycle import ship_variant  # noqa: PLC0415
@@ -109,17 +125,21 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
         or experiment.created_by_id is None
     ):
         return None
-    age, window = now - experiment.start_date, _judging_window(experiment.metrics[0])
+    metric, secondary = experiment.metrics[0], experiment.metrics_secondary or []
+    age, window = now - experiment.start_date, _judging_window(metric)
     # No floor passes before the youngest one, so skip the queries until then.
     if age < max(min(min_age for min_age, _ in FLOORS), window):
         return None
 
     def judge(fresh: bool) -> str | None:
-        primary = _result(flow.team, experiment_id, experiment.metrics[0], fresh)
+        primary = _result(flow.team, experiment_id, metric, fresh)
         variant = pick_winner(age=age, window=window, primary=primary, guardrails=[])
-        # A holdout sends no email, so its unsubscribes, bounces and complaints say nothing about the email.
-        if variant and not holdout and experiment.metrics_secondary:
-            guardrails = [_result(flow.team, experiment_id, metric, fresh) for metric in experiment.metrics_secondary]
+        # A holdout sends no email, so its bounces and complaints say nothing about the email.
+        if variant and not holdout and secondary:
+            guardrails = [
+                _result(flow.team, experiment_id, guardrail_metric, fresh, guardrail=True)
+                for guardrail_metric in secondary
+            ]
             variant = pick_winner(age=age, window=window, primary=primary, guardrails=guardrails)
         return variant
 
@@ -131,24 +151,40 @@ def _autoship(flow: HogFlow, experiment_id: int, holdout: bool, now: datetime) -
     current = get_experiment(team=flow.team, experiment_id=experiment_id)
     if current is None or current.status != "running":
         return None
-    ship_variant(
-        team=flow.team,
-        user=User.objects.get(id=experiment.created_by_id),
-        experiment_id=experiment_id,
-        variant_key=variant,
-        release_to_everyone=True,
-        conclusion="won" if variant == TEST else "lost",
-        conclusion_comment="Shipped automatically by the workflow's A/B test.",
-        open_cleanup_pr=False,
-        repository=None,
-        set_repository_as_team_default=False,
-        request_context={"request": None},
-    )
+    try:
+        ship_variant(
+            team=flow.team,
+            user=User.objects.get(id=experiment.created_by_id),
+            experiment_id=experiment_id,
+            variant_key=variant,
+            release_to_everyone=True,
+            conclusion="won" if variant == TEST else "lost",
+            conclusion_comment="Shipped automatically by the workflow's A/B test.",
+            open_cleanup_pr=False,
+            repository=None,
+            set_repository_as_team_default=False,
+            request_context={"request": None},
+        )
+    except Exception as error:
+        # Experiments refuses a ship for lost flag access or an approval policy, which won't clear by itself,
+        # so the job stops and the creator ships it.
+        # The notice is idempotent, so an evicted key costs only one more try.
+        cache.set(_refused_key(experiment_id), True, timeout=REFUSED_TIMEOUT)
+        logger.warning(
+            "workflow_ab_test_autoship_refused",
+            team_id=flow.team_id,
+            hog_flow_id=str(flow.id),
+            experiment_id=experiment_id,
+            error=type(error).__name__,
+        )
+        return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout, refused=True)
     logger.info("workflow_ab_test_shipped", team_id=flow.team_id, experiment_id=experiment_id, variant=variant)
-    return variant
+    return ShippedTest(flow=flow, experiment_id=experiment_id, variant=variant, holdout=holdout)
 
 
-def _result(team: Team, experiment_id: int, metric: dict[str, Any], fresh: bool) -> MetricResult:
+def _result(
+    team: Team, experiment_id: int, metric: dict[str, Any], fresh: bool, guardrail: bool = False
+) -> MetricResult:
     from products.experiments.backend.facade.queries import ExperimentQueryRunner  # noqa: PLC0415
 
     query = ExperimentQuery(experiment_id=experiment_id, metric=metric)
@@ -158,16 +194,29 @@ def _result(team: Team, experiment_id: int, metric: dict[str, Any], fresh: bool)
         else ExecutionMode.RECENT_CACHE_CALCULATE_BLOCKING_IF_STALE
     )
     assert isinstance(response, ExperimentQueryResponse | CachedExperimentQueryResponse)
-    baseline, compared = response.baseline, next(iter(response.variant_results or []), None)
+    baseline = response.baseline
+    compared = response.variant_results[0] if response.variant_results else None
     if baseline is None or compared is None or {baseline.key, compared.key} != {CONTROL, TEST}:
         return MetricResult(exposures=0, significant=False, test_higher=False)
     interval = getattr(compared, "credible_interval", None) or getattr(compared, "confidence_interval", None)
+    exposures = min(baseline.number_of_samples, compared.number_of_samples)
+    harm = metric.get("goal") == "decrease"
+    if interval is None and guardrail:
+        # Experiments skips inference when an arm has under 5 events, as rare harms usually do, so the job
+        # counts a difference once the higher arm has that many.
+        rates = {
+            arm.key: arm.sum / arm.number_of_samples if arm.number_of_samples else 0 for arm in (baseline, compared)
+        }
+        higher = max((baseline, compared), key=lambda arm: rates[arm.key])
+        if rates[CONTROL] != rates[TEST] and higher.sum >= SPARSE_EVENTS:
+            return MetricResult(exposures=exposures, significant=True, test_higher=higher.key == TEST, harm=harm)
     # The interval is the compared arm's lift over the baseline, which an editor can set to either arm.
     compared_higher = bool(interval and interval[0] > 0)
     return MetricResult(
-        exposures=min(baseline.number_of_samples, compared.number_of_samples),
+        exposures=exposures,
         significant=bool(compared.significant and interval),
         test_higher=compared_higher if compared.key == TEST else bool(interval and interval[1] < 0),
+        harm=harm,
     )
 
 

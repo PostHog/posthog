@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 
@@ -5,10 +6,12 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core import mail
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from rest_framework.exceptions import PermissionDenied
 
 from posthog.schema import CachedExperimentQueryResponse, ExperimentStatsBaseValidated, ExperimentVariantResultBayesian
 
@@ -48,6 +51,8 @@ class TestPickWinner(SimpleTestCase):
             ("guardrail worse for the control winner", 48, 0, CONTROL_WINS, [CONTROL_WINS], None),
             ("guardrail better for the winner", 48, 0, TEST_WINS, [CONTROL_WINS], "test"),
             ("guardrail not significant", 48, 0, TEST_WINS, [UNCLEAR], "test"),
+            ("a metric to raise drops for the winner", 48, 0, TEST_WINS, [replace(CONTROL_WINS, harm=False)], None),
+            ("a metric to raise rises for the winner", 48, 0, TEST_WINS, [replace(TEST_WINS, harm=False)], "test"),
         ]
     )
     def test_ships_only_past_a_floor_and_the_window_with_no_worse_guardrail(
@@ -65,8 +70,10 @@ class TestPickWinner(SimpleTestCase):
         assert winner == expected
 
 
-def _response(significant: bool) -> CachedExperimentQueryResponse:
+def _response(significant: bool, sparse: bool = False) -> CachedExperimentQueryResponse:
     interval = [0.1, 0.3]
+    # Too few events in an arm, as with rare complaints, makes Experiments skip inference and return no interval.
+    control_sum, test_sum = (0, 50) if sparse else (100, 150)
     # The runner answers from its cache in the mode the job uses.
     return CachedExperimentQueryResponse(
         cache_key="key",
@@ -74,15 +81,15 @@ def _response(significant: bool) -> CachedExperimentQueryResponse:
         last_refresh=timezone.now(),
         next_allowed_client_refresh=timezone.now(),
         timezone="UTC",
-        baseline=ExperimentStatsBaseValidated(key="control", number_of_samples=1500, sum=100, sum_squares=100),
+        baseline=ExperimentStatsBaseValidated(key="control", number_of_samples=1500, sum=control_sum, sum_squares=100),
         variant_results=[
             ExperimentVariantResultBayesian(
                 key="test",
                 number_of_samples=1500,
-                sum=150,
+                sum=test_sum,
                 sum_squares=150,
                 significant=significant,
-                credible_interval=interval if significant else [-0.1, 0.3],
+                credible_interval=None if sparse else interval if significant else [-0.1, 0.3],
             )
         ],
     )
@@ -116,8 +123,9 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
                     {
                         "kind": "ExperimentMetric",
                         "metric_type": "funnel",
-                        "name": "unsubscribes",
-                        "series": [{"kind": "EventsNode", "event": "$workflows_email_unsubscribed"}],
+                        "name": "Bounces",
+                        "goal": "decrease",
+                        "series": [{"kind": "EventsNode", "event": "$workflows_email_bounced"}],
                     }
                 ],
                 "start_date": (timezone.now() - 3 * DAY).isoformat(),
@@ -155,11 +163,12 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("ships the winner", True, False, False, False, "won"),
-            ("a worse guardrail holds the winner back", True, False, True, False, None),
-            ("a holdout skips the guardrails", True, True, True, False, "won"),
-            ("a stopped test stays on control", True, False, False, True, "stopped_early"),
-            ("the flag gate skips the project", False, False, False, False, None),
+            ("ships the winner", True, False, "fine", False, "won"),
+            ("a worse guardrail holds the winner back", True, False, "worse", False, None),
+            ("an untested guardrail with enough harm holds the winner back", True, False, "sparse", False, None),
+            ("a holdout skips the guardrails", True, True, "worse", False, "won"),
+            ("a stopped test stays on control", True, False, "fine", True, "stopped_early"),
+            ("the flag gate skips the project", False, False, "fine", False, None),
         ]
     )
     def test_autoship(
@@ -167,7 +176,7 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
         _name: str,
         flag_on: bool,
         holdout: bool,
-        guardrail_worse: bool,
+        guardrail: str,
         stopped: bool,
         expected_conclusion: str | None,
     ) -> None:
@@ -182,8 +191,9 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             assert response.status_code == 200, response.json()
 
         def runner(*, query: Any, team: Any) -> MagicMock:
-            worse = query.metric.name == "unsubscribes" and guardrail_worse
-            return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary" or worse)))
+            if query.metric.name == "primary":
+                return MagicMock(run=MagicMock(return_value=_response(True)))
+            return MagicMock(run=MagicMock(return_value=_response(guardrail == "worse", sparse=guardrail == "sparse")))
 
         with (
             patch(f"{MODULE}.ab_tests_enabled", return_value=flag_on),
@@ -199,6 +209,25 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             assert served == {"control": 0, "test": 100}
         elif expected_conclusion is None:
             assert served == {"control": 50, "test": 50}
+
+    def test_a_refused_ship_tells_the_creator_once_and_stops(self) -> None:
+        experiment_id = self._experiment()
+        self._flow(experiment_id, holdout=False)
+        self.addCleanup(cache.clear)
+
+        def runner(*, query: Any, team: Any) -> MagicMock:
+            return MagicMock(run=MagicMock(return_value=_response(query.metric.name == "primary")))
+
+        with (
+            patch(f"{MODULE}.ab_tests_enabled", return_value=True),
+            patch("products.experiments.backend.facade.queries.ExperimentQueryRunner", side_effect=runner),
+            patch("products.experiments.backend.facade.lifecycle.ship_variant", side_effect=PermissionDenied()),
+        ):
+            first = autoship_workflow_ab_tests(timezone.now())
+            second = autoship_workflow_ab_tests(timezone.now())
+
+        assert [(test.variant, test.refused) for test in first] == [("test", True)]
+        assert second == []
 
     @parameterized.expand([("a member", True), ("someone who left the organization", False)])
     @override_settings(EMAIL_HOST="localhost")
@@ -218,4 +247,6 @@ class TestAutoshipWorkflowABTests(APIBaseTest):
             ["Your A/B test in Onboarding has a winner"] if member else []
         )
         if member:
-            assert "The holdout sends nothing" in str(mail.outbox[0].alternatives[0][0])
+            message = mail.outbox[0]
+            assert isinstance(message, mail.EmailMultiAlternatives)
+            assert "The holdout sends nothing" in str(message.alternatives[0][0])
