@@ -152,7 +152,7 @@ def _resume_times(reached: dict[UUID, ScoutSpendLimitState], starts: dict[str, d
     runs: dict[UUID, list[tuple[datetime, Decimal]]] = {}
     for pk, created_at, cents in rows:
         if created_at >= starts[reached[pk].window]:
-            runs.setdefault(pk, []).append((created_at, cents))
+            runs.setdefault(pk, []).append((created_at, cents or Decimal(0)))
     resume_times: dict[UUID, datetime] = {}
     for pk, state in reached.items():
         limit_cents = state.limit_usd * _CENTS_PER_USD
