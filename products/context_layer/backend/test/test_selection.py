@@ -1,7 +1,9 @@
 import json
 import time
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from pathlib import Path
 from threading import BoundedSemaphore, Event
 from typing import Any
 from urllib.parse import quote
@@ -32,6 +34,8 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 from posthog.rate_limit import ContextSelectionTaskThrottle
 
+from products.context_layer.backend import posthog_skills as posthog_skills_module
+from products.context_layer.backend.posthog_skills import PostHogSkill, posthog_skills
 from products.context_layer.backend.presentation.selection import ContextSelectionViewSet
 from products.context_layer.backend.selection import (
     MAX_CONTEXT_CHARS,
@@ -93,6 +97,9 @@ class TestSelection(SimpleTestCase):
                 "products.context_layer.backend.selection.posthoganalytics.get_feature_flag_result",
                 return_value=flag_result("treatment"),
             )
+        )
+        self.skills_flag = self.enterContext(
+            patch("products.context_layer.backend.selection.posthoganalytics.feature_enabled", return_value=False)
         )
         self.client_factory = self.enterContext(
             patch("products.context_layer.backend.selection.build_system_one_client")
@@ -551,6 +558,82 @@ class TestSelection(SimpleTestCase):
         self.assertIsNotNone(properties["rerank_ms"])
         if outcome != "empty":
             self.assertEqual(self.client_factory.call_args.kwargs["properties"]["selection_step"], "rerank")
+
+    @parameterized.expand([("flag_off", False, False), ("flag_on", True, False), ("one_request_fails", True, True)])
+    def test_posthog_skills_are_ranked_whole_behind_their_own_flag(
+        self, _name: str, enabled: bool, fails: bool
+    ) -> None:
+        self.skills_flag.return_value = enabled
+        catalog = tuple(
+            PostHogSkill(name=f"how-to-{i:02}", description=f"Does job {i}", body=f"BODY-{i:02} steps")
+            for i in range(40)
+        )
+        steps: list[str] = []
+
+        def decide(*, state: dict[str, Any], questions: dict[str, Question]) -> SystemOneResult:
+            step = self.client_factory.call_args.kwargs["properties"]["selection_step"]
+            steps.append(step)
+            titles = {key: state["candidates"][key]["title"] for key in questions if key != "useful"}
+            if fails and "how-to-39" in titles.values():
+                raise httpx.ReadTimeout("slow")
+            self.states.append(state)
+            wanted = ("how-to-07", "activation-guide")
+            return parse_system_one_response(
+                {
+                    "model": "test",
+                    "answers": {
+                        key: {"noul": 0.95 if titles.get(key, "") in wanted or key == "useful" else 0.1}
+                        for key in questions
+                    },
+                },
+                questions,
+            )
+
+        self.model.decide.side_effect = decide
+        with (
+            patch("products.context_layer.backend.selection.posthog_skills", return_value=catalog),
+            patch("products.context_layer.backend.selection.is_privacy_mode_enabled", return_value=True),
+            patch("products.context_layer.backend.selection.posthoganalytics.capture") as capture,
+        ):
+            result = self.selector.prepare(time.monotonic() + 60)
+        properties = capture.call_args.kwargs["properties"]
+        ranked = [
+            c for state in self.states for c in state.get("candidates", {}).values() if c["kind"] == "posthog_skill"
+        ]
+        self.assertIn("skill-get: skill_name=activation-guide", result.context)
+        self.assertEqual("learn posthog:how-to-07" in result.context, enabled and not fails)
+        self.assertNotIn("BODY-07", result.context)
+        self.assertEqual(properties["posthog_skills"], enabled)
+        self.assertEqual(properties["source_errors"].get("posthog_skill"), "TimeoutError" if fails else None)
+        self.assertEqual(
+            [c["ref"] for c in properties["candidates"] if c["kind"] == "posthog_skill"],
+            ["how-to-07"] if enabled and not fails else [],
+        )
+        if enabled and not fails:
+            self.assertEqual(len(ranked), 40)
+            self.assertTrue(any("BODY-07" in c["text"] for c in ranked))
+            self.assertEqual(properties["posthog_skill_count"], 40)
+
+    def test_only_skills_served_to_every_customer_are_in_the_posthog_catalog(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            headers = {
+                "served": "audience: customer",
+                "flagged": "audience: customer\n  feature_flag: some-flag",
+                "one-consumer": "audience: customer\n  consumers: slack",
+                "internal": "audience: internal",
+            }
+            for name, metadata in headers.items():
+                folder = Path(root) / "product" / "skills" / name
+                folder.mkdir(parents=True)
+                (folder / "SKILL.md").write_text(
+                    f"---\nname: {name}\nmetadata:\n  {metadata}\ndescription: >\n  Does\n  things\n---\n\n# Body\n"
+                )
+            posthog_skills.cache_clear()
+            self.addCleanup(posthog_skills.cache_clear)
+            with patch.object(posthog_skills_module, "_PRODUCTS_DIR", Path(root)):
+                catalog = posthog_skills()
+        self.assertEqual([(skill.name, skill.description) for skill in catalog], [("served", "Does things")])
+        self.assertEqual(catalog[0].body.strip(), "# Body")
 
     def test_render_enforces_budget_deduplication_and_untrusted_delimiters(self) -> None:
         record = Candidate(
