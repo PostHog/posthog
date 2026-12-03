@@ -1,10 +1,7 @@
 {
     "name": "Kubernetes API server",
     "description": "Request rate, errors, latency, flow control, authorization and audit health of the Kubernetes API server.",
-    "replaces": [
-        "generated-e5abe30384ecbfc0",
-        "generated-2172cd3139b0c4a8"
-    ],
+    "replaces": ["generated-e5abe30384ecbfc0", "generated-2172cd3139b0c4a8"],
     "variables": [
         {
             "name": "service",

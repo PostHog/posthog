@@ -1,9 +1,7 @@
 {
     "name": "ClickHouse server resources",
     "description": "Jemalloc memory use, TCP socket states and CPU, IO and memory pressure stalls for ClickHouse servers.",
-    "replaces": [
-        "generated-27752f4927359265"
-    ],
+    "replaces": ["generated-27752f4927359265"],
     "variables": [
         {
             "name": "service",

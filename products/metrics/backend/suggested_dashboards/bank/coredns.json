@@ -1,9 +1,7 @@
 {
     "name": "CoreDNS",
     "description": "DNS request latency, cache hit ratio, forwarding and plugin health for the cluster DNS servers.",
-    "replaces": [
-        "generated-788e0904258d5de4"
-    ],
+    "replaces": ["generated-788e0904258d5de4"],
     "variables": [
         {
             "name": "service",

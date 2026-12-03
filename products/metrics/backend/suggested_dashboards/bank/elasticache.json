@@ -1,9 +1,7 @@
 {
     "name": "ElastiCache overview",
     "description": "CPU, memory, connections, evictions, command latency and network limits of ElastiCache nodes.",
-    "replaces": [
-        "generated-95b58f98585b4b81"
-    ],
+    "replaces": ["generated-95b58f98585b4b81"],
     "variables": [
         {
             "name": "cluster",
