@@ -59,7 +59,6 @@ SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
 SLACK_APP_DAILY_FOCUS_POSTHOG_CONTEXT_FLAG = "slack-app-daily-focus-posthog-context"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
-SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
 SLACK_APP_CHANNEL_CONTEXT_FLAG = "slack-app-channel-context"
 
@@ -163,23 +162,6 @@ def is_slack_app_byos_enabled(
 
     return tasks_facade.own_subscription_cloud_enabled(
         adapter, distinct_id=distinct_id, organization_id=_organization_id(integration)
-    )
-
-
-def is_slack_app_chatgpt_apps_setting_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
-    """Gate for the personal setting that keeps the apps on a ChatGPT plan out of Slack runs.
-
-    ``distinct_id`` is the PostHog user whose plan the run uses. Off, Slack runs keep the apps
-    the plan has, as they did before the setting existed.
-    A failed evaluation counts as on, so a flag outage cannot give thread participants the
-    apps of an owner who kept them off.
-    """
-    return _workspace_flag_enabled(
-        SLACK_APP_CHATGPT_APPS_FLAG,
-        integration,
-        failure_log_key="slack_app_chatgpt_apps_feature_flag_check_failed",
-        distinct_id=distinct_id,
-        on_error=True,
     )
 
 
