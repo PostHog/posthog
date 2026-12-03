@@ -495,16 +495,20 @@ class TestMarketingCostsPrecompute(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("plain_read", None, False, False),
-            ("forced_refresh", "force_blocking", False, True),
-            ("async_forced_refresh", "force_async", False, True),
-            ("forced_warmer", "force_blocking", True, False),
+            ("plain_read", None, False, False, "UTC"),
+            ("forced_refresh", "force_blocking", False, True, "UTC"),
+            ("forced_refresh_ahead_of_utc", "force_blocking", False, True, "Asia/Tokyo"),
+            ("async_forced_refresh", "force_async", False, True, "UTC"),
+            ("forced_warmer", "force_blocking", True, False, "UTC"),
         ]
     )
     def test_forced_refresh_reads_only_the_revisable_cost_days_live(
-        self, _name, execution_mode, warmer, recent_day_read_live
+        self, _name, execution_mode, warmer, recent_day_read_live, team_timezone
     ):
-        warmed_at = datetime(2024, 3, 24, 12, tzinfo=UTC)
+        self.team.timezone = team_timezone
+        self.team.save()
+        # Three days before this, so the recent day is the first one read live: the boundary day.
+        warmed_at = datetime(2024, 3, 26, 12, tzinfo=UTC)
         old_day, recent_day = date(2024, 3, 16), date(2024, 3, 23)
         self._read_table(warmed_at, warmer=True)
         precomputed_cost = {old_day: 1000.0, recent_day: 9999.0}
