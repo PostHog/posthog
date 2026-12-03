@@ -1,4 +1,4 @@
-import { type ModelLab, modelLab } from '../aiLabs'
+import { foldedModelLabel, isFoldedModelsLabel, LAB_ORDER, type ModelLab, modelLab, seriesLab } from '../aiLabs'
 
 export interface BucketedFacetRow {
     bucket: string
@@ -124,5 +124,23 @@ export function groupShareSeries(series: ShareSeries[], groupOf: (label: string)
             groupTotals.get(groupKey(b))! - groupTotals.get(groupKey(a))! ||
             groupKey(a).localeCompare(groupKey(b)) ||
             total(b) - total(a)
+    )
+}
+
+// The top models keep their own series, and each lab's other models fold into one series per lab. Series
+// are ordered by lab, so a lab's shades stack together and the chart still shows each lab's whole share.
+export function buildModelShareSeries(
+    rows: BucketedFacetRow[],
+    bucketKeys: string[],
+    rowLabels: ReadonlyMap<string, string>
+): ShareSeries[] {
+    const named = rows.filter((row) => row.label !== UNKNOWN)
+    const groupOf = (label: string): string => rowLabels.get(label) ?? foldedModelLabel(label)
+    return buildShareSeries(named, bucketKeys, groupOf, Infinity).sort(
+        (a, b) =>
+            LAB_ORDER.indexOf(seriesLab(a.label)) - LAB_ORDER.indexOf(seriesLab(b.label)) ||
+            Number(isFoldedModelsLabel(a.label)) - Number(isFoldedModelsLabel(b.label)) ||
+            b.data.reduce((total, calls) => total + calls, 0) - a.data.reduce((total, calls) => total + calls, 0) ||
+            a.label.localeCompare(b.label)
     )
 }

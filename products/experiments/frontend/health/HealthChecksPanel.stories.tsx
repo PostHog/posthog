@@ -337,6 +337,16 @@ export const IssueDetails: Story = {
     },
 }
 
+export const IssueFollowUpAfterThumbsDown: Story = {
+    args: RunningWithAnIssue.args,
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await userEvent.click(await canvas.findByRole('button', { name: /The uneven split may bias the results/ }))
+        await userEvent.click(await canvas.findByLabelText('No, this is wrong'))
+    },
+}
+
 export const CheckDetailsWithWhatItRead: Story = {
     args: {
         checks: READ_CHECKS,

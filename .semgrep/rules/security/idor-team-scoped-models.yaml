@@ -202,8 +202,6 @@ rules:
                               |EvaluationContext
                               |Edge
                               |Endpoint
-                              |EnterpriseEventDefinition
-                              |EnterprisePropertyDefinition
                               |EventDefinitionMetadata
                               |EventFilterConfig
                               |EventFilterPipelineOverride
@@ -777,8 +775,6 @@ rules:
                         |EvaluationContext
                         |Edge
                         |Endpoint
-                        |EnterpriseEventDefinition
-                        |EnterprisePropertyDefinition
                         |EventDefinitionMetadata
                         |EventFilterConfig
                         |EventFilterPipelineOverride
@@ -1743,8 +1739,6 @@ rules:
                       regex: |
                           (?x)(
                               AccountAuditCredential
-                              |AdventCalendarAnswer
-                              |AdventCalendarDoorOpen
                               |CommunitySkillVote
                               |GitHubInstallRequest
                               |IdentityProviderEmailVerification
@@ -1803,8 +1797,6 @@ rules:
                 regex: |
                     (?x)(
                         AccountAuditCredential
-                        |AdventCalendarAnswer
-                        |AdventCalendarDoorOpen
                         |CommunitySkillVote
                         |GitHubInstallRequest
                         |IdentityProviderEmailVerification

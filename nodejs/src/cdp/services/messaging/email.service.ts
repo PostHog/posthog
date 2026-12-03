@@ -64,7 +64,11 @@ import {
     MESSAGE_CREATED_HEADER_NAME,
     TRACKING_CODE_HEADER_NAME,
 } from './helpers/tracking-code'
-import { transactionalEmailIdentity, transactionalEmailIdentityTags } from './helpers/transactional-email-identity'
+import {
+    callerEmailTags,
+    transactionalEmailIdentity,
+    transactionalEmailIdentityTags,
+} from './helpers/transactional-email-identity'
 import { WorkflowRunTag } from './helpers/utm'
 import { parseWorkflowEmailPause } from './helpers/workflow-email-pause'
 import {
@@ -746,13 +750,18 @@ export class EmailService {
     ): Promise<WorkflowRunTag | null> {
         // A send that opts out of click tracking gets no run tag added and no earlier one stripped.
         // `trackingEnabled` reflects opens only, and the click opt-out is applied after the links are tagged.
-        if (!trackingEnabled || !isClickTrackingEnabled(invocation) || isTest || isSensitiveMessage(invocation)) {
+        if (!trackingEnabled || !isClickTrackingEnabled(invocation) || isTest) {
             return null
         }
         if (!this.workflowRunLinkTagTeams(invocation.teamId)) {
             return null
         }
-        const untagged = { runId: null, senderEmail, siteUrl: this.siteUrl }
+        const untagged = {
+            runId: null,
+            senderEmail,
+            siteUrl: this.siteUrl,
+            queryFreeLinksOnly: isSensitiveMessage(invocation),
+        }
         // The stored config skips schema checks, so any value other than true or absent counts as an opt-out.
         const runLinkTag: unknown = invocation.hogFunction.metadata?.run_link_tag_enabled
         if (runLinkTag !== undefined && runLinkTag !== true) {
@@ -1104,6 +1113,7 @@ export class EmailService {
                         ? {
                               $email_transactional: true,
                               ...transactionalEmailIdentity(params.template ?? invocation.hogFunction?.metadata),
+                              ...(params.tags && { $email_tags: params.tags }),
                           }
                         : {}),
                     $email_to: params.to.email,
@@ -1730,6 +1740,7 @@ export class EmailService {
                 ...(!isTest && isTransactionalEmailSend(result.invocation)
                     ? [
                           { Name: SES_EMAIL_STATUS_TAG, Value: 'true' },
+                          ...callerEmailTags(params.tags),
                           ...(this.templateTagsTeams(result.invocation.teamId)
                               ? transactionalEmailIdentityTags(
                                     params.template ?? result.invocation.hogFunction?.metadata
