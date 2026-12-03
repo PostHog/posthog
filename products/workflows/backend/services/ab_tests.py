@@ -15,6 +15,7 @@ from posthog.ph_client import feature_enabled_or_false
 
 from products.workflows.backend.facade.enums import HogFlowABTestMetric
 from products.workflows.backend.services.timing_reschedule import parse_delay_duration_seconds
+from products.workflows.backend.utils.durations import duration_minutes
 
 AB_TEST_ACTION_TYPE: Final = "ab_test"
 AB_TESTS_FLAG: Final = "workflows-ab-tests"
@@ -138,8 +139,8 @@ def validate_ab_test_flow(actions: list[dict[str, Any]], edges: list[dict[str, A
 AB_TEST_ASSIGNED_EVENT: Final = "$workflows_ab_test_assigned"
 _CLICK_EVENT: Final = "$workflows_email_link_clicked"
 _CLICK_WINDOW_SECONDS: Final = 86400
+# Unsubscribes are no guardrail: no event records them.
 _GUARDRAIL_EVENTS: Final = (
-    ("$workflows_email_unsubscribed", "Unsubscribes"),
     ("$workflows_email_bounced", "Bounces"),
     ("$workflows_email_blocked", "Spam complaints"),
 )
@@ -186,7 +187,7 @@ def ab_test_judging_days(actions: list[dict[str, Any]], edges: list[dict[str, An
     goal_window = (
         _CLICK_WINDOW_SECONDS
         if config.get("metric") == "clicks"
-        else parse_delay_duration_seconds((config.get("goal") or {}).get("window") or AB_TEST_DEFAULT_GOAL_WINDOW) or 0
+        else (duration_minutes((config.get("goal") or {}).get("window") or AB_TEST_DEFAULT_GOAL_WINDOW) or 0) * 60
     )
     return max(1, math.ceil((max(arms, default=0) + goal_window) / 86400))
 
@@ -201,7 +202,7 @@ def _workflow_events(event: str, workflow_id: str) -> dict[str, Any]:
 
 def _goal_series(goal: dict[str, Any]) -> dict[str, Any]:
     targets = [
-        (kind, target)
+        (kind, target, (event_config.get("filters") or {}).get("properties") or [])
         for event_config in goal.get("events") or []
         for kind in ("events", "actions")
         for target in ((event_config.get("filters") or {}).get(kind) or [])
@@ -213,15 +214,21 @@ def _goal_series(goal: dict[str, Any]) -> dict[str, Any]:
     properties = list(goal.get("filters") or [])
     if not targets:
         return {"kind": "EventsNode", "event": None, "properties": properties}
-    kind, target = targets[0]
-    properties += target.get("properties") or []
+    # A workflow converts on the properties or the event, but an experiment series needs both to match.
+    if properties:
+        raise serializers.ValidationError(
+            {"actions": "An A/B test goal can go live with an event or person properties, not both. Keep one."}
+        )
+    kind, target, entry_properties = targets[0]
+    properties = [*entry_properties, *(target.get("properties") or [])]
     if kind == "actions":
         return {"kind": "ActionsNode", "id": target.get("id"), "properties": properties}
     return {"kind": "EventsNode", "event": target.get("id"), "properties": properties}
 
 
-def _funnel(name: str, series: dict[str, Any], days: int) -> dict[str, Any]:
+def _funnel(name: str, series: dict[str, Any], days: int, **extra: Any) -> dict[str, Any]:
     return {
+        **extra,
         "kind": "ExperimentMetric",
         "metric_type": "funnel",
         "uuid": str(uuid.uuid4()),
@@ -281,7 +288,8 @@ def launch_ab_tests(
                 },
                 metrics=[primary],
                 metrics_secondary=[
-                    _funnel(name, _workflow_events(event, workflow_id), days) for event, name in _GUARDRAIL_EVENTS
+                    _funnel(name, _workflow_events(event, workflow_id), days, goal="decrease")
+                    for event, name in _GUARDRAIL_EVENTS
                 ],
                 exposure_criteria={
                     "exposure_config": {

@@ -4,11 +4,19 @@ from typing import Any
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from django.test import SimpleTestCase
+
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
+
+from products.access_control.backend.facade.testing import create_access_control
 from products.experiments.backend.models.experiment import Experiment
 from products.workflows.backend.facade.ab_tests import AB_TESTS_FLAG
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
+from products.workflows.backend.services.ab_tests import _goal_series, ab_test_judging_days
 
 STEP_ID = "ab_1"
 
@@ -220,7 +228,37 @@ class TestABTestSteps(APIBaseTest):
         primary = (experiment.metrics or [{}])[0]
         # The longer arm waits 3 days, and a click counts for a day after the email.
         assert (primary["conversion_window"], primary["conversion_window_unit"]) == (4, "day")
-        assert len(experiment.metrics_secondary or []) == 3
+        guardrails = [(metric["name"], metric.get("goal")) for metric in experiment.metrics_secondary or []]
+        assert guardrails == [("Bounces", "decrease"), ("Spam complaints", "decrease")]
+
+    @parameterized.expand([("a key without experiment:write", "key"), ("no edit access to experiments", "access")])
+    def test_publishing_refuses_a_caller_who_cannot_start_experiments(self, _name: str, missing: str):
+        headers = {}
+        if missing == "key":
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                label="workflows only", user=self.user, secure_value=hash_key_value(key), scopes=["hog_flow:write"]
+            )
+            headers = {"authorization": f"Bearer {key}"}
+        else:
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
+            create_access_control(team_id=self.team.id, resource="experiment", access_level="none")
+
+        with _flag(True):
+            flow_id = self._create(_graph()).json()["id"]
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}",
+                {"status": "active"},
+                format="json",
+                headers=headers,
+            )
+
+        assert response.status_code == 400, response.json()
+        assert ("experiment:write" if missing == "key" else "edit access to experiments") in str(response.json())
+        assert not Experiment.objects.filter(team=self.team).exists()
 
     def test_a_failed_launch_leaves_the_workflow_a_draft_with_no_experiment(self):
         with patch("products.experiments.backend.facade.api.create_experiment", side_effect=RuntimeError("flag clash")):
@@ -241,3 +279,35 @@ class TestABTestSteps(APIBaseTest):
 
         assert response.status_code == 400
         assert "Change its split, metric and goal in its experiment" in str(response.json())
+
+
+_PURCHASE = {"id": "purchase", "name": "purchase", "type": "events"}
+_PRO_PLAN = {"key": "plan", "value": "pro", "operator": "exact", "type": "event"}
+
+
+class TestABTestExperimentShape(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "keeps the entry's property filters",
+                {"events": [{"filters": {"events": [_PURCHASE], "properties": [_PRO_PLAN]}}]},
+                {"kind": "EventsNode", "event": "purchase", "properties": [_PRO_PLAN]},
+            ),
+            (
+                "refuses person properties beside an event",
+                {"events": [{"filters": {"events": [_PURCHASE]}}], "filters": [_PRO_PLAN]},
+                None,
+            ),
+        ]
+    )
+    def test_goal_series(self, _name: str, goal: dict, expected: dict | None):
+        if expected is None:
+            with self.assertRaisesMessage(Exception, "not both"):
+                _goal_series(goal)
+        else:
+            assert _goal_series(goal) == expected
+
+    def test_judging_days_take_a_goal_window_in_hours_uncapped(self):
+        step = {"id": STEP_ID, "config": {"metric": "conversion", "goal": {"window": "48h"}}}
+
+        assert ab_test_judging_days([step], [], step) == 2
