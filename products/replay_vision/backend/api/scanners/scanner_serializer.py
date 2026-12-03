@@ -5,7 +5,7 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
@@ -160,6 +160,7 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
+_EVER_OBSERVED_LOOKBACK_ROWS = 200
 
 
 def _consume_the_launch_marker(instance: ReplayScanner, validated_data: dict[str, Any], *, was_enabled: bool) -> None:
@@ -730,7 +731,16 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                                 snapshot_version=OuterRef("scanner_version"),
                             )
                         ),
-                        ever=Exists(observations),
+                        # Looked for among the newest rows only, because the access filter reads snapshots no index covers and a scanner whose history the viewer cannot see would otherwise be read in full.
+                        ever=Exists(
+                            observations.filter(
+                                pk__in=Subquery(
+                                    ReplayObservation.objects.filter(scanner_id=OuterRef(OuterRef("pk")))
+                                    .order_by("-created_at")
+                                    .values("pk")[:_EVER_OBSERVED_LOOKBACK_ROWS]
+                                )
+                            )
+                        ),
                     )
                     .values_list("id", "current", "ever")
                 )
