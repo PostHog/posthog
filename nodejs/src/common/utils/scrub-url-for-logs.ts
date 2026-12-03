@@ -64,6 +64,11 @@ const MAX_NAME_UNITS = 49
 const SCHEME_WORD = /^(?:bearer|basic|token|digest)$/i
 const BEARER = /\b(bearer(?:\s+|%20|\+))([A-Za-z0-9._~+/=%-]{16,})/gi
 const SCHEMED_NAME = /^(?:proxy-)?authorization$/
+const COOKIE_NAME = /^(?:set-)?cookie$/
+// A header holds several cookies, so the pairs after the first value go too.
+const COOKIE_PAIR = /;[ \t]*[^\s;=,"'<>\\]+=[^\s&#"'<>\\,;]*/y
+// A session replay id is a UUID, which on-call needs to find the recording. A Django session key never is.
+const REPLAY_SESSION_ID = /^[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$/
 
 const decodeOnce = (text: string): string =>
     text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
@@ -144,6 +149,15 @@ const secondWordEnd = (text: string, valueStart: number, from: number): number =
     return assignment && isCredentialName(assignment[1]) ? from : SECOND_WORD.lastIndex
 }
 
+const cookieEnd = (text: string, from: number): number => {
+    let end = from
+    COOKIE_PAIR.lastIndex = from
+    while (COOKIE_PAIR.test(text)) {
+        end = COOKIE_PAIR.lastIndex
+    }
+    return end
+}
+
 const redactAssignments = (text: string): string => {
     let output = ''
     let last = 0
@@ -163,10 +177,19 @@ const redactAssignments = (text: string): string => {
         if (start < 0 || !VALUE.test(text)) {
             continue
         }
+        const name = decodeOnce(text.slice(start, runEnd)).toLowerCase()
+        if (name === 'sessionid' && REPLAY_SESSION_ID.test(text.slice(end, VALUE.lastIndex))) {
+            continue
+        }
         const scheme = separator[1]
-        const isAuthorization = SCHEMED_NAME.test(decodeOnce(text.slice(start, runEnd)).toLowerCase())
+        const isAuthorization = SCHEMED_NAME.test(name)
         const keepsScheme = !scheme || isAuthorization
-        const valueEnd = isAuthorization && !scheme ? secondWordEnd(text, end, VALUE.lastIndex) : VALUE.lastIndex
+        const valueEnd =
+            isAuthorization && !scheme
+                ? secondWordEnd(text, end, VALUE.lastIndex)
+                : COOKIE_NAME.test(name)
+                  ? cookieEnd(text, VALUE.lastIndex)
+                  : VALUE.lastIndex
         output += text.slice(last, keepsScheme ? end : end - scheme.length) + REDACTED
         last = NAME_RUN.lastIndex = valueEnd
     }
@@ -209,7 +232,8 @@ const PUBLIC_TOKEN_FORMS = /^(?:phc_[A-Za-z0-9]+|[A-Za-z0-9_-]{4}\.\.\.[A-Za-z0-
 
 const cannotHoldCredential = (name: string, value: unknown): boolean =>
     typeof value === 'string'
-        ? PROJECT_TOKEN_NAMES.has(name.toLowerCase()) && PUBLIC_TOKEN_FORMS.test(value)
+        ? (PROJECT_TOKEN_NAMES.has(name.toLowerCase()) && PUBLIC_TOKEN_FORMS.test(value)) ||
+          (name.toLowerCase() === 'sessionid' && REPLAY_SESSION_ID.test(value))
         : value === null || value === undefined || typeof value === 'boolean'
 
 const ERROR_FIELDS = ['name', 'message', 'stack', 'cause', 'errors'] as const
