@@ -25,7 +25,7 @@ from products.tasks.backend.facade import egress
 from products.tasks.backend.presentation.views.agent_egress import AgentEgressRegistrationSerializer
 
 logger = logging.getLogger(__name__)
-GIT_GRANT_LOOKUP_BUDGET = Budget(burst=60, per_hour=600)
+GIT_GRANT_LOOKUP_BUDGET = Budget(burst=60, per_hour=7200)
 
 AGENT_EGRESS_CREDENTIALS_PURPOSE = ScopedServiceJwtPurpose(
     audience=PosthogJwtAudience.AGENT_EGRESS_CREDENTIALS,

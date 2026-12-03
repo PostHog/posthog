@@ -8,7 +8,7 @@ from django.contrib.postgres.fields import ArrayField
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.db import models
-from django.db.models import F, QuerySet
+from django.db.models import F, Q, QuerySet
 from django.db.models.signals import pre_delete
 from django.dispatch import receiver
 from django.utils import timezone
@@ -1372,6 +1372,29 @@ class AutoApproveOutcome:
     errored: int
 
 
+def _auto_approve_candidates() -> QuerySet["DataDeletionRequest"]:
+    return DataDeletionRequest.objects.filter(
+        status=RequestStatus.PENDING,
+        request_type=RequestType.EVENT_REMOVAL,
+        requires_approval=False,
+    )
+
+
+def has_auto_approve_candidates_due() -> bool:
+    """Whether the next sweep has work: a candidate never measured, or one last measured a tick ago.
+
+    The sweep measures every candidate it looks at, so a request it leaves pending comes due again on
+    the following tick. Half an interval of slack keeps that request due even when the next tick fires
+    a little less than a full interval after the measurement.
+    """
+    measured_before = timezone.now() - timedelta(minutes=AUTO_APPROVE_INTERVAL_MINUTES / 2)
+    return (
+        _auto_approve_candidates()
+        .filter(Q(stats_calculated_at__isnull=True) | Q(stats_calculated_at__lte=measured_before))
+        .exists()
+    )
+
+
 def auto_approve_pending_requests(
     *,
     max_requests: int,
@@ -1392,11 +1415,9 @@ def auto_approve_pending_requests(
     # over the limit, range still open, predicate that won't compile — stays pending and stays a
     # candidate forever, so ordering by age would park it at the front of every tick and starve the
     # requests behind it. Ordering by the measurement instead means taking a slot costs you your place.
-    candidates = DataDeletionRequest.objects.filter(
-        status=RequestStatus.PENDING,
-        request_type=RequestType.EVENT_REMOVAL,
-        requires_approval=False,
-    ).order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[:max_requests]
+    candidates = _auto_approve_candidates().order_by(F("stats_calculated_at").asc(nulls_first=True), "created_at")[
+        :max_requests
+    ]
 
     approved = skipped = errored = 0
     for request in candidates:

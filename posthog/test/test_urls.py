@@ -22,7 +22,6 @@ from posthog.frontend_views import (
     public_page_metadata_context,
     region_host_from_current_instance,
 )
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.user import User, UserType
 from posthog.temporal.codec_server import decode_payloads
 from posthog.views import handler500, metrics_view
@@ -89,12 +88,12 @@ class TestUrls(APIBaseTest):
         # With no region cookie, REDIRECT_APP_TO_US routes app.posthog.com to US before the auth gate.
         self.client.logout()
         self.client.cookies.pop("ph_current_instance", None)
-        with override_instance_config("REDIRECT_APP_TO_US", True):
+        with override_settings(REDIRECT_APP_TO_US=True):
             response = self.client.get("/organization/billing", HTTP_HOST="app.posthog.com", follow=False)
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertEqual(response["Location"], "https://us.posthog.com/organization/billing")
 
-    @parameterized.expand([("slack",), ("mcp",)])
+    @parameterized.expand([("slack",), ("mcp",), ("oauth_setup_step",)])
     def test_integration_connect_redirect_authenticated(self, connect_from: str):
         response = self.client.get(
             f"/integrations/connect/github/?project_id={self.team.id}&connect_from={connect_from}", follow=False
@@ -248,6 +247,42 @@ class TestUrls(APIBaseTest):
         #     response,
         #     "Do you want to give the PostHog Toolbar on <strong>https://domain.com/sdf</strong> access to your PostHog data?",
         # )
+
+
+class TestStockTwoFactorViewsAreNotMounted(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("login", "/account/login/"),
+            ("setup", "/account/two_factor/setup/"),
+            ("setup_complete", "/account/two_factor/setup/complete/"),
+            ("backup_tokens", "/account/two_factor/backup/tokens/"),
+            ("profile", "/account/two_factor/"),
+            ("disable", "/account/two_factor/disable/"),
+        ]
+    )
+    def test_path_does_not_resolve_to_a_stock_two_factor_view(self, _name: str, path: str) -> None:
+        view = resolve(path).func
+        view_module = getattr(view, "view_class", view).__module__
+
+        self.assertFalse(view_module.startswith("two_factor."), f"{path} resolves to {view_module}")
+
+
+class TestAccountLoginPath(APIBaseTest):
+    def test_account_login_path_does_not_start_a_session(self) -> None:
+        self.client.logout()
+
+        self.client.post(
+            "/account/login/",
+            {
+                "login_view-current_step": "auth",
+                "auth-username": self.CONFIG_EMAIL,
+                "auth-password": self.CONFIG_PASSWORD,
+            },
+            format="multipart",
+        )
+
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(self.client.get("/api/users/@me/").status_code, status.HTTP_401_UNAUTHORIZED)
 
 
 class TestRegionHostFromCurrentInstance(SimpleTestCase):

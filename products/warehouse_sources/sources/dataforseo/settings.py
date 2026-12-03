@@ -18,13 +18,16 @@ ParseKind = Literal[
     "lookup_rows",
     "keyword_monthly_searches",
     "serp_items",
+    "keyword_rows",
+    "keyword_items",
+    "related_keywords",
 ]
 
 # What an endpoint is scoped to, which decides what the transport fans out over and which field
 # carries that value in the request payload:
 #   target        — one request per configured target domain ("target")
 #   keyword       — one request per configured keyword ("keyword"); the SERP endpoints take one
-#   keyword_batch — a single request carrying every configured keyword ("keywords")
+#   keyword_batch — one request series carrying every configured keyword ("keywords")
 #   global        — a single untargeted request; the free Labs reference lookups
 EndpointScope = Literal["target", "keyword", "keyword_batch", "global"]
 
@@ -44,6 +47,15 @@ class DataForSEOEndpointConfig:
     scope: EndpointScope = "target"
     # Whether the endpoint accepts `limit`/`offset` pagination (Labs list endpoints).
     paginated: bool = False
+    # Page cap per fan-out value when it must be lower than the transport default.
+    max_pages: int | None = None
+    # Per-keyword limits the endpoint enforces; keywords over them are left out of its requests,
+    # because one rejected keyword fails a whole batched task.
+    max_keyword_length: int | None = None
+    max_keyword_words: int | None = None
+    forbidden_keyword_chars: frozenset[str] = frozenset()
+    # Whether keywords can hold characters outside the Basic Multilingual Plane (4-byte UTF-8).
+    allows_supplementary_chars: bool = True
     # Whether the request payload carries location_name/language_name (Labs endpoints do; the
     # Backlinks API has no location concept).
     localized: bool = True
@@ -190,6 +202,87 @@ DATAFORSEO_ENDPOINTS: dict[str, DataForSEOEndpointConfig] = {
         primary_keys=["keyword", "type", "rank_absolute"],
         scope="keyword",
         description="A snapshot of the Google results page for each configured keyword, one row per SERP element with its type, rank, and URL. Covers the first page of results. Needs keywords configured on the source. Full refresh.",
+        should_sync_default=False,
+    ),
+    "backlinks_domain_pages": DataForSEOEndpointConfig(
+        name="backlinks_domain_pages",
+        path="/backlinks/domain_pages/live",
+        kind="items",
+        primary_keys=["target", "page"],
+        paginated=True,
+        localized=False,
+        # The backlinks sort values are the vendor docs' own examples; they were not checked against
+        # the live API.
+        extra_payload={"include_subdomains": True, "order_by": ["page_summary.backlinks,desc"]},
+        description="Pages of each target domain with their crawl metadata and a summary of the backlinks pointing at each page (one row per page). Only the pages with the most backlinks are synced. Requires an active DataForSEO Backlinks API subscription. Full refresh.",
+        should_sync_default=False,
+    ),
+    "backlinks_domain_pages_summary": DataForSEOEndpointConfig(
+        name="backlinks_domain_pages_summary",
+        path="/backlinks/domain_pages_summary/live",
+        kind="items",
+        primary_keys=["target", "url"],
+        paginated=True,
+        localized=False,
+        extra_payload={"include_subdomains": True, "order_by": ["backlinks,desc"]},
+        description="Backlink metrics per page of each target domain: rank, backlinks, referring domains, broken links, and spam score (one row per page). Only the pages with the most backlinks are synced. Requires an active DataForSEO Backlinks API subscription. Full refresh.",
+        should_sync_default=False,
+    ),
+    "search_volume": DataForSEOEndpointConfig(
+        name="search_volume",
+        path="/keywords_data/google_ads/search_volume/live",
+        kind="keyword_rows",
+        primary_keys=["keyword"],
+        # The endpoint takes up to 1,000 keywords per request, so every configured keyword fits in
+        # one billed request.
+        scope="keyword_batch",
+        # Google Ads limits each keyword to 80 characters and 10 words, and rejects these symbols
+        # and every 4-byte Unicode character (DataForSEO help center: "Using symbols in keywords
+        # when setting a Google Ads API task"). Commas never reach here: they split the field.
+        max_keyword_length=80,
+        max_keyword_words=10,
+        forbidden_keyword_chars=frozenset("!@%^()={};~`<>?\\|\u2015"),
+        allows_supplementary_chars=False,
+        description="Google Ads search volume, CPC, competition, and top-of-page bid ranges for each configured keyword, with the last 12 months of search volume (one row per keyword). Needs keywords configured on the source. Full refresh.",
+        should_sync_default=False,
+    ),
+    "keyword_ideas": DataForSEOEndpointConfig(
+        name="keyword_ideas",
+        path="/dataforseo_labs/google/keyword_ideas/live",
+        kind="keyword_items",
+        # One request series covers every configured keyword as a single seed set, so an idea
+        # appears once for the whole set rather than once per seed.
+        primary_keys=["keyword"],
+        scope="keyword_batch",
+        paginated=True,
+        description="Keyword ideas in the same product and service categories as the configured keywords, with search volume, CPC, competition, and keyword difficulty (one row per keyword idea). Needs keywords configured on the source. Full refresh.",
+        should_sync_default=False,
+    ),
+    "keyword_suggestions": DataForSEOEndpointConfig(
+        name="keyword_suggestions",
+        path="/dataforseo_labs/google/keyword_suggestions/live",
+        kind="keyword_items",
+        primary_keys=["seed_keyword", "keyword"],
+        scope="keyword",
+        paginated=True,
+        # Every keyword is a billed request series, so keep each one to a single page.
+        max_pages=1,
+        description="Long-tail search queries that contain each configured keyword, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and suggestion, up to 1,000 per keyword). Needs keywords configured on the source. Full refresh.",
+        should_sync_default=False,
+    ),
+    "related_keywords": DataForSEOEndpointConfig(
+        name="related_keywords",
+        path="/dataforseo_labs/google/related_keywords/live",
+        kind="related_keywords",
+        primary_keys=["seed_keyword", "keyword"],
+        scope="keyword",
+        paginated=True,
+        # The documented counts are cumulative: depth 2 returns at most 72 related keywords plus
+        # the seed itself (depth 0), so every seed fits in one page, and depths 3 and 4 (up to 584
+        # and 4,680 billed keywords) are not fetched.
+        extra_payload={"depth": 2},
+        max_pages=1,
+        description='Keywords from Google\'s "searches related to" results for each configured keyword, two levels deep, with search volume, CPC, competition, and keyword difficulty (one row per seed keyword and related keyword, plus one depth-0 row for the seed itself). Needs keywords configured on the source. Full refresh.',
         should_sync_default=False,
     ),
     "locations_and_languages": DataForSEOEndpointConfig(

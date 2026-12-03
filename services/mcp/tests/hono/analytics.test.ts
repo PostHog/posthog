@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { mockCaptureToolCall, mockCaptureInitialize, mockCaptureToolsList, mockCapture } = vi.hoisted(() => ({
-    mockCaptureToolCall: vi.fn(),
-    mockCaptureInitialize: vi.fn(),
-    mockCaptureToolsList: vi.fn(),
-    // Raw `capture`; must never be used for the retired legacy `mcp_*` event names.
-    mockCapture: vi.fn(),
-}))
+const { mockCaptureToolCall, mockCaptureInitialize, mockCaptureToolsList, mockCapture, mockCaptureAi } = vi.hoisted(
+    () => ({
+        mockCaptureToolCall: vi.fn(),
+        mockCaptureInitialize: vi.fn(),
+        mockCaptureToolsList: vi.fn(),
+        // Raw `capture`; must never be used for the retired legacy `mcp_*` event names.
+        mockCapture: vi.fn(),
+        mockCaptureAi: vi.fn(),
+    })
+)
 
 vi.mock('@/lib/posthog', () => ({
     getPostHogClient: vi.fn(() => ({
@@ -14,6 +17,7 @@ vi.mock('@/lib/posthog', () => ({
         captureInitialize: mockCaptureInitialize,
         captureToolsList: mockCaptureToolsList,
         capture: mockCapture,
+        captureAi: mockCaptureAi,
     })),
 }))
 
@@ -25,7 +29,7 @@ import {
     trackToolsList,
     trackToolSpan,
 } from '@/hono/analytics'
-import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG } from '@/hono/constants'
+import { MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_INBOX_FIRST_FLAG, MCP_SELF_DRIVING_NUDGE_FLAG } from '@/hono/constants'
 import { InstructionsBuilder } from '@/hono/instructions'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import type { ResolvedState } from '@/hono/request-state-resolver'
@@ -99,6 +103,7 @@ describe('Hono MCP analytics contexts', () => {
         mockCaptureInitialize.mockClear()
         mockCaptureToolsList.mockClear()
         mockCapture.mockClear()
+        mockCaptureAi.mockClear()
     })
 
     it.each([false, true])(
@@ -218,8 +223,9 @@ describe('Hono MCP analytics contexts', () => {
                 })
             )
         }
-        expect(mockCapture).toHaveBeenCalledTimes(3)
-        for (const [event] of mockCapture.mock.calls) {
+        expect(mockCapture).toHaveBeenCalledTimes(1)
+        expect(mockCaptureAi).toHaveBeenCalledTimes(2)
+        for (const [event] of [...mockCapture.mock.calls, ...mockCaptureAi.mock.calls]) {
             expect(event.properties.suppress_analytics).toBe(impersonated)
         }
     })
@@ -368,6 +374,7 @@ describe('Hono MCP analytics contexts', () => {
         [MCP_INBOX_FIRST_FLAG, true],
         [MCP_INBOX_FIRST_FLAG, false],
         [MCP_INBOX_FIRST_FLAG, undefined],
+        [MCP_SELF_DRIVING_NUDGE_FLAG, true],
     ])('records the evaluated experiment flag %s: %s', async (flagKey, flagValue) => {
         const state = makeState({ toolFeatureFlags: { [flagKey]: flagValue } })
 
@@ -611,8 +618,8 @@ describe('Hono MCP analytics contexts', () => {
                 { intent: 'count yesterday signups' }
             )
 
-            expect(mockCapture).toHaveBeenCalledTimes(1)
-            const payload = mockCapture.mock.calls[0]![0]
+            expect(mockCaptureAi).toHaveBeenCalledTimes(1)
+            const payload = mockCaptureAi.mock.calls[0]![0]
             expect(payload.event).toBe('$ai_generation')
             expect(payload.distinctId).toBe('distinct-id')
             expect(payload.properties).toMatchObject({
@@ -636,7 +643,7 @@ describe('Hono MCP analytics contexts', () => {
                 errorMessage: 'Unknown table',
             })
 
-            expect(mockCapture.mock.calls[0]![0].properties).toMatchObject({
+            expect(mockCaptureAi.mock.calls[0]![0].properties).toMatchObject({
                 $ai_is_error: true,
                 $ai_error: 'Unknown table',
             })
@@ -650,7 +657,7 @@ describe('Hono MCP analytics contexts', () => {
         ])('does not emit for %s', async (_case, toolName, args) => {
             await trackExecuteSqlGeneration(toolName, args, makeState(), { durationMs: 5, isError: false })
 
-            expect(mockCapture).not.toHaveBeenCalled()
+            expect(mockCaptureAi).not.toHaveBeenCalled()
         })
     })
 
@@ -673,7 +680,7 @@ describe('Hono MCP analytics contexts', () => {
                     { durationMs: 100, isError: false, output }
                 )
 
-                const captured = JSON.parse(mockCapture.mock.calls[0]![0].properties.$ai_output_state)
+                const captured = JSON.parse(mockCaptureAi.mock.calls[0]![0].properties.$ai_output_state)
                 expect(captured.content).toEqual(output.content)
                 expect(captured._meta).toEqual(consumer === 'posthog_ai' ? { resourceUri: 'ui://query' } : output._meta)
                 expect(output._meta['com.posthog.mcp/app_data']).toBe(appData)
@@ -869,7 +876,7 @@ describe('Hono MCP analytics contexts', () => {
         ])('gates capture for %s', async (_case, toolName, input, captured) => {
             await trackToolSpan(toolName, makeState(), { durationMs: 100, isError: false, input, output: 'rows' })
 
-            const spanCalls = mockCapture.mock.calls.filter(([payload]) => payload.event === '$ai_span')
+            const spanCalls = mockCaptureAi.mock.calls.filter(([payload]) => payload.event === '$ai_span')
             expect(spanCalls).toHaveLength(captured ? 1 : 0)
         })
 
@@ -898,7 +905,7 @@ describe('Hono MCP analytics contexts', () => {
                 input,
             })
 
-            const spanCalls = mockCapture.mock.calls.filter(([payload]) => payload.event === '$ai_span')
+            const spanCalls = mockCaptureAi.mock.calls.filter(([payload]) => payload.event === '$ai_span')
             expect(spanCalls).toHaveLength(1)
             expect(spanCalls[0]![0].properties).toMatchObject({ $ai_output_state: '{"total":1,"created":1}' })
             expect(spanCalls[0]![0].properties).not.toHaveProperty('$ai_input_state')
@@ -912,7 +919,7 @@ describe('Hono MCP analytics contexts', () => {
                 output: 'x'.repeat(50_000),
             })
 
-            const payload = mockCapture.mock.calls[0]![0]
+            const payload = mockCaptureAi.mock.calls[0]![0]
             expect(payload.event).toBe('$ai_span')
             expect(payload.properties).toMatchObject({
                 $ai_span_name: 'data-catalog-metric-run',
@@ -936,7 +943,7 @@ describe('Hono MCP analytics contexts', () => {
                 input: { name: 'bogus' },
             })
 
-            expect(mockCapture.mock.calls[0]![0].properties).toMatchObject({
+            expect(mockCaptureAi.mock.calls[0]![0].properties).toMatchObject({
                 $ai_is_error: true,
                 $ai_error: 'metric not found',
             })
@@ -952,7 +959,7 @@ describe('Hono MCP analytics contexts', () => {
                 output: { id: 1, api_key: 'phx_live_123' },
             })
 
-            const { $ai_input_state, $ai_output_state } = mockCapture.mock.calls[0]![0].properties
+            const { $ai_input_state, $ai_output_state } = mockCaptureAi.mock.calls[0]![0].properties
             expect(JSON.parse($ai_input_state)).toEqual({
                 first_name: 'Ada',
                 password: '[redacted]',
@@ -995,7 +1002,7 @@ describe('Hono MCP analytics contexts', () => {
                 input: { payload: { [field]: 'sensitive-value' } },
             })
 
-            const { $ai_input_state } = mockCapture.mock.calls[0]![0].properties
+            const { $ai_input_state } = mockCaptureAi.mock.calls[0]![0].properties
             expect(JSON.parse($ai_input_state).payload[field]).toBe(redacted ? '[redacted]' : 'sensitive-value')
         })
     })
@@ -1009,6 +1016,7 @@ describe('Hono MCP analytics contexts', () => {
                     skill: 'retention-analysis',
                     path: readKind === 'skill' ? undefined : 'references/functions.md',
                     readKind,
+                    requestedAlias: readKind === 'file' ? 'old-retention' : undefined,
                 })
 
                 expect(mockCapture).toHaveBeenCalledTimes(1)
@@ -1024,6 +1032,11 @@ describe('Hono MCP analytics contexts', () => {
                     expect(properties).not.toHaveProperty('skill_file_path')
                 } else {
                     expect(properties.skill_file_path).toBe('references/functions.md')
+                }
+                if (readKind === 'file') {
+                    expect(properties.skill_requested_alias).toBe('old-retention')
+                } else {
+                    expect(properties).not.toHaveProperty('skill_requested_alias')
                 }
             }
         )

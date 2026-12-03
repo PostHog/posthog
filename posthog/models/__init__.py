@@ -9,7 +9,6 @@ from ._deprecated_prompts import Prompt, PromptSequence, UserPromptState
 from .activity_logging.activity_log import ActivityLog
 from .activity_logging.notification_viewed import NotificationViewed
 from .async_deletion import AsyncDeletion, DeletionType
-from .async_migration import AsyncMigration, AsyncMigrationError, MigrationStatus
 from .workload_trust_policy import WorkloadTrustPolicy, WorkloadTrustPolicyRequest
 from .column_configuration import ColumnConfiguration
 from .comment import Comment, CommentSlackThread
@@ -97,8 +96,6 @@ __all__ = [
     "OrganizationEntitlementAppliedState",
     "ActivityLog",
     "AsyncDeletion",
-    "AsyncMigration",
-    "AsyncMigrationError",
     "WorkloadTrustPolicy",
     "WorkloadTrustPolicyRequest",
     "CIMDProvisioningReview",
@@ -129,7 +126,6 @@ __all__ = [
     "MaterializedColumnSlot",
     "MaterializedColumnSlotState",
     "MessagingRecord",
-    "MigrationStatus",
     "NotificationViewed",
     "ObjectMediaPreview",
     "Organization",

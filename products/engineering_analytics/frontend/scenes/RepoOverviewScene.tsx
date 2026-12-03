@@ -106,7 +106,7 @@ export function RepoOverviewScene(): JSX.Element {
                                 formatValue={formatAxisMinutes}
                                 goodWhenDown
                                 loading={overviewPending}
-                                tooltip="Median time from a push to a pull request until every workflow on it is green. Only pushes that went fully green count."
+                                tooltip="Median time from a push to a pull request until every workflow that did CI work on it is green. Only pushes that went fully green count."
                                 emptyText="No fully green PR pushes in the window yet."
                             />
 

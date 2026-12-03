@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import base64
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -53,6 +54,7 @@ class _FakeSandbox:
         self.command: str | None = None
         self.timeout_seconds: int | None = None
         self.written_files: dict[str, bytes] = {}
+        self.staged_script = bytearray()
 
     def execute(self, command: str, timeout_seconds: int | None = None) -> _FakeExecutionResult:
         self.command = command
@@ -66,7 +68,14 @@ class _FakeSandbox:
             raise RuntimeError("Fake sandbox stream not configured")
         return self.stream
 
-    def write_file(self, path: str, content: bytes) -> _FakeExecutionResult:
+    def execute_bounded(self, command: str, *, timeout_seconds: int, max_output_bytes: int) -> _FakeExecutionResult:
+        assert len(command.encode()) < 128 * 1024
+        if max_output_bytes == 0:
+            self.staged_script.extend(base64.b64decode(command.splitlines()[1], validate=True))
+            return _FakeExecutionResult(stdout="")
+        return self.execute(command, timeout_seconds)
+
+    def write_file(self, path: str, content: bytes, timeout_seconds: int | None = None) -> _FakeExecutionResult:
         self.written_files[path] = content
         return self.result
 
@@ -316,13 +325,14 @@ class TestKernelRuntimeService(BaseTest):
         assert result == "ok"  # type: ignore
         assert mocked_execute.call_args.kwargs["variable_names"] == ["valid", "_also_valid"]  # type: ignore[unreachable]
 
-    def test_execute_in_sandbox_parses_output(self) -> None:
+    @parameterized.expand([("ordinary", False), ("large_private_calculation", True)])
+    def test_execute_in_sandbox_parses_output(self, _name: str, private: bool) -> None:
         service = KernelRuntimeService(execution_timeout=5)
         notebook = Notebook.objects.create(team=self.team)
         runtime = KernelRuntime.objects.create(
             team=self.team,
-            notebook=notebook,
-            notebook_short_id=notebook.short_id,
+            notebook=None if private else notebook,
+            notebook_short_id="_private" if private else notebook.short_id,
             user=self.user,
             status=KernelRuntime.Status.RUNNING,
             backend=KernelRuntime.Backend.DOCKER,
@@ -351,13 +361,13 @@ class TestKernelRuntimeService(BaseTest):
             "type": "result",
         }
         stream = _FakeSandboxStream(stdout_lines=[json.dumps(payload_out)], result=_FakeExecutionResult(stdout=""))
-        sandbox = _FakeSandbox(_FakeExecutionResult(stdout=""), stream=stream)
+        sandbox = _FakeSandbox(_FakeExecutionResult(stdout=json.dumps(payload_out)), stream=stream)
         _FakeSandboxClass.sandbox = sandbox
 
         with patch.object(service, "_get_sandbox_class", return_value=_FakeSandboxClass):
             execution_result = service._execute_in_sandbox(
                 handle,
-                "print('hi')",
+                "answer = " + repr("x" * 200_000) if private else "print('hi')",
                 capture_variables=True,
                 variable_names=["answer"],
                 timeout=5,
@@ -368,6 +378,9 @@ class TestKernelRuntimeService(BaseTest):
         assert execution_result.execution_count == 3
         assert execution_result.variables == {"answer": {"status": "ok", "type": "int"}}
         assert handle.execution_count == 3
+        if private:
+            assert len(sandbox.staged_script) > 200_000
+            assert not sandbox.written_files
 
     def test_execute_in_sandbox_handles_notebook_bridge_messages(self) -> None:
         service = KernelRuntimeService(execution_timeout=5)
@@ -431,13 +444,14 @@ class TestKernelRuntimeService(BaseTest):
         assert execution_result.stdout == "before\nafter"
         mock_payload.assert_called_once_with(bridge_payload_json, handle)
 
-    def test_notebook_bridge_hogql_executes_as_runtime_user(self) -> None:
+    @parameterized.expand([("notebook", False), ("app", True)])
+    def test_notebook_bridge_query_access(self, _name: str, private_app: bool) -> None:
         service = KernelRuntimeService(execution_timeout=5)
         notebook = Notebook.objects.create(team=self.team)
         runtime = KernelRuntime.objects.create(
             team=self.team,
-            notebook=notebook,
-            notebook_short_id=notebook.short_id,
+            notebook=None if private_app else notebook,
+            notebook_short_id="_viewer" if private_app else notebook.short_id,
             user=self.user,
             status=KernelRuntime.Status.RUNNING,
             backend=KernelRuntime.Backend.DOCKER,
@@ -463,10 +477,14 @@ class TestKernelRuntimeService(BaseTest):
             mock_execute.return_value.model_dump.return_value = {"results": [[1]], "columns": ["count"]}
             service._handle_notebook_bridge_payload(json.dumps(payload), handle)
 
-        mock_execute.assert_called_once()
-        assert mock_execute.call_args.kwargs["user"] == self.user
         header, body = sandbox.written_files["/tmp/resp.json"].split(b"\n", 1)
         assert int(header) == len(body)
+        if private_app:
+            mock_execute.assert_not_called()
+            assert "SQL cell" in json.loads(body)["error"]
+        else:
+            mock_execute.assert_called_once()
+            assert mock_execute.call_args.kwargs["user"] == self.user
 
     @parameterized.expand(
         [

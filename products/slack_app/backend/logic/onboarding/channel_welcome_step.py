@@ -1,5 +1,6 @@
 from typing import Any
 
+from products.slack_app.backend.analytics import capture_setting_changed
 from products.slack_app.backend.logic.onboarding.actions import CHANNEL_WELCOME_ACTION_ID, button, skip_button
 from products.slack_app.backend.logic.onboarding.step import (
     OnboardingContext,
@@ -52,5 +53,13 @@ class ChannelWelcomeStep(OnboardingStep):
         if mode not in ChannelWelcomeMode.values:
             return StepClick(refresh=False)
         set_channel_welcome_mode(ctx.integration.integration_id, ChannelWelcomeMode(mode))
+        capture_setting_changed(
+            ctx.integration,
+            slack_user_id=ctx.slack_user_id,
+            scope="workspace",
+            setting="channel_welcome",
+            source="onboarding",
+            value=mode,
+        )
         self.record_completed(ctx, choice=str(mode))
         return StepClick()

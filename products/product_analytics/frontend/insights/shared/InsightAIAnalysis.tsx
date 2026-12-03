@@ -1,27 +1,25 @@
-import { useActions, useValues } from 'kea'
+import { useValues } from 'kea'
 
 import { Button, Heading, Text } from '@posthog/quill'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
-import { SidePanelTab } from '~/types'
-
 export function InsightAIAnalysis(): JSX.Element | null {
     const { insight, insightProps } = useValues(insightLogic)
     const { insightDataLoading } = useValues(insightVizDataLogic(insightProps))
-    const { openSidePanel } = useActions(sidePanelStateLogic)
+
     const quillSurface = useQuillSurface()
 
     if (!insight.id) {
         return null
     }
 
-    const explain = (): void => openSidePanel(SidePanelTab.Max, '!Explain this insight')
+    const explain = (): void => void openAiPrompt('Explain this insight')
     const disabledReason = insightDataLoading ? 'Please wait for the insight to finish loading' : undefined
 
     if (quillSurface) {

@@ -42,7 +42,8 @@ const OPTIONS = {
     },
     reviewed: {
         type: 'boolean',
-        description: 'You checked your changes against the install rules and fixed any that break one',
+        description:
+            'You checked your changes against the install rules and fixed any that break one. Counts only once `hog setup` asks for the review',
     },
 } as const satisfies Record<string, OptionSpec>
 
@@ -58,12 +59,29 @@ function joinBlocks(blocks: readonly (readonly string[])[]): string[] {
 }
 
 function contextLines(out: Output, result: SetupResult): string[][] {
-    const { token, apiHost, events, products = [], skills = [], agentsMd = [], mcp } = result.context
+    const {
+        token,
+        apiHost,
+        events,
+        products = [],
+        skills = [],
+        sources = [],
+        sourcesIndexUrl,
+        agentsMd = [],
+        mcp,
+    } = result.context
     const finished = result.status === 'connected' && products.length > 0
 
     return [
         token && apiHost ? [`Project token: ${escapeControls(token)}`, `Host for the SDK: ${apiHost}`] : [],
-        events?.count != null && events.count > 0 ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
+        events?.status === 'found' ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
+        finished && sources.length > 0
+            ? [
+                  out.style('Tools in this app whose data PostHog can import. Open a link to connect one:', 'bold'),
+                  ...(sourcesIndexUrl ? [`  All of them: ${escapeControls(sourcesIndexUrl)}`] : []),
+                  ...sources.map(({ label, url }) => `  ${label}: ${escapeControls(url)}`),
+              ]
+            : [],
         finished
             ? [
                   out.style('What else PostHog can do:', 'bold'),
@@ -125,11 +143,16 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
     const warnings = [
         ...(result.status === 'connected' && !context.loggedIn ? ['Not logged in'] : []),
         ...context.warnings.map(escapeControls),
-        ...(context.events?.count === 0 ? [`No events since ${context.events.since}`] : []),
+        ...(context.events?.status === 'none' ? [`No events since ${context.events.since}`] : []),
     ]
     const notes = joinBlocks([...contextLines(out, result), nextBlock(out, result)])
 
     if (result.status === 'connected') {
+        const logo = out.logo()
+        if (logo) {
+            out.line(logo.join('\n'))
+            out.line()
+        }
         out.report({
             status: context.loggedIn ? 'done' : 'partial',
             result: `PostHog is set up in ${folder}`,
@@ -170,6 +193,7 @@ export default defineCommand({
     notes: [
         '`hog setup` guides you through setting up PostHog step by step. It does the current step and keeps going until a step needs you or your agent. Its output names that step and what to do before you run it again.',
         '`hog setup status` shows the current step and changes nothing.',
+        "In a folder that is already set up, `--products` adds those products: hog logs in to the project in posthog.json if it needs to, turns them on, and gives their skills. It doesn't install PostHog again.",
         'The setup belongs to the folder of the closest posthog.json, or to this folder when there is none, so each app in a monorepo has its own.',
         'An agent works out the answers from the conversation and the code, and passes them as options. It runs `hog setup` again only when a step stops.',
     ].join('\n'),
@@ -177,6 +201,7 @@ export default defineCommand({
         'hog setup',
         'hog setup --reason "See where users drop off" --products product-analytics,session-replay',
         'hog setup --reason "Track errors in our EU app" --products error-tracking --region eu',
+        'hog setup --products error-tracking',
         'hog setup --reviewed',
         'hog setup status',
     ],
@@ -220,6 +245,8 @@ export default defineCommand({
     agent({ result, out }) {
         out.json(agentResult(result), { first: AGENT_LEADING_KEYS })
     },
+
+    logo: (result) => result.status === 'connected' && result.context.loggedIn,
 
     // The agent does `run` and `read` itself, so only an approval waits on the person.
     exitCode: (result) => (result.next.kind === 'wait' ? EXIT_NEEDS_PERSON : EXIT_SUCCESS),

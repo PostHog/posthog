@@ -22,16 +22,16 @@ import TroubleshootingLink from '../_snippets/dw-troubleshooting-link.mdx'
 
 [Pulumi Cloud](https://www.pulumi.com/product/pulumi-cloud/) is the managed control plane for Pulumi
 infrastructure as code. This connector pulls your stacks and their tags, their full update history, Pulumi
-Deployments runs, the Insights resource index, policy issues, organization members, daily resources under
-management, and organization audit logs into the PostHog Data warehouse, so you
+Deployments runs, the Insights resource index, policies and policy issues, organization members and teams, daily
+resources under management, and organization audit logs into the PostHog Data warehouse, so you
 can measure deployment frequency, change-failure rate, and lead time for infrastructure changes alongside
 your product data.
 
 ## Prerequisites
 
 You need a Pulumi Cloud account and an access token for a member of the organization you want to sync.
-The **Audit logs** table additionally requires a Pulumi Cloud plan with audit logs enabled (Enterprise or
-Business Critical), and the **Deployments** table only has data if your organization uses Pulumi
+The **Audit logs** and **Teams** tables additionally require a Pulumi Cloud plan that includes audit logs
+and teams (Enterprise or Business Critical), and the **Deployments** table only has data if your organization uses Pulumi
 Deployments.
 
 ## Adding a data source

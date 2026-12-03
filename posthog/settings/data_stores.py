@@ -565,9 +565,6 @@ if get_from_env("POSTHOG_REPLAY_VISION_REDIS_HOST", ""):
         os.getenv("POSTHOG_REPLAY_VISION_REDIS_PORT", "6379"),
     )
 
-# The LLM gateway caches per-team quota state in its own Redis (llm_gateway/services/quota_resolver.py).
-# The central-Redis default only suits single-Redis setups; cloud must point this at the gateway's instance.
-LLM_GATEWAY_REDIS_URL = os.getenv("LLM_GATEWAY_REDIS_URL", REDIS_URL)
 
 if not REDIS_URL:
     raise ImproperlyConfigured(
@@ -664,6 +661,12 @@ WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRETS = get_list(
     )
 )
 
+# Scoped JWT keys for the plugin server's Liquid validation route. Empty outside dev skips the check, and
+# tests leave it empty so a save makes no network call. The dev value must match the plugin server's default.
+CDP_LIQUID_VALIDATE_JWT_SECRETS = get_list(
+    get_from_env("CDP_LIQUID_VALIDATE_JWT_SECRET", "local-dev-cdp-liquid-validate-jwt" if DEBUG and not TEST else "")
+)
+
 # Signs the tokens a workflow's "Create AI task" action calls back with. The dev/test value
 # must match the plugin server's minting default so local workflows work with no setup.
 TASKS_CREATE_JWT_SECRETS = get_list(
@@ -704,6 +707,15 @@ WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRETS = get_list(
     get_from_env(
         "WORKFLOW_MESSAGE_OPT_OUT_JWT_SECRET",
         "local-dev-workflow-message-opt-out-jwt" if DEBUG or TEST else "",
+    )
+)
+
+# Signs the tokens a workflow's "Message team member on Slack" step calls back with. The dev/test
+# value must match the plugin server's minting default.
+WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRETS = get_list(
+    get_from_env(
+        "WORKFLOW_SLACK_DM_TEAM_MEMBER_JWT_SECRET",
+        "local-dev-workflow-slack-dm-team-member-jwt" if DEBUG or TEST else "",
     )
 )
 
@@ -937,6 +949,13 @@ CACHES["current_alias_usage"] = {
     "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.1, "SOCKET_TIMEOUT": 0.1},
 }
 
+# A Slack frustration GIF is optional, so a stalled Redis must not hold the thread reply.
+CACHES["slack_app_frustration_gif"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
+}
+
 # A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
 # Read from the writer, and give up fast, so the optional report never holds a login.
 CACHES["radar_login_attempt"] = {
@@ -1037,6 +1056,7 @@ if TEST:
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]
     CACHES["current_alias_usage"] = CACHES["default"]
+    CACHES["slack_app_frustration_gif"] = CACHES["default"]
     CACHES["vercel_installation_tokens"] = CACHES["default"]
     CACHES["radar_login_attempt"] = CACHES["default"]
 

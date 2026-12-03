@@ -13,7 +13,8 @@ from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.models import Organization, Team
 
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
 from products.replay_vision.backend.temporal.constants import (
     SCANNER_SCHEDULE_ID_PREFIX,
     SCANNER_SCHEDULE_INTERVAL,
@@ -29,6 +30,7 @@ from products.replay_vision.backend.temporal.schedule import (
     compute_schedule_offset,
 )
 from products.replay_vision.backend.temporal.sweep_types import SweepScannerInputs
+from products.replay_vision.backend.tests.helpers import make_scanner
 
 _MODULE = "products.replay_vision.backend.temporal.schedule"
 
@@ -38,18 +40,6 @@ def org_team(db) -> tuple[Organization, Team]:
     org = Organization.objects.create(name="vision-schedule-test-org")
     team = Team.objects.create(organization=org, name="vision-schedule-test-team")
     return org, team
-
-
-def _make_scanner(team: Team, **overrides: Any) -> ReplayScanner:
-    defaults: dict[str, Any] = {
-        "team": team,
-        "name": "schedule-scanner",
-        "scanner_type": ScannerType.MONITOR,
-        "scanner_config": {"prompt": "p"},
-        "model": ScannerModel.GEMINI_3_8_FLASH,
-    }
-    defaults.update(overrides)
-    return ReplayScanner.objects.create(**defaults)
 
 
 def _rpc_error(status: RPCStatusCode) -> RPCError:
@@ -141,7 +131,7 @@ def test_build_schedule_carries_scanner_inputs_and_offset() -> None:
 @pytest.mark.asyncio
 async def test_upsert_creates_when_missing(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     with _patched_temporal(exists=False) as (_exists, create, update, _delete):
         await a_upsert_scanner_schedule(scanner.id, scanner.team_id)
     create.assert_awaited_once()
@@ -155,7 +145,7 @@ async def test_upsert_creates_when_missing(org_team) -> None:
 @pytest.mark.asyncio
 async def test_upsert_updates_when_present(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     with _patched_temporal(exists=True) as (_exists, create, update, _delete):
         await a_upsert_scanner_schedule(scanner.id, scanner.team_id)
     update.assert_awaited_once()
@@ -179,9 +169,12 @@ async def test_upsert_deletes_when_scanner_missing() -> None:
 @pytest.mark.asyncio
 async def test_upsert_deletes_when_scanner_should_not_sweep(org_team, overrides: dict[str, Any]) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     # `.update()`, because any `save()` clears a pause.
-    await ReplayScanner.objects.filter(pk=scanner.pk).aupdate(**overrides)
+    if "sweep_paused_until" in overrides:
+        await ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).aupdate(**overrides)
+    else:
+        await ReplayScanner.objects.filter(pk=scanner.pk).aupdate(**overrides)
     with _patched_temporal(exists=True) as (_exists, create, _update, delete):
         await a_upsert_scanner_schedule(scanner.id, scanner.team_id)
     create.assert_not_awaited()
@@ -192,7 +185,7 @@ async def test_upsert_deletes_when_scanner_should_not_sweep(org_team, overrides:
 @pytest.mark.asyncio
 async def test_upsert_falls_back_to_update_on_already_exists(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     with _patched_temporal(exists=False, create_side_effect=_rpc_error(RPCStatusCode.ALREADY_EXISTS)) as (
         _exists,
         create,
@@ -208,7 +201,7 @@ async def test_upsert_falls_back_to_update_on_already_exists(org_team) -> None:
 @pytest.mark.asyncio
 async def test_upsert_propagates_non_already_exists_rpc_error(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     with _patched_temporal(exists=False, create_side_effect=_rpc_error(RPCStatusCode.UNAVAILABLE)):
         with pytest.raises(RPCError):
             await a_upsert_scanner_schedule(scanner.id, scanner.team_id)
@@ -218,7 +211,7 @@ async def test_upsert_propagates_non_already_exists_rpc_error(org_team) -> None:
 @pytest.mark.asyncio
 async def test_upsert_stamps_fingerprint_and_interval(org_team) -> None:
     _, team = org_team
-    scanner = await sync_to_async(_make_scanner)(team)
+    scanner = await sync_to_async(make_scanner)(team)
     expected = await sync_to_async(_load_schedule_state)(scanner.id)
     assert expected is not None
     with _patched_temporal(exists=False) as (_exists, create, _update, _delete):
