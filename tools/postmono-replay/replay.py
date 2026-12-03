@@ -177,6 +177,14 @@ class Case:
         (workdir / "diff.txt").write_text("".join(line + "\n" for line in self.data["diff"]))
 
 
+def refused_on_purpose(returncode: int, wrote_plan: bool, stderr: str) -> bool:
+    """Whether the candidate wrote no plan on purpose, by the EXIT_NO_PLAN contract.
+
+    A crash writes no plan either, so a traceback on stderr is never a refusal, whatever the exit code.
+    """
+    return returncode == EXIT_NO_PLAN and not wrote_plan and TRACEBACK not in stderr
+
+
 @dataclass(frozen=True)
 class CandidateAnswer:
     plan: dict[str, Any] | None
@@ -199,7 +207,7 @@ class Candidate:
         args += ["--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         stderr = result.stderr.strip()
-        if result.returncode == EXIT_NO_PLAN and not out.exists() and TRACEBACK not in stderr:
+        if refused_on_purpose(result.returncode, out.exists(), stderr):
             return CandidateAnswer(None, no_plan=True, error=stderr or f"exit {EXIT_NO_PLAN}")
         if result.returncode != 0:
             return CandidateAnswer(

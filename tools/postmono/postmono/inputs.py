@@ -8,6 +8,8 @@ from typing import Any
 from postmono.config import Config, ConfigError
 from postmono.globs import GlobSet
 
+C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+
 
 class InputError(Exception):
     """An input the planner cannot read. The caller writes no plan, and CI falls back to its full run."""
@@ -20,7 +22,11 @@ class ChangeSet:
 
 
 class ChangeReader:
-    """Reads `git diff --name-status --no-renames`: a rename counts as a deletion plus an addition."""
+    """Reads `git diff --name-status --no-renames`: a rename counts as a deletion plus an addition.
+
+    A diff file holds git's text output, where unusual names come quoted. `from_git` reads `-z` output, which never
+    quotes a name.
+    """
 
     def from_git(self, root: Path, base: str, head: str) -> ChangeSet:
         command = ["git", "diff", "--name-status", "--no-renames", "-z", base, head]
@@ -33,10 +39,49 @@ class ChangeReader:
             raise InputError("git diff output has a status without a path")
         return self._build(list(zip(fields[0::2], fields[1::2])))
 
+    def _unquote(self, file: str) -> str:
+        """Decodes a path the way git quotes it without `-z`: a name with a control character, a quote, a backslash or
+        a non-ASCII byte comes in double quotes, with C escapes and three-digit octal bytes of its UTF-8 encoding.
+
+        A quoted name that does not decode raises InputError. Read as written, it would match no glob and run nothing.
+        """
+        if not file.startswith('"'):
+            return file
+        if len(file) < 3 or not file.endswith('"'):
+            raise InputError(f"diff path {file!r} has no closing quote or no name")
+        body = file[1:-1]
+        decoded = bytearray()
+        index = 0
+        while index < len(body):
+            char = body[index]
+            if char == '"':
+                raise InputError(f"diff path {file!r} has an unescaped quote")
+            if char != "\\":
+                decoded += char.encode()
+                index += 1
+                continue
+            escape = body[index + 1 : index + 2]
+            if escape in C_ESCAPES:
+                decoded.append(C_ESCAPES[escape])
+                index += 2
+                continue
+            digits = body[index + 1 : index + 4]
+            if len(digits) == 3 and all(digit in "01234567" for digit in digits) and int(digits, 8) <= 0xFF:
+                decoded.append(int(digits, 8))
+                index += 4
+                continue
+            raise InputError(f"diff path {file!r} has an unknown escape at {body[index : index + 4]!r}")
+        try:
+            return decoded.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise InputError(f"diff path {file!r} is not UTF-8: {error}") from error
+
     def from_file(self, path: Path) -> ChangeSet:
         try:
-            lines = path.read_text().splitlines()
-        except OSError as error:
+            # git escapes every control character inside a quoted name, so "\n" is the only line break. splitlines()
+            # would also break on U+0085 and U+2028, which git writes raw with core.quotePath=false.
+            lines = path.read_text(encoding="utf-8").split("\n")
+        except (OSError, ValueError) as error:
             raise InputError(f"cannot read diff file {path}: {error}") from error
         pairs: list[tuple[str, str]] = []
         for line in lines:
@@ -45,7 +90,7 @@ class ChangeReader:
             status, separator, file = line.partition("\t")
             if not separator or not file:
                 raise InputError(f"diff line {line!r} is not '<status>\\t<path>'")
-            pairs.append((status, file))
+            pairs.append((status, self._unquote(file)))
         return self._build(pairs)
 
     def _build(self, pairs: list[tuple[str, str]]) -> ChangeSet:
@@ -395,6 +440,9 @@ class EvidenceReader:
         except MalformedEvidence as error:
             return ReachEvidence(True, False, f"malformed: {error}", frozenset())
         complete = data.get("complete") is True
+        # A complete file with no targets field would read as "reaches nothing", so only an explicit list counts.
+        if complete and "targets" not in data:
+            return ReachEvidence(True, False, f"malformed: {file} says it is complete but has no targets", frozenset())
         return ReachEvidence(
             present=True,
             complete=complete,

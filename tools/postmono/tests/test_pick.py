@@ -9,6 +9,7 @@ import pytest
 
 from postmono.cli import EXIT_NO_PLAN, Cli
 from postmono.config import ConfigError, ConfigReader
+from postmono.inputs import ChangeReader, ChangeSet
 
 TESTS = Path(__file__).parent
 MODEL_REPO = TESTS / "model_monorepo"
@@ -226,8 +227,19 @@ def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, t
         ({"stage": "weekly"}, "M\tapps/alpha/api.py\n"),
         ({"stage": "review", "skips": {"omega": "operator"}}, "M\tapps/alpha/api.py\n"),
         ({"stage": "review"}, "apps/alpha/api.py\n"),
+        ({"stage": "review"}, 'M\t"apps/alpha/api.py\n'),
+        ({"stage": "review"}, 'M\t"apps/alpha/\\q.py"\n'),
+        ({"stage": "review"}, 'M\t"apps/alpha/\\377.py"\n'),
     ],
-    ids=["facts-missing", "unknown-stage", "unknown-skip", "diff-without-status"],
+    ids=[
+        "facts-missing",
+        "unknown-stage",
+        "unknown-skip",
+        "diff-without-status",
+        "quoted-path-unclosed",
+        "quoted-path-unknown-escape",
+        "quoted-path-not-utf8",
+    ],
 )
 def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_path: Path) -> None:
     facts_file = tmp_path / "facts.json"
@@ -246,6 +258,15 @@ def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_p
     ]
     assert Cli().run([*argv, "--facts", str(facts_file), "--out", str(out)]) == EXIT_NO_PLAN
     assert not out.exists()
+
+
+def test_diff_file_reads_git_quoted_paths(tmp_path: Path) -> None:
+    diff = tmp_path / "diff.txt"
+    diff.write_text('M\t"apps/alpha/caf\\303\\251.py"\nD\t"apps/alpha/a\\"b\\\\c\\td.py"\nM\tapps/beta/plain.py\n')
+    assert ChangeReader().from_file(diff) == ChangeSet(
+        files=('apps/alpha/a"b\\c\td.py', "apps/alpha/café.py", "apps/beta/plain.py"),
+        deleted=frozenset({'apps/alpha/a"b\\c\td.py'}),
+    )
 
 
 def test_check_with_root_refuses_an_inputs_unit_with_no_directory(tmp_path: Path) -> None:

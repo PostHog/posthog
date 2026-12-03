@@ -14,7 +14,8 @@ Then each evidence file the case carries is broken one way at a time, and the ca
 - either way the plan's evidence summary must name why the file was not used;
 - every plan set, intact or broken, must pass the safety floor (floor.py), so a deferral lands on a stage that runs
   it even though the same broken file is present there;
-- broken facts must make the candidate write no plan and say why, so CI runs its full fallback.
+- broken facts must make the candidate refuse the way replay.py accepts (exit 2, no plan, no traceback) and say
+  why, so CI runs its full fallback. A crash on broken facts is a bug, not a refusal.
 
 The tool fails when no case loads or `--only` selects none.
 
@@ -35,7 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from floor import SafetyFloor
-from replay import DEFAULT_CANDIDATE, Case, ExecutedSet, Policy, load_cases
+from replay import DEFAULT_CANDIDATE, Case, ExecutedSet, Policy, load_cases, refused_on_purpose
 
 GRAPH = "hoglint-evidence.json"
 SELECTOR = "selection.postmono.json"
@@ -255,8 +256,11 @@ class FaultInjection:
             result = self.picker.plan(workdir, change(case.facts), name)
             if result.plan is not None:
                 problems.append(f"{name}: wrote a plan from facts it should refuse")
-            elif result.returncode == 0 or not result.stderr:
-                problems.append(f"{name}: wrote no plan but did not fail with a reason (exit {result.returncode})")
+            elif not refused_on_purpose(result.returncode, False, result.stderr) or not result.stderr:
+                problems.append(
+                    f"{name}: wrote no plan but did not refuse with a reason (exit {result.returncode}): "
+                    f"{result.stderr[-300:] or 'no output'}"
+                )
         return problems
 
 

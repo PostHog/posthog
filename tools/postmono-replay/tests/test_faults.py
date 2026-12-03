@@ -32,6 +32,29 @@ evidence = {"selector": {"status": "failed", "reason": "injected"}}
 open(out, "w").write(json.dumps({"targets": targets, "evidence": evidence}))
 """
 
+# Refuses every broken facts file on purpose, except that it crashes with a traceback on unreadable facts.
+CRASHES_ON_UNREADABLE_FACTS_STUB = """
+import json, sys, traceback
+from pathlib import Path
+facts_path = Path(sys.argv[sys.argv.index("--facts") + 1])
+out = sys.argv[sys.argv.index("--out") + 1]
+def refuse(reason):
+    sys.stderr.write(f"postmono: {reason}\\n")
+    sys.exit(2)
+if not facts_path.exists():
+    refuse("no facts file")
+try:
+    facts = json.loads(facts_path.read_text())
+except ValueError:
+    traceback.print_exc()
+    sys.exit(CRASH_EXIT)
+if not isinstance(facts, dict) or facts["stage"] == "no-such-stage":
+    refuse("bad facts")
+if not isinstance(facts["full_pass"], bool) or not isinstance(facts.get("skips", {}), dict):
+    refuse("bad facts")
+open(out, "w").write(json.dumps({"targets": {}, "evidence": {}}))
+"""
+
 
 def test_broken_evidence_widens_and_broken_facts_write_no_plan() -> None:
     injection = FaultInjection(CONFIG, Picker(DEFAULT_CANDIDATE))
@@ -53,6 +76,22 @@ def test_a_broken_file_may_not_defer_and_its_deferrals_must_land(tmp_path: Path)
         "FLOOR ready full_pass=false: django is deferred to 'recovery', where it is unaffected" in p for p in unreadable
     )
     assert any("@ ready full_pass=false: NARROWER than the plan without the file" in p for p in unreadable)
+
+
+@pytest.mark.parametrize("crash_exit", [1, 2], ids=["crash-exit", "traceback-on-no-plan-exit"])
+def test_a_crash_on_broken_facts_is_not_a_refusal(tmp_path: Path, crash_exit: int) -> None:
+    case = json.loads((CASES / "model_file.json").read_text())
+    del case["graph_evidence"]
+    case["evidence"] = {}
+    (tmp_path / "case.json").write_text(json.dumps(case))
+    stub = CRASHES_ON_UNREADABLE_FACTS_STUB.replace("CRASH_EXIT", str(crash_exit))
+    (tmp_path / "stub.py").write_text(stub)
+    picker = Picker([sys.executable, str(tmp_path / "stub.py")])
+    problems = FaultInjection(CONFIG, picker).run_case(Case(tmp_path / "case.json"))
+    facts_problems = [problem for problem in problems if ": facts_" in problem]
+    expected = f"model_file: facts_unreadable: wrote no plan but did not refuse with a reason (exit {crash_exit})"
+    assert len(facts_problems) == 1
+    assert facts_problems[0].startswith(expected)
 
 
 @pytest.mark.parametrize("only", [None, "no-such-case"], ids=["empty-cases-dir", "only-selects-nothing"])
