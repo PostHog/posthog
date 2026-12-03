@@ -70,11 +70,9 @@ You want real JSON back (the response header is `server: granian`). If you get a
 body with `server: Caddy`, the `host_header` rewrite is missing or the domain isn't
 actually bound — fix that before continuing.
 
-> **Modal sandboxes:** this single Caddy tunnel is enough for Slack. Modal sandboxes
-> reach PostHog over the public URL and work fine through Caddy, so you do **not** need a
-> separate `:8000` tunnel for the Slack flow. If you're _also_ testing Modal sandboxes,
-> keep your existing AI gateway (8080) and `mcp` (8787) tunnels, which are independent of
-> this one. See the [sandbox guide](./sandboxes-setup-guide.md#tunnel-gateway-api-and-mcp).
+> **Modal sandboxes:** this tunnel is for Slack only. Local task runs reach your stack through
+> `hogli tasks:funnel up`, which is independent of it. See the
+> [sandbox guide](./sandboxes-setup-guide.md#hogli-tasksfunnel).
 
 ## Step 2 — create the Slack app
 
@@ -245,6 +243,9 @@ curl -sS https://<you>-posthog.ngrok.dev/_preflight | jq '.slack_service'
 `SITE_URL` must point at your tunnel for the OAuth step (Step 5), or the redirect goes to
 `https://localhost:8010/...` and the browser fails with an SSL error. Put it in `.env.local` so
 it is available every time you run `hogli start`.
+
+> Local sandbox agents need `hogli tasks:setup` (see the [sandbox guide](./sandboxes-setup-guide.md#ai-gateway-dev-mode-token)),
+> or they hang silently after their first prompt.
 
 > There's also an `NGROK_URL` env var that `redirect_uri()` checks before `SITE_URL` in DEBUG —
 > it would override just the OAuth redirect and leave `SITE_URL` alone. We used `SITE_URL` and
