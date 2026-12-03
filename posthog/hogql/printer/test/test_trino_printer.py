@@ -1853,15 +1853,20 @@ def test_rejects_excessive_select_alias_expansion() -> None:
         prepare_and_print_ast(parse_select(f"SELECT {', '.join(projections)}"), _context_with_trino_table(), "trino")
 
 
-def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them() -> None:
-    projections = ["id AS a0", *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(1, 18)]]
+@pytest.mark.parametrize("seed_alias", ["a0", "id", "ID"])
+def test_layers_select_alias_chains_over_a_subquery_instead_of_expanding_them(seed_alias: str) -> None:
+    projections = [
+        f"id + 1 AS {seed_alias}",
+        f"{seed_alias} + {seed_alias} AS a1",
+        *[f"a{i - 1} + a{i - 1} AS a{i}" for i in range(2, 18)],
+    ]
     sql, _ = prepare_and_print_ast(
         parse_select(f"WITH s AS (SELECT 1 AS id) SELECT {', '.join(projections)} FROM s"),
         _context_with_trino_table(),
         "trino",
     )
     with duckdb.connect(":memory:") as connection:
-        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(18))]
+        assert connection.execute(sql).fetchall() == [tuple(2**i for i in range(1, 19))]
 
 
 _LONG_ALIAS_CHAIN = ", ".join(["id AS a0", *[f"a{i - 1} + 1 AS a{i}" for i in range(1, 60)], "a0 + 1 AS z"])
@@ -1943,6 +1948,16 @@ def test_layered_select_aliases_keep_the_date_type_the_printer_inferred(date_ali
             "WITH s AS (SELECT properties FROM users) "
             "SELECT properties.flag AS a, coalesce(a, true) AS b, coalesce(a, false) AS c FROM s",
             'coalesce(CAST(json_extract_scalar("s"."properties", \'$["flag"]\') AS BOOLEAN), true)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b, "
+            "concat(properties.flag, '!') AS c FROM (SELECT properties, properties AS other FROM users) AS s",
+            'concat(CAST(json_extract_scalar("s"."other", \'$["flag"]\') AS VARCHAR)',
+        ),
+        (
+            "SELECT other AS properties, length(properties) AS a, length(properties) AS b "
+            "FROM (SELECT properties, properties AS other FROM users) AS s WHERE properties.flag = 'x'",
+            'WHERE (json_extract_scalar("s"."other", \'$["flag"]\') = \'x\')',
         ),
     ],
 )
