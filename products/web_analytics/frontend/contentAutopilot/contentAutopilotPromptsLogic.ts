@@ -481,7 +481,9 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             null as PromptCoverage | null,
             {
                 setCoverage: (_, { coverage }) => coverage,
-                clearListFilters: () => null,
+                // The coverage filter sits in the filter bar beside the topic, so only a clear that resets the topic
+                // resets it, not the clear in the filter menu.
+                clearListFilters: (coverage, { includeTopic }) => (includeTopic ? null : coverage),
             },
         ],
         brandFilter: [
@@ -570,7 +572,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             (brandRankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean): PromptBrandOption[] =>
                 promptBrandOptions(brandRankings, excludeOwnBrand),
         ],
-        // Whether any competitor ranks, so an empty gap view can tell "no gaps" from "nothing to compare with".
+        // Whether any competitor ranks, so an empty "only competitors named" list can tell "none in this range"
+        // from "no competitor to compare with".
         // Null until the rankings are read.
         tracksCompetitors: [
             (s) => [s.brandRankings],
@@ -722,7 +725,7 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 }
             },
             loadAeoPromptsSuccess: ({ prompts }) => {
-                if (values.coverage === 'gap' && prompts.count === 0) {
+                if (values.coverage === 'competitors_only' && prompts.count === 0) {
                     actions.loadBrandRankings()
                 }
             },

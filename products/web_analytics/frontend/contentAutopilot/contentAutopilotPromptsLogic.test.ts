@@ -149,7 +149,7 @@ describe('contentAutopilotPromptsLogic', () => {
         })
 
         logic.actions.setPromptsPage(2)
-        logic.actions.setCoverage('gap')
+        logic.actions.setCoverage('competitors_only')
         logic.actions.setPromptsPage(2)
         logic.actions.setBrandFilter('rival.example.org')
         logic.actions.setExcludeOwnBrand(true)
@@ -162,7 +162,7 @@ describe('contentAutopilotPromptsLogic', () => {
             needs_improvement: true,
             date_from: '-7d',
             engine: 'exa-answer',
-            coverage: 'gap',
+            coverage: 'competitors_only',
             brand: 'rival.example.org',
             exclude_own_brand: true,
         })
@@ -288,15 +288,15 @@ describe('contentAutopilotPromptsLogic', () => {
     })
 
     it.each([
-        ['the list filters', false, 'pricing'],
-        ['the list filters and the topic', true, null],
-    ])('clears %s with one reload', async (_, includeTopic, topic) => {
+        ['the filter menu', false, 'pricing', 'competitors_only'],
+        ['the filter menu, the topic and the coverage', true, null, null],
+    ])('clears %s with one reload', async (_, includeTopic, topic, coverage) => {
         logic = contentAutopilotPromptsLogic()
         logic.mount()
         contentAutopilotFiltersLogic.actions.setTopic('pricing', 'prompts')
         logic.actions.setNeedsImprovement(true)
         logic.actions.setShowArchived(true)
-        logic.actions.setCoverage('gap')
+        logic.actions.setCoverage('competitors_only')
         logic.actions.setBrandFilter('rival.example.org')
         logic.actions.setExcludeOwnBrand(true)
         await expectLogic(logic).toFinishAllListeners()
@@ -308,7 +308,7 @@ describe('contentAutopilotPromptsLogic', () => {
             .toMatchValues({
                 needsImprovement: false,
                 showArchived: false,
-                coverage: null,
+                coverage,
                 brandFilter: null,
                 excludeOwnBrand: false,
                 filters: expect.objectContaining({ topic }),
@@ -319,14 +319,14 @@ describe('contentAutopilotPromptsLogic', () => {
     it.each([
         ['ranks a competitor', EXAMPLE_PROMPT_SET_RANKINGS.brands, true],
         ['ranks only the own brand', EXAMPLE_PROMPT_SET_RANKINGS.brands.filter((brand) => brand.is_target), false],
-    ])('tells an empty gap view whether the project %s', async (_, brands, tracksCompetitors) => {
+    ])('tells an empty only-competitors list whether the project %s', async (_, brands, tracksCompetitors) => {
         mockPromptsRankings.mockResolvedValue({ ...EXAMPLE_PROMPT_SET_RANKINGS, brands })
         logic = contentAutopilotPromptsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
         mockPromptsList.mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
-        logic.actions.setCoverage('gap')
+        logic.actions.setCoverage('competitors_only')
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ tracksCompetitors })
     })
 

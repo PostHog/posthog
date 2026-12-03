@@ -222,7 +222,8 @@ export const examplePromptsWithCoverage = (coverage: string | null): AEOPromptAp
         }
         const { own_mentioned: own, competitor_mentioned: competitor } = brand_coverage
         const views: Record<string, boolean> = {
-            gap: !own && competitor,
+            competitors_only: !own && competitor,
+            own_named: own,
             shared: own && competitor,
             own_only: own && !competitor,
             neither: !own && !competitor,

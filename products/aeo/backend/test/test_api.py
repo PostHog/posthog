@@ -622,10 +622,20 @@ class TestAEOPromptAPI(APIBaseTest):
                 AEOBrand.objects.create(
                     team=other_team, name=domain, domain=domain, kind="competitor", status="confirmed", source="manual"
                 )
-        texts = ["gap?", "shared?", "own?", "neither?", "rival only?", "gap long ago?", "never checked?"]
+        texts = [
+            "competitors only?",
+            "shared?",
+            "own?",
+            "neither?",
+            "rival only?",
+            "competitors only long ago?",
+            "never checked?",
+        ]
         ids = self._import_prompts([{"prompt": text} for text in texts])
-        self._record_check(ids["gap?"], "exa-answer", minutes_ago=10, answer_text="Acme is popular.")
-        self._record_check(ids["gap?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
+        self._record_check(ids["competitors only?"], "exa-answer", minutes_ago=10, answer_text="Acme is popular.")
+        self._record_check(
+            ids["competitors only?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out."
+        )
         self._record_check(ids["shared?"], "exa-answer", minutes_ago=10, answer_text="Example beats Acme.")
         self._record_check(ids["shared?"], "claude-web-search", minutes_ago=10, answer_text="Nobody stands out.")
         self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
@@ -634,18 +644,25 @@ class TestAEOPromptAPI(APIBaseTest):
         self._record_check(ids["neither?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
         # Rival is only suggested while Acme is confirmed, so it isn't a tracked competitor.
         self._record_check(ids["rival only?"], "exa-answer", minutes_ago=10, answer_text="Rival is fine.")
-        self._record_check(ids["gap long ago?"], "exa-answer", minutes_ago=60 * 24 * 40, answer_text="Acme wins.")
+        self._record_check(
+            ids["competitors only long ago?"], "exa-answer", minutes_ago=60 * 24 * 40, answer_text="Acme wins."
+        )
         return ids
 
     @parameterized.expand(
         [
-            ("gap", {"coverage": "gap"}, ["gap?"]),
+            ("competitors_only", {"coverage": "competitors_only"}, ["competitors only?"]),
             ("shared", {"coverage": "shared"}, ["shared?"]),
             ("own_only", {"coverage": "own_only"}, ["own?"]),
+            ("own_named", {"coverage": "own_named"}, ["own?", "shared?"]),
             ("neither", {"coverage": "neither"}, ["neither?", "rival only?"]),
-            ("gap_longer_window", {"coverage": "gap", "date_from": "-60d"}, ["gap long ago?", "gap?"]),
-            ("gap_one_engine", {"coverage": "gap", "engine": "claude-web-search"}, []),
-            ("competitor_brand", {"brand": "acme.co.uk"}, ["gap?", "shared?"]),
+            (
+                "competitors_only_longer_window",
+                {"coverage": "competitors_only", "date_from": "-60d"},
+                ["competitors only long ago?", "competitors only?"],
+            ),
+            ("competitors_only_one_engine", {"coverage": "competitors_only", "engine": "claude-web-search"}, []),
+            ("competitor_brand", {"brand": "acme.co.uk"}, ["competitors only?", "shared?"]),
             ("own_brand", {"brand": "example.com"}, ["own?", "shared?"]),
             ("untracked_brand", {"brand": "rival.io"}, ["rival only?"]),
             ("brand_outside_the_catalog", {"brand": "unknown.org"}, []),
@@ -664,15 +681,15 @@ class TestAEOPromptAPI(APIBaseTest):
         # Only a caller that shows the brands asks for them, so the others skip the reads.
         assert [row["brand_coverage"] for row in response["results"]] == [None] * len(expected)
 
-    def test_gaps_count_the_competitors_the_rankings_derive_until_the_catalog_has_some(self) -> None:
+    def test_competitors_only_counts_the_competitors_the_rankings_derive_until_the_catalog_has_some(self) -> None:
         create_own_brand(self.team, "example.com")
         with team_scope(self.team.pk):
             AEOBrand.objects.create(
                 team=self.team, name="Acme", domain="acme.co.uk", kind="unknown", status="suggested", source="citations"
             )
-        ids = self._import_prompts([{"prompt": "gap?"}, {"prompt": "own?"}])
+        ids = self._import_prompts([{"prompt": "competitors only?"}, {"prompt": "own?"}])
         self._record_check(
-            ids["gap?"],
+            ids["competitors only?"],
             "exa-answer",
             minutes_ago=10,
             answer_text="Acme is popular.",
@@ -680,11 +697,14 @@ class TestAEOPromptAPI(APIBaseTest):
         )
         self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
 
-        gaps = self.client.get(self.url, {"coverage": "gap", "include_brand_coverage": "true"}).json()["results"]
+        competitors_only = self.client.get(
+            self.url, {"coverage": "competitors_only", "include_brand_coverage": "true"}
+        ).json()["results"]
 
         assert [
-            (row["prompt"], [mention["domain"] for mention in row["brand_coverage"]["brands"]]) for row in gaps
-        ] == [("gap?", ["acme.co.uk"])]
+            (row["prompt"], [mention["domain"] for mention in row["brand_coverage"]["brands"]])
+            for row in competitors_only
+        ] == [("competitors only?", ["acme.co.uk"])]
         rankings = self.client.get(f"/api/projects/{self.team.id}/aeo_prompts/rankings/", {"branded": "all"}).json()
         assert [brand["domain"] for brand in rankings["brands"] if not brand["is_target"]] == ["acme.co.uk"]
 
@@ -707,20 +727,20 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert [row["prompt"] for row in response["results"]] == ["forum?"]
 
-    def test_a_gap_page_with_its_brands_resolves_the_tracked_competitors_once(self) -> None:
+    def test_a_competitors_only_page_with_its_brands_resolves_the_tracked_competitors_once(self) -> None:
         self._record_coverage_set()
 
         with patch.object(
             prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
         ) as ranked_competitors:
-            response = self.client.get(self.url, {"coverage": "gap", "include_brand_coverage": "true"})
+            response = self.client.get(self.url, {"coverage": "competitors_only", "include_brand_coverage": "true"})
 
-        assert [row["prompt"] for row in response.json()["results"]] == ["gap?"]
+        assert [row["prompt"] for row in response.json()["results"]] == ["competitors only?"]
         assert ranked_competitors.call_count == 1
 
     @parameterized.expand(
         [
-            ("coverage", {"coverage": "gap"}, True),
+            ("coverage", {"coverage": "competitors_only"}, True),
             ("brand", {"brand": "acme.co.uk"}, True),
             ("brand_coverage", {"include_brand_coverage": "true"}, True),
             ("plain_page", {}, False),
@@ -764,7 +784,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 "with_own_brand",
                 {},
                 {
-                    "gap?": (0.5, [("acme.co.uk", 0.5)]),
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
                     "shared?": (0.5, [("example.com", 0.5), ("acme.co.uk", 0.5)]),
                     "own?": (0.5, [("example.com", 0.5)]),
                     "neither?": (0.0, []),
@@ -774,7 +794,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 "exclude_own_brand",
                 {"exclude_own_brand": "true"},
                 {
-                    "gap?": (0.5, [("acme.co.uk", 0.5)]),
+                    "competitors only?": (0.5, [("acme.co.uk", 0.5)]),
                     "shared?": (0.5, [("acme.co.uk", 0.5)]),
                     "own?": (0.0, []),
                     "neither?": (0.0, []),
@@ -804,7 +824,7 @@ class TestAEOPromptAPI(APIBaseTest):
         assert listed["shared?"]["brand_coverage"]["own_mentioned"] is True
         assert listed["shared?"]["brand_coverage"]["competitor_mentioned"] is True
         assert listed["own?"]["brand_coverage"]["answers"] == 2
-        assert listed["gap long ago?"]["brand_coverage"] is None
+        assert listed["competitors only long ago?"]["brand_coverage"] is None
         assert listed["never checked?"]["brand_coverage"] is None
 
     @parameterized.expand(

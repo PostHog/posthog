@@ -33,6 +33,7 @@ import type { AEOPromptApi } from 'products/web_analytics/frontend/generated/api
 import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilityCard } from './AiVisibilityCard'
 import { AI_VISIBILITY_TAB_FILTERS } from './aiVisibilityFilters'
+import { AiVisibilityFilterSelect } from './AiVisibilityFilterSelect'
 import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { AiVisibilityTag } from './AiVisibilityTag'
@@ -186,29 +187,41 @@ type PromptsView = 'all' | 'needs-improvement'
 
 const ALL = 'all'
 
-const COVERAGE_OPTIONS: { value: PromptCoverage | typeof ALL; label: string }[] = [
-    { value: ALL, label: 'All prompts' },
-    { value: 'gap', label: 'Gaps: a competitor, not you' },
-    { value: 'shared', label: 'You and a competitor' },
-    { value: 'own_only', label: 'Only you' },
-    { value: 'neither', label: 'No tracked brand' },
+const COVERAGE_OPTIONS: { value: PromptCoverage | null; label: string }[] = [
+    { value: null, label: 'All prompts' },
+    { value: 'own_named', label: "You're named" },
+    { value: 'competitors_only', label: 'Only competitors named' },
 ]
 
-/** The list's own filters. The date, engine, topic and branded filters sit in the shared filter bar beside it. */
+/** Which brands the answers named, from the date range and engine in the filter bar. */
+const PromptsCoverageFilter = (): JSX.Element => {
+    const { coverage } = useValues(contentAutopilotPromptsLogic)
+    const { setCoverage } = useActions(contentAutopilotPromptsLogic)
+    return (
+        <AiVisibilityFilterSelect
+            label="Coverage"
+            value={coverage}
+            options={COVERAGE_OPTIONS}
+            onChange={setCoverage}
+            dataAttr="content-autopilot-prompts-coverage"
+        />
+    )
+}
+
+/** The list's other filters, in a menu at the end of the filter bar. */
 const PromptsFilterMenu = (): JSX.Element => {
-    const { needsImprovement, showArchived, coverage, brandFilter, brandOptions, excludeOwnBrand } =
+    const { needsImprovement, showArchived, brandFilter, brandOptions, excludeOwnBrand } =
         useValues(contentAutopilotPromptsLogic)
     const {
         setNeedsImprovement,
         setShowArchived,
-        setCoverage,
         setBrandFilter,
         setExcludeOwnBrand,
         loadBrandRankings,
         clearListFilters,
     } = useActions(contentAutopilotPromptsLogic)
     const view: PromptsView = needsImprovement ? 'needs-improvement' : 'all'
-    const active = needsImprovement || showArchived || coverage !== null || brandFilter !== null || excludeOwnBrand
+    const active = needsImprovement || showArchived || brandFilter !== null || excludeOwnBrand
 
     return (
         <DropdownMenu onOpenChange={(open) => open && loadBrandRankings()}>
@@ -233,15 +246,6 @@ const PromptsFilterMenu = (): JSX.Element => {
                         </DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
                 </FilterSubMenu>
-                <FilterRadioSubMenu
-                    label="Coverage"
-                    options={COVERAGE_OPTIONS}
-                    value={coverage ?? ALL}
-                    defaultValue={ALL}
-                    onChange={(next) => setCoverage(next === ALL ? null : next)}
-                    dataAttr="content-autopilot-prompts-coverage"
-                    optionDataAttr="content-autopilot-prompts-coverage-option"
-                />
                 <FilterRadioSubMenu
                     label="Brand"
                     options={[
@@ -316,14 +320,10 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
 
     return (
         <section className="flex flex-col gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-                <ContentAutopilotFilterBar
-                    tab="prompts"
-                    filters={AI_VISIBILITY_TAB_FILTERS.prompts}
-                    showFreshness={false}
-                />
+            <ContentAutopilotFilterBar tab="prompts" filters={AI_VISIBILITY_TAB_FILTERS.prompts} showFreshness={false}>
+                <PromptsCoverageFilter />
                 <PromptsFilterMenu />
-            </div>
+            </ContentAutopilotFilterBar>
             <ContentAutopilotPromptsSelectionBar />
             <ContentAutopilotPromptsSetTopicDialog />
 

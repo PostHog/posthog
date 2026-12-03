@@ -121,7 +121,8 @@ class PromptEngineCheck:
 class PromptCoverage(LabeledStrEnum):
     """Prompts by who their answers in a window named: the own brand, a tracked competitor, both or neither."""
 
-    GAP = "gap", "Gap"
+    COMPETITORS_ONLY = "competitors_only", "Competitors only"
+    OWN_NAMED = "own_named", "Own named"
     SHARED = "shared", "Shared"
     OWN_ONLY = "own_only", "Own only"
     NEITHER = "neither", "Neither"

@@ -378,8 +378,9 @@ tools:
             string selects prompts with no topic), by `active`, and by `branded` (true for prompts whose text names the
             brand, false for the rest; each prompt carries the same `branded` flag). Pass `needs_improvement` to keep
             the prompts the engines answered without citing the project, from `date_from` to `date_to` (default the last
-            30 days) and optionally for one `engine`. Pass `coverage` to keep prompts by who those answers named: `gap`
-            (a tracked competitor and never the project's own brand), `shared`, `own_only` or `neither`, or `brand` (a
+            30 days) and optionally for one `engine`. Pass `coverage` to keep prompts by who those answers named:
+            `competitors_only` (a tracked competitor and never the project's own brand), `own_named` (the own brand,
+            with or without a competitor), `shared`, `own_only` or `neither`, or `brand` (a
             registrable domain from the brand catalog) to keep the prompts whose answers named that brand. With
             `include_brand_coverage`, each prompt carries `brand_coverage` over the same window: the tracked brands its
             answers named with the share of answers naming each, and `relevancy`, the share naming any tracked brand

@@ -74,19 +74,20 @@ const queryResponse = async ({ request }: { request: Request }): Promise<[number
 
 const workspaceHandlers = ({
     keywords = EXAMPLE_KEYWORDS,
-    gaps = true,
+    competitorsOnly = true,
     competitors = true,
 }: {
     keywords?: AEOKeywordApi[]
-    // Whether any prompt is a gap, and whether any competitor ranks.
-    gaps?: boolean
+    // Whether any prompt names only a competitor, and whether any competitor ranks.
+    competitorsOnly?: boolean
     competitors?: boolean
 } = {}): ReturnType<typeof mswDecorator> =>
     mswDecorator({
         get: {
             '/api/projects/:team_id/aeo_prompts/': ({ request }) => {
                 const coverage = new URL(request.url).searchParams.get('coverage')
-                const results = !gaps && coverage === 'gap' ? [] : examplePromptsWithCoverage(coverage)
+                const results =
+                    !competitorsOnly && coverage === 'competitors_only' ? [] : examplePromptsWithCoverage(coverage)
                 return [200, { count: results.length, next: null, previous: null, results }]
             },
             '/api/projects/:team_id/aeo_prompts/topics/': () => [200, EXAMPLE_PROMPT_TOPICS],
@@ -204,13 +205,13 @@ Settings.decorators = [workspaceHandlers()]
 export const PromptsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="prompts" />
 PromptsTab.decorators = [workspaceHandlers()]
 
-// The gap view: prompts whose answers name a tracked competitor and never the own brand.
-const GapsStory = (): JSX.Element => {
+// The prompts whose answers name a tracked competitor and never the own brand.
+const CompetitorsOnlyStory = (): JSX.Element => {
     const { setWorkspaceTab } = useActions(contentAutopilotLogic)
     const { setCoverage } = useActions(contentAutopilotPromptsLogic)
     useEffect(() => {
         setWorkspaceTab('prompts')
-        setCoverage('gap')
+        setCoverage('competitors_only')
     }, [setWorkspaceTab, setCoverage])
     return (
         <div className="p-6">
@@ -219,15 +220,19 @@ const GapsStory = (): JSX.Element => {
     )
 }
 
-export const PromptsTabGaps: StoryFn<typeof ContentAutopilot> = () => <GapsStory />
-PromptsTabGaps.decorators = PromptsTab.decorators
-PromptsTabGaps.parameters = { testOptions: { viewportWidths: ['narrow', 'wide'] } }
+export const PromptsTabCompetitorsOnly: StoryFn<typeof ContentAutopilot> = () => <CompetitorsOnlyStory />
+PromptsTabCompetitorsOnly.decorators = PromptsTab.decorators
+PromptsTabCompetitorsOnly.parameters = { testOptions: { viewportWidths: ['narrow', 'wide'] } }
 
-export const PromptsTabNoGaps: StoryFn<typeof ContentAutopilot> = () => <GapsStory />
-PromptsTabNoGaps.decorators = [workspaceHandlers({ gaps: false })]
+export const PromptsTabNoCompetitorsOnly: StoryFn<typeof ContentAutopilot> = () => <CompetitorsOnlyStory />
+PromptsTabNoCompetitorsOnly.decorators = [workspaceHandlers({ competitorsOnly: false })]
 
-export const PromptsTabGapsWithoutCompetitors: StoryFn<typeof ContentAutopilot> = () => <GapsStory />
-PromptsTabGapsWithoutCompetitors.decorators = [workspaceHandlers({ gaps: false, competitors: false })]
+export const PromptsTabCompetitorsOnlyWithoutCompetitors: StoryFn<typeof ContentAutopilot> = () => (
+    <CompetitorsOnlyStory />
+)
+PromptsTabCompetitorsOnlyWithoutCompetitors.decorators = [
+    workspaceHandlers({ competitorsOnly: false, competitors: false }),
+]
 
 export const PromptsTabNeedsImprovement: StoryFn<typeof ContentAutopilot> = () => <NeedsImprovementStory />
 PromptsTabNeedsImprovement.decorators = PromptsTab.decorators

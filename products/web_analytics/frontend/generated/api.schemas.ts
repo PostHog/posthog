@@ -3898,9 +3898,10 @@ export type AeoPromptsListParams = {
      */
     branded?: boolean | null
     /**
-     * Only list prompts by who their answers from date_from to date_to named: 'gap' (a tracked competitor, never the own brand), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.
+     * Only list prompts by who their answers from date_from to date_to named: 'competitors_only' (a tracked competitor, never the own brand), 'own_named' (the own brand, with or without a competitor), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.
      *
-     * * `gap` - Gap
+     * * `competitors_only` - Competitors only
+     * * `own_named` - Own named
      * * `shared` - Shared
      * * `own_only` - Own only
      * * `neither` - Neither
@@ -3960,7 +3961,8 @@ export type AeoPromptsListParams = {
 export type AeoPromptsListCoverage = (typeof AeoPromptsListCoverage)[keyof typeof AeoPromptsListCoverage] | null
 
 export const AeoPromptsListCoverage = {
-    Gap: 'gap',
+    CompetitorsOnly: 'competitors_only',
+    OwnNamed: 'own_named',
     Shared: 'shared',
     OwnOnly: 'own_only',
     Neither: 'neither',

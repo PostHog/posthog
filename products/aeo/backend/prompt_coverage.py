@@ -1,7 +1,7 @@
 """Which tracked brands each prompt's answers name over a window: the own brand, the tracked competitors, or both.
 
-The prompt list filters on it (a gap is a prompt whose answers name a competitor and never the own brand) and
-shows it per row. Every read stays inside the window indexes of the checks and the brand rows, so the answer
+The prompt list filters on it (such as the prompts whose answers name a competitor and never the own brand)
+and shows it per row. Every read stays inside the window indexes of the checks and the brand rows, so the answer
 text and the wide check rows are never loaded. The own brand is read from the check's own columns, as the
 mention rate is, and a competitor from its stored brand rows, as the rankings count it.
 """
@@ -52,10 +52,11 @@ _NAMED_JOIN_SQL = """
 
 # Fixed predicates, chosen by the enum, so no request text reaches the SQL.
 _COVERAGE_HAVING = {
-    PromptCoverage.GAP: "NOT bool_or(own_named) AND bool_or(competitor_named)",
+    PromptCoverage.COMPETITORS_ONLY: "NOT bool_or(own_named) AND bool_or(competitor_named)",
     PromptCoverage.SHARED: "bool_or(own_named) AND bool_or(competitor_named)",
     PromptCoverage.OWN_ONLY: "bool_or(own_named) AND NOT bool_or(competitor_named)",
     PromptCoverage.NEITHER: "NOT bool_or(own_named) AND NOT bool_or(competitor_named)",
+    PromptCoverage.OWN_NAMED: "bool_or(own_named)",
 }
 
 _PER_CHECK_SQL = f"""
@@ -103,8 +104,8 @@ def tracked_brands(team_id: int, window: CheckWindow, scope: CheckScope) -> Trac
     """The own brand and the competitors that coverage reads. Without catalog competitors this aggregates the
     window's citations, so a request resolves it once and passes it to each read."""
     own_domains = catalog.own_domains(team_id)
-    # The competitors the rankings and the brand menu show for the same window and scope, so a gap is a gap
-    # against the brands the person sees ranked.
+    # The competitors the rankings and the brand menu show for the same window and scope, so a prompt that
+    # names only competitors names the brands the person sees ranked.
     named = ranked_competitors(team_id, own_domains, window=window, scope=scope)
     ids = dict(AEOBrand.objects.for_team(team_id).filter(domain__in=named).values_list("domain", "id"))
     return TrackedBrands(

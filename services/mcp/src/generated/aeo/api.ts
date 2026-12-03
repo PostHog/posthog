@@ -443,7 +443,7 @@ export const AeoKeywordsSuggestionRetrieveParams = () => zod.object({
 })
 
 /**
- * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine, and with include_brand_coverage the tracked brands its answers in the window named.
+ * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'competitors_only' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine, and with include_brand_coverage the tracked brands its answers in the window named.
  * @summary List AEO prompts
  */
 export const AeoPromptsListParams = () => zod.object({
@@ -487,7 +487,8 @@ export const AeoPromptsListQueryParams = () => zod.object({
         ),
     coverage: zod
         .union([
-            zod.literal('gap'),
+            zod.literal('competitors_only'),
+            zod.literal('own_named'),
             zod.literal('shared'),
             zod.literal('own_only'),
             zod.literal('neither'),
@@ -495,7 +496,7 @@ export const AeoPromptsListQueryParams = () => zod.object({
         ])
         .nullish()
         .describe(
-            "Only list prompts by who their answers from date_from to date_to named: 'gap' (a tracked competitor, never the own brand), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.\n\n\* `gap` - Gap\n\* `shared` - Shared\n\* `own_only` - Own only\n\* `neither` - Neither"
+            "Only list prompts by who their answers from date_from to date_to named: 'competitors_only' (a tracked competitor, never the own brand), 'own_named' (the own brand, with or without a competitor), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.\n\n\* `competitors_only` - Competitors only\n\* `own_named` - Own named\n\* `shared` - Shared\n\* `own_only` - Own only\n\* `neither` - Neither"
         ),
     date_from: zod
         .string()

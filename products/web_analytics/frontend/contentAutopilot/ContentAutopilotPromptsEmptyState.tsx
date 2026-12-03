@@ -5,12 +5,12 @@ import { Button, Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle 
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 
-type PromptsEmptyKind = 'needs-improvement' | 'no-competitors' | 'no-gaps' | 'no-match'
+type PromptsEmptyKind = 'needs-improvement' | 'no-competitors' | 'no-competitors-only' | 'no-match'
 
 const TITLES: Record<PromptsEmptyKind, string> = {
     'needs-improvement': 'No prompts need improvement',
-    'no-competitors': 'Add competitors to see gaps',
-    'no-gaps': 'No prompt names a competitor without you in this range',
+    'no-competitors': 'Add competitors to see this',
+    'no-competitors-only': 'No prompt names only a competitor in this range',
     'no-match': 'No prompts match these filters',
 }
 
@@ -18,10 +18,11 @@ const DESCRIPTIONS: Partial<Record<PromptsEmptyKind, string>> = {
     'needs-improvement':
         'A prompt shows here when an AI assistant answered it in the selected date range without citing your site.',
     'no-competitors':
-        'A gap is a prompt whose answers name a competitor and never you. Confirm the competitors to track in settings.',
+        'This list shows the prompts whose answers name a competitor and never you. Confirm the competitors to track in settings.',
 }
 
-/** The prompt list with no rows. An empty gap view tells "no gaps" apart from "no competitor to compare with". */
+/** The prompt list with no rows. An empty "only competitors named" list tells "none in this range" apart from
+ *  "no competitor to compare with". */
 export const ContentAutopilotPromptsEmptyState = ({
     narrowed,
     onClearFilters,
@@ -34,11 +35,11 @@ export const ContentAutopilotPromptsEmptyState = ({
 
     const kind: PromptsEmptyKind = needsImprovement
         ? 'needs-improvement'
-        : coverage !== 'gap'
+        : coverage !== 'competitors_only'
           ? 'no-match'
           : tracksCompetitors === false
             ? 'no-competitors'
-            : 'no-gaps'
+            : 'no-competitors-only'
     const description = DESCRIPTIONS[kind]
 
     return (
@@ -52,7 +53,7 @@ export const ContentAutopilotPromptsEmptyState = ({
                     <Button
                         variant="outline"
                         onClick={() => setWorkspaceTab('settings')}
-                        data-attr="content-autopilot-prompts-gaps-add-competitors"
+                        data-attr="content-autopilot-prompts-competitors-only-add-competitors"
                     >
                         Open settings
                     </Button>
