@@ -1150,14 +1150,9 @@ class Resolver(CloningVisitor):
             if isinstance(expr, ast.ColumnsExpr):
                 expanded = self._columns_expr_exprs(expr)
                 for col in expanded:
-                    visited_col = self.visit(col)
-                    select_nodes.append(visited_col)
+                    select_nodes.append(self._visit_select_column(col))
                 continue
-            new_expr = self.visit(expr)
-            if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
-                # The hidden alias of a bracket key read would name this column in the execution passes only. The
-                # HogQL pass keeps the bare field, so the passes would export different columns from this select.
-                new_expr = new_expr.expr
+            new_expr = self._visit_select_column(expr)
             if isinstance(new_expr.type, ast.AsteriskType):
                 # A PIVOT produces output columns named after its IN-list values, which we can't
                 # enumerate at resolve time. Snowflake names them in ways HogQL can't express, so
@@ -3015,6 +3010,14 @@ class Resolver(CloningVisitor):
             (node.array.type or ast.UnknownType()).resolve_constant_type(self.context)
         )
         return node
+
+    def _visit_select_column(self, expr: ast.Expr) -> ast.Expr:
+        new_expr = self.visit(expr)
+        if isinstance(expr, ast.ArrayAccess) and isinstance(new_expr, ast.Alias) and new_expr.hidden:
+            # The hidden alias of a bracket key read would name this column in the execution passes only. The HogQL
+            # pass keeps the bare field, so the passes would export different columns from this select.
+            return new_expr.expr
+        return new_expr
 
     def visit_tuple_access(self, node: ast.TupleAccess):
         node = super().visit_tuple_access(node)
