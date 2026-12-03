@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 import yaml
+import requests
 from click.testing import CliRunner, Result
 from hogli.manifest import REPO_ROOT
 from hogli_commands.tasks import _shared, funnel
@@ -60,6 +61,7 @@ class System:
         default_factory=lambda: subprocess.CompletedProcess([], 0, _REMOTE_OK, "")
     )
     funnel_status_fails: bool = False
+    proxy_closed: bool = False
     minted: int = 0
     lent: list[str] = field(default_factory=list)
     shares: list[str] = field(default_factory=list)
@@ -133,6 +135,8 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
         return {"token": _MINTED}
 
     def request(_method: str, url: str, *, headers: dict[str, str], **_kwargs: Any) -> SimpleNamespace:
+        if fake.proxy_closed and url.startswith(funnel.LOCAL_PROBE_PREFIX):
+            raise requests.ConnectionError(url)
         path = "/" + url.split("://", 1)[1].split("/", 1)[1]
         return SimpleNamespace(status_code=fake.responses.get((path, "Authorization" in headers), 404))
 
@@ -486,6 +490,39 @@ def test_status_checks_the_gate_locally_and_through_the_public_url(
 
     assert json.loads(result.stdout)["healthy"] is healthy
     assert result.exit_code == (0 if healthy else 1)
+
+
+@pytest.mark.parametrize(
+    "proxy_closed,serve,rows",
+    [
+        (False, _SERVED, ["✓ proxy 5 checks pass", "✓ funnel :443 -> 8011, :10000 -> 8012", "✓ public 5 checks pass"]),
+        (True, _SERVED, ["✗ proxy no answer on 127.0.0.1:8011, 127.0.0.1:8012", funnel.GATE_STEP]),
+        (False, {}, ["✗ funnel off", "- public skipped, funnel off", "Funnel off: hogli tasks:funnel up"]),
+    ],
+)
+def test_status_prints_one_row_per_layer_with_its_fix(
+    system: System, proxy_closed: bool, serve: dict[str, Any], rows: list[str]
+) -> None:
+    system.proxy_closed = proxy_closed
+    system.serve = copy.deepcopy(serve)
+
+    output = " ".join(system.run("status").stdout.split())
+
+    assert [row for row in rows if row not in output] == []
+
+
+def test_status_without_tailscale_prints_only_the_tailscale_row(
+    system: System, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(funnel.coder, "tailscale_self_dns", lambda: None)
+
+    output = " ".join(system.run("status").stdout.split())
+
+    assert ("✗ tailscale not connected" in output, _shared.TAILSCALE_STEP in output, "proxy" in output) == (
+        True,
+        True,
+        False,
+    )
 
 
 def test_refuses_to_run_on_a_devbox(system: System, monkeypatch: pytest.MonkeyPatch) -> None:
