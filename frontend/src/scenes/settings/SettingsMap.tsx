@@ -206,6 +206,7 @@ import { OrganizationIPRestrictions } from './organization/OrganizationIPRestric
 import { OrganizationMemberNotice } from './organization/OrganizationMemberNotice'
 import { OrganizationPersonalAPIKeys } from './organization/OrganizationPersonalAPIKeys'
 import { OrganizationSecuritySettings } from './organization/OrganizationSecuritySettings'
+import { OrganizationSupportAccess } from './organization/OrganizationSupportAccess'
 import { OrganizationDesktopBetaTerms } from './organization/OrgDesktopBetaTerms'
 import { OrganizationDisplayName } from './organization/OrgDisplayName'
 import { OrgIPAnonymizationDefault } from './organization/OrgIPAnonymizationDefault'
@@ -2822,6 +2823,15 @@ export const SETTINGS_MAP: SettingSection[] = [
                 description: 'Configure organization-wide security policies.',
                 component: <OrganizationSecuritySettings />,
                 keywords: ['compliance', 'sharing', 'public'],
+            },
+            {
+                id: 'organization-support-access',
+                title: 'Support access',
+                description:
+                    'PostHog support staff may need to log in as a member to help debug issues. Turn this off to block that for every member, whatever their own setting.',
+                component: <OrganizationSupportAccess />,
+                flag: 'CONTROL_ORGANIZATION_SUPPORT_LOGIN',
+                keywords: ['impersonation', 'support login', 'debug'],
             },
             {
                 id: 'organization-ip-restrictions',

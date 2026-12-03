@@ -147,6 +147,8 @@ export interface OrganizationApi {
     /** When False, members (below admin) only see themselves in the members list and only project members in access control. */
     members_can_see_org_members?: boolean
     allow_publicly_shared_resources?: boolean
+    /** When False, PostHog support staff cannot log in as any member of this organization, whatever the member's own setting. */
+    allow_impersonation?: boolean
     /**
      * When True, requests through the PostHog MCP server can read but not change this organization's data.
      * @nullable
@@ -283,6 +285,8 @@ export interface PatchedOrganizationApi {
     /** When False, members (below admin) only see themselves in the members list and only project members in access control. */
     members_can_see_org_members?: boolean
     allow_publicly_shared_resources?: boolean
+    /** When False, PostHog support staff cannot log in as any member of this organization, whatever the member's own setting. */
+    allow_impersonation?: boolean
     /**
      * When True, requests through the PostHog MCP server can read but not change this organization's data.
      * @nullable

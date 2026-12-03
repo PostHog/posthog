@@ -271,6 +271,7 @@ export type SettingId =
     | 'organization-integrations-list'
     | 'organization-ip-anonymization-default'
     | 'organization-ip-restrictions'
+    | 'organization-support-access'
     | 'organization-member-notice'
     | 'organization-oauth-apps-list'
     | 'organization-proxy'

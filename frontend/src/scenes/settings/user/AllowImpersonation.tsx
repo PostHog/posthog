@@ -14,6 +14,10 @@ export function AllowImpersonation(): JSX.Element {
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     const handleChange = (checked: boolean): void => updateUser({ allow_impersonation: checked })
+    const disabledReason = user?.organizations?.some((organization) => organization.allow_impersonation === false)
+        ? 'An organization you belong to turned this off for all its members'
+        : undefined
+    const checked = !disabledReason && (user?.allow_impersonation ?? true)
 
     if (todayRailNav) {
         return (
@@ -39,9 +43,10 @@ export function AllowImpersonation(): JSX.Element {
                 <QuillSettingSwitch
                     label="Allow support to log in as me"
                     dataAttr="allow-impersonation"
-                    checked={user?.allow_impersonation ?? true}
+                    checked={checked}
                     onCheckedChange={handleChange}
                     disabled={userLoading}
+                    disabledReason={disabledReason}
                 />
             </div>
         )
@@ -61,8 +66,9 @@ export function AllowImpersonation(): JSX.Element {
                 label="Allow support to log in as me"
                 data-attr="allow-impersonation"
                 onChange={handleChange}
-                checked={user?.allow_impersonation ?? true}
+                checked={checked}
                 disabled={userLoading}
+                disabledReason={disabledReason}
                 bordered
             />
         </div>

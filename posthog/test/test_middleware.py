@@ -1837,6 +1837,22 @@ class TestImpersonationReadOnlyMiddleware(APIBaseTest):
         # Should still be logged in as original user
         assert self.client.get("/api/users/@me").json()["email"] == self.user.email
 
+    @parameterized.expand([("as_themselves", False, 200), ("while_impersonated", True, 400)])
+    def test_organization_allow_impersonation_cannot_change_during_impersonation(
+        self, _name: str, impersonated: bool, expected_status: int
+    ) -> None:
+        OrganizationMembership.objects.update(level=OrganizationMembership.Level.ADMIN)
+        if impersonated:
+            self.login_as_other_user()
+
+        response = self.client.patch(
+            f"/api/organizations/{self.organization.id}/",
+            {"allow_impersonation": False},
+            content_type="application/json",
+        )
+
+        assert response.status_code == expected_status
+
     def test_read_only_impersonation_blocked_when_user_disallows(self):
         """Verify read-only impersonation fails when target user has allow_impersonation=False."""
         self.other_user.allow_impersonation = False

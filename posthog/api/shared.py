@@ -329,6 +329,7 @@ class OrganizationBasicSerializer(serializers.ModelSerializer):
             "logo_media_id",
             "membership_level",
             "members_can_use_personal_api_keys",
+            "allow_impersonation",
             "is_active",
             "is_not_active_reason",
             "is_pending_deletion",

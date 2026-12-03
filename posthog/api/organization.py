@@ -39,6 +39,7 @@ from posthog.event_usage import (
 )
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import validate_display_name
+from posthog.helpers.impersonation import is_impersonated
 from posthog.helpers.verified_domain_enforcement import VERIFIED_DOMAIN_REQUIRED_ERROR, domain_enforcement_admitted_q
 from posthog.ip_restrictions import (
     MAX_IP_RESTRICTIONS,
@@ -334,6 +335,7 @@ class OrganizationSerializer(
             "members_can_use_personal_api_keys",
             "members_can_see_org_members",
             "allow_publicly_shared_resources",
+            "allow_impersonation",
             "read_only_mcp_access",
             "member_notice",
             "member_count",
@@ -717,6 +719,12 @@ class OrganizationSerializer(
     def validate_ip_restrictions_enabled(self, value: bool) -> bool:
         if value and self.instance and self.instance.ip_restrictions_enabled != value:
             self._validate_ip_restrictions_entitlement()
+        return value
+
+    def validate_allow_impersonation(self, value: bool) -> bool:
+        if self.instance and self.instance.allow_impersonation != value:
+            if is_impersonated(self.context.get("request")):
+                raise serializers.ValidationError("This setting cannot be changed during impersonation.")
         return value
 
     def validate_read_only_mcp_access(self, value: bool) -> bool:

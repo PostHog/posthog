@@ -5,6 +5,7 @@ from posthog.test.base import BaseTest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from parameterized import parameterized
 from rest_framework.exceptions import ValidationError
 
 from posthog.constants import AvailableFeature
@@ -33,6 +34,21 @@ class TestUser(BaseTest):
         with self.assertRaises(CommandError) as ctx:
             call_command("createsuperuser", "--noinput", "--email", "admin@posthog.com")
         self.assertIn("doesn't support `createsuperuser`", str(ctx.exception))
+
+    @parameterized.expand(
+        [
+            ("allowed", True, True, False),
+            ("user_turned_it_off", False, True, True),
+            ("one_organization_turned_it_off", True, False, True),
+            ("unset_user_is_allowed", None, True, False),
+        ]
+    )
+    def test_refuses_impersonation(self, _name, user_allows, organization_allows, expected):
+        other_organization = Organization.objects.create(name="Other", allow_impersonation=organization_allows)
+        self.user.join(organization=other_organization)
+        self.user.allow_impersonation = user_allows
+
+        assert self.user.refuses_impersonation is expected
 
     def test_analytics_metadata(self):
         self.maxDiff = None

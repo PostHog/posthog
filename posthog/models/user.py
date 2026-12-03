@@ -459,6 +459,10 @@ class User(AbstractUser, UUIDTClassicModel, ModelActivityMixin):  # type: ignore
         return self.type == UserType.SERVICE_ACCOUNT
 
     @property
+    def refuses_impersonation(self) -> bool:
+        return self.allow_impersonation is False or self.organizations.filter(allow_impersonation=False).exists()
+
+    @property
     def is_superuser(self) -> bool:  # type: ignore[override]
         return self.is_staff
 

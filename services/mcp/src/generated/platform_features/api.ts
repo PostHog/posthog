@@ -50,6 +50,12 @@ export const CreateBody = () => zod.object({
             'When False, members (below admin) only see themselves in the members list and only project members in access control.'
         ),
     allow_publicly_shared_resources: zod.boolean().optional(),
+    allow_impersonation: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When False, PostHog support staff cannot log in as any member of this organization, whatever the member's own setting."
+        ),
     read_only_mcp_access: zod
         .boolean()
         .nullish()
@@ -155,6 +161,12 @@ export const PartialUpdateBody = () => zod.object({
             'When False, members (below admin) only see themselves in the members list and only project members in access control.'
         ),
     allow_publicly_shared_resources: zod.boolean().optional(),
+    allow_impersonation: zod
+        .boolean()
+        .optional()
+        .describe(
+            "When False, PostHog support staff cannot log in as any member of this organization, whatever the member's own setting."
+        ),
     read_only_mcp_access: zod
         .boolean()
         .nullish()
