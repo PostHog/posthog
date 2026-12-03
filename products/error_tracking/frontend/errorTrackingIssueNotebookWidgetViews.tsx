@@ -83,7 +83,7 @@ export function ErrorTrackingIssueDetail({
     attributes,
 }: NotebookNodeProps<ErrorTrackingIssueNotebookWidgetAttributes>): JSX.Element {
     const logic = errorTrackingIssueSceneLogic({ id: attributes.id })
-    const { initialEvent, initialEventLoading, issue, issueLoading, selectedEvent, summary } = useValues(logic)
+    const { initialEvent, exceptionLoading, issue, issueLoading, selectedEvent, summary } = useValues(logic)
     const detailEvent = selectedEvent || initialEvent || undefined
 
     if (!issue && !issueLoading) {
@@ -103,7 +103,7 @@ export function ErrorTrackingIssueDetail({
                             ? getEventMarkerColor(detailEvent.uuid, summary?.first_event_uuid, summary?.last_event_uuid)
                             : undefined
                     }
-                    loading={issueLoading || initialEventLoading}
+                    loading={exceptionLoading}
                 />
             </div>
         </BindLogic>
