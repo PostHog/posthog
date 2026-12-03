@@ -44,7 +44,7 @@ from posthog.slack.block_actions import BlockActionHandler, block_action_handler
 from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
 from posthog.temporal.common.client import sync_connect
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_instance_region
+from posthog.utils import get_instance_region, safe_cache_set
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.commands.backend.facade import api as commands_api
@@ -5474,23 +5474,6 @@ def _event_route_failed_cache_key(event_id: str) -> str:
     return f"slack_app:event_route_failed:v1:{event_id}"
 
 
-def _event_id_from_body(body: bytes) -> str | None:
-    try:
-        data = json.loads(body)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    event_id = data.get("event_id") if isinstance(data, dict) else None
-    return event_id if isinstance(event_id, str) and event_id else None
-
-
-def _set_event_route_failed_marker(event_id: str) -> None:
-    try:
-        cache.set(_event_route_failed_cache_key(event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS)
-    except Exception:
-        # Without the marker the retry is dropped, which is the behaviour before markers existed.
-        logger.warning("slack_app_event_route_failed_marker_set_failed", event_id=event_id, exc_info=True)
-
-
 def _claim_event_route_failed_marker(event_id: str) -> bool:
     # delete() is the atomic claim: when two retries arrive together, only one of them deletes the key.
     try:
@@ -5512,11 +5495,17 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         logger.warning("slack_app_event_invalid_request", error=str(e))
         return HttpResponse("Invalid request", status=403)
 
+    try:
+        data = json.loads(request.body)
+    except json.JSONDecodeError:
+        data = None
+    raw_event_id = data.get("event_id") if isinstance(data, dict) else None
+    event_id = raw_event_id if isinstance(raw_event_id, str) and raw_event_id else None
+
     retry_num = request.headers.get("X-Slack-Retry-Num")
     if retry_num:
         # Drop retries by default, because a slow first attempt can succeed after Slack gave up on it.
         # Replay only a retry of an event that this region answered with a 502.
-        event_id = _event_id_from_body(request.body)
         if not event_id or not _claim_event_route_failed_marker(event_id):
             logger.info("slack_app_event_retry", retry_num=retry_num, event_id=event_id)
             return HttpResponse(status=200)
@@ -5527,9 +5516,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
             event_id=event_id,
         )
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
+    if data is None:
         return HttpResponse("Invalid JSON", status=400)
 
     event_type = data.get("type")
@@ -5541,7 +5528,6 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
     if event_type == "event_callback":
         event = data.get("event", {})
         slack_team_id = data.get("team_id", "")
-        event_id = data.get("event_id")
         tag_slack_error_context(slack_team_id)
 
         if event.get("type") in HANDLED_EVENT_TYPES:
@@ -5575,8 +5561,10 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
                 event_id=event_id,
             )
             if result == ROUTE_PROXY_FAILED:
-                if isinstance(event_id, str) and event_id:
-                    _set_event_route_failed_marker(event_id)
+                if event_id:
+                    safe_cache_set(
+                        _event_route_failed_cache_key(event_id), True, timeout=EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS
+                    )
                 return HttpResponse(status=502)
 
         return HttpResponse(status=202)
