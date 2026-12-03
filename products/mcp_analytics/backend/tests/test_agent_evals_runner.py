@@ -6,6 +6,8 @@ import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
 
 from unittest.mock import patch
 
@@ -13,6 +15,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
+import anthropic
 from anthropic.types import ToolParam
 from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
 from parameterized import parameterized
@@ -282,6 +285,37 @@ class TestToolAllowlist(SimpleTestCase):
 
 
 GATEWAY = {"AI_GATEWAY_URL": "https://gateway.example.com/v1", "AI_GATEWAY_API_KEY": "phs_invented"}
+
+
+class TestTrialTrace(SimpleTestCase):
+    def test_every_turn_of_a_trial_shares_one_trace_and_trials_do_not(self) -> None:
+        sent: list[str] = []
+
+        class Stream:
+            async def get_final_message(self) -> None:
+                return None
+
+        class Messages:
+            @asynccontextmanager
+            async def stream(self, **request: Any) -> AsyncIterator[Stream]:
+                sent.append(request["extra_headers"]["X-PostHog-Trace-Id"])
+                yield Stream()
+
+        async def two_turns(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            await deps.create_message([])
+            await deps.create_message([])
+            return ANSWERED
+
+        client = cast(anthropic.AsyncAnthropic, SimpleNamespace(messages=Messages()))
+        with (
+            patch.object(runner, "_mcp_session", _task_group_session(())),
+            patch.object(runner, "run_trial", two_turns),
+        ):
+            for trial in (1, 2):
+                asyncio.run(runner._run_scenario(CONFIG, client, [], [], SCENARIO, trial))
+
+        assert sent[0] == sent[1] and sent[2] == sent[3]
+        assert sent[0] != sent[2]
 
 
 class TestRunCommandGateway(SimpleTestCase):

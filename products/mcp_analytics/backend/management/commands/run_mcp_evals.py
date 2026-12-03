@@ -12,7 +12,8 @@ PostHog keeps the active project per token, so one trial's project switch moves 
 ``--tool`` offers the agent only the named tools. To run read-only against PostHog's server, pass
 ``--header 'x-posthog-split-writes: true' --tool exec-read``, so the agent has no tool that writes.
 
-The agent's model calls go through the AI gateway. Outside the dev stack, set
+The agent's model calls go through the AI gateway, which records each request, tool results
+included, in the project that owns its credential. Outside the dev stack, set
 ``AI_GATEWAY_URL=https://ai-gateway.us.posthog.com/v1`` and ``AI_GATEWAY_API_KEY=$(hogli gateway:token)``.
 """
 
