@@ -25,7 +25,7 @@ jobs:
     duplication:
         name: Duplication lint
         if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'trunk-merge/')
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         steps:
             # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag

@@ -282,7 +282,7 @@ jobs:
 
     build-storybook:
         name: Build Storybook (depot-ubuntu-24.04)
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         # The Vite build normally takes ~3.5 minutes, but a degraded runner can stretch
         # the memory-heavy bundling phase past 15 minutes — leave headroom so a slow
         # runner yields a slow-but-green build instead of a cancelled one that hard-fails
@@ -661,7 +661,7 @@ jobs:
     # no status arrives for the commit, so a re-run of the workflow is the repair.
     vr-skip:
         name: Report no Visual Review run needed
-        runs-on: ${{ startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+        runs-on: ${{ github.event.pull_request.head.repo.fork == false && startsWith(github.head_ref, 'trunk-merge/') && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 10
         needs: [changes, build-storybook, select-stories]
         # !cancelled() stops the skips of build-storybook and select-stories from
@@ -773,7 +773,7 @@ jobs:
 
     visual-regression:
         name: Visual regression tests - ${{ matrix.browser }} (${{ matrix.shard }}/${{ matrix.shard_count }})
-        runs-on: ${{ matrix.browser == 'chromium' && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
+        runs-on: ${{ (matrix.browser == 'chromium' || github.event.pull_request.head.repo.fork == true) && 'ubuntu-24.04' || 'depot-ubuntu-24.04' }}
         needs: [changes, build-storybook, vr-setup, select-stories]
         # A status function is required because select-stories is skipped on forced-full
         # PRs and master pushes. !cancelled() rather than always() so a superseded run's
@@ -1323,7 +1323,7 @@ jobs:
             ]
         name: Visual regression tests pass
         # Depot: the required gate ends the run. See "Runners" in /authoring-ci-workflows.
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: ${{ !cancelled() }}
         steps:
@@ -1494,7 +1494,7 @@ jobs:
         name: Calculate running time
         needs: [visual-regression, visual_regression_tests, changes]
         # Depot: chained behind the gate. See "Runners" in /authoring-ci-workflows.
-        runs-on: depot-ubuntu-24.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
         timeout-minutes: 5
         if: # Run on pull requests to PostHog/posthog + on PostHog/posthog outside of PRs - but never on forks or Dependabot (no secrets access)
             ${{ !cancelled() && github.actor != 'dependabot[bot]' &&

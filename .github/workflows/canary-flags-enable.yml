@@ -706,7 +706,7 @@ jobs:
             !cancelled() &&
             needs.preflight.result == 'success' &&
             needs.preflight.outputs.should_proceed == 'true'
-        runs-on: depot-ubuntu-22.04
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false) && 'depot-ubuntu-22.04' || 'ubuntu-22.04' }}
         timeout-minutes: 30
         permissions:
             id-token: write
