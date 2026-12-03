@@ -122,6 +122,18 @@ const latch = (): {done: Promise<void>; release: () => void} => {
 }
 const controlTime = (): void => { jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask']}) }
 const MULTI_PUBLISH_TIMEOUT_MS = 30000
+const expectSourceVerifiedBeforePublish = (digest: string, destinationRepository: string): void => {
+  const calls = external.mock.calls
+  const verified = calls.findIndex(([executable, args]) =>
+    executable === 'client' && args[0] === 'manifest' && args[1] === 'get' &&
+    args[2] === `${options.registry}/${options.repository}@${digest}`
+  )
+  const published = calls.findIndex(([executable, args, configuration]) =>
+    executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === destinationRepository
+  )
+  expect(verified).toBeGreaterThanOrEqual(0)
+  expect(verified).toBeLessThan(published)
+}
 
 beforeEach(() => {
   repo = mkdtempSync(path.join(tmpdir(), 'shared-image-publisher-'))
@@ -602,6 +614,7 @@ describe('shared-image publication', () => {
       expect(children).toEqual(new Set([child]))
       expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
     }
+    if (mode === 'seed') external.mockClear()
     const result = (await publishChannels(options)).find(row => row.channel.endsWith('/worker'))!
     const succeeds = ['seed', 'interrupted copy retry', 'stray tag', 'retry after advancement', 'retry without source', 'missing historical policy'].includes(mode)
     expect(result.decision).toBe(succeeds ? mode.startsWith('retry') ? 'present' : 'published' : 'blocked')
@@ -621,7 +634,10 @@ describe('shared-image publication', () => {
       expect(result.reason).toContain('Image revision differs')
       expect(entries.size).toBe(0)
     }
-    if (mode === 'seed') expect(tags.get('workers/other')!.size).toBe(0)
+    if (mode === 'seed') {
+      expect(tags.get('workers/other')!.size).toBe(0)
+      expectSourceVerifiedBeforePublish(image(base), 'workers/worker')
+    }
     if (succeeds) expect(JSON.parse(readFileSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toEqual({
       version: 1, sourceRepository: CANONICAL_SOURCE_REPOSITORY, sourceImage: `${options.registry}/${options.repository}`,
       destination: {registry: options.registry, repository: 'workers/worker'}, policyRevision: options.revision,
@@ -665,6 +681,48 @@ describe('shared-image publication', () => {
     })
     expect(external.mock.calls.filter(([executable, args]) => executable === 'helper' && args[1] === 'publish')).toHaveLength(0)
   })
+
+  test('manual seed recovers a missing receipt after an automatic first publication receipt write fails', async () => {
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    put('unrelated.txt', 'auto-seed build')
+    const seededRevision = commit()
+    build()
+    const seededTag = options.alias
+    const seededDigest = options.digest
+    const receipt = path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json')
+    mkdirSync(receipt, {recursive: true})
+
+    const failedResults = await publishChannels(options)
+    expect(failedResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'blocked', reason: expect.stringMatching(/^posthog-cloud\/worker: Error: EISDIR/)
+    })
+    expect(entries.get(seededTag)).toBe(seededDigest)
+
+    rmSync(receipt, {recursive: true, force: true})
+    const rerunResults = await publishChannels(options)
+    expect(rerunResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'present', outcome: 'present-at-expected-digest', tag: seededTag, digest: seededDigest
+    })
+    expect(existsSync(receipt)).toBe(false)
+
+    put('unrelated2.txt', 'later build')
+    commit()
+    build()
+    external.mockClear()
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: seededRevision, digest: seededDigest}
+    const recovered = (await publishChannels(options)).find(row => row.channel === 'posthog-cloud/worker')!
+    expect(recovered).toMatchObject({
+      decision: 'present', outcome: 'present-at-expected-digest', tag: seededTag, digest: seededDigest
+    })
+    expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({
+      version: 1, sourceRepository: CANONICAL_SOURCE_REPOSITORY, sourceImage: `${options.registry}/${options.repository}`,
+      destination: {registry: options.registry, repository: 'workers/worker'}, policyRevision: options.revision,
+      policyDigest: policyDigest(['worker/**']), seedRevision: seededRevision, ordinal: Number(seededTag.slice(1, 13)),
+      tag: seededTag, digest: seededDigest, outcome: 'present-at-expected-digest'
+    })
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'helper' && args[1] === 'publish')).toHaveLength(0)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
 
   test.each(['manifest', 'channel', 'missing fingerprint'])('seed predating %s uses the immutable fingerprint until adoption', async mode => {
     const predatesManifest = mode === 'manifest'
@@ -1382,7 +1440,9 @@ describe('shared-image publication', () => {
     const seedRevision = options.revision
     const seedTag = options.alias
     const seedDigest = options.digest
+    external.mockClear()
     const firstResults = await publishChannels(options)
+    expectSourceVerifiedBeforePublish(seedDigest, 'workers/worker')
     expect(firstResults).toEqual(expect.arrayContaining([
       expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest', tag: seedTag, digest: seedDigest}),
       expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
