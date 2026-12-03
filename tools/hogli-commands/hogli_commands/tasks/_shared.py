@@ -13,7 +13,7 @@ from hogli_commands import env_file, gateway, posthog_auth
 ENV = ".env"
 ENV_LOCAL = ".env.local"
 DISABLE_MARKER = "# disabled by hogli tasks:setup: "
-HEADER = "# Local Tasks sandboxes on Modal (written by hogli tasks:setup)"
+HEADER = "# Tasks (written by hogli tasks:setup)"
 
 PROVIDER = "MODAL_DOCKER"
 GATEWAY_URL = "https://ai-gateway.us.posthog.com"
