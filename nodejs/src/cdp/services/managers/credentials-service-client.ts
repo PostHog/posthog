@@ -145,6 +145,11 @@ export function isAllowedServiceUrl(url: string, production: boolean): boolean {
     } catch {
         return false
     }
+    // The client appends the route to the path, so a query, a fragment or credentials in the URL would
+    // send the request somewhere else.
+    if (parsed.username || parsed.password || parsed.search || parsed.hash) {
+        return false
+    }
     if (parsed.protocol === 'https:') {
         return true
     }
@@ -152,6 +157,11 @@ export function isAllowedServiceUrl(url: string, production: boolean): boolean {
         return false
     }
     return !production || parsed.hostname.endsWith('.svc.cluster.local')
+}
+
+function resolveUrl(baseUrl: string): string {
+    const base = new URL(baseUrl)
+    return `${base.origin}${base.pathname.replace(/\/+$/, '')}${RESOLVE_PATH}`
 }
 
 export function errorKindForStatus(status: number): CredentialsServiceErrorKind {
@@ -186,6 +196,27 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 /** A legacy id ref must fit the safe-integer range, because the service refuses the whole batch otherwise. */
 function isServiceRef(ref: string): boolean {
     return toIntegrationReference(ref) === ref && (!/^[0-9]+$/.test(ref) || legacyIdOfReference(ref) !== null)
+}
+
+const isNullableString = (value: unknown): boolean => value === null || typeof value === 'string'
+const isNullableInteger = (value: unknown): boolean => value === null || Number.isSafeInteger(value)
+
+/** The fields that `CredentialsServiceRecord` promises, other than the ids that `recordMatchesRef` checks. */
+function hasRecordFields(resolved: Record<string, unknown>, record: Record<string, unknown>): boolean {
+    return (
+        isNullableString(resolved.expires_at) &&
+        typeof record.kind === 'string' &&
+        isNullableString(record.integration_id) &&
+        isPlainObject(record.config) &&
+        typeof record.errors === 'string' &&
+        typeof record.created_at === 'string' &&
+        isNullableInteger(record.created_by_id) &&
+        typeof record.auth_type === 'string' &&
+        typeof record.display_name === 'string' &&
+        typeof record.is_source_row === 'boolean' &&
+        Number.isSafeInteger(record.version) &&
+        (record.source_version === undefined || isNullableInteger(record.source_version))
+    )
 }
 
 function recordMatchesRef(record: Record<string, unknown>, ref: string): boolean {
@@ -229,7 +260,12 @@ function parseResolveBody(
         return 'incomplete'
     }
     for (const [ref, resolved] of Object.entries(body.records)) {
-        if (!isPlainObject(resolved) || !isPlainObject(resolved.record) || !isPlainObject(resolved.credentials)) {
+        if (
+            !isPlainObject(resolved) ||
+            !isPlainObject(resolved.record) ||
+            !isPlainObject(resolved.credentials) ||
+            !hasRecordFields(resolved, resolved.record)
+        ) {
             return 'bad_shape'
         }
         if (resolved.record.team_id !== teamId) {
@@ -318,7 +354,7 @@ export class CredentialsServiceClient {
         }
 
         const token = this.mintToken(signing.key, teamId, uniqueRefs)
-        const url = `${this.config.CREDENTIALS_SERVICE_URL.replace(/\/+$/, '')}${RESOLVE_PATH}`
+        const url = resolveUrl(this.config.CREDENTIALS_SERVICE_URL)
         let exchange: Exchange
         try {
             exchange = await this.exchangeWithTimeout(url, token, uniqueRefs)
