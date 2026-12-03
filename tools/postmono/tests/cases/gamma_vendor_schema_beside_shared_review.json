@@ -1,0 +1,4 @@
+{
+    "stage": "review",
+    "diff": ["M\tshared/core.py", "M\tapps/gamma/vendor/schemas/item.json"]
+}

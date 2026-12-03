@@ -1,0 +1,105 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {
+        "local.defer[1]": {
+            "later": "review",
+            "why": ""
+        },
+        "local.defer[2]": {
+            "later": "review",
+            "why": ""
+        }
+    },
+    "evidence": {
+        "chooser": {
+            "full_run": [],
+            "reason": "",
+            "sees_cascades": true,
+            "status": "ok"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": false,
+            "present": false,
+            "reason": "not read: no trigger changed",
+            "triggered": false
+        }
+    },
+    "format": 1,
+    "full_pass": false,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:6049219aaa6c702fde2361f5b028108c6824abaa54c218c77ac1afebd72a85c5"
+    },
+    "reached": [],
+    "stage": "local",
+    "stage_source": "test",
+    "targets": {
+        "alpha": {
+            "decisions": ["local.defer[1]"],
+            "later": ["review"],
+            "obligations": [
+                {
+                    "kind": "run_all",
+                    "witness": ["build.lock"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "beta": {
+            "decisions": ["local.defer[1]"],
+            "later": ["review"],
+            "obligations": [
+                {
+                    "kind": "run_all",
+                    "witness": ["build.lock"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "core": {
+            "decisions": ["local.defer[2]"],
+            "later": ["review"],
+            "obligations": [
+                {
+                    "kind": "run_all",
+                    "witness": ["build.lock"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "delta": {
+            "decisions": ["local.defer[1]"],
+            "later": ["review"],
+            "obligations": [
+                {
+                    "kind": "run_all",
+                    "witness": ["build.lock"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "gamma": {
+            "decisions": ["local.defer[1]"],
+            "later": ["review"],
+            "obligations": [
+                {
+                    "kind": "run_all",
+                    "witness": ["build.lock"]
+                }
+            ],
+            "verdict": "deferred"
+        }
+    }
+}

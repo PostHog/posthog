@@ -1,0 +1,393 @@
+import json
+import hashlib
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from postmono.config import Config, ConfigError
+from postmono.globs import GlobSet
+
+
+class InputError(Exception):
+    """An input the planner cannot read. The caller writes no plan, and CI falls back to its full run."""
+
+
+@dataclass(frozen=True)
+class ChangeSet:
+    files: tuple[str, ...]
+    deleted: frozenset[str]
+
+
+class ChangeReader:
+    """Reads `git diff --name-status --no-renames`: a rename counts as a deletion plus an addition."""
+
+    def from_git(self, root: Path, base: str, head: str) -> ChangeSet:
+        command = ["git", "diff", "--name-status", "--no-renames", "-z", base, head]
+        try:
+            output = subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise InputError(f"cannot diff {base}..{head}: {error}") from error
+        fields = [item for item in output.split("\0") if item]
+        if len(fields) % 2 != 0:
+            raise InputError("git diff output has a status without a path")
+        return self._build(list(zip(fields[0::2], fields[1::2])))
+
+    def from_file(self, path: Path) -> ChangeSet:
+        try:
+            lines = path.read_text().splitlines()
+        except OSError as error:
+            raise InputError(f"cannot read diff file {path}: {error}") from error
+        pairs: list[tuple[str, str]] = []
+        for line in lines:
+            if not line.strip():
+                continue
+            status, separator, file = line.partition("\t")
+            if not separator or not file:
+                raise InputError(f"diff line {line!r} is not '<status>\\t<path>'")
+            pairs.append((status, file))
+        return self._build(pairs)
+
+    def _build(self, pairs: list[tuple[str, str]]) -> ChangeSet:
+        files = sorted({file for _, file in pairs})
+        deleted = frozenset(file for status, file in pairs if status.startswith("D"))
+        return ChangeSet(files=tuple(files), deleted=deleted)
+
+
+@dataclass(frozen=True)
+class Facts:
+    stage: str
+    full_pass: bool
+    skips: dict[str, str]
+    stage_source: str
+    digest: str
+
+
+class FactsReader:
+    def from_file(self, path: Path) -> Facts:
+        try:
+            raw = path.read_bytes()
+            data = json.loads(raw)
+        except (OSError, ValueError) as error:
+            raise InputError(f"cannot read facts {path}: {error}") from error
+        return self._build(data, raw)
+
+    def for_stage(self, stage: str) -> Facts:
+        data = {"stage": stage, "full_pass": False, "skips": {}, "stage_source": "--stage"}
+        return self._build(data, json.dumps(data, sort_keys=True).encode())
+
+    def _build(self, data: Any, raw: bytes) -> Facts:
+        if not isinstance(data, dict):
+            raise InputError("facts must be a JSON object")
+        stage = data.get("stage")
+        full_pass = data.get("full_pass", False)
+        skips = data.get("skips", {})
+        if not isinstance(stage, str):
+            raise InputError("facts name no stage")
+        if not isinstance(full_pass, bool):
+            raise InputError("facts full_pass must be true or false")
+        if not isinstance(skips, dict) or not all(isinstance(value, str) for value in skips.values()):
+            raise InputError("facts skips must map a target to its reason")
+        return Facts(
+            stage=stage,
+            full_pass=full_pass,
+            skips=dict(skips),
+            stage_source=str(data.get("stage_source", "")),
+            digest="sha256:" + hashlib.sha256(raw).hexdigest(),
+        )
+
+
+@dataclass(frozen=True)
+class Unit:
+    id: str
+    directory: str
+
+
+class Inventory:
+    """The units of the repo: one directory per unit, named by the [units] globs."""
+
+    def __init__(self, units: list[Unit]) -> None:
+        self.units = sorted(units, key=lambda unit: unit.id)
+        self.ids = [unit.id for unit in self.units]
+
+    @classmethod
+    def scan(cls, root: Path, config: Config) -> "Inventory":
+        units: dict[str, Unit] = {}
+        for pattern in config.unit_globs:
+            for directory in sorted(root.glob(pattern)):
+                if not directory.is_dir():
+                    continue
+                unit = Unit(id=directory.name, directory=directory.relative_to(root).as_posix())
+                if unit.id in units:
+                    raise ConfigError(f"two unit directories share the id {unit.id!r}")
+                units[unit.id] = unit
+        return cls(list(units.values()))
+
+    def owner_of(self, file: str) -> str | None:
+        for unit in self.units:
+            if file.startswith(unit.directory + "/"):
+                return unit.id
+        return None
+
+
+@dataclass(frozen=True)
+class GraphEvidence:
+    """Which units are isolated, which files form each one's contract, and who imports whom."""
+
+    present: bool
+    complete: bool
+    reason: str
+    covers: GlobSet
+    isolated: frozenset[str]
+    watched: dict[str, frozenset[str]]
+    imports: dict[str, frozenset[str]]
+
+    def usable(self) -> bool:
+        return self.present and self.complete
+
+    def importers(self, units: set[str]) -> dict[str, int]:
+        """Each unit that imports one of `units`, with its shortest hop count."""
+        depth: dict[str, int] = {}
+        frontier = set(units)
+        hops = 0
+        while frontier:
+            hops += 1
+            frontier = {
+                importer
+                for importer, imported in self.imports.items()
+                if imported & frontier and importer not in depth and importer not in units
+            }
+            for importer in frontier:
+                depth[importer] = hops
+        return depth
+
+
+@dataclass(frozen=True)
+class SelectorEvidence:
+    present: bool
+    status: str
+    reason: str
+    full_run: tuple[str, ...]
+    sees_cascades: bool
+    subset: dict[str, tuple[str, ...]]
+    units: frozenset[str]
+
+    def trusted(self) -> bool:
+        # A producer writes not_run when no changed file can be in the selector's answer, so that answer is empty. A
+        # missing file also reads as not_run, but nothing then says the answer is empty, so it stays untrusted.
+        return self.status == "ok" or (self.present and self.status == "not_run")
+
+    def files(self) -> list[str]:
+        return sorted({file for files in self.subset.values() for file in files})
+
+
+@dataclass(frozen=True)
+class ReachEvidence:
+    present: bool
+    complete: bool
+    reason: str
+    targets: frozenset[str]
+
+
+@dataclass(frozen=True)
+class LinkedChange:
+    """A changed path read at a link's location: `path` is where the link makes the change land."""
+
+    path: str
+    changed: str
+    link: str
+
+
+@dataclass(frozen=True)
+class LinksEvidence:
+    """Tracked symbolic links, each with every repo path it runs through: the hops of its chain and their real
+    locations. One pair per link and path."""
+
+    present: bool
+    reason: str
+    pairs: tuple[tuple[str, str], ...]
+
+    def linked_changes(self, files: tuple[str, ...]) -> list[LinkedChange]:
+        found: list[LinkedChange] = []
+        for link, target in self.pairs:
+            for file in files:
+                if file == target:
+                    found.append(LinkedChange(link, file, link))
+                elif file.startswith(f"{target}/"):
+                    found.append(LinkedChange(link + file[len(target) :], file, link))
+                elif target.startswith(f"{file}/"):
+                    # The changed path is a directory link on the way to the target, so the chain itself changed.
+                    found.append(LinkedChange(link, file, link))
+        return sorted(set(found), key=lambda change: (change.path, change.changed))
+
+
+@dataclass(frozen=True)
+class EvidenceSet:
+    graph: GraphEvidence
+    selectors: dict[str, SelectorEvidence]
+    reach: dict[str, ReachEvidence] = field(default_factory=dict)
+    # None when the config names no links evidence, so the repo has no links to follow.
+    links: LinksEvidence | None = None
+
+
+class MalformedEvidence(Exception):
+    pass
+
+
+class EvidenceFields:
+    """Typed reads from one evidence object. A wrong type raises MalformedEvidence, so the file reads as unknown.
+
+    Without the check a string where a list belongs would be read one character at a time and could narrow the plan.
+    """
+
+    def __init__(self, data: Any, where: str) -> None:
+        if not isinstance(data, dict):
+            raise MalformedEvidence(f"{where} is not an object")
+        self.data = data
+        self.where = where
+
+    def _is_strings(self, value: Any) -> bool:
+        return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+    def strings(self, key: str) -> list[str]:
+        value = self.data.get(key, [])
+        if not self._is_strings(value):
+            raise MalformedEvidence(f"{self.where} {key} is not a list of strings")
+        return value
+
+    def table(self, key: str) -> dict[str, Any]:
+        value = self.data.get(key, {})
+        if not isinstance(value, dict):
+            raise MalformedEvidence(f"{self.where} {key} is not an object")
+        return value
+
+    def string_lists(self, key: str) -> dict[str, list[str]]:
+        lists: dict[str, list[str]] = {}
+        for name, value in self.table(key).items():
+            if not self._is_strings(value):
+                raise MalformedEvidence(f"{self.where} {key}.{name} is not a list of strings")
+            lists[name] = value
+        return lists
+
+
+class EvidenceReader:
+    """Reads evidence files. A missing or malformed file reads as unknown, which widens the plan.
+
+    A reach file is read only when one of its triggers is among the changed files, since nothing else uses it. Any
+    changed file counts, because a joining file that is not admitted fires its triggers too.
+    """
+
+    FORMAT = 1
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def read(self, config: Config, changes: ChangeSet) -> EvidenceSet:
+        graph = self._graph(config)
+        selectors = {source.name: self._selector(source.file) for source in config.evidence_of_kind("selector")}
+        reach: dict[str, ReachEvidence] = {}
+        for source in config.evidence_of_kind("reach"):
+            if any(source.triggers.match(file) for file in changes.files):
+                reach[source.name] = self._reach(source.file)
+            else:
+                reach[source.name] = ReachEvidence(False, False, "not read: no trigger changed", frozenset())
+        link_sources = config.evidence_of_kind("links")
+        links = self._links(link_sources[0].file) if link_sources else None
+        return EvidenceSet(graph=graph, selectors=selectors, reach=reach, links=links)
+
+    def _load(self, file: str) -> tuple[dict[str, Any] | None, str]:
+        path = self.directory / file
+        if not path.exists():
+            return None, f"{file} is missing"
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as error:
+            return None, f"{file} is unreadable: {error}"
+        if not isinstance(data, dict) or data.get("format") != self.FORMAT:
+            return None, f"{file} is not format {self.FORMAT}"
+        return data, ""
+
+    def _graph(self, config: Config) -> GraphEvidence:
+        sources = config.evidence_of_kind("graph")
+        unknown = GraphEvidence(False, False, "no graph evidence is configured", GlobSet([]), frozenset(), {}, {})
+        if not sources:
+            return unknown
+        data, reason = self._load(sources[0].file)
+        if data is None:
+            return GraphEvidence(False, False, reason, GlobSet([]), frozenset(), {}, {})
+        file = sources[0].file
+        complete = data.get("complete") is True
+        try:
+            fields = EvidenceFields(data, file)
+            units = {
+                unit: EvidenceFields(entry, f"{file} unit {unit}") for unit, entry in fields.table("units").items()
+            }
+            return GraphEvidence(
+                present=True,
+                complete=complete,
+                reason="" if complete else f"{file} says it is incomplete",
+                covers=GlobSet(fields.strings("covers")),
+                isolated=frozenset(unit for unit, entry in units.items() if entry.data.get("isolated") is True),
+                watched={unit: frozenset(entry.strings("watched")) for unit, entry in units.items()},
+                imports={unit: frozenset(imported) for unit, imported in fields.string_lists("imports").items()},
+            )
+        except MalformedEvidence as error:
+            return GraphEvidence(False, False, f"malformed: {error}", GlobSet([]), frozenset(), {}, {})
+
+    def _selector(self, file: str) -> SelectorEvidence:
+        data, reason = self._load(file)
+        if data is None:
+            return SelectorEvidence(False, "not_run", reason, (), False, {}, frozenset())
+        status = data.get("status")
+        if status not in ("ok", "failed", "not_run", "disabled"):
+            return SelectorEvidence(True, "failed", f"{file} has status {status!r}", (), False, {}, frozenset())
+        if status == "not_run":
+            # An ok answer that selected nothing sees cascades too, so a cascade stays waivable after a full pass.
+            return SelectorEvidence(True, "not_run", str(data.get("reason", "")), (), True, {}, frozenset())
+        if status == "disabled":
+            return SelectorEvidence(True, "disabled", str(data.get("reason", "")), (), False, {}, frozenset())
+        try:
+            fields = EvidenceFields(data, file)
+            return SelectorEvidence(
+                present=True,
+                status=status,
+                reason=str(data.get("reason", "")),
+                full_run=tuple(sorted(fields.strings("full_run"))),
+                sees_cascades=data.get("sees_cascades") is True,
+                subset={variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()},
+                units=frozenset(fields.strings("units")),
+            )
+        except MalformedEvidence as error:
+            return SelectorEvidence(True, "failed", f"malformed: {error}", (), False, {}, frozenset())
+
+    def _reach(self, file: str) -> ReachEvidence:
+        data, reason = self._load(file)
+        if data is None:
+            return ReachEvidence(False, False, reason, frozenset())
+        try:
+            targets = EvidenceFields(data, file).strings("targets")
+        except MalformedEvidence as error:
+            return ReachEvidence(True, False, f"malformed: {error}", frozenset())
+        complete = data.get("complete") is True
+        return ReachEvidence(
+            present=True,
+            complete=complete,
+            reason="" if complete else f"{file} says it is incomplete",
+            targets=frozenset(targets),
+        )
+
+    def _links(self, file: str) -> LinksEvidence:
+        data, reason = self._load(file)
+        if data is None:
+            return LinksEvidence(False, reason, ())
+        entries = data.get("links", [])
+        if not isinstance(entries, list):
+            return LinksEvidence(False, f"malformed: {file} links is not a list", ())
+        pairs: list[tuple[str, str]] = []
+        for entry in entries:
+            if not (
+                isinstance(entry, dict) and isinstance(entry.get("link"), str) and isinstance(entry.get("target"), str)
+            ):
+                return LinksEvidence(False, f"malformed: {file} has a link entry without a link and a target", ())
+            pairs.append((entry["link"], entry["target"]))
+        return LinksEvidence(True, "", tuple(pairs))

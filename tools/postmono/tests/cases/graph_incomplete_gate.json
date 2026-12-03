@@ -1,0 +1,12 @@
+{
+    "stage": "gate",
+    "diff": ["M\tapps/gamma/api.py"],
+    "evidence": {
+        "graph.json": {
+            "format": 1,
+            "complete": false,
+            "units": {},
+            "imports": {}
+        }
+    }
+}

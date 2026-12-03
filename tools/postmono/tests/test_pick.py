@@ -1,0 +1,252 @@
+import os
+import re
+import json
+import tomllib
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from postmono.cli import EXIT_NO_PLAN, Cli
+from postmono.config import ConfigError, ConfigReader
+
+TESTS = Path(__file__).parent
+MODEL_REPO = TESTS / "model_monorepo"
+CASES = sorted((TESTS / "cases").glob("*.json"))
+EXPECTED = TESTS / "expected"
+CORE = TESTS.parent / "postmono"
+
+# A case names only the evidence it changes. Every other file takes this default, and null removes it.
+DEFAULT_EVIDENCE: dict[str, Any] = {
+    "graph.json": {
+        "format": 1,
+        "complete": True,
+        "covers": ["**/*.py"],
+        "units": {
+            "alpha": {"isolated": False, "watched": []},
+            "beta": {"isolated": False, "watched": []},
+            "gamma": {"isolated": True, "watched": ["apps/gamma/api.py"]},
+            "delta": {"isolated": True, "watched": ["libs/delta/api.py"]},
+        },
+        "imports": {"alpha": ["delta"], "beta": ["alpha", "gamma"]},
+    },
+    "chooser.json": {
+        "format": 1,
+        "status": "ok",
+        "sees_cascades": True,
+        "subset": {"fast": ["shared/test_core.py"]},
+    },
+    "links.json": {"format": 1, "links": []},
+}
+
+
+class CaseRun:
+    def __init__(self, case_path: Path, workdir: Path) -> None:
+        self.case = json.loads(case_path.read_text())
+        self.workdir = workdir
+        workdir.mkdir(parents=True, exist_ok=True)
+        evidence = {**DEFAULT_EVIDENCE, **self.case.get("evidence", {})}
+        for name, content in evidence.items():
+            if content is not None:
+                (workdir / name).write_text(json.dumps(content))
+        (workdir / "diff.txt").write_text("".join(line + "\n" for line in self.case["diff"]))
+
+    def facts(self) -> dict[str, Any]:
+        if "facts" in self.case:
+            return self.case["facts"]
+        return {"stage": self.case["stage"], "full_pass": False, "skips": {}, "stage_source": "test"}
+
+    def pick(self, stage: str | None = None, full_pass: bool | None = None) -> tuple[dict[str, Any], bytes]:
+        facts = self.facts()
+        if stage is not None:
+            facts = {**facts, "stage": stage}
+        if full_pass is not None:
+            facts = {**facts, "full_pass": full_pass}
+        facts_file = self.workdir / f"facts-{facts['stage']}-{facts['full_pass']}.json"
+        facts_file.write_text(json.dumps(facts))
+        out = self.workdir / f"plan-{facts['stage']}-{facts['full_pass']}.json"
+        argv = ["pick", "--root", str(MODEL_REPO), "--evidence-dir", str(self.workdir)]
+        argv += ["--diff-file", str(self.workdir / "diff.txt"), "--facts", str(facts_file), "--out", str(out)]
+        assert Cli().run(argv) == 0
+        raw = out.read_bytes()
+        return json.loads(raw), raw
+
+
+def stages() -> list[dict[str, Any]]:
+    return tomllib.loads((MODEL_REPO / "postmono.toml").read_text())["stages"]
+
+
+@pytest.mark.parametrize("case_path", CASES, ids=[path.stem for path in CASES])
+def test_case_matches_reviewed_plan(case_path: Path, tmp_path: Path) -> None:
+    plan, raw = CaseRun(case_path, tmp_path).pick()
+    expected = EXPECTED / case_path.name
+    if os.environ.get("POSTMONO_UPDATE_EXPECTED") == "1":
+        expected.write_bytes(raw)
+    assert plan == json.loads(expected.read_text())
+
+
+@pytest.mark.parametrize("case_path", CASES, ids=[path.stem for path in CASES])
+def test_invariants_hold_on_every_stage(case_path: Path, tmp_path: Path) -> None:
+    run = CaseRun(case_path, tmp_path)
+    by_stage = {stage["name"]: stage for stage in stages()}
+    plans = {
+        (name, full_pass): run.pick(stage=name, full_pass=full_pass) for name in by_stage for full_pass in (False, True)
+    }
+    selector = {**DEFAULT_EVIDENCE, **run.case.get("evidence", {})}["chooser.json"]
+    selector_trusted = selector is not None and selector["status"] == "ok"
+    for (name, full_pass), (plan, raw) in plans.items():
+        assert run.pick(stage=name, full_pass=full_pass)[1] == raw, "two runs gave different bytes"
+        stage = by_stage[name]
+        targets = plan["targets"]
+        if stage.get("everything"):
+            for target in targets.values():
+                assert target["verdict"] == "run"
+                assert all(variant == {"run": "full"} for variant in target.get("variants", {}).values())
+        if not stage.get("defer") and not stage.get("after_full_pass"):
+            for target in targets.values():
+                assert target["verdict"] != "deferred"
+                assert target.get("full", True) is True
+        if not selector_trusted:
+            for target in targets.values():
+                assert all(variant["run"] != "subset" for variant in target.get("variants", {}).values())
+        for target_id, target in targets.items():
+            for later, part in deferred_parts(target):
+                for later_full_pass in (False, True):
+                    later_target = plans[(later, later_full_pass)][0]["targets"][target_id]
+                    assert later_target["verdict"] in ("run", "skipped"), f"{name} defers {target_id} to {later}"
+                    if part is not None and later_target["verdict"] == "run":
+                        assert later_target["variants"][part] == {"run": "full"}
+
+
+def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
+    parts: list[tuple[str, str | None]] = [(later, None) for later in target.get("later", [])]
+    for variant, decision in target.get("variants", {}).items():
+        for later in decision.get("later", []) + decision.get("rest_later", []):
+            parts.append((later, variant))
+    return parts
+
+
+@pytest.mark.parametrize(
+    "old,new,message",
+    [
+        ('kinds = ["transitive_dependent"]\nlater', 'kinds = ["sideways"]\nlater', "unknown kinds"),
+        (
+            'groups = ["units"]\nkinds = ["transitive_dependent"]',
+            'groups = ["fleet"]\nkinds = ["transitive_dependent"]',
+            "unknown groups",
+        ),
+        (
+            'kinds = ["run_all", "reach", "uncertain"]\nlater = "review"',
+            'kinds = ["run_all", "reach", "uncertain"]\nlater = "weekly"',
+            "unknown stage",
+        ),
+        (
+            'kinds = ["run_all", "reach", "uncertain"]\nlater = "review"',
+            'kinds = ["run_all", "reach", "uncertain"]\nlater = "local"',
+            "its own stage",
+        ),
+        (
+            '"model_cascade", "selector_full"]\nlater = "gate"',
+            '"model_cascade", "selector_full"]\nlater = "review"',
+            "defers it again",
+        ),
+        (
+            'name = "nightly"\neverything = true',
+            'name = "nightly"\neverything = true\n\n[[stages.defer]]\ngroups = ["units"]\nkinds = ["*"]\nlater = "gate"',
+            "cannot defer",
+        ),
+        ('subset_from = "chooser"\nempty_ok', 'subset_from = "picker"\nempty_ok', "no selector evidence"),
+        (
+            'name = "gate"\n',
+            'name = "gate"\n\n[[stages.after_full_pass]]\ngroups = ["core"]\nkinds = ["selector_full"]\nlater = "review"\n',
+            r"gate\.after_full_pass\[0\] defers it again",
+        ),
+        (
+            'name = "gate"\n',
+            'name = "gate"\n\n[[stages.defer]]\ngroups = ["units"]\nkinds = ["transitive_dependent"]\nlater = "nightly"\nunless_shared = true\n',
+            r"gate\.defer\[0\] defers it again",
+        ),
+        (
+            'name = "gate"\n',
+            'name = "gate"\n\n[[stages.defer]]\ngroups = ["units"]\nkinds = ["test_cascade"]\nlater = "nightly"\nunless_triggered = ["schema"]\n',
+            r"gate\.defer\[0\] defers it again",
+        ),
+        (
+            'unless_triggered = ["schema"]\nwhy = "the chooser',
+            'unless_triggered = ["imports"]\nwhy = "the chooser',
+            "unless_triggered names imports, no reach evidence",
+        ),
+        ('"build.lock", "postmono.toml"]', '"build.lock", "postmono.toml", "release.sh"]', "never admits"),
+        ('path = "apps/alpha/catalog/**"', 'path = "vendor/catalog/**"', "never admits"),
+        ('triggers = ["shared/schema.json",', 'triggers = ["schemas/*.json",', "never admits"),
+    ],
+    ids=[
+        "unknown-kind",
+        "unknown-group",
+        "unknown-later",
+        "later-is-own-stage",
+        "later-defers-again",
+        "everything-defers",
+        "unknown-selector",
+        "later-defers-again-after-full-pass",
+        "later-defers-again-unless-shared",
+        "later-defers-again-unless-triggered",
+        "unless-triggered-names-no-reach-source",
+        "run-all-file-never-admitted",
+        "inputs-glob-never-admitted",
+        "trigger-glob-never-admitted",
+    ],
+)
+def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, tmp_path: Path) -> None:
+    text = (MODEL_REPO / "postmono.toml").read_text()
+    assert old in text
+    config = tmp_path / "postmono.toml"
+    config.write_text(text.replace(old, new, 1))
+    with pytest.raises(ConfigError, match=message):
+        ConfigReader(config).read()
+
+
+@pytest.mark.parametrize(
+    "facts,diff",
+    [
+        (None, "M\tapps/alpha/api.py\n"),
+        ({"stage": "weekly"}, "M\tapps/alpha/api.py\n"),
+        ({"stage": "review", "skips": {"omega": "operator"}}, "M\tapps/alpha/api.py\n"),
+        ({"stage": "review"}, "apps/alpha/api.py\n"),
+    ],
+    ids=["facts-missing", "unknown-stage", "unknown-skip", "diff-without-status"],
+)
+def test_bad_input_writes_no_plan(facts: dict[str, Any] | None, diff: str, tmp_path: Path) -> None:
+    facts_file = tmp_path / "facts.json"
+    if facts is not None:
+        facts_file.write_text(json.dumps(facts))
+    (tmp_path / "diff.txt").write_text(diff)
+    out = tmp_path / "plan.json"
+    argv = [
+        "pick",
+        "--root",
+        str(MODEL_REPO),
+        "--evidence-dir",
+        str(tmp_path),
+        "--diff-file",
+        str(tmp_path / "diff.txt"),
+    ]
+    assert Cli().run([*argv, "--facts", str(facts_file), "--out", str(out)]) == EXIT_NO_PLAN
+    assert not out.exists()
+
+
+def test_check_with_root_refuses_an_inputs_unit_with_no_directory(tmp_path: Path) -> None:
+    text = (MODEL_REPO / "postmono.toml").read_text()
+    config = tmp_path / "postmono.toml"
+    config.write_text(text.replace('units = ["gamma"]', 'units = ["omega"]', 1))
+    assert Cli().run(["check", "--root", str(MODEL_REPO)]) == 0
+    assert Cli().run(["check", "--root", str(MODEL_REPO), "--config", str(config)]) == EXIT_NO_PLAN
+
+
+def test_core_names_no_repo_and_no_stage() -> None:
+    forbidden = re.compile(r"posthog|django|products|snob|trunk|github|GITHUB_", re.IGNORECASE)
+    stage_literal = re.compile(r"[\"'](draft|ready|queue|recovery|unnarrowed|master|forced)[\"']")
+    for source in sorted(CORE.glob("*.py")):
+        text = source.read_text()
+        assert not forbidden.search(text), f"{source.name} names a repo or CI system"
+        assert not stage_literal.search(text), f"{source.name} names a stage"

@@ -1,0 +1,4 @@
+{
+    "stage": "review",
+    "diff": ["M\tlibs/delta/api.py", "M\tshared/core.py"]
+}

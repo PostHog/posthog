@@ -1,0 +1,4 @@
+{
+    "stage": "review",
+    "diff": ["M\tapps/alpha/test_api.py", "A\tapps/gamma/impl.py"]
+}

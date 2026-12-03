@@ -1,0 +1,12 @@
+{
+    "stage": "review",
+    "diff": ["D\tshared/scripts/tool.py"],
+    "evidence": {
+        "chooser.json": {
+            "format": 1,
+            "status": "ok",
+            "sees_cascades": true,
+            "subset": {}
+        }
+    }
+}

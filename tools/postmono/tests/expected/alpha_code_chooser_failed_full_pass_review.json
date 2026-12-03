@@ -1,0 +1,104 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {},
+    "evidence": {
+        "chooser": {
+            "full_run": [],
+            "reason": "durations missing",
+            "sees_cascades": false,
+            "status": "failed"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": false,
+            "present": false,
+            "reason": "not read: no trigger changed",
+            "triggered": false
+        }
+    },
+    "format": 1,
+    "full_pass": true,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+    },
+    "reached": ["alpha", "beta"],
+    "stage": "review",
+    "stage_source": "history",
+    "targets": {
+        "alpha": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "changed",
+                    "witness": ["apps/alpha/api.py"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "beta": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "dependent",
+                    "witness": ["apps/alpha/api.py"]
+                },
+                {
+                    "kind": "uncertain",
+                    "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "core": {
+            "decisions": [],
+            "full": true,
+            "obligations": [
+                {
+                    "kind": "uncertain",
+                    "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                }
+            ],
+            "variants": {
+                "fast": {
+                    "run": "full"
+                },
+                "slow": {
+                    "run": "full"
+                }
+            },
+            "verdict": "run"
+        },
+        "delta": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "uncertain",
+                    "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "gamma": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "uncertain",
+                    "witness": ["apps/alpha/api.py", "selector failed: durations missing"]
+                }
+            ],
+            "verdict": "run"
+        }
+    }
+}

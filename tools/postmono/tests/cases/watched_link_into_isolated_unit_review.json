@@ -1,0 +1,22 @@
+{
+    "stage": "review",
+    "diff": ["M\tlibs/delta/impl.py"],
+    "evidence": {
+        "graph.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "alpha": { "isolated": false, "watched": [] },
+                "beta": { "isolated": false, "watched": [] },
+                "gamma": { "isolated": true, "watched": ["apps/gamma/api.py", "apps/gamma/vendor/impl.py"] },
+                "delta": { "isolated": true, "watched": ["libs/delta/api.py"] }
+            },
+            "imports": { "alpha": ["delta"], "beta": ["alpha", "gamma"] }
+        },
+        "links.json": {
+            "format": 1,
+            "links": [{ "link": "apps/gamma/vendor", "target": "libs/delta" }]
+        }
+    }
+}

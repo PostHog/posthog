@@ -1,0 +1,4 @@
+{
+    "stage": "review",
+    "diff": ["A\tapps/gamma/internal.py"]
+}

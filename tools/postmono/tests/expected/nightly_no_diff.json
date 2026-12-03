@@ -1,0 +1,79 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {
+        "nightly.everything": {
+            "why": "the stage runs every unit and every variant"
+        }
+    },
+    "evidence": {
+        "chooser": {
+            "full_run": [],
+            "reason": "",
+            "sees_cascades": true,
+            "status": "ok"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": false,
+            "present": false,
+            "reason": "not read: no trigger changed",
+            "triggered": false
+        }
+    },
+    "format": 1,
+    "full_pass": false,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:f26717b5f43d4d0a8f10d8ae9a66b0536b1e77417066fc91781e347ed1594fd5"
+    },
+    "reached": [],
+    "stage": "nightly",
+    "stage_source": "test",
+    "targets": {
+        "alpha": {
+            "decisions": ["nightly.everything"],
+            "obligations": [],
+            "verdict": "run"
+        },
+        "beta": {
+            "decisions": ["nightly.everything"],
+            "obligations": [],
+            "verdict": "run"
+        },
+        "core": {
+            "decisions": ["nightly.everything"],
+            "full": true,
+            "obligations": [],
+            "variants": {
+                "fast": {
+                    "run": "full"
+                },
+                "slow": {
+                    "run": "full"
+                }
+            },
+            "verdict": "run"
+        },
+        "delta": {
+            "decisions": ["nightly.everything"],
+            "obligations": [],
+            "verdict": "run"
+        },
+        "gamma": {
+            "decisions": ["nightly.everything"],
+            "obligations": [],
+            "verdict": "run"
+        }
+    }
+}

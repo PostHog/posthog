@@ -1,0 +1,7 @@
+{
+    "stage": "review",
+    "diff": ["M\tapps/beta/views.py", "M\tapps/gamma/vendor/fixtures/schema.json"],
+    "evidence": {
+        "schema-reach.json": { "format": 1, "complete": true, "targets": ["delta"] }
+    }
+}

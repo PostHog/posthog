@@ -1,0 +1,101 @@
+# An invented repo. Its stage, unit and suite names differ from any real repo's on purpose.
+
+[admit]
+# A unit's web/ directory holds no backend code, apart from the Python a later pattern adds back.
+# A unit's vendor/ directory starts nothing, but joins a plan that another file started. Beside a shared change only
+# its schemas count, for their unit alone, and its fixtures count like any admitted file.
+paths = [
+  "apps/**", "!apps/*/web/**", "apps/*/web/*.py", "!apps/*/vendor/**", "libs/**", "shared/**", "build.lock", "templates/**",
+  "postmono.toml", "!**/*.md",
+]
+start_only = ["**/owners.yaml"]
+joins = ["apps/*/vendor/**"]
+joins_with_shared = ["apps/*/vendor/schemas/**"]
+joins_always = ["apps/*/vendor/fixtures/**"]
+runtime = ["apps/*/prompts/**/*.md", "templates/home.md"]
+
+[units]
+glob = ["apps/*", "libs/*"]
+tests = ["**/test_*.py"]
+models = ["**/models.py", "**/models/**"]
+data = ["apps/*/catalog/**"]
+tests_beside = ["**/*.md", "!apps/*/prompts/**/*.md", "apps/*/web/**"]
+subset_from = "chooser"
+
+[suites.core]
+variants = ["fast", "slow"]
+subset_from = "chooser"
+empty_ok = ["shared/scripts/**"]
+empty_ok_beside = ["**/*.md"]
+
+[shared]
+paths = ["shared/**", "templates/**"]
+
+[run_all]
+paths = ["build.lock", "postmono.toml"]
+
+[[inputs]]
+path = "apps/alpha/catalog/**"
+units = ["gamma"]
+
+[evidence]
+imports = { kind = "graph", file = "graph.json" }
+chooser = { kind = "selector", file = "chooser.json" }
+# A vendored copy of the schema is a trigger that starts nothing, since vendor/ only joins.
+schema = { kind = "reach", file = "schema-reach.json", triggers = ["shared/schema.json", "apps/*/vendor/fixtures/schema.json"] }
+links = { kind = "links", file = "links.json" }
+
+[[stages]]
+name = "local"
+
+[[stages.defer]]
+groups = ["units", "core"]
+kinds = ["transitive_dependent", "outside_selector", "test_cascade", "unit_cascade", "model_cascade", "selector_full"]
+later = "gate"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["*"]
+later = "review"
+
+[[stages.defer]]
+groups = ["core"]
+kinds = ["run_all", "reach", "uncertain"]
+later = "review"
+
+[[stages]]
+name = "review"
+
+[[stages.defer]]
+groups = ["units"]
+kinds = ["transitive_dependent"]
+later = "gate"
+unless_shared = true
+why = "reviews test direct dependents, and every dependent when a shared file changed"
+
+[[stages.defer]]
+groups = ["units", "core"]
+kinds = ["outside_selector"]
+later = "gate"
+why = "the chooser's subset runs"
+
+[[stages.defer]]
+groups = ["units", "core"]
+kinds = ["test_cascade"]
+later = "gate"
+unless_triggered = ["schema"]
+why = "the chooser's subset runs, unless a schema change reaches past it"
+
+[[stages.after_full_pass]]
+groups = ["units", "core"]
+kinds = ["selector_full", "unit_cascade", "model_cascade"]
+later = "gate"
+unless_triggered = ["schema"]
+why = "a full run already passed, unless a schema change reaches past it"
+
+[[stages]]
+name = "gate"
+
+[[stages]]
+name = "nightly"
+everything = true

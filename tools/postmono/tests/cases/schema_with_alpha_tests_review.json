@@ -1,0 +1,11 @@
+{
+    "stage": "review",
+    "diff": ["M\tshared/schema.json", "M\tapps/alpha/test_api.py"],
+    "evidence": {
+        "schema-reach.json": {
+            "format": 1,
+            "complete": true,
+            "targets": ["core"]
+        }
+    }
+}

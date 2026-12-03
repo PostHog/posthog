@@ -1,0 +1,11 @@
+{
+    "facts": {
+        "stage": "review",
+        "full_pass": false,
+        "skips": {
+            "gamma": "quarantined"
+        },
+        "stage_source": "label"
+    },
+    "diff": ["M\tapps/gamma/api.py"]
+}

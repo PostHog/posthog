@@ -1,0 +1,119 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {
+        "review.after_full_pass[0]": {
+            "fact": "full_pass",
+            "later": "gate",
+            "unless_triggered": ["schema"],
+            "why": "a full run already passed, unless a schema change reaches past it"
+        }
+    },
+    "evidence": {
+        "chooser": {
+            "full_run": ["shared/core.py is a high fan-out file"],
+            "reason": "",
+            "sees_cascades": true,
+            "status": "ok"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": false,
+            "present": false,
+            "reason": "not read: no trigger changed",
+            "triggered": false
+        }
+    },
+    "format": 1,
+    "full_pass": true,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+    },
+    "reached": [],
+    "stage": "review",
+    "stage_source": "history",
+    "targets": {
+        "alpha": {
+            "decisions": ["review.after_full_pass[0]"],
+            "later": ["gate"],
+            "obligations": [
+                {
+                    "kind": "selector_full",
+                    "witness": ["shared/core.py", "shared/core.py is a high fan-out file"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "beta": {
+            "decisions": ["review.after_full_pass[0]"],
+            "later": ["gate"],
+            "obligations": [
+                {
+                    "kind": "selector_full",
+                    "witness": ["shared/core.py", "shared/core.py is a high fan-out file"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "core": {
+            "decisions": ["review.after_full_pass[0]"],
+            "full": false,
+            "obligations": [
+                {
+                    "kind": "selected",
+                    "witness": ["shared/test_core.py", "shared/test_slow.py"]
+                },
+                {
+                    "kind": "selector_full",
+                    "witness": ["shared/core.py", "shared/core.py is a high fan-out file"]
+                }
+            ],
+            "variants": {
+                "fast": {
+                    "files": ["shared/test_core.py"],
+                    "rest_later": ["gate"],
+                    "run": "subset"
+                },
+                "slow": {
+                    "files": ["shared/test_slow.py"],
+                    "rest_later": ["gate"],
+                    "run": "subset"
+                }
+            },
+            "verdict": "run"
+        },
+        "delta": {
+            "decisions": ["review.after_full_pass[0]"],
+            "later": ["gate"],
+            "obligations": [
+                {
+                    "kind": "selector_full",
+                    "witness": ["shared/core.py", "shared/core.py is a high fan-out file"]
+                }
+            ],
+            "verdict": "deferred"
+        },
+        "gamma": {
+            "decisions": ["review.after_full_pass[0]"],
+            "later": ["gate"],
+            "obligations": [
+                {
+                    "kind": "selector_full",
+                    "witness": ["shared/core.py", "shared/core.py is a high fan-out file"]
+                }
+            ],
+            "verdict": "deferred"
+        }
+    }
+}

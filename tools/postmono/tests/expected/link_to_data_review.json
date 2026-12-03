@@ -1,0 +1,112 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {},
+    "evidence": {
+        "chooser": {
+            "full_run": [],
+            "reason": "",
+            "sees_cascades": true,
+            "status": "ok"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": false,
+            "present": false,
+            "reason": "not read: no trigger changed",
+            "triggered": false
+        }
+    },
+    "format": 1,
+    "full_pass": false,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:93f4f3aecd1b13f4a002273acdaef722f8244c93ab0c875a51bd840e124fc284"
+    },
+    "reached": ["alpha", "beta", "gamma"],
+    "stage": "review",
+    "stage_source": "test",
+    "targets": {
+        "alpha": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "changed",
+                    "witness": ["apps/alpha/catalog/current.json", "apps/alpha/catalog/items.json"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "beta": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "dependent",
+                    "witness": ["apps/alpha/catalog/current.json"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/catalog/current.json"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "core": {
+            "decisions": [],
+            "full": true,
+            "obligations": [
+                {
+                    "kind": "selected",
+                    "witness": ["shared/test_core.py"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/catalog/current.json"]
+                }
+            ],
+            "variants": {
+                "fast": {
+                    "run": "full"
+                },
+                "slow": {
+                    "run": "full"
+                }
+            },
+            "verdict": "run"
+        },
+        "delta": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/catalog/current.json"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "gamma": {
+            "decisions": [],
+            "obligations": [
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/catalog/current.json"]
+                },
+                {
+                    "kind": "input",
+                    "witness": ["apps/alpha/catalog/current.json", "apps/alpha/catalog/items.json"]
+                }
+            ],
+            "verdict": "run"
+        }
+    }
+}

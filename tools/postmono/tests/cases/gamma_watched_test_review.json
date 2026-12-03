@@ -1,0 +1,33 @@
+{
+    "stage": "review",
+    "diff": ["M\tapps/gamma/test_api_contract.py"],
+    "evidence": {
+        "graph.json": {
+            "format": 1,
+            "complete": true,
+            "covers": ["**/*.py"],
+            "units": {
+                "alpha": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "beta": {
+                    "isolated": false,
+                    "watched": []
+                },
+                "gamma": {
+                    "isolated": true,
+                    "watched": ["apps/gamma/api.py", "apps/gamma/test_api_contract.py"]
+                },
+                "delta": {
+                    "isolated": true,
+                    "watched": ["libs/delta/api.py"]
+                }
+            },
+            "imports": {
+                "alpha": ["delta"],
+                "beta": ["alpha", "gamma"]
+            }
+        }
+    }
+}

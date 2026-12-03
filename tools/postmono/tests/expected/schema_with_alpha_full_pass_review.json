@@ -1,0 +1,137 @@
+{
+    "admission": {
+        "started": true,
+        "uncertain": []
+    },
+    "decisions": {
+        "review.defer[1]": {
+            "later": "gate",
+            "why": "the chooser's subset runs"
+        }
+    },
+    "evidence": {
+        "chooser": {
+            "full_run": [],
+            "reason": "",
+            "sees_cascades": true,
+            "status": "ok"
+        },
+        "imports": {
+            "complete": true,
+            "present": true,
+            "reason": ""
+        },
+        "links": {
+            "present": true,
+            "reason": ""
+        },
+        "schema": {
+            "complete": true,
+            "present": true,
+            "reason": "",
+            "triggered": true
+        }
+    },
+    "format": 1,
+    "full_pass": true,
+    "inputs": {
+        "config": "sha256:2a3724c9909aa3f3825abbc3ffd729e702ffb3ad706d1dd11d5b295acaf01f12",
+        "facts": "sha256:635b22204c5f3dae14477b20d5671ade2e11daf71eb7209213fd9380edfda635"
+    },
+    "reached": ["alpha", "beta"],
+    "stage": "review",
+    "stage_source": "history",
+    "targets": {
+        "alpha": {
+            "decisions": ["review.defer[1]"],
+            "obligations": [
+                {
+                    "kind": "changed",
+                    "witness": ["apps/alpha/api.py"]
+                },
+                {
+                    "kind": "outside_selector",
+                    "witness": ["shared/schema.json"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "beta": {
+            "decisions": ["review.defer[1]"],
+            "obligations": [
+                {
+                    "kind": "dependent",
+                    "witness": ["apps/alpha/api.py"]
+                },
+                {
+                    "kind": "outside_selector",
+                    "witness": ["shared/schema.json"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/api.py"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "core": {
+            "decisions": ["review.defer[1]"],
+            "full": true,
+            "obligations": [
+                {
+                    "kind": "selected",
+                    "witness": ["shared/test_core.py"]
+                },
+                {
+                    "kind": "outside_selector",
+                    "witness": ["shared/schema.json"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/api.py"]
+                },
+                {
+                    "kind": "reach",
+                    "witness": ["shared/schema.json"]
+                }
+            ],
+            "variants": {
+                "fast": {
+                    "run": "full"
+                },
+                "slow": {
+                    "run": "full"
+                }
+            },
+            "verdict": "run"
+        },
+        "delta": {
+            "decisions": ["review.defer[1]"],
+            "obligations": [
+                {
+                    "kind": "outside_selector",
+                    "witness": ["shared/schema.json"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/api.py"]
+                }
+            ],
+            "verdict": "run"
+        },
+        "gamma": {
+            "decisions": ["review.defer[1]"],
+            "obligations": [
+                {
+                    "kind": "outside_selector",
+                    "witness": ["shared/schema.json"]
+                },
+                {
+                    "kind": "unit_cascade",
+                    "witness": ["apps/alpha/api.py"]
+                }
+            ],
+            "verdict": "run"
+        }
+    }
+}
