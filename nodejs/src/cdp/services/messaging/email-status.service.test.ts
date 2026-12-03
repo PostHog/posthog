@@ -214,6 +214,50 @@ describe('EmailStatusService', () => {
         expect(await failedWrites('delivered')).toBe(before + 1)
     })
 
+    it('times both rows of a refused send at one moment, so its timeline reads queued then failed', async () => {
+        const PinnedDate = Date
+        let clock = now
+        global.Date = class extends PinnedDate {
+            constructor(...args: ConstructorParameters<DateConstructor> | []) {
+                if (args.length === 0) {
+                    clock += 1
+                    super(clock)
+                } else {
+                    super(...(args as ConstructorParameters<DateConstructor>))
+                }
+            }
+        } as DateConstructor
+        const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
+        const service = new EmailStatusService(kafka.outputs, { EMAIL_STATUS_ENABLED: true })
+
+        try {
+            service.queueRefusedSend({
+                teamId: 2,
+                messageId,
+                recipient: 'refused@example.com',
+                functionId: 'flow-1',
+                reason: 'transactional_email_paused',
+                messageCreatedAt: undefined,
+            })
+        } finally {
+            global.Date = PinnedDate
+        }
+        await service.flush()
+
+        const rows = kafka.produced(EMAIL_STATUS_OUTPUT)
+        const timeline = [...rows].sort((a, b) =>
+            a.status_at !== b.status_at
+                ? a.status_at.localeCompare(b.status_at)
+                : BigInt(a.version) < BigInt(b.version)
+                  ? -1
+                  : 1
+        )
+        expect(timeline.map((row) => [row.status, row.status_at])).toEqual([
+            ['queued', '2026-01-02 04:00:00.001000'],
+            ['failed', '2026-01-02 04:00:00.001000'],
+        ])
+    })
+
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
         const kafka = createRecordingIngestionOutputs([EMAIL_STATUS_OUTPUT])
         const service = new EmailStatusService(kafka.outputs, { EMAIL_STATUS_ENABLED: true })

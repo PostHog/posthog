@@ -283,7 +283,8 @@ export class EmailStatusService {
         reason: RefusedSendReason
         messageCreatedAt: Date | undefined
     }): void {
-        const { reason, ...row } = send
+        const { reason, ...fields } = send
+        const row = { ...fields, statusAt: new Date() }
         this.queue({ ...row, status: 'failed', reason })
         this.queue({ ...row, status: 'queued' })
     }
