@@ -1,19 +1,24 @@
+import './hogWork.scss'
 import './meepWorkspace.scss'
 
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
-import { IconArrowLeft, IconChevronRight, IconCopy, IconEllipsis, IconSidePanel } from '@posthog/icons'
+import { IconChevronRight, IconCopy, IconEllipsis, IconSidePanel } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import { useEventListener } from 'lib/hooks/useEventListener'
-import { Link } from 'lib/lemon-ui/Link'
+import { useLocalStorage } from 'lib/hooks/useLocalStorage'
+import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { urls } from 'scenes/urls'
 
+import { HogArchived } from './HogArchived'
 import { HogConversation } from './HogConversation'
+import { HogDeskSkeleton } from './HogDeskSkeleton'
 import { HogFiles } from './HogFiles'
+import { HogFloat } from './HogFloat'
 import { HogKnowledge } from './HogKnowledge'
 import { HogOverview } from './HogOverview'
 import { HogPortrait } from './HogPortrait'
@@ -47,7 +52,7 @@ export function HogWorkspace({
 }): JSX.Element {
     const { hogs, archivedHogs, error } = useValues(meepLogic({ project }))
     const { refresh } = useActions(meepLogic({ project }))
-    const [overview, setOverview] = useState(true)
+    const [overview, setOverview] = useLocalStorage('meep.overview', true)
     const [overlay, setOverlay] = useState(false)
     const [settings, setSettings] = useState(false)
     const desk = useRef<HTMLDivElement>(null)
@@ -58,6 +63,18 @@ export function HogWorkspace({
         }
     }, [section, item])
     const overviewToggle = useRef<HTMLButtonElement>(null)
+    const settingsButton = useRef<HTMLButtonElement>(null)
+    const focusToggle = useRef(false)
+    useEffect(() => {
+        if (overlay) {
+            desk.current
+                ?.querySelector<HTMLElement>('.MeepOverview [aria-current="page"], .MeepOverview nav a')
+                ?.focus()
+        } else if (focusToggle.current) {
+            focusToggle.current = false
+            overviewToggle.current?.focus()
+        }
+    }, [overlay, overview])
     const toggleOverview = (): void => {
         if ((desk.current?.clientWidth ?? 0) <= 780) {
             setOverlay(!overlay)
@@ -72,8 +89,8 @@ export function HogWorkspace({
         }
         if (event.key === 'Escape' && overlay) {
             event.preventDefault()
+            focusToggle.current = true
             setOverlay(false)
-            overviewToggle.current?.focus()
         }
         if (event.key.toLowerCase() === 'o' && event.ctrlKey && event.metaKey) {
             event.preventDefault()
@@ -81,26 +98,29 @@ export function HogWorkspace({
         }
     })
     if (!hogs) {
-        return (
-            <div className="MeepSection">
-                {error ? (
-                    <>
-                        <p role="alert">{error}</p>
-                        <Button onClick={refresh}>Retry</Button>
-                    </>
-                ) : (
-                    <p role="status">Loading Hog…</p>
-                )}
-            </div>
+        return error ? (
+            <section className="MeepWorkZero">
+                <h3>Could not load this Hog</h3>
+                <p>{error}</p>
+                <Button variant="outline" onClick={refresh}>
+                    Try again
+                </Button>
+            </section>
+        ) : (
+            <HogDeskSkeleton />
         )
     }
     const snapshot = hogs[hog] ?? archivedHogs[hog]
     if (!snapshot) {
         return (
-            <div className="MeepSection">
-                <p>This Hog is unavailable in this project.</p>
-                <Link to={urls.meep()}>All Hogs</Link>
-            </div>
+            <section className="MeepWorkZero">
+                <HogFloat size={112} />
+                <h3>This Hog is not available</h3>
+                <p>It may have been deleted, or it belongs to another project.</p>
+                <Button variant="outline" nativeButton={false} render={<LinkPrimitive to={urls.meep()} />}>
+                    All Hogs
+                </Button>
+            </section>
         )
     }
     const context = hogContext(snapshot)
@@ -111,27 +131,22 @@ export function HogWorkspace({
         item && (section === 'tasks' || section === 'needs')
             ? context.tasks?.find((task) => task.id === item)
             : undefined
+    const creating = (section === 'tasks' || section === 'routines') && (item === 'new' || item === 'new-running')
     const parentTask = selectedTask?.parent ? context.tasks?.find((task) => task.id === selectedTask.parent) : undefined
     const detailTitle =
         item && section !== 'chat'
             ? section === 'files'
                 ? item.split('/').at(-1)
-                : (selectedTask?.title ?? sectionItems(context, section).find((row) => row.id === item)?.label)
+                : creating
+                  ? section === 'tasks'
+                      ? 'New task'
+                      : 'New routine'
+                  : (selectedTask?.title ?? sectionItems(context, section).find((row) => row.id === item)?.label)
             : null
     return (
         <div ref={desk} className="MeepDesk" data-overview={overview} data-overlay={overlay}>
             <div className="MeepDesk__primary">
                 <header className="MeepDesk__bar">
-                    {section !== 'chat' && (
-                        <Link
-                            className="MeepTool"
-                            title="Back"
-                            aria-label="Back to parent"
-                            to={parentTask ? hogUrl(hog, 'tasks', parentTask.id) : hogUrl(hog, item ? section : 'chat')}
-                        >
-                            <IconArrowLeft />
-                        </Link>
-                    )}
                     <Link to={hogUrl(hog)} className="MeepDesk__crumb">
                         <HogPortrait topic={context.topic} size={24} />
                         <span>{name}</span>
@@ -174,6 +189,7 @@ export function HogWorkspace({
                         <IconCopy />
                     </button>
                     <button
+                        ref={settingsButton}
                         className="MeepTool"
                         type="button"
                         aria-label="Hog settings"
@@ -195,10 +211,7 @@ export function HogWorkspace({
                 </header>
                 <div ref={page} className={section === 'chat' ? 'MeepDesk__chat' : 'MeepDesk__page'} key={section}>
                     {snapshot.state.archived ? (
-                        <div className="MeepSection">
-                            <h2>Archived Hog</h2>
-                            <Button onClick={() => setSettings(true)}>Manage Hog</Button>
-                        </div>
+                        <HogArchived project={project} hog={hog} onSettings={() => setSettings(true)} />
                     ) : Panel ? (
                         <Panel {...props} />
                     ) : (
@@ -208,14 +221,25 @@ export function HogWorkspace({
                 {!snapshot.state.archived && selectedTask && (
                     <div id="meep-task-composer" className="MeepDesk__composer" />
                 )}
-                {!snapshot.state.archived && section !== 'chat' && (section !== 'needs' || !!item) && !selectedTask && (
-                    <div className="MeepDesk__composer">
-                        <HogSectionComposer key={section + ':' + (item ?? '')} {...props} section={section} />
-                    </div>
-                )}
+                {!snapshot.state.archived &&
+                    section !== 'chat' &&
+                    (section !== 'needs' || !!item) &&
+                    !selectedTask &&
+                    !creating && (
+                        <div className="MeepDesk__composer">
+                            <HogSectionComposer key={section + ':' + (item ?? '')} {...props} section={section} />
+                        </div>
+                    )}
             </div>
             {overlay && (
-                <button className="MeepDesk__backdrop" aria-label="Close overview" onClick={() => setOverlay(false)} />
+                <button
+                    className="MeepDesk__backdrop"
+                    aria-label="Close overview"
+                    onClick={() => {
+                        focusToggle.current = true
+                        setOverlay(false)
+                    }}
+                />
             )}
             <HogOverview
                 project={project}
@@ -223,6 +247,7 @@ export function HogWorkspace({
                 section={section}
                 navigate={() => setOverlay(false)}
                 dismiss={() => {
+                    focusToggle.current = true
                     setOverview(false)
                     setOverlay(false)
                 }}
@@ -231,7 +256,10 @@ export function HogWorkspace({
                 <HogSettings
                     snapshot={snapshot}
                     project={project}
-                    onClose={() => setSettings(false)}
+                    onClose={() => {
+                        setSettings(false)
+                        requestAnimationFrame(() => settingsButton.current?.focus())
+                    }}
                     onLeave={() => router.actions.push(urls.meep())}
                 />
             )}

@@ -696,7 +696,8 @@ export const todayShellLogic = kea<todayShellLogicType>([
                 !values.sidebarPinned &&
                 !values.mobileLayout &&
                 values.sidebarOpen &&
-                !cache.pickingPane
+                !cache.pickingPane &&
+                railPaneForPath(pathname, featureFlags) !== 'meep'
             ) {
                 actions.toggleSidebar('navigation')
             }

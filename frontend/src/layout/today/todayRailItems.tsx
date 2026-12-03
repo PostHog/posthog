@@ -2,12 +2,11 @@ import { IconGear, IconSidebarClose, IconSidebarOpen } from '@posthog/icons'
 
 import { isMac } from 'lib/utils/dom'
 
-import meepPortrait from 'products/meep/desktop/apps/meep/assets/max/classic.png'
-
 import { IconTodayAnalytics } from './rail-icons/IconTodayAnalytics'
 import { IconTodayAutomate } from './rail-icons/IconTodayAutomate'
 import { IconTodayChats } from './rail-icons/IconTodayChats'
 import { IconTodayData } from './rail-icons/IconTodayData'
+import { IconTodayHogs } from './rail-icons/IconTodayHogs'
 import { IconTodayHome } from './rail-icons/IconTodayHome'
 import { IconTodayMonitor } from './rail-icons/IconTodayMonitor'
 import { IconTodayPeople } from './rail-icons/IconTodayPeople'
@@ -28,7 +27,7 @@ export interface TodayPane {
 
 export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
     home: { label: 'Home', title: 'Home', icon: <IconTodayHome /> },
-    meep: { label: 'Hogs', title: 'Hogs', icon: <img src={meepPortrait} alt="" className="size-7 object-contain" /> },
+    meep: { label: 'Hogs', title: 'Hogs', icon: <IconTodayHogs /> },
     spaces: {
         label: 'Chats',
         title: 'Chats',

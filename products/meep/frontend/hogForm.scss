@@ -55,6 +55,9 @@
 
 .MeepHogForm__destination kbd {
     padding: 0 4px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 16px;
     background: color-mix(in sRGB, currentColor 6%, transparent);
     border-radius: 3px;
 }

@@ -2,12 +2,13 @@ import './hogChat.scss'
 
 import { useState } from 'react'
 
-import { IconArrowUpRight, IconCheck, IconChevronDown, IconChevronRight, IconListCheck } from '@posthog/icons'
+import { IconArrowUpRight, IconChevronDown, IconChevronRight, IconListCheck } from '@posthog/icons'
 
 import { Link } from 'lib/lemon-ui/Link'
 import { stripMarkdown } from 'lib/utils/markdown'
 
 import { hogUrl } from './hogSections'
+import { type HogTaskState, HogTaskMark } from './HogTaskMark'
 import type { HogSnapshot } from './replica'
 
 export type ChatTask = NonNullable<HogSnapshot['state']['tasks']>[number]
@@ -58,6 +59,14 @@ function elapsed(task: ChatTask): string {
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
 
+const markState: Record<string, HogTaskState> = {
+    Queued: 'Todo',
+    Working: 'InProgress',
+    'Needs you': 'NeedsYou',
+    Done: 'Done',
+    Failed: 'Failed',
+}
+
 export function HogChatTasks({ hog, tasks }: { hog: string; tasks: ChatTask[] }): JSX.Element {
     const [folded, setFolded] = useState(false)
     const statuses = tasks.map(taskStatus)
@@ -85,14 +94,7 @@ export function HogChatTasks({ hog, tasks }: { hog: string; tasks: ChatTask[] })
             {(!folded || tasks.length === 1) &&
                 tasks.map((task, index) => (
                     <Link className="MeepChatTasks__row" key={task.id} to={hogUrl(hog, 'tasks', task.id)}>
-                        <span
-                            className="MeepChatTasks__mark"
-                            data-state={statuses[index]}
-                            title={statuses[index]}
-                            aria-label={statuses[index]}
-                        >
-                            {statuses[index] === 'Done' && <IconCheck />}
-                        </span>
+                        <HogTaskMark state={markState[statuses[index]] ?? 'Todo'} />
                         <strong>{stripMarkdown(task.title || 'Untitled task')}</strong>
                         <span className="MeepChatTasks__detail">{stripMarkdown(detail(task, statuses[index]))}</span>
                         <small>{elapsed(task)}</small>

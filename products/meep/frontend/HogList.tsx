@@ -1,3 +1,5 @@
+import './meepWorkspace.scss'
+
 import { useActions, useValues } from 'kea'
 
 import { Button } from '@posthog/quill'
@@ -5,11 +7,13 @@ import { Button } from '@posthog/quill'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { HogLoading } from './HogLoading'
 import { HogPortrait } from './HogPortrait'
 import { meepLogic } from './meepLogic'
 
-export function HogList({ project }: { project: number }): JSX.Element {
-    const { hogs, error } = useValues(meepLogic({ project }))
+export function HogList({ project, archived = false }: { project: number; archived?: boolean }): JSX.Element {
+    const { hogs: activeHogs, archivedHogs, error } = useValues(meepLogic({ project }))
+    const hogs = archived ? (activeHogs ? archivedHogs : null) : activeHogs
     const { refresh } = useActions(meepLogic({ project }))
     if (error) {
         return (
@@ -19,27 +23,26 @@ export function HogList({ project }: { project: number }): JSX.Element {
         )
     }
     if (!hogs) {
-        return <p role="status">Loading Hogs…</p>
+        return <HogLoading label="Loading Hogs…" />
     }
     const topics = Object.values(hogs)
         .map((snapshot) => snapshot.state.topic)
         .sort((a, b) => a.name.localeCompare(b.name))
     return topics.length ? (
-        <ul className="m-0 list-none space-y-1 p-0">
+        <ul className="MeepHogList">
             {topics.map((hog) => (
                 <li key={hog.id}>
-                    <Link
-                        to={urls.meepHog(hog.id)}
-                        className="flex items-center gap-2 rounded px-2 py-1 hover:bg-fill-secondary"
-                        title={hog.name}
-                    >
+                    <Link to={urls.meepHog(hog.id)} title={hog.name}>
                         <HogPortrait topic={hog} size={34} />
-                        <span className="truncate">{hog.name}</span>
+                        <span>
+                            <strong>{hog.name}</strong>
+                            {hog.mission && <small>{hog.mission}</small>}
+                        </span>
                     </Link>
                 </li>
             ))}
         </ul>
     ) : (
-        <p className="text-muted">No Hogs yet.</p>
+        <p className="text-muted">{archived ? 'No archived Hogs.' : 'No Hogs yet.'}</p>
     )
 }

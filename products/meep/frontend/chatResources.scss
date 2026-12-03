@@ -30,7 +30,7 @@
 .MeepChatResource a:focus-visible {
     color: var(--foreground);
     text-decoration: none;
-    background: var(--color-bg-fill-secondary);
+    background: var(--fill-hover);
 }
 
 .MeepChatResource a:focus-visible {
@@ -54,4 +54,58 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.MeepChatAttachments {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: flex-start;
+    justify-content: flex-end;
+    margin-top: 6px;
+    margin-left: auto;
+}
+
+.MeepChatAttachment {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 4px;
+    max-width: 160px;
+    padding: 4px;
+    font-size: 12px;
+    color: inherit;
+    white-space: nowrap;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
+.MeepChatAttachment:hover {
+    color: inherit;
+    border-color: var(--muted-foreground);
+}
+
+.MeepChatAttachment img {
+    display: block;
+    max-width: 150px;
+    max-height: 110px;
+    object-fit: cover;
+    border-radius: 4px;
+}
+
+.MeepChatAttachment > svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
+
+.MeepChatAttachment:has(> svg) {
+    flex-direction: row;
+    align-items: center;
+    padding: 6px 8px;
+}
+
+.MeepChatAttachment span {
+    overflow: hidden;
+    text-overflow: ellipsis;
 }

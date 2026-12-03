@@ -2,7 +2,7 @@ import './hogResources.scss'
 
 import { useMemo, useState } from 'react'
 
-import { Button } from '@posthog/quill'
+import { Button, ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
 import { JSONViewer } from 'lib/components/JSONViewer'
 import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
@@ -22,25 +22,35 @@ export function HogFilePreview({ path, text }: { path: string; text: string }): 
         ...(/\.(?:md|markdown)$/i.test(path) ? [] : ['Source']),
     ]
     const mode = chosen && modes.includes(chosen) ? chosen : modes[0]
+    const numericColumns = (preview.table?.[0] ?? []).map((_, column) =>
+        (preview.table ?? [])
+            .slice(1)
+            .every((row) => row[column] === undefined || row[column] === '' || /^-?[\d,.]+%?$/.test(row[column]))
+    )
     const rowCount =
         mode === 'Table' ? (preview.table?.length ?? 1) - 1 : mode === 'Records' ? (preview.records?.length ?? 0) : 0
     return (
         <div className="my-3 min-w-0">
             {modes.length > 1 && (
-                <div className="mb-3 flex flex-wrap gap-1">
+                <ToggleGroup
+                    variant="outline"
+                    size="sm"
+                    aria-label="File view"
+                    className="mb-3"
+                    value={[mode]}
+                    onValueChange={(next: string[]) => {
+                        if (next[0]) {
+                            setChosen(next[0])
+                            setPage(0)
+                        }
+                    }}
+                >
                     {modes.map((m) => (
-                        <Button
-                            key={m}
-                            aria-pressed={mode === m}
-                            onClick={() => {
-                                setChosen(m)
-                                setPage(0)
-                            }}
-                        >
+                        <ToggleGroupItem key={m} value={m}>
                             {m}
-                        </Button>
+                        </ToggleGroupItem>
                     ))}
-                </div>
+                </ToggleGroup>
             )}
             {preview.error && <p role="status">Could not read the file structure. {preview.error}</p>}
             {mode === 'Source' ? (
@@ -60,7 +70,9 @@ export function HogFilePreview({ path, text }: { path: string; text: string }): 
                         <thead>
                             <tr>
                                 {preview.table[0]?.map((col, i) => (
-                                    <th key={i}>{col}</th>
+                                    <th key={i} data-numeric={numericColumns[i] || undefined}>
+                                        {col}
+                                    </th>
                                 ))}
                             </tr>
                         </thead>
@@ -68,7 +80,9 @@ export function HogFilePreview({ path, text }: { path: string; text: string }): 
                             {preview.table.slice(page * pageSize + 1, (page + 1) * pageSize + 1).map((row, i) => (
                                 <tr key={i}>
                                     {row.map((cell, j) => (
-                                        <td key={j}>{cell}</td>
+                                        <td key={j} data-numeric={numericColumns[j] || undefined}>
+                                            {cell}
+                                        </td>
                                     ))}
                                 </tr>
                             ))}

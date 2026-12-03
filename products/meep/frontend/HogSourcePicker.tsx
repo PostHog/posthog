@@ -252,7 +252,16 @@ export function HogSourcePicker({
                     <label>
                         {group === 'agent' ? 'Describe the source' : 'Search'}
                         <input
+                            autoFocus
                             value={search}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Escape') {
+                                    e.preventDefault()
+                                    setGroup('')
+                                    setSearch('')
+                                    setAsked(false)
+                                }
+                            }}
                             maxLength={group === 'agent' ? 4000 : 200}
                             className="mt-1 block w-full rounded border bg-surface-primary p-2"
                             onChange={(e) => {

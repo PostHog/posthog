@@ -32,9 +32,10 @@ import {
 import { dayjs } from 'lib/dayjs'
 import { Link } from 'lib/lemon-ui/Link'
 
-import floatingHog from '../desktop/apps/meep/assets/needs/float-1.png'
-import workingHog from '../desktop/apps/meep/assets/topic-icons/workmaxxing.png'
+import { HogFloat } from './HogFloat'
+import { HogLoading } from './HogLoading'
 import { hogUrl } from './hogSections'
+import { HogTaskMark } from './HogTaskMark'
 import {
     Column,
     WorkProps,
@@ -74,7 +75,7 @@ function TaskRow({
             onDragStart={(event) => event.dataTransfer.setData('application/x-meep-task', task.id)}
             onClick={onOpen}
         >
-            <span className="MeepWorkMark" data-column={task.column} aria-label={columns[task.column]} />
+            <HogTaskMark state={task.column} />
             <strong className="flex-1">
                 {task.parent && (
                     <span className="MeepSubtaskMark" title="Subtask">
@@ -111,7 +112,7 @@ export function HogBoard(props: WorkProps): JSX.Element {
     const [order, setOrder] = useState('Updated')
     const [properties, setProperties] = useState(['Source', 'Model', 'Date'])
     if (!state) {
-        return <p>Loading tasks…</p>
+        return <HogLoading label="Loading tasks…" />
     }
     if (props.item === 'new' || props.item === 'new-running') {
         return <NewHogTask {...props} />
@@ -128,10 +129,13 @@ export function HogBoard(props: WorkProps): JSX.Element {
     if (!tasks.length) {
         return (
             <section className="MeepWorkZero">
-                <img className="MeepFloat" src={workingHog} width={112} alt="" />
+                <HogFloat size={112} />
                 <h3>No tasks yet</h3>
                 <p>Give the agent something to work on, or queue it for later.</p>
-                <Button onClick={() => props.onItem('new')}>New task</Button>
+                <Button variant="outline" onClick={() => props.onItem('new')}>
+                    <IconPlus />
+                    New task
+                </Button>
             </section>
         )
     }
@@ -233,9 +237,12 @@ export function HogBoard(props: WorkProps): JSX.Element {
                                 }
                             }}
                         >
-                            <summary className="MeepWorkGroup__heading">
+                            <summary
+                                className="MeepWorkGroup__heading"
+                                onClick={board ? (event) => event.preventDefault() : undefined}
+                            >
                                 <IconChevronRight className="MeepGroupChevron" />
-                                {column && <span className="MeepWorkMark" data-column={column} />}
+                                {column && <HogTaskMark state={column} />}
                                 {title} <small>{rows.length}</small>
                                 {(column === 'InProgress' || column === 'Todo') && (
                                     <Button
@@ -275,7 +282,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
     const { run, busy, error } = useHogCommand(props.project, props.hog)
     if (!state) {
-        return <p>Loading reviews…</p>
+        return <HogLoading label="Loading reviews…" />
     }
     const tasks = (state.tasks ?? []).filter(
         (t) => t.column === 'NeedsYou' && (t.assignment !== 'ChatAnswer' || !!t.action)
@@ -299,7 +306,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
         <section>
             {!tasks.length && !threads.length && (
                 <div className="MeepWorkZero">
-                    <img className="MeepFloat" src={floatingHog} width={112} alt="" />
+                    <HogFloat size={112} />
                     <h3>All caught up</h3>
                     <p>Nothing needs you right now.</p>
                 </div>
@@ -379,7 +386,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
                                     Dismiss
                                 </Button>
                             )}
-                            <Button size="sm" disabled={busy} onClick={() => void act()}>
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => void act()}>
                                 {action}
                             </Button>
                         </div>
@@ -396,7 +403,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
                         <strong>{t.subject || t.summary}</strong>
                         <small>{typeof t.state === 'object' && t.state.NeedsYou?.reason}</small>
                     </button>
-                    <Button size="sm" onClick={() => props.onItem(t.id)}>
+                    <Button size="sm" variant="outline" onClick={() => props.onItem(t.id)}>
                         Decide
                     </Button>
                 </div>
@@ -407,7 +414,7 @@ export function HogNeeds(props: WorkProps): JSX.Element {
 export function HogInbox(props: WorkProps): JSX.Element {
     const state = useWorkState(props.project, props.hog)
     if (!state) {
-        return <p>Loading inbox…</p>
+        return <HogLoading label="Loading inbox…" />
     }
     const reports = reportThreads(state)
     const thread = reports.find((t) => t.id === props.item)

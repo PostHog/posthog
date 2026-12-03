@@ -3,7 +3,6 @@ import './hogResources.scss'
 import { useValues } from 'kea'
 import { router } from 'kea-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 
 import {
     IconFolder,
@@ -13,6 +12,7 @@ import {
     IconCopy,
     IconChevronDown,
     IconChevronRight,
+    IconEllipsis,
 } from '@posthog/icons'
 import { Button, DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@posthog/quill'
 
@@ -25,11 +25,11 @@ import { hogFileContentUrl, hogFileRevision } from './hogFileData'
 import { HogFileImage } from './HogFileImage'
 import { HogFileMedia, hogMediaType } from './HogFileMedia'
 import { HogFilePreview } from './HogFilePreview'
+import { HogLoading } from './HogLoading'
 import { hogUrl } from './hogSections'
 import { meepLogic } from './meepLogic'
 import { useHogCommand } from './useHogCommand'
 import { HogFileEntry, useHogFiles } from './useHogFiles'
-import { useHogHeaderActions } from './useHogHeaderActions'
 import { useMeepResource } from './useMeepResource'
 
 export function HogFiles({
@@ -43,7 +43,6 @@ export function HogFiles({
     item?: string
     onItem?: (id: string | null) => void
 }): JSX.Element {
-    const header = useHogHeaderActions()
     const { hogs } = useValues(meepLogic({ project }))
     const state = hogs?.[hog]?.state as
         | {
@@ -234,7 +233,7 @@ export function HogFiles({
         )
     }
     if (!list.value) {
-        return <p role="status">Loading files…</p>
+        return <HogLoading label="Loading files…" />
     }
     const warning = list.warning && (
         <p role="alert">
@@ -270,19 +269,13 @@ export function HogFiles({
             >
                 <IconDownload />
             </Button>
-            <Button
-                size="icon-sm"
-                className="MeepFiles__toggle"
-                title={hideTree ? 'Show file tree' : 'Hide file tree'}
-                aria-label={hideTree ? 'Show file tree' : 'Hide file tree'}
-                onClick={() => setHideTree(!hideTree)}
-            >
-                <IconSidePanel />
-            </Button>
             {(task || !selected.artifact) && (
                 <DropdownMenu>
                     <DropdownMenuTrigger render={<Button size="sm" aria-label="File actions" />}>
-                        File actions <IconChevronDown />
+                        <span className="MeepFiles__label">
+                            File actions <IconChevronDown />
+                        </span>
+                        <IconEllipsis className="MeepFiles__compact" />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
                         {task && (
@@ -312,52 +305,105 @@ export function HogFiles({
             <div className="MeepFiles__layout">
                 {(!selected || !hideTree) && (
                     <nav className="MeepFiles__tree" aria-label="File tree">
+                        {selected && (
+                            <div className="MeepFiles__treeHead MeepFiles__toggle">
+                                <span>Files</span>
+                                <Button
+                                    size="icon-sm"
+                                    title="Hide file tree"
+                                    aria-label="Hide file tree"
+                                    onClick={() => setHideTree(true)}
+                                >
+                                    <IconSidePanel />
+                                </Button>
+                            </div>
+                        )}
                         {tree(list.value)}
                     </nav>
                 )}
                 {selected && (
                     <section className="MeepFiles__preview">
-                        {header && controls ? createPortal(controls, header) : controls}
-                        {revision && <p className="text-muted">Revision {revision}</p>}
-                        {preview.error ? (
-                            <p role="alert">
-                                {preview.error} <Button onClick={preview.retry}>Retry</Button>
-                            </p>
-                        ) : !preview.value ? (
-                            <p role="status">Loading file…</p>
-                        ) : preview.value.media ? (
-                            <HogFileMedia
-                                key={selectedUrl}
-                                blob={preview.value.blob}
-                                path={selected.path}
-                                type={preview.value.media}
-                            />
-                        ) : /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(selected.path) ? (
-                            <HogFileImage blob={preview.value.blob} path={selected.path} />
-                        ) : preview.value.text === null ? (
-                            <p>Download this file to open it.</p>
-                        ) : (
-                            <HogFilePreview key={selected.url} path={selected.path} text={preview.value.text} />
-                        )}
-                        {!selected.artifact && confirming === selected.path && (
-                            <div className="flex items-center gap-2">
-                                <span>Delete this file?</span>
-                                <Button
-                                    disabled={busy}
-                                    onClick={async () => {
-                                        if (await run({ kind: 'DeleteFile', path: selected.path })) {
-                                            choose(null)
-                                            setConfirming(undefined)
-                                            list.retry()
+                        <header className="MeepFiles__previewHead">
+                            {hideTree && (
+                                <span className="MeepFiles__toggle">
+                                    <Button
+                                        size="icon-sm"
+                                        autoFocus
+                                        title="Show file tree"
+                                        aria-label="Show file tree"
+                                        onClick={() => setHideTree(false)}
+                                    >
+                                        <IconSidePanel />
+                                    </Button>
+                                </span>
+                            )}
+                            <span className="MeepFiles__previewName">
+                                <strong>{selected.path.split('/').at(-1)}</strong>
+                                <small>
+                                    {[
+                                        selected.path.split('/').slice(0, -1).join(' / '),
+                                        revision && `Revision ${revision}`,
+                                    ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                </small>
+                            </span>
+                            {controls}
+                        </header>
+                        <div className="MeepFiles__previewBody">
+                            {preview.error ? (
+                                <p role="alert">
+                                    {preview.error} <Button onClick={preview.retry}>Retry</Button>
+                                </p>
+                            ) : !preview.value ? (
+                                <HogLoading label="Loading file…" />
+                            ) : preview.value.media ? (
+                                <HogFileMedia
+                                    key={selectedUrl}
+                                    blob={preview.value.blob}
+                                    path={selected.path}
+                                    type={preview.value.media}
+                                />
+                            ) : /\.(png|jpe?g|gif|webp|avif|bmp|ico)$/i.test(selected.path) ? (
+                                <HogFileImage blob={preview.value.blob} path={selected.path} />
+                            ) : preview.value.text === null ? (
+                                <div className="MeepFiles__empty">
+                                    <IconDocument />
+                                    <p>There is no preview for this file type.</p>
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        onClick={() =>
+                                            downloadBlob(preview.value!.blob, selected.path.split('/').at(-1) || 'file')
                                         }
-                                    }}
-                                >
-                                    Delete
-                                </Button>
-                                <Button onClick={() => setConfirming(undefined)}>Cancel</Button>
-                            </div>
-                        )}
-                        {error && <p role="alert">{error}</p>}
+                                    >
+                                        <IconDownload />
+                                        Download
+                                    </Button>
+                                </div>
+                            ) : (
+                                <HogFilePreview key={selected.url} path={selected.path} text={preview.value.text} />
+                            )}
+                            {!selected.artifact && confirming === selected.path && (
+                                <div className="flex items-center gap-2">
+                                    <span>Delete this file?</span>
+                                    <Button
+                                        disabled={busy}
+                                        onClick={async () => {
+                                            if (await run({ kind: 'DeleteFile', path: selected.path })) {
+                                                choose(null)
+                                                setConfirming(undefined)
+                                                list.retry()
+                                            }
+                                        }}
+                                    >
+                                        Delete
+                                    </Button>
+                                    <Button onClick={() => setConfirming(undefined)}>Cancel</Button>
+                                </div>
+                            )}
+                            {error && <p role="alert">{error}</p>}
+                        </div>
                     </section>
                 )}
             </div>

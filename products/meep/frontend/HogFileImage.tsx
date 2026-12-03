@@ -1,6 +1,8 @@
+import './hogResources.scss'
+
 import { useEffect, useState } from 'react'
 
-import { Button } from '@posthog/quill'
+import { ToggleGroup, ToggleGroupItem } from '@posthog/quill'
 
 const widths: Record<number, string> = {
     0: 'max-w-full max-h-[520px]',
@@ -18,15 +20,25 @@ export function HogFileImage({ blob, path }: { blob: Blob; path: string }): JSX.
         return () => URL.revokeObjectURL(url)
     }, [blob])
     return (
-        <div className="my-3">
-            <div className="mb-2 flex gap-1">
+        <div className="MeepImageView">
+            <ToggleGroup
+                variant="outline"
+                size="sm"
+                aria-label="Zoom"
+                value={[String(zoom)]}
+                onValueChange={(next: string[]) => {
+                    if (next[0]) {
+                        setZoom(Number(next[0]))
+                    }
+                }}
+            >
                 {[0, 50, 100, 200, 400].map((n) => (
-                    <Button key={n} aria-pressed={zoom === n} onClick={() => setZoom(n)}>
+                    <ToggleGroupItem key={n} value={String(n)}>
                         {n ? n + '%' : 'Fit'}
-                    </Button>
+                    </ToggleGroupItem>
                 ))}
-            </div>
-            <div className="overflow-auto">
+            </ToggleGroup>
+            <div className="MeepImageView__stage" data-zoom={zoom}>
                 {url && <img src={url} alt={path.split('/').at(-1)} className={widths[zoom]} />}
             </div>
         </div>

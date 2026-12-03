@@ -1,5 +1,7 @@
 import './meepArt.scss'
 
+import { useState } from 'react'
+
 import astronaut from '../desktop/apps/meep/assets/max/astronaut.png'
 import beanie from '../desktop/apps/meep/assets/max/beanie.png'
 import bigfoot from '../desktop/apps/meep/assets/max/bigfoot.png'
@@ -62,6 +64,7 @@ export function HogPortrait({
     topic: { id: string; icon?: { hedgehog: string; color?: string } | null }
     size: number
 }): JSX.Element {
+    const [glancing, setGlancing] = useState(false)
     const slugs = portraitSlugs
     const saved = topic.icon?.hedgehog
     let slug = saved ?? slugs[parseInt(topic.id.slice(0, 2), 16) % 16]
@@ -73,13 +76,17 @@ export function HogPortrait({
         slug = slugs[Number(hash % BigInt(slugs.length))]
     }
     return (
-        <img
-            src={portraits[slug]}
-            width={size}
-            height={size}
-            alt=""
-            data-meep-portrait={slug}
-            className="MeepPortrait shrink-0 object-contain"
-        />
+        <>
+            <img
+                src={portraits[slug]}
+                width={size}
+                height={size}
+                alt=""
+                data-meep-portrait={slug}
+                className="MeepPortrait shrink-0 object-contain"
+                onPointerEnter={() => setGlancing(true)}
+            />
+            {glancing && <span className="MeepPreload" data-meep-preload={slug} aria-hidden />}
+        </>
     )
 }

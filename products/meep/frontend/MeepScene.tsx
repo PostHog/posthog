@@ -3,19 +3,21 @@ import './meepWorkspace.scss'
 import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 
-import { IconBell, IconFolder, IconPlus } from '@posthog/icons'
+import { IconArchive, IconBell, IconFolder, IconPlus } from '@posthog/icons'
 import { Button } from '@posthog/quill'
 
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { stripMarkdown } from 'lib/utils/markdown'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
 
-import floatingHog from '../desktop/apps/meep/assets/needs/float-1.png'
+import { HogFloat } from './HogFloat'
 import { FirstHog, HogForm } from './HogForm'
 import { HogList } from './HogList'
+import { HogLoading } from './HogLoading'
 import { HogPortrait } from './HogPortrait'
 import { HogSection, hogContext, hogUrl, sectionItems, sections } from './hogSections'
 import { HogWorkspace } from './HogWorkspace'
@@ -55,22 +57,22 @@ function MeepHome({ project, area }: { project: number; area?: string }): JSX.El
         <div className="MeepLanding">
             <header className="MeepHomeBar">
                 <h1>
-                    {area === 'hogs' ? <IconFolder /> : <IconBell />}
-                    {area === 'hogs' ? 'Your Hogs' : 'Needs you'}
+                    {area === 'hogs' ? <IconFolder /> : area === 'archived' ? <IconArchive /> : <IconBell />}
+                    {area === 'hogs' ? 'Your Hogs' : area === 'archived' ? 'Archived Hogs' : 'Needs you'}
                 </h1>
                 <Button size="sm" variant="outline" render={<LinkPrimitive to={urls.meep() + '?area=new'} />}>
                     <IconPlus />
                     New Hog
                 </Button>
             </header>
-            {area === 'hogs' ? (
+            {area === 'hogs' || area === 'archived' ? (
                 <div className="MeepSection">
-                    <HogList project={project} />
+                    <HogList project={project} archived={area === 'archived'} />
                 </div>
             ) : (
                 <div className="MeepAttention">
                     {!hogs ? (
-                        <p role="status">Loading Hogs…</p>
+                        <HogLoading label="Loading Hogs…" />
                     ) : waiting.length ? (
                         waiting.map(({ context, items }) => (
                             <section className="MeepAttention__group" key={context.topic.id}>
@@ -94,11 +96,14 @@ function MeepHome({ project, area }: { project: number; area?: string }): JSX.El
                                                     <strong>{entry.label}</strong>
                                                 </Link>
                                                 <p>
-                                                    {task?.input_question ??
-                                                        reason ??
-                                                        task?.result ??
-                                                        task?.instructions ??
-                                                        thread?.summary}
+                                                    {stripMarkdown(
+                                                        task?.input_question ??
+                                                            reason ??
+                                                            task?.result ??
+                                                            task?.instructions ??
+                                                            thread?.summary ??
+                                                            ''
+                                                    )}
                                                 </p>
                                             </div>
                                             <Link to={target} className="MeepAttention__review">
@@ -111,7 +116,7 @@ function MeepHome({ project, area }: { project: number; area?: string }): JSX.El
                         ))
                     ) : (
                         <div className="MeepQuiet">
-                            <img src={floatingHog} className="MeepFloat" width={188} alt="" />
+                            <HogFloat size={188} />
                             <h2>Nothing needs you</h2>
                             <p>Your Hogs are working on their own.</p>
                         </div>
@@ -145,7 +150,7 @@ function MeepScene({ id }: { id?: string }): JSX.Element {
                     <MeepHome key={currentTeamId} project={currentTeamId} area={area} />
                 )
             ) : (
-                <p role="status">Loading project…</p>
+                <HogLoading label="Loading project…" />
             )}
         </SceneContent>
     )

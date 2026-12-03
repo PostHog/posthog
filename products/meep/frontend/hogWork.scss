@@ -10,7 +10,7 @@
     cursor: pointer;
     background: transparent;
     border: 0;
-    border-bottom: 1px solid var(--color-border-primary);
+    border-radius: 6px;
 
     &:hover {
         background: var(--color-bg-fill-button-tertiary-hover);
@@ -29,32 +29,47 @@
     }
 }
 
-.MeepWorkMark {
+.MeepTaskMark {
     display: inline-grid;
     flex: none;
     place-items: center;
-    width: 13px;
-    height: 13px;
-    border: 1.5px solid var(--color-text-tertiary);
+    width: 14px;
+    height: 14px;
+    color: var(--color-text-tertiary);
+    border: 1.5px solid currentColor;
     border-radius: 50%;
 
-    &[data-column='InProgress'],
-    &[data-column='NeedsYou'] {
-        border-color: var(--color-text-warning);
+    svg {
+        width: 10px;
+        height: 10px;
+        color: white;
     }
 
-    &[data-column='InProgress']::after,
-    &[data-column='NeedsYou']::after {
-        width: 5px;
-        height: 5px;
+    &[data-state='InProgress'] {
+        color: var(--color-text-warning);
+    }
+
+    &[data-state='NeedsYou'] {
+        color: var(--link);
+    }
+
+    &[data-state='InProgress']::after,
+    &[data-state='NeedsYou']::after {
+        width: 6px;
+        height: 6px;
         content: '';
-        background: var(--color-text-warning);
+        background: currentColor;
         border-radius: 50%;
     }
 
-    &[data-column='Done']::after {
-        font-size: 9px;
-        content: '✓';
+    &[data-state='Done'] {
+        background: var(--color-text-success);
+        border-color: var(--color-text-success);
+    }
+
+    &[data-state='Failed'] {
+        background: var(--color-text-error);
+        border-color: var(--color-text-error);
     }
 }
 
@@ -103,20 +118,20 @@
     overflow-x: auto;
 
     .MeepWorkGroup {
-        flex: 2 0 165px;
-        container-type: inline-size;
+        flex: 0 0 272px;
         padding: 6px;
         background: var(--color-bg-surface-secondary);
         border-radius: 10px;
+    }
 
-        &[data-empty] {
-            flex: 1 0 115px;
-        }
+    .MeepGroupChevron {
+        display: none;
     }
 
     .MeepWorkGroup__heading {
         gap: 4px;
         padding-inline: 3px;
+        cursor: default;
     }
 
     .MeepWorkGroup > .MeepWorkRow {
@@ -130,7 +145,7 @@
         border: 1px solid var(--color-border-primary);
         border-radius: 8px;
 
-        .MeepWorkMark {
+        .MeepTaskMark {
             margin-top: 3px;
         }
 
@@ -152,19 +167,6 @@
 
     .MeepWorkGroup > .MeepWorkEmpty {
         padding-left: 12px;
-    }
-
-    @media (max-width: 600px) {
-        .MeepWorkGroup:not([data-empty]) {
-            flex-basis: 215px;
-        }
-    }
-
-    @container (max-width: 154px) {
-        .MeepWorkGroup__heading small,
-        .MeepGroupChevron {
-            display: none;
-        }
     }
 }
 
@@ -194,44 +196,11 @@
     }
 }
 
-.MeepWorkAttempt {
-    padding: 10px 0;
-    border-top: 1px solid var(--color-border-primary);
-
-    header,
-    summary {
-        margin-bottom: 5px;
-    }
-
-    summary {
-        cursor: pointer;
-    }
-
-    small {
-        color: var(--color-text-tertiary);
-    }
-}
-
-.MeepWorkStep {
-    padding-left: 12px;
-    margin-left: 8px;
-    border-left: 1px solid var(--color-border-primary);
-
-    pre {
-        max-height: 260px;
-        padding: 8px;
-        overflow: auto;
-        font-size: 12px;
-        background: var(--color-bg-fill-secondary);
-    }
-}
-
 .MeepWorkReview {
     display: flex;
-    gap: 8px;
+    gap: 10px;
     align-items: center;
-    padding: 6px 0;
-    border-bottom: 1px solid var(--color-border-primary);
+    padding: 8px 0;
 }
 
 .MeepWorkReviewTitle {
@@ -243,98 +212,7 @@
 .MeepTaskDetail {
     display: flex;
     flex-direction: column;
-    gap: 18px;
-}
-
-.MeepTaskDetail h4 {
-    margin: 0 0 6px;
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--color-text-tertiary);
-}
-
-.MeepTaskHeading,
-.MeepTaskTrail,
-.MeepTaskTrail a {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-}
-
-.MeepTaskHeading h3 {
-    margin: 0;
-    font-size: 16px;
-}
-
-.MeepTaskTrail a {
-    min-width: 0;
-    font-size: 12px;
-    color: var(--color-text-tertiary);
-}
-
-.MeepTaskTrail svg,
-.MeepRelatedRow svg {
-    flex: none;
-    width: 14px;
-    height: 14px;
-}
-
-.MeepTaskBrief {
-    align-self: flex-end;
-    max-width: 90%;
-    padding: 8px 12px;
-    background: var(--color-bg-fill-secondary);
-    border-radius: 12px;
-}
-
-.MeepTaskBrief p:last-child,
-.MeepTaskResult p:last-child {
-    margin-bottom: 0;
-}
-
-.MeepTaskResult {
-    padding: 6px 0;
-    font-size: 14px;
-    line-height: 1.55;
-}
-
-.MeepRelatedGroup {
-    border-block: 1px solid var(--color-border-primary);
-}
-
-.MeepRelatedRow {
-    display: flex;
-    gap: 9px;
-    align-items: center;
-    padding: 8px 6px;
-    color: var(--color-text-primary);
-
-    &:hover {
-        background: var(--color-bg-fill-button-tertiary-hover);
-    }
-
-    & + & {
-        border-top: 1px solid var(--color-border-primary);
-    }
-
-    > span:nth-child(2) {
-        flex: 1;
-    }
-
-    strong,
-    small {
-        display: block;
-    }
-
-    strong {
-        font-size: 13px;
-        font-weight: 500;
-    }
-
-    small,
-    svg {
-        color: var(--color-text-tertiary);
-    }
+    gap: 14px;
 }
 
 .MeepSubtaskMark {
@@ -354,6 +232,15 @@
     font-size: 17px;
 }
 
+.MeepRoutineHead small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepWorkDetail p.MeepMuted {
+    color: var(--muted-foreground);
+}
+
 .MeepRoutineCard {
     width: 100%;
     padding: 10px 12px;
@@ -361,7 +248,7 @@
     cursor: pointer;
     background: transparent;
     border: 0;
-    border-bottom: 1px solid var(--color-border-primary);
+    border-radius: 8px;
 
     &:hover {
         background: var(--color-bg-fill-button-tertiary-hover);
@@ -395,7 +282,7 @@
     width: 30px;
     height: 30px;
     color: var(--color-text-tertiary);
-    background: var(--color-bg-fill-secondary);
+    background: var(--fill-hover);
     border: 1px solid var(--color-border-primary);
     border-radius: 8px;
 }
@@ -415,22 +302,8 @@
     border-radius: 50%;
 }
 
-.MeepRoutineStatus[data-on='true']::before,
-.MeepWorkMark[data-column='Done'] {
+.MeepRoutineStatus[data-on='true']::before {
     background: var(--color-text-success);
-}
-
-.MeepWorkMark[data-column='Done'] {
-    color: white;
-    border-color: var(--color-text-success);
-}
-
-.MeepWorkMark[data-column='NeedsYou'] {
-    border-color: var(--blue-500, #3483d0);
-}
-
-.MeepWorkMark[data-column='NeedsYou']::after {
-    background: var(--blue-500, #3483d0);
 }
 
 .MeepWorkFlow li > div {
@@ -482,7 +355,8 @@
 }
 
 .MeepTaskTools [aria-pressed='true'] {
-    background: var(--color-bg-fill-secondary);
+    color: var(--foreground);
+    background: var(--fill-selected);
 }
 
 .MeepTaskDisplay {
@@ -543,7 +417,7 @@
     padding: 8px;
     text-align: left;
     cursor: pointer;
-    border-bottom: 1px solid var(--color-border-primary);
+    border-radius: 8px;
 
     &:hover {
         background: var(--color-bg-fill-button-tertiary-hover);
@@ -563,11 +437,19 @@
 .MeepReportIcon {
     position: relative;
     display: grid;
+    flex: none;
     place-items: center;
     width: 30px;
     height: 30px;
-    background: var(--color-bg-fill-secondary);
+    color: var(--color-text-tertiary);
+    background: var(--fill-hover);
+    border: 1px solid var(--color-border-primary);
     border-radius: 8px;
+}
+
+.MeepReportIcon svg {
+    width: 16px;
+    height: 16px;
 }
 
 .MeepReportIcon[data-unseen='true']::after {
@@ -588,6 +470,16 @@
     min-width: 0;
 }
 
+.MeepReportText strong {
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.MeepReportText small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
 .MeepReportText strong,
 .MeepReportText small,
 .MeepWorkReview small {
@@ -605,43 +497,259 @@
     min-width: 0;
 }
 
-.MeepTaskTrail a span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+.MeepCreateForm {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: min(100%, 720px);
+    margin-inline: auto;
 }
 
-.MeepTaskActivity {
-    padding-block: 8px;
-    border-block-start: 1px solid var(--color-border-primary);
+.MeepCreateForm header h3 {
+    margin: 0 0 2px;
+    font-size: 15px;
+    font-weight: 600;
 }
 
-.MeepTaskActivity ol {
-    display: grid;
-    gap: 10px;
-    padding: 8px 0;
+.MeepCreateForm header p {
     margin: 0;
-    list-style: none;
+    font-size: 13px;
+    color: var(--muted-foreground);
 }
 
-.MeepTaskActivity li {
+.MeepCreateForm footer {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px 12px;
-    align-items: baseline;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
 }
 
-.MeepTaskActivity time {
-    font-size: 12px;
-    color: var(--color-text-secondary);
+.MeepCreateForm footer [role='alert'] {
+    flex: 1 1 100%;
+    margin: 0;
+    color: var(--destructive);
 }
 
-.MeepTaskResult,
-.MeepWorkAttempt {
+.MeepCreateForm kbd {
+    padding: 0 4px;
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 16px;
+    background: color-mix(in sRGB, currentColor 6%, transparent);
+    border-radius: 3px;
+}
+
+.MeepTaskTurn {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
     min-width: 0;
     overflow-wrap: anywhere;
 }
 
-.MeepTaskResult .LemonMarkdown {
-    overflow-x: auto;
+.MeepTaskTurn__meta,
+.MeepTaskNote {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepTaskTurn__meta--end {
+    justify-content: flex-end;
+    padding-right: 10px;
+}
+
+.MeepTaskSteps [data-slot='collapsible-trigger'] {
+    padding-inline: 0;
+}
+
+.MeepTaskDetail th {
+    white-space: nowrap;
+}
+
+.MeepTaskSteps {
+    font-size: 12.5px;
+    color: var(--muted-foreground);
+}
+
+.MeepTaskSteps ol {
+    display: grid;
+    gap: 8px;
+    padding: 6px 0 4px 22px;
+    margin: 0;
+    list-style: none;
+}
+
+.MeepTaskSteps li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: baseline;
+    color: var(--foreground);
+}
+
+.MeepTaskStep {
+    padding-left: 22px;
+}
+
+.MeepTaskStep > summary {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 24px;
+    color: var(--foreground);
+    list-style: none;
+    cursor: pointer;
+}
+
+.MeepTaskStep > summary::-webkit-details-marker {
+    display: none;
+}
+
+.MeepTaskStep > summary svg {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--muted-foreground);
+    transition: transform 120ms ease;
+}
+
+.MeepTaskStep[open] > summary svg {
+    transform: rotate(90deg);
+}
+
+.MeepTaskStep > summary small {
+    color: var(--muted-foreground);
+}
+
+.MeepTaskStep pre {
+    max-height: 260px;
+    padding: 8px 10px;
+    margin: 4px 0 8px 18px;
+    overflow: auto;
+    font-size: 12px;
+    color: var(--foreground);
+    background: var(--fill-hover);
+    border-radius: 6px;
+}
+
+.MeepTaskDecision {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.MeepTaskDecision__ask,
+.MeepTaskDecision__label {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.MeepTaskDecision__label {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepTaskDecision__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-end;
+}
+
+.MeepTaskDecision__actions > small,
+.MeepTaskDecision__always {
+    margin-right: auto;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepTaskDecision__always {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.MeepTaskDecision .MeepWorkReview {
+    padding: 4px 0;
+    border: 0;
+}
+
+.MeepTaskModel {
+    padding-inline: 6px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .MeepTaskStep > summary svg {
+        transition: none;
+    }
+}
+
+.MeepRoutineControls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    align-items: center;
+}
+
+.MeepMuted {
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.MeepWorkDetail [role='alert'] {
+    margin: 0;
+    font-size: 13px;
+    color: var(--destructive);
+}
+
+.MeepTaskHint {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 8px 12px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--muted-foreground);
+    background: var(--fill-hover);
+    border-radius: 8px;
+}
+
+.MeepTaskHint > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+}
+
+.MeepDesk__page:has(> .MeepTaskDetail) {
+    padding-inline: 0;
+}
+
+.MeepDesk__page > .MeepTaskDetail {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 760px;
+    padding-inline: clamp(14px, 3.2vw, 42px);
+}
+
+#meep-task-composer {
+    padding-inline: 0;
+}
+
+#meep-task-composer > .MeepSectionComposer {
+    box-sizing: border-box;
+    max-width: 760px;
+    padding-inline: clamp(14px, 3.2vw, 42px);
 }

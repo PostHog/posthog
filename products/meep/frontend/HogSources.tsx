@@ -1,5 +1,6 @@
 import './meepWorkspace.scss'
 import './hogResources.scss'
+import './hogWork.scss'
 
 import { useValues } from 'kea'
 import { useState } from 'react'
@@ -11,6 +12,7 @@ import { Button } from '@posthog/quill'
 import { Link } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
+import { HogFloat } from './HogFloat'
 import { currentFacts, hogContext, hogUrl } from './hogSections'
 import { HogSourceIcon } from './HogSourceIcon'
 import { HogSourcePicker } from './HogSourcePicker'
@@ -144,11 +146,14 @@ export function HogSources({
         <section className="MeepSources MeepSection">
             {header ? createPortal(add, header) : add}
             {!watches.length ? (
-                <div className="MeepSourceGroup MeepSourceEmpty">
-                    <strong>No sources yet</strong>
-                    <p className="mb-0 text-muted">
-                        Add a dashboard, flag, channel or repository the agent should read.
-                    </p>
+                <div className="MeepWorkZero">
+                    <HogFloat size={112} />
+                    <h3>No sources yet</h3>
+                    <p>Add a dashboard, flag, channel or repository the agent should read.</p>
+                    <Button variant="outline" onClick={() => setPicking(true)}>
+                        <IconPlus />
+                        Add source
+                    </Button>
                 </div>
             ) : (
                 [...new Set(watches.map((w) => w.connection))]

@@ -4,6 +4,7 @@ import './hogReports.scss'
 import { useActions } from 'kea'
 import { router } from 'kea-router'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import {
     IconBolt,
@@ -14,9 +15,11 @@ import {
     IconSearch,
     IconChevronRight,
     IconPlay,
+    IconPlus,
 } from '@posthog/icons'
 import { Button, Switch } from '@posthog/quill'
 
+import { useEventListener } from 'lib/hooks/useEventListener'
 import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
@@ -29,11 +32,15 @@ import {
 } from 'products/workflows/frontend/generated/api'
 import type { HogInvocationResultApi } from 'products/workflows/frontend/generated/api.schemas'
 
+import { HogComposerFrame } from './HogChatComposer'
+import { HogFloat } from './HogFloat'
+import { HogLoading } from './HogLoading'
 import { hogUrl } from './hogSections'
 import { Routine, Scout, WorkProps, useWorkRead, useWorkState, variantName } from './hogWorkState'
 import { meepLogic } from './meepLogic'
 import { replicaUrl } from './replica'
 import { useHogCommand } from './useHogCommand'
+import { useHogHeaderActions } from './useHogHeaderActions'
 
 interface WorkflowDetails {
     manual_run_allowed: boolean
@@ -127,11 +134,17 @@ function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
                 </span>
                 <div>
                     <h3>{routine.name}</h3>
-                    <small>{details.data ? (details.data.enabled ? 'Active' : 'Off') : ''}</small>
+                    <small>
+                        {[
+                            details.data?.trigger || routine.trigger,
+                            details.data && (details.data.enabled ? 'On' : 'Off'),
+                        ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                    </small>
                 </div>
             </header>
-            <p>{details.data?.trigger || routine.trigger}</p>
-            <div className="flex flex-wrap gap-2">
+            <div className="MeepRoutineControls">
                 <Button
                     variant="outline"
                     size="sm"
@@ -211,7 +224,7 @@ function RoutinePage(props: WorkProps & { routine: Routine }): JSX.Element {
                           <Link to={urls.workflow(routine.external_id, 'invocations')}>View in Workflows</Link>
                       </details>
                   ))
-                : !historyError && <p>No recent runs.</p>}
+                : !historyError && <p className="MeepMuted">No recent runs.</p>}
             {(failure || details.error || historyError) && (
                 <p role="alert">
                     {failure || details.error || historyError}{' '}
@@ -242,7 +255,7 @@ function ScoutPage(props: WorkProps & { scout: Scout }): JSX.Element {
                 </span>
                 <div>
                     <h3>{scout.name}</h3>
-                    <small>Scout</small>
+                    <small>Scout · {scout.enabled ? 'On' : 'Off'}</small>
                 </div>
             </header>
             <div className="MeepReportDetail__controls">
@@ -307,17 +320,67 @@ function ScoutPage(props: WorkProps & { scout: Scout }): JSX.Element {
                     )
                 })}
             </div>
-            {!scout.reports?.length && <p>No findings yet.</p>}
+            {!scout.reports?.length && <p className="MeepMuted">No findings yet.</p>}
             {error && <p role="alert">{error}</p>}
         </article>
     )
 }
-export function HogRoutines(props: WorkProps): JSX.Element {
-    const state = useWorkState(props.project, props.hog)
+function NewRoutine(props: WorkProps): JSX.Element {
     const { run, busy, error } = useHogCommand(props.project, props.hog)
     const [prompt, setPrompt] = useState('')
+    const field = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+        field.current?.focus()
+    }, [])
+    useEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !busy) {
+            event.preventDefault()
+            props.onItem(null)
+        }
+    })
+    const create = async (): Promise<void> => {
+        if (
+            prompt.trim() &&
+            (await run({
+                kind: 'Chat',
+                message_id: crypto.randomUUID(),
+                task_id: crypto.randomUUID(),
+                text: 'Create a PostHog workflow for this Hog: ' + prompt.trim(),
+            }))
+        ) {
+            router.actions.push(hogUrl(props.hog))
+        }
+    }
+    return (
+        <section className="MeepCreateForm">
+            <header>
+                <h3>New routine</h3>
+                <p>The Hog sets up a PostHog workflow and reports back in chat.</p>
+            </header>
+            <HogComposerFrame
+                value={prompt}
+                onChange={setPrompt}
+                onSubmit={() => void create()}
+                placeholder="Describe the routine and when it should run"
+                busy={busy}
+                submitLabel="Create routine"
+                textAreaRef={field}
+            />
+            <footer>
+                {error && <p role="alert">{error}</p>}
+                <Button size="sm" disabled={busy} onClick={() => props.onItem(null)}>
+                    <kbd>Esc</kbd> Cancel
+                </Button>
+            </footer>
+        </section>
+    )
+}
+
+export function HogRoutines(props: WorkProps): JSX.Element {
+    const state = useWorkState(props.project, props.hog)
+    const header = useHogHeaderActions()
     if (!state) {
-        return <p>Loading routines…</p>
+        return <HogLoading label="Loading routines…" />
     }
     const routines = (state.topic.routines ?? []).filter((r) => r.backend === 'posthog')
     const routine = routines.find((r) => r.id === props.item)
@@ -329,46 +392,31 @@ export function HogRoutines(props: WorkProps): JSX.Element {
         return <ScoutPage {...props} key={scout.id} scout={scout} />
     }
     if (props.item === 'new') {
+        return <NewRoutine {...props} />
+    }
+    if (!routines.length && !state.scouts?.length) {
         return (
-            <form
-                className="space-y-3"
-                onSubmit={async (e) => {
-                    e.preventDefault()
-                    if (
-                        prompt.trim() &&
-                        (await run({
-                            kind: 'Chat',
-                            message_id: crypto.randomUUID(),
-                            task_id: crypto.randomUUID(),
-                            text: 'Create a PostHog workflow for this Hog: ' + prompt.trim(),
-                        }))
-                    ) {
-                        router.actions.push(hogUrl(props.hog))
-                    }
-                }}
-            >
-                <label>
-                    Describe the routine and when it should run
-                    <textarea
-                        className="block w-full rounded border p-2"
-                        rows={4}
-                        value={prompt}
-                        onChange={(e) => setPrompt(e.target.value)}
-                    />
-                </label>
-                <div className="flex gap-2">
-                    <Button onClick={() => props.onItem(null)}>Cancel</Button>
-                    <Button type="submit" disabled={busy || !prompt.trim()}>
-                        Create
-                    </Button>
-                </div>
-                {error && <p role="alert">{error}</p>}
-            </form>
+            <section className="MeepWorkZero">
+                <HogFloat size={112} />
+                <h3>No routines yet</h3>
+                <p>Routines and Scouts run on a schedule and report back to this Hog.</p>
+                <Button variant="outline" onClick={() => props.onItem('new')}>
+                    <IconPlus />
+                    New routine
+                </Button>
+            </section>
         )
     }
     return (
         <section className="space-y-3">
-            <Button onClick={() => props.onItem('new')}>New routine</Button>
+            {header &&
+                createPortal(
+                    <Button size="sm" variant="outline" onClick={() => props.onItem('new')}>
+                        <IconPlus />
+                        New routine
+                    </Button>,
+                    header
+                )}
             {!!state.scouts?.length && (
                 <div>
                     <h4>Scouts</h4>
@@ -415,7 +463,6 @@ export function HogRoutines(props: WorkProps): JSX.Element {
                     ))}
                 </div>
             )}
-            {!routines.length && !state.scouts?.length && <p>No scouts or routines yet.</p>}
         </section>
     )
 }

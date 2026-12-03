@@ -1,4 +1,5 @@
 .MeepKnowledge[data-section='mission'],
+.MeepKnowledge[data-section='facts'],
 .MeepKnowledge[data-section='rules'] {
     width: 100%;
     max-width: 720px;
@@ -45,4 +46,60 @@
     &[data-status='off']::before {
         background: var(--color-text-warning);
     }
+}
+
+.MeepKnowledge .MeepCard p.MeepMission {
+    color: var(--foreground);
+}
+
+.MeepFactDetail {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.MeepFactDetail h2 {
+    font-size: 17px;
+    line-height: 1.45;
+}
+
+.MeepFactDetail__credit {
+    margin: 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepFactDetail .MeepActions {
+    justify-content: flex-start;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) {
+    padding: 4px;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepRecord,
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepDetailRow {
+    padding-inline: 12px;
+    border-radius: 9px;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepDetailRow {
+    padding-left: 56px;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepDetailRow .MeepRowGlyph {
+    left: 12px;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepRecord:hover,
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepDetailRow:hover {
+    background: var(--fill-hover);
+}
+
+.MeepKnowledge .MeepCard > .MeepRecord .MeepDetailRow:hover {
+    background: transparent;
+}
+
+.MeepKnowledge .MeepCard:has(.MeepRowGlyph) > .MeepRecord + .MeepRecord {
+    border-top: 0;
 }

@@ -492,6 +492,11 @@ describe('todayShellLogic', () => {
 
         logic.actions.pickPane('analytics')
         expect(logic.values.sidebarVisible).toBe(true)
+
+        router.actions.push('/project/1/meep')
+        logic.actions.setSidebarOpen(true)
+        router.actions.push('/project/1/meep/hogs/a')
+        expect(logic.values.sidebarVisible).toBe(true)
     })
     it('keeps the rail on narrow windows and opens the sidebar as a drawer that closes on navigation', () => {
         const originalWidth = window.innerWidth

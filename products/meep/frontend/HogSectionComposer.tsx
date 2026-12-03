@@ -55,7 +55,7 @@ export function HogSectionComposer({
     if (fileSelected) {
         placeholder = 'Ask about this file'
         subject = {
-            label: item,
+            label: item.split('/').at(-1) || item,
             text: async () => {
                 const file = files.value?.find((f) => f.path === item)
                 if (!file) {
@@ -91,6 +91,9 @@ export function HogSectionComposer({
             inbox: 'Discuss this report',
         }
         placeholder = prompts[section] ?? placeholder
+        if (section === 'routines' && state.scouts?.some((scout) => scout.id === item)) {
+            placeholder = 'Ask to change this Scout'
+        }
     }
     return (
         <div className="MeepSectionComposer">
@@ -99,6 +102,7 @@ export function HogSectionComposer({
                 project={project}
                 hog={hog}
                 draft=""
+                draftScope={[hog, section, item ?? ''].join(':')}
                 refresh={refresh}
                 waiting={conversation(snapshot).some((message) => message.waiting)}
                 hogNames={Object.values(hogs)

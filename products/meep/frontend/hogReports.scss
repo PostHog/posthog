@@ -80,3 +80,26 @@
 .MeepScoutFinding__preview p {
     margin: 0;
 }
+
+@container meep-scene (max-width: 560px) {
+    .MeepReportDetail__head h2 {
+        font-size: 17px;
+    }
+}
+
+.MeepReportDetail__meta {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    margin: -4px 0 0;
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepUnread {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    background: var(--color-text-warning);
+    border-radius: 50%;
+}

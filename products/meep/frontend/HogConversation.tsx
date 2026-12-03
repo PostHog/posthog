@@ -15,6 +15,7 @@ import {
     IconRewind,
     IconDirectedGraph,
     IconCheck,
+    IconBell,
 } from '@posthog/icons'
 import {
     Button,
@@ -28,7 +29,7 @@ import {
 
 import { IconLink } from 'lib/lemon-ui/icons'
 import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
-import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
 
 import {
@@ -38,16 +39,18 @@ import {
     QUILL_ASSISTANT_PROSE_CLASS,
     QuillCopyButton,
     QuillFooterButton,
-    QuillFooterTimestamp,
 } from 'products/posthog_ai/frontend/api/primitives'
 
-import { ChatUserText, useChatMarkdown } from './chatMarkdown'
+import { ChatAttachment } from './ChatAttachment'
+import { ChatUserText, splitUserText, useChatMarkdown } from './chatMarkdown'
 import { chatReferences, type ChatReference } from './chatReferences'
 import { HogChatActivity } from './HogChatActivity'
 import { HogChatComposer } from './HogChatComposer'
 import { HogChatRun } from './HogChatRun'
 import { HogChatTasks } from './HogChatTasks'
+import { HogLoading } from './HogLoading'
 import { hogContext, hogUrl, sectionItems } from './hogSections'
+import { HogTime } from './HogTime'
 import { meepLogic } from './meepLogic'
 import { conversation } from './replica'
 import { useHogCommand } from './useHogCommand'
@@ -122,7 +125,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     const messages = snapshot && conversation(snapshot)
     const [hideBriefing, setHideBriefing] = useState(false)
     const target = typeof searchParams.item === 'string' ? searchParams.item : undefined
-    const hasFileLink = messages?.some((message) => !message.fromUser && message.text.includes(']('))
+    const hasFileLink = messages?.some((message) =>
+        message.fromUser ? message.text.includes('File · ') : message.text.includes('](')
+    )
     const files = useHogFiles(project, hog, Boolean(hasFileLink))
     const markdown = useChatMarkdown(hog, files.value)
     const lastId = messages?.at(-1)?.id
@@ -148,7 +153,7 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                 {error} <Button onClick={refresh}>Retry</Button>
             </div>
         ) : (
-            <p role="status">Loading conversation…</p>
+            <HogLoading label="Loading conversation…" />
         )
     }
     if (!snapshot || !messages) {
@@ -156,6 +161,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     }
     const session = snapshot.state.tasks?.filter((task) => task.assignment === 'ChatAnswer').at(-1)
     const references = chatReferences(snapshot, messages)
+    const userParts = new Map(
+        messages.filter((message) => message.fromUser).map((message) => [message.id, splitUserText(message.text)])
+    )
     const needs = sectionItems(hogContext(snapshot), 'needs').filter((item) => item.id !== session?.id)
     const waitingThread = messages.filter((message) => message.waiting).at(-1)?.thread
     const waiting = Boolean(waitingThread)
@@ -168,9 +176,9 @@ export function HogConversation({ project, hog }: { project: number; hog: string
     return (
         <section ref={chat} className="MeepChat" aria-label="Conversation">
             <ChatMessageScrollerProvider autoScroll={!target} defaultScrollPosition={target ? 'start' : 'end'}>
-                <ChatMessageScroller className="flex-1">
+                <ChatMessageScroller className="MeepChat__scroller flex-1">
                     <ChatMessageScrollerViewport tabIndex={0} className="MeepChat__transcript">
-                        <ChatMessageScrollerContent aria-label="Messages" className="px-1 py-4">
+                        <ChatMessageScrollerContent aria-label="Messages" className="MeepChat__column py-4">
                             {!messages.length && (
                                 <div className="py-2">
                                     <strong>Work with @{snapshot.state.topic.name}</strong>
@@ -190,9 +198,25 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                     className="group/meep-turn focus-visible:outline"
                                 >
                                     {message.fromUser ? (
-                                        <QuillHumanBubble>
-                                            <ChatUserText text={message.text} hog={hog} />
-                                        </QuillHumanBubble>
+                                        <>
+                                            {userParts.get(message.id)!.body && (
+                                                <QuillHumanBubble>
+                                                    <ChatUserText text={message.text} />
+                                                </QuillHumanBubble>
+                                            )}
+                                            {userParts.get(message.id)!.attachments.length > 0 && (
+                                                <div className="MeepChatAttachments">
+                                                    {userParts.get(message.id)!.attachments.map((path) => (
+                                                        <ChatAttachment
+                                                            key={path}
+                                                            hog={hog}
+                                                            path={path}
+                                                            file={files.value?.find((entry) => entry.path === path)}
+                                                        />
+                                                    ))}
+                                                </div>
+                                            )}
+                                        </>
                                     ) : (
                                         <QuillAssistantBubble>
                                             {message.text.includes('](') ? (
@@ -210,9 +234,19 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                             )}
                                         </QuillAssistantBubble>
                                     )}
-                                    <ChatMessageFooter className={message.fromUser ? 'justify-end' : undefined}>
-                                        {message.at && <QuillFooterTimestamp time={Date.parse(message.at)} />}
-                                        <div className="inline-flex opacity-0 group-hover/meep-turn:opacity-100 group-focus-within/meep-turn:opacity-100">
+                                    <ChatMessageFooter
+                                        className={message.fromUser ? 'MeepChatFooter justify-end' : 'MeepChatFooter'}
+                                    >
+                                        {message.fromUser ? null : message.at ? <HogTime time={message.at} /> : null}
+                                        {!message.fromUser && message.replyThread && (
+                                            <HogChatRun
+                                                project={project}
+                                                hog={hog}
+                                                thread={message.replyThread}
+                                                refresh={refresh}
+                                            />
+                                        )}
+                                        <div className="MeepChatFooter__actions">
                                             <QuillCopyButton label="Copy message" value={message.text} />
                                             <QuillFooterButton
                                                 label="Copy message link"
@@ -229,7 +263,8 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                                                 </QuillFooterButton>
                                             )}
                                         </div>
-                                        {message.replyThread && (
+                                        {message.fromUser && message.at && <HogTime time={message.at} />}
+                                        {message.fromUser && message.replyThread && (
                                             <HogChatRun
                                                 project={project}
                                                 hog={hog}
@@ -269,99 +304,110 @@ export function HogConversation({ project, hog }: { project: number; hog: string
                     </ChatMessageScrollerViewport>
                 </ChatMessageScroller>
             </ChatMessageScrollerProvider>
-            {needs.length > 0 && !hideBriefing && (
-                <div className="my-2 flex items-center gap-2 rounded border p-2">
-                    <strong>Needs you</strong>
-                    <span>{needs.length} waiting</span>
-                    <Link to={hogUrl(hog, 'needs')}>Review</Link>
-                    <Button size="sm" onClick={() => setHideBriefing(true)}>
-                        Not now
-                    </Button>
-                </div>
-            )}
-            {session?.column === 'NeedsYou' && session.action && (
-                <div className="my-2 rounded border p-3">
-                    <p>The agent asks for your OK</p>
-                    <strong>{session.action.label}</strong>
-                    <div className="mt-2 flex gap-2">
+            <div className="MeepChat__column MeepChat__footer">
+                {needs.length > 0 && !hideBriefing && (
+                    <div className="MeepChatBriefing" role="status">
+                        <IconBell />
+                        <strong>Needs you</strong>
+                        <span>{needs.length} waiting</span>
                         <Button
-                            disabled={command.busy}
-                            onClick={() =>
-                                void command.run({
-                                    kind: 'Approve',
-                                    task: session.id,
-                                    expected_review: session.review_version ?? 0,
-                                    edited_draft: null,
-                                    always: false,
-                                    rule_id: crypto.randomUUID(),
-                                })
-                            }
+                            size="sm"
+                            variant="outline"
+                            nativeButton={false}
+                            render={<LinkPrimitive to={hogUrl(hog, 'needs')} />}
                         >
-                            Approve
+                            Review
                         </Button>
-                        <Button
-                            disabled={command.busy}
-                            onClick={() =>
-                                void command.run({
-                                    kind: 'SendBack',
-                                    task: session.id,
-                                    expected_review: session.review_version ?? 0,
-                                    note: 'Declined.',
-                                })
-                            }
-                        >
-                            Decline
+                        <Button size="sm" onClick={() => setHideBriefing(true)}>
+                            Not now
                         </Button>
                     </div>
-                </div>
-            )}
-            {(error || command.error) && <p role="alert">{error || command.error}</p>}
-            <HogChatComposer
-                stop={
-                    waiting &&
-                    (activeSession ? (
-                        <Button
-                            className="MeepChatComposer__send"
-                            aria-label="Stop answering"
-                            title="Stop answering"
-                            size="icon-sm"
-                            disabled={command.busy}
-                            onClick={() =>
-                                void command.run({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })
-                            }
-                        >
-                            <IconStopFilled />
-                        </Button>
-                    ) : (
-                        <HogChatRun
-                            pending
-                            thread={waitingThread!}
-                            key={waitingThread}
-                            project={project}
-                            hog={hog}
-                            refresh={refresh}
-                        />
-                    ))
-                }
-                key={JSON.stringify([hog, draft])}
-                hog={hog}
-                project={project}
-                waiting={waiting}
-                refresh={refresh}
-                draft={draft}
-                hogNames={Object.values(hogs)
-                    .filter((other) => other.state.topic.id !== hog)
-                    .map((other) => other.state.topic.name)}
-                starters={
-                    messages.length
-                        ? []
-                        : [
-                              'What should I do first?',
-                              'Plan the next steps toward the mission',
-                              'Summarize what changed this week',
-                          ]
-                }
-            />
+                )}
+                {session?.column === 'NeedsYou' && session.action && (
+                    <div className="my-2 rounded border p-3">
+                        <p>The agent asks for your OK</p>
+                        <strong>{session.action.label}</strong>
+                        <div className="mt-2 flex gap-2">
+                            <Button
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({
+                                        kind: 'Approve',
+                                        task: session.id,
+                                        expected_review: session.review_version ?? 0,
+                                        edited_draft: null,
+                                        always: false,
+                                        rule_id: crypto.randomUUID(),
+                                    })
+                                }
+                            >
+                                Approve
+                            </Button>
+                            <Button
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({
+                                        kind: 'SendBack',
+                                        task: session.id,
+                                        expected_review: session.review_version ?? 0,
+                                        note: 'Declined.',
+                                    })
+                                }
+                            >
+                                Decline
+                            </Button>
+                        </div>
+                    </div>
+                )}
+                {(error || command.error) && <p role="alert">{error || command.error}</p>}
+                <HogChatComposer
+                    stop={
+                        waiting &&
+                        (activeSession ? (
+                            <Button
+                                className="MeepChatComposer__send"
+                                aria-label="Stop answering"
+                                title="Stop answering"
+                                variant="secondary"
+                                size="icon"
+                                disabled={command.busy}
+                                onClick={() =>
+                                    void command.run({ kind: 'MoveTask', task: activeSession.id, column: 'Done' })
+                                }
+                            >
+                                <IconStopFilled className="size-2.5" />
+                            </Button>
+                        ) : (
+                            <HogChatRun
+                                pending
+                                thread={waitingThread!}
+                                key={waitingThread}
+                                project={project}
+                                hog={hog}
+                                refresh={refresh}
+                            />
+                        ))
+                    }
+                    key={JSON.stringify([hog, draft])}
+                    hog={hog}
+                    project={project}
+                    waiting={waiting}
+                    refresh={refresh}
+                    draft={draft}
+                    hogNames={Object.values(hogs)
+                        .filter((other) => other.state.topic.id !== hog)
+                        .map((other) => other.state.topic.name)}
+                    starters={
+                        messages.length
+                            ? []
+                            : [
+                                  'What should I do first?',
+                                  'Plan the next steps toward the mission',
+                                  'Summarize what changed this week',
+                              ]
+                    }
+                />
+            </div>
         </section>
     )
 }

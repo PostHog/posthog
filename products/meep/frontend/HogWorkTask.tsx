@@ -1,11 +1,20 @@
 import './hogWork.scss'
+import './chatResources.scss'
 
 import { router } from 'kea-router'
 import Papa from 'papaparse'
-import { useLayoutEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import { IconChevronRight, IconEllipsis, IconClock } from '@posthog/icons'
+import {
+    IconChevronDown,
+    IconChevronRight,
+    IconDocument,
+    IconMessage,
+    IconPlus,
+    IconStopFilled,
+    IconTrash,
+} from '@posthog/icons'
 import {
     Button,
     Collapsible,
@@ -13,20 +22,29 @@ import {
     CollapsibleTrigger,
     DropdownMenu,
     DropdownMenuContent,
-    DropdownMenuItem,
+    DropdownMenuRadioGroup,
+    DropdownMenuRadioItem,
     DropdownMenuTrigger,
+    Textarea,
 } from '@posthog/quill'
 
 import api from 'lib/api'
+import { useEventListener } from 'lib/hooks/useEventListener'
 import { LazyLemonMarkdown } from 'lib/lemon-ui/LemonMarkdown/LazyLemonMarkdown'
-import { Link } from 'lib/lemon-ui/Link'
+import { LinkPrimitive } from 'lib/lemon-ui/Link'
+
+import { QuillAssistantBubble, QuillHumanBubble } from 'products/posthog_ai/frontend/api/primitives'
 
 import { ChatAttachment, uploadChatFile } from './chatFiles'
 import { HogComposerFrame } from './HogChatComposer'
 import { hogUrl } from './hogSections'
-import { WorkProps, WorkTask, columns, useWorkRead, useWorkState, variantName } from './hogWorkState'
+import { HogTaskMark } from './HogTaskMark'
+import { HogTime } from './HogTime'
+import { WorkProps, WorkTask, useWorkRead, useWorkState, variantName } from './hogWorkState'
 import { replicaUrl } from './replica'
+import { readRunLog } from './runLog'
 import { useHogCommand } from './useHogCommand'
+import { useHogHeaderActions } from './useHogHeaderActions'
 
 interface Models {
     models: { id: string; name: string; supported_efforts: string[] }[]
@@ -49,6 +67,17 @@ export function NewHogTask(props: WorkProps): JSX.Element {
     const [uploading, setUploading] = useState(false)
     const [fileError, setFileError] = useState('')
     const selected = model || models?.selected || ''
+    const picker = useRef<HTMLInputElement>(null)
+    const field = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+        field.current?.focus()
+    }, [])
+    useEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !event.defaultPrevented && !busy) {
+            event.preventDefault()
+            props.onItem(null)
+        }
+    })
     const disabled = busy || uploading || (!brief.trim() && !files.length)
     const submit = async (start: boolean): Promise<void> => {
         const id = crypto.randomUUID()
@@ -69,97 +98,135 @@ export function NewHogTask(props: WorkProps): JSX.Element {
             props.onItem(start ? id : null)
         }
     }
+    const running = props.item === 'new-running'
+    const modelName = models?.models.find((m) => m.id === selected)?.name ?? 'Default model'
+    const efforts = models?.models.find((m) => m.id === selected)?.supported_efforts ?? []
     return (
-        <section className="space-y-3">
-            <h3>New task</h3>
-            <label className="block">
-                Task brief
-                <textarea
-                    className="block w-full rounded border p-2"
-                    value={brief}
-                    onChange={(e) => setBrief(e.target.value)}
-                    rows={5}
-                />
-            </label>
-            <div className="flex flex-wrap gap-3">
-                <label>
-                    Model{' '}
-                    <select
-                        value={selected}
-                        onChange={(e) => {
-                            setModel(e.target.value)
-                            setEffort('')
-                        }}
-                    >
-                        <option value="">Default</option>
-                        {models?.models.map((m) => (
-                            <option key={m.id} value={m.id}>
-                                {m.name}
-                            </option>
-                        ))}
-                    </select>
-                </label>
-                <label>
-                    Reasoning effort{' '}
-                    <select value={effort} onChange={(e) => setEffort(e.target.value)}>
-                        <option value="">Default</option>
-                        {models?.models
-                            .find((m) => m.id === selected)
-                            ?.supported_efforts?.map((e) => (
-                                <option key={e}>{e}</option>
-                            ))}
-                    </select>
-                </label>
-            </div>
-            <label>
-                Attach files{' '}
-                <input
-                    type="file"
-                    multiple
-                    disabled={uploading || busy}
-                    onChange={async (e) => {
-                        const picked = Array.from(e.target.files ?? [])
-                        e.target.value = ''
-                        setUploading(true)
-                        setFileError('')
-                        try {
-                            for (const file of picked) {
-                                const attachment = await uploadChatFile(props.project, props.hog, file)
-                                setFiles((prev) => [...prev, attachment])
-                            }
-                        } catch (err) {
-                            setFileError(err instanceof Error ? err.message : 'Could not upload the file.')
-                        } finally {
-                            setUploading(false)
+        <section className="MeepCreateForm">
+            <header>
+                <h3>New task</h3>
+                <p>{running ? 'It starts as soon as you add it.' : 'It waits in To do until you start it.'}</p>
+            </header>
+            <input
+                type="file"
+                multiple
+                hidden
+                ref={picker}
+                onChange={async (e) => {
+                    const picked = Array.from(e.target.files ?? [])
+                    e.target.value = ''
+                    setUploading(true)
+                    setFileError('')
+                    try {
+                        for (const file of picked) {
+                            const attachment = await uploadChatFile(props.project, props.hog, file)
+                            setFiles((prev) => [...prev, attachment])
                         }
-                    }}
-                />
-            </label>
-            {files.map((f) => (
-                <Button key={f.path} onClick={() => setFiles((prev) => prev.filter((item) => item !== f))}>
-                    {f.path} ×
+                    } catch (err) {
+                        setFileError(err instanceof Error ? err.message : 'Could not upload the file.')
+                    } finally {
+                        setUploading(false)
+                    }
+                }}
+            />
+            <HogComposerFrame
+                value={brief}
+                onChange={setBrief}
+                onSubmit={() => void submit(running)}
+                placeholder="What should this task do?"
+                busy={busy || uploading}
+                hasAttachments={files.length > 0}
+                submitLabel={running ? 'Start task' : 'Queue task'}
+                textAreaRef={field}
+                chips={
+                    files.length > 0 && (
+                        <>
+                            {files.map((f) => (
+                                <Button
+                                    key={f.path}
+                                    type="button"
+                                    size="sm"
+                                    aria-label={`Remove ${f.path}`}
+                                    onClick={() => setFiles((prev) => prev.filter((item) => item !== f))}
+                                >
+                                    {f.path} ×
+                                </Button>
+                            ))}
+                        </>
+                    )
+                }
+                controls={
+                    <>
+                        <Button
+                            type="button"
+                            size="icon-sm"
+                            aria-label="Attach files"
+                            title="Attach files"
+                            disabled={uploading || busy}
+                            onClick={() => picker.current?.click()}
+                        >
+                            <IconPlus />
+                        </Button>
+                        <DropdownMenu>
+                            <DropdownMenuTrigger
+                                render={
+                                    <Button type="button" size="sm" aria-label="Task model" disabled={busy}>
+                                        {modelName}
+                                        <IconChevronDown />
+                                    </Button>
+                                }
+                            />
+                            <DropdownMenuContent side="top" align="start" className="max-h-80 overflow-y-auto">
+                                <DropdownMenuRadioGroup
+                                    value={selected}
+                                    onValueChange={(value) => {
+                                        setModel(value)
+                                        setEffort('')
+                                    }}
+                                >
+                                    <DropdownMenuRadioItem value="">Default model</DropdownMenuRadioItem>
+                                    {models?.models.map((m) => (
+                                        <DropdownMenuRadioItem key={m.id} value={m.id}>
+                                            {m.name}
+                                        </DropdownMenuRadioItem>
+                                    ))}
+                                </DropdownMenuRadioGroup>
+                            </DropdownMenuContent>
+                        </DropdownMenu>
+                        {efforts.length > 0 && (
+                            <DropdownMenu>
+                                <DropdownMenuTrigger
+                                    render={
+                                        <Button type="button" size="sm" aria-label="Reasoning effort" disabled={busy}>
+                                            {effort ? `${effort} effort` : 'Default effort'}
+                                            <IconChevronDown />
+                                        </Button>
+                                    }
+                                />
+                                <DropdownMenuContent side="top" align="start">
+                                    <DropdownMenuRadioGroup value={effort} onValueChange={setEffort}>
+                                        <DropdownMenuRadioItem value="">Default effort</DropdownMenuRadioItem>
+                                        {efforts.map((e) => (
+                                            <DropdownMenuRadioItem key={e} value={e}>
+                                                {e}
+                                            </DropdownMenuRadioItem>
+                                        ))}
+                                    </DropdownMenuRadioGroup>
+                                </DropdownMenuContent>
+                            </DropdownMenu>
+                        )}
+                    </>
+                }
+            />
+            <footer>
+                {(error || fileError || modelError) && <p role="alert">{error || fileError || modelError}</p>}
+                <Button size="sm" disabled={busy} onClick={() => props.onItem(null)}>
+                    <kbd>Esc</kbd> Cancel
                 </Button>
-            ))}
-            <div className="flex gap-2">
-                <Button disabled={busy} onClick={() => props.onItem(null)}>
-                    Cancel
+                <Button size="sm" disabled={disabled} onClick={() => void submit(!running)}>
+                    {running ? 'Queue instead' : 'Start now'}
                 </Button>
-                <Button
-                    variant={props.item === 'new-running' ? 'default' : 'primary'}
-                    disabled={disabled}
-                    onClick={() => void submit(false)}
-                >
-                    Queue
-                </Button>
-                <Button
-                    variant={props.item === 'new-running' ? 'primary' : 'default'}
-                    disabled={disabled}
-                    onClick={() => void submit(true)}
-                >
-                    Start
-                </Button>
-            </div>
-            {(error || fileError || modelError) && <p role="alert">{error || fileError || modelError}</p>}
+            </footer>
         </section>
     )
 }
@@ -204,84 +271,74 @@ function TaskReply({ text }: { text: string }): JSX.Element {
     )
 }
 
-interface TaskStep {
-    title: string
-    status?: string
-    input?: unknown
-    output?: unknown
-}
 function TaskAttempt({ attempt, result }: { attempt: Conversation['attempts'][number]; result?: string }): JSX.Element {
-    const messages: string[] = []
-    const steps = new Map<string, TaskStep>()
-    for (const line of attempt.logs.split('\n')) {
-        if (!line) {
-            continue
-        }
-        try {
-            const { notification } = JSON.parse(line)
-            const update = notification?.params?.update
-            if (update?.sessionUpdate === 'agent_message_chunk' && typeof update.content?.text === 'string') {
-                messages.push(update.content.text)
-            } else if (
-                notification?.method === '_posthog/user_message' &&
-                typeof notification.params?.content === 'string'
-            ) {
-                messages.push('\n' + notification.params.content + '\n')
-            } else if (update?.toolCallId && ['tool_call', 'tool_call_update'].includes(update.sessionUpdate)) {
-                const prior = steps.get(update.toolCallId)
-                steps.set(update.toolCallId, {
-                    title: update.title || prior?.title || 'Tool call',
-                    status: update.status ?? prior?.status,
-                    input: update.rawInput ?? prior?.input,
-                    output: update.rawOutput ?? prior?.output,
-                })
-            }
-        } catch {
-            continue
-        }
-    }
+    const { messages, steps } = readRunLog(attempt.logs)
     const reply = messages.join('') || attempt.reply
     return (
-        <article className="MeepWorkAttempt">
-            <header>
-                <strong>{attempt.status}</strong> <small>{new Date(attempt.started_at).toLocaleString()}</small>
-            </header>
-            {steps.size > 0 && (
-                <details>
-                    <summary>
-                        {steps.size} {steps.size === 1 ? 'step' : 'steps'}
-                    </summary>
-                    {Array.from(steps, ([key, step]) => (
-                        <details key={key} className="MeepWorkStep">
-                            <summary>
-                                {step.title} <small>{step.status}</small>
-                            </summary>
-                            {step.input != null && (
-                                <pre>
-                                    {typeof step.input === 'string' ? step.input : JSON.stringify(step.input, null, 2)}
-                                </pre>
-                            )}
-                            {step.output != null && (
-                                <pre>
-                                    {typeof step.output === 'string'
-                                        ? step.output
-                                        : JSON.stringify(step.output, null, 2)}
-                                </pre>
-                            )}
-                        </details>
-                    ))}
-                </details>
+        <div className="MeepTaskTurn">
+            <p className="MeepTaskTurn__meta">
+                <span>{attemptLabels[attempt.status] ?? attempt.status.replace(/_/g, ' ')}</span>
+                <HogTime time={attempt.started_at} />
+            </p>
+            {steps.length > 0 && (
+                <Collapsible className="MeepTaskSteps">
+                    <CollapsibleTrigger>
+                        {steps.length} {steps.length === 1 ? 'step' : 'steps'}
+                    </CollapsibleTrigger>
+                    <CollapsibleContent>
+                        {steps.map((step, key) => (
+                            <details key={key} className="MeepTaskStep">
+                                <summary>
+                                    <IconChevronRight />
+                                    <span>{step.title}</span>
+                                    {step.status && <small>{step.status}</small>}
+                                </summary>
+                                {step.input != null && (
+                                    <pre>
+                                        {typeof step.input === 'string'
+                                            ? step.input
+                                            : JSON.stringify(step.input, null, 2)}
+                                    </pre>
+                                )}
+                                {step.output != null && (
+                                    <pre>
+                                        {typeof step.output === 'string'
+                                            ? step.output
+                                            : JSON.stringify(step.output, null, 2)}
+                                    </pre>
+                                )}
+                            </details>
+                        ))}
+                    </CollapsibleContent>
+                </Collapsible>
             )}
-            {reply?.trim() && reply.trim() !== result?.trim() && <TaskReply text={reply} />}
-            {attempt.followup && <TaskReply text={attempt.followup} />}
-        </article>
+            {reply?.trim() && reply.trim() !== result?.trim() && (
+                <QuillAssistantBubble>
+                    <TaskReply text={reply} />
+                </QuillAssistantBubble>
+            )}
+            {attempt.followup && (
+                <QuillAssistantBubble>
+                    <TaskReply text={attempt.followup} />
+                </QuillAssistantBubble>
+            )}
+        </div>
     )
 }
+
+const attemptLabels: Record<string, string> = {
+    completed: 'Completed',
+    queued: 'Queued',
+    in_progress: 'Running',
+    started: 'Running',
+    failed: 'Failed',
+    cancelled: 'Stopped',
+}
+
 export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Element {
     const { task } = props
     const state = useWorkState(props.project, props.hog)
     const relatives = (state?.tasks ?? []).filter((t) => t.id === task.parent || t.parent === task.id)
-    const origin = state?.threads.find((t) => t.id === task.from_thread)
     const receipts =
         state?.activity?.filter((e) => e.delivery && typeof e.subject === 'object' && e.subject.Task === task.id) ?? []
 
@@ -299,6 +356,7 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
     const history = useWorkRead<Conversation>(base + '/conversation/?revision=' + encodeURIComponent(task.updated_at))
     const review = { task: task.id, expected_review: task.review_version }
     const hold = task.column === 'NeedsYou' && !task.input_question
+    const question = task.input_question?.trim()
     const stalled = hold && !task.action && !task.review_before_start && task.assignment !== 'Human' && !!task.result
     const send = async (): Promise<void> => {
         if (!text.trim() || sending) {
@@ -338,190 +396,223 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                 busy={sending || busy}
                 submitLabel={task.queued && task.column === 'Todo' ? 'Start with message' : 'Send message'}
                 placeholder={
-                    task.queued && task.column === 'Todo' ? 'Start this task with a message' : 'Message about this task'
+                    task.queued && task.column === 'Todo'
+                        ? 'Start this task with a message'
+                        : question
+                          ? 'Answer the agent'
+                          : 'Message about this task'
                 }
-                controls={
-                    hold &&
-                    !stalled &&
-                    task.assignment !== 'Human' && (
+                stop={
+                    task.column === 'InProgress' && !text.trim() ? (
                         <Button
-                            size="sm"
-                            disabled={!text.trim() || busy}
-                            onClick={async () => {
-                                if (await run({ kind: 'SendBack', ...review, note: text.trim() })) {
-                                    setText('')
-                                }
-                            }}
+                            variant="secondary"
+                            size="icon"
+                            aria-label="Stop task"
+                            title="Stop task"
+                            disabled={busy}
+                            onClick={() => void run({ kind: 'CancelRun', task: task.id })}
                         >
-                            Send back
+                            <IconStopFilled className="size-2.5" />
                         </Button>
-                    )
+                    ) : undefined
+                }
+                chips={<span className="MeepChatComposer__subject">Task · {task.title}</span>}
+                controls={
+                    <>
+                        <span className="MeepTaskModel">{task.model || 'Default model'}</span>
+                        {hold && !stalled && task.assignment !== 'Human' && (
+                            <Button
+                                size="sm"
+                                disabled={!text.trim() || busy}
+                                onClick={async () => {
+                                    if (await run({ kind: 'SendBack', ...review, note: text.trim() })) {
+                                        setText('')
+                                    }
+                                }}
+                            >
+                                Send back
+                            </Button>
+                        )}
+                    </>
                 }
             />
         </div>
     )
+    const header = useHogHeaderActions()
+    const deciding = hold || (task.column === 'Todo' && task.queued)
     return (
         <section className="MeepWorkDetail MeepTaskDetail">
-            <div className="MeepTaskTrail">
-                <Button size="sm" onClick={() => props.onItem(null)}>
-                    Back
-                </Button>
-                {origin && (
-                    <Link to={hogUrl(props.hog, origin.report_sources ? 'inbox' : 'chat', origin.id)}>
-                        <span>Original request · {origin.subject || origin.messages[0]?.text.split('\n')[0]}</span>
-                        <IconChevronRight />
-                    </Link>
-                )}
-                <DropdownMenu>
-                    <DropdownMenuTrigger
-                        render={<Button size="icon-sm" className="ml-auto" aria-label="Task actions" />}
+            {header &&
+                createPortal(
+                    <Button
+                        size="icon-sm"
+                        aria-label="Delete task"
+                        title="Delete task"
+                        disabled={busy}
+                        onClick={async () => {
+                            if (
+                                window.confirm('Delete this task?') &&
+                                (await run({ kind: 'DeleteTask', task: task.id }))
+                            ) {
+                                props.onItem(null)
+                            }
+                        }}
                     >
-                        <IconEllipsis />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
-                        <DropdownMenuItem
-                            variant="destructive"
-                            disabled={busy}
-                            onClick={async () => {
-                                if (
-                                    window.confirm('Delete this task?') &&
-                                    (await run({ kind: 'DeleteTask', task: task.id }))
-                                ) {
-                                    props.onItem(null)
-                                }
-                            }}
-                        >
-                            Delete task
-                        </DropdownMenuItem>
-                    </DropdownMenuContent>
-                </DropdownMenu>
-            </div>
-            <div className="MeepTaskBrief">
-                <LazyLemonMarkdown disableImages="all" disableMentions>
-                    {task.instructions || task.title}
-                </LazyLemonMarkdown>
+                        <IconTrash />
+                    </Button>,
+                    header
+                )}
+            <div className="MeepTaskTurn">
+                <QuillHumanBubble>
+                    <LazyLemonMarkdown disableImages="all" disableMentions>
+                        {task.instructions || task.title}
+                    </LazyLemonMarkdown>
+                </QuillHumanBubble>
+                <p className="MeepTaskTurn__meta MeepTaskTurn__meta--end">
+                    <HogTime time={task.created_at} />
+                </p>
             </div>
             {history.data?.attempts.map((attempt) => (
                 <TaskAttempt key={attempt.id} attempt={attempt} result={task.result} />
             ))}
             {task.result && (
-                <section className="MeepTaskResult">
-                    <h4>PostHog agent</h4>
+                <QuillAssistantBubble>
                     <TaskReply text={task.result} />
-                </section>
+                </QuillAssistantBubble>
             )}
-            {relatives.length > 0 && (
-                <section>
-                    <h4>Related work</h4>
-                    <div className="MeepRelatedGroup">
-                        {relatives.map((t) => (
-                            <Link
-                                key={t.id}
-                                className="MeepRelatedRow"
+            {(relatives.length > 0 || !!task.files?.length) && (
+                <ul className="MeepChatResource" aria-label="Related work">
+                    {relatives.map((t) => (
+                        <li key={t.id}>
+                            <LinkPrimitive
                                 to={hogUrl(
                                     props.hog,
                                     t.assignment === 'ChatAnswer' ? 'chat' : 'tasks',
                                     t.assignment === 'ChatAnswer' ? t.from_thread : t.id
                                 )}
                             >
-                                <span className="MeepWorkMark" data-column={t.column} />
-                                <span>
-                                    <small>{t.id === task.parent ? 'Parent task' : 'Subtask'}</small>
-                                    <strong>{t.title}</strong>
+                                <HogTaskMark state={t.column} />
+                                <span className="MeepChatResource__type">
+                                    {t.id === task.parent ? 'Parent task' : 'Subtask'}
                                 </span>
-                                <small>{columns[t.column]}</small>
-                                <IconChevronRight />
-                            </Link>
-                        ))}
-                    </div>
-                </section>
-            )}
-            {!!task.files?.length && (
-                <section>
-                    <h4>Files</h4>
-                    {task.files.map((file) => (
-                        <Link className="block" key={file} to={hogUrl(props.hog, 'files', file)}>
-                            {file}
-                        </Link>
+                                <span className="MeepChatResource__text">{t.title}</span>
+                            </LinkPrimitive>
+                        </li>
                     ))}
-                </section>
+                    {task.files?.map((file) => (
+                        <li key={file}>
+                            <LinkPrimitive to={hogUrl(props.hog, 'files', file)}>
+                                <IconDocument />
+                                <span className="MeepChatResource__type">File</span>
+                                <span className="MeepChatResource__text">{file.split('/').at(-1)}</span>
+                            </LinkPrimitive>
+                        </li>
+                    ))}
+                </ul>
             )}
             {receipts.map((receipt) => (
-                <p key={receipt.delivery}>
-                    <small>{new Date(receipt.at).toLocaleString()}</small> {receipt.text}
+                <p key={receipt.delivery} className="MeepTaskNote">
+                    {receipt.text} <HogTime time={receipt.at} />
                 </p>
             ))}
-
-            {task.input_question && (
-                <p>
-                    <strong>{task.input_question}</strong>
-                </p>
+            {question && (
+                <>
+                    {question !== task.result?.trim() && (
+                        <QuillAssistantBubble>
+                            <TaskReply text={question} />
+                        </QuillAssistantBubble>
+                    )}
+                    <p className="MeepTaskHint">
+                        <IconMessage />
+                        The agent is waiting for your answer. Reply in the message box below.
+                    </p>
+                </>
             )}
-            {task.action && task.column === 'NeedsYou' && <p>{task.action.label}</p>}
-            {task.draft &&
-                (hold ? (
-                    <label>
-                        Draft for your review
-                        <textarea
+            {deciding && (
+                <div className="MeepTaskDecision">
+                    {hold && task.action && (
+                        <p className="MeepTaskDecision__ask">The agent asks for your OK: {task.action.label}</p>
+                    )}
+                    {hold && task.review_before_start && (
+                        <p className="MeepTaskDecision__ask">This follow-up starts once you approve it.</p>
+                    )}
+                    {stalled && <p className="MeepTaskDecision__ask">The run stopped before it finished.</p>}
+                    {task.column === 'Todo' && task.queued && (
+                        <p className="MeepTaskDecision__ask">This task is waiting in To do.</p>
+                    )}
+                    {task.draft && hold && (
+                        <Textarea
+                            aria-label="Draft for your review"
                             value={draft}
-                            className="block w-full rounded border p-2"
                             onChange={(e) => setDraft(e.target.value)}
                         />
-                    </label>
-                ) : (
-                    <p>{task.draft}</p>
-                ))}
-            <div className="flex flex-wrap items-center gap-2">
-                {task.column === 'Todo' && task.queued && (
-                    <Button disabled={busy} onClick={() => void run({ kind: 'StartTask', task: task.id })}>
-                        Start
-                    </Button>
-                )}
-                {task.column === 'InProgress' && (
-                    <Button disabled={busy} onClick={() => void run({ kind: 'CancelRun', task: task.id })}>
-                        Stop
-                    </Button>
-                )}
-                {hold && (
-                    <>
-                        {task.action && (
-                            <label>
-                                <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />{' '}
+                    )}
+                    <div className="MeepTaskDecision__actions">
+                        {hold && task.action && (
+                            <label className="MeepTaskDecision__always">
+                                <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
                                 Always allow this action
                             </label>
                         )}
-                        <Button
-                            disabled={busy}
-                            onClick={() =>
-                                void run({
-                                    kind: 'Approve',
-                                    ...review,
-                                    edited_draft: task.draft ? draft : null,
-                                    always,
-                                    rule_id: crypto.randomUUID(),
-                                })
-                            }
-                        >
-                            {task.review_before_start
-                                ? 'Approve start'
-                                : task.action?.label || (stalled ? 'Dismiss' : 'Mark done')}
-                        </Button>
-                        {(stalled || variantName(task.assignment) === 'Routine') && (
-                            <Button disabled={busy} onClick={() => void run({ kind: 'SendBack', ...review, note: '' })}>
+                        {task.review_before_start && task.parent && hold && (
+                            <Button
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void run({ kind: 'DeclineFollowUp', ...review })}
+                            >
+                                Decline
+                            </Button>
+                        )}
+                        {hold && (stalled || variantName(task.assignment) === 'Routine') && (
+                            <Button
+                                size="sm"
+                                disabled={busy}
+                                onClick={() => void run({ kind: 'SendBack', ...review, note: '' })}
+                            >
                                 Try again
                             </Button>
                         )}
-                        {task.review_before_start && task.parent && (
-                            <Button disabled={busy} onClick={() => void run({ kind: 'DeclineFollowUp', ...review })}>
-                                Decline follow-up
+                        {hold && (
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={busy}
+                                onClick={() =>
+                                    void run({
+                                        kind: 'Approve',
+                                        ...review,
+                                        edited_draft: task.draft ? draft : null,
+                                        always,
+                                        rule_id: crypto.randomUUID(),
+                                    })
+                                }
+                            >
+                                {task.review_before_start
+                                    ? 'Approve start'
+                                    : task.action?.label || (stalled ? 'Dismiss' : 'Mark done')}
                             </Button>
                         )}
-                    </>
-                )}
-            </div>
+                        {task.column === 'Todo' && task.queued && (
+                            <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={busy}
+                                onClick={() => void run({ kind: 'StartTask', task: task.id })}
+                            >
+                                Start now
+                            </Button>
+                        )}
+                    </div>
+                </div>
+            )}
+            {task.draft && !hold && (
+                <QuillAssistantBubble>
+                    <TaskReply text={task.draft} />
+                </QuillAssistantBubble>
+            )}
             {!!task.suggestions?.length && (
-                <section>
-                    <h4>Suggested next steps</h4>
+                <div className="MeepTaskDecision">
+                    <p className="MeepTaskDecision__label">Suggested next steps</p>
                     {task.suggestions.map((title) => (
                         <div key={title} className="MeepWorkReview">
                             <span className="flex-1">{title}</span>
@@ -545,19 +636,19 @@ export function HogTaskDetail(props: WorkProps & { task: WorkTask }): JSX.Elemen
                             </Button>
                         </div>
                     ))}
-                </section>
+                </div>
             )}
             {task.log?.length > 0 && (
-                <Collapsible variant="folder" className="MeepTaskActivity">
+                <Collapsible className="MeepTaskSteps MeepTaskActivity">
                     <CollapsibleTrigger>
-                        <IconClock /> Activity <span>{task.log.length}</span>
+                        Activity <span>{task.log.length}</span>
                     </CollapsibleTrigger>
                     <CollapsibleContent>
                         <ol>
                             {task.log.map((e, i) => (
                                 <li key={i}>
-                                    <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
                                     <span>{e.text}</span>
+                                    <HogTime time={e.at} />
                                 </li>
                             ))}
                         </ol>

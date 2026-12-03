@@ -1,7 +1,7 @@
 import './meepWorkspace.scss'
 import './hogKnowledge.scss'
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { IconChevronRight, IconLightBulb, IconShield, IconTarget, IconTrash } from '@posthog/icons'
 import { Button, Switch, Textarea } from '@posthog/quill'
@@ -95,8 +95,14 @@ function GoalProgress({ goal, hog }: { goal: Goal; hog: string }): JSX.Element {
     )
 }
 
+const creditWords: Record<string, string> = { 'Topic agent': 'This Hog', 'topic chat': 'chat', topic: 'Hog' }
+
 function factCredit(fact: Fact): string {
-    return [fact.provenance.author, fact.provenance.via, dayjs(fact.provenance.at).fromNow()]
+    return [
+        creditWords[fact.provenance.author] ?? fact.provenance.author,
+        creditWords[fact.provenance.via] ?? fact.provenance.via,
+        dayjs(fact.provenance.at).fromNow(),
+    ]
         .filter(Boolean)
         .join(' · ')
 }
@@ -109,7 +115,14 @@ export function HogKnowledge({
     item,
     onItem,
 }: HogSectionProps & { context: HogContext; section: 'mission' | 'facts' | 'rules' }): JSX.Element {
-    const [editing, setEditing] = useState(false)
+    const [editing, setEditingState] = useState(false)
+    const editButton = useRef<HTMLButtonElement>(null)
+    const setEditing = (value: boolean): void => {
+        setEditingState(value)
+        if (!value) {
+            requestAnimationFrame(() => editButton.current?.focus())
+        }
+    }
     const [mission, setMission] = useState('')
     const { run, busy, error } = useHogCommand(project, hog)
     const { topic } = context
@@ -148,6 +161,7 @@ export function HogKnowledge({
                             <h2>Mission</h2>
                             {!editing && (
                                 <Button
+                                    ref={editButton}
                                     size="sm"
                                     variant="outline"
                                     aria-label="Edit mission"
@@ -171,21 +185,32 @@ export function HogKnowledge({
                                     }}
                                 >
                                     <Textarea
+                                        autoFocus
                                         aria-label="Mission"
                                         value={mission}
                                         onChange={(e) => setMission(e.target.value)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Escape') {
+                                                e.preventDefault()
+                                                setEditing(false)
+                                            }
+                                        }}
                                     />
                                     <div className="MeepActions">
                                         <Button type="button" onClick={() => setEditing(false)}>
                                             Cancel
                                         </Button>
-                                        <Button type="submit" variant="primary" disabled={busy}>
+                                        <Button
+                                            type="submit"
+                                            variant="primary"
+                                            disabled={busy || !mission.trim() || mission.trim() === topic.mission}
+                                        >
                                             Save
                                         </Button>
                                     </div>
                                 </form>
                             ) : (
-                                <p className="whitespace-pre-wrap">{topic.mission || 'No mission yet'}</p>
+                                <p className="MeepMission whitespace-pre-wrap">{topic.mission || 'No mission yet'}</p>
                             )}
                         </article>
                         <div className="MeepSection__title">
@@ -214,12 +239,14 @@ export function HogKnowledge({
                                             <strong>{g.text}</strong>
                                             <small>{progressLabel(g)}</small>
                                         </span>
-                                        <span
-                                            className="MeepGoalStatus"
-                                            data-status={g.progress ? (goalOnTrack(g) ? 'on' : 'off') : 'none'}
-                                        >
-                                            {g.progress ? (goalOnTrack(g) ? 'On track' : 'Off track') : 'No data'}
-                                        </span>
+                                        {g.progress && (
+                                            <span
+                                                className="MeepGoalStatus"
+                                                data-status={goalOnTrack(g) ? 'on' : 'off'}
+                                            >
+                                                {goalOnTrack(g) ? 'On track' : 'Off track'}
+                                            </span>
+                                        )}
                                         <IconChevronRight className="size-4" />
                                     </button>
                                 ))
@@ -234,11 +261,24 @@ export function HogKnowledge({
                 ))}
             {section === 'facts' && (
                 <>
-                    <div className="MeepCard">
+                    <div className={fact ? 'MeepFactDetail' : 'MeepCard'}>
                         {fact ? (
                             <>
                                 <h2>{fact.text}</h2>
-                                <p>{factCredit(fact)}</p>
+                                <p className="MeepFactDetail__credit">{factCredit(fact)}</p>
+                                <div className="MeepActions">
+                                    <Button
+                                        size="sm"
+                                        disabled={busy}
+                                        onClick={async () => {
+                                            if (await run({ kind: 'RemoveFact', fact: fact.id })) {
+                                                onItem(null)
+                                            }
+                                        }}
+                                    >
+                                        Remove fact
+                                    </Button>
+                                </div>
                                 {sourceThread && (
                                     <div className="MeepFactEvidence">
                                         <h3>Source</h3>
@@ -287,7 +327,10 @@ export function HogKnowledge({
             )}
             {section === 'rules' && (
                 <>
-                    <h2>Checks</h2>
+                    <header>
+                        <h2>Checks</h2>
+                        <p>What the agent checks before it changes anything.</p>
+                    </header>
                     <div className="MeepCard MeepRecord">
                         <span>
                             <strong>Check facts</strong>

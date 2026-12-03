@@ -12,6 +12,7 @@ export type TodayRailIconName =
     | 'automate'
     | 'data'
     | 'products'
+    | 'hogs'
 
 interface TodayRailIconFrameProps {
     name: TodayRailIconName

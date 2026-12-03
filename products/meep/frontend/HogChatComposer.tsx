@@ -11,7 +11,7 @@ import {
     useState,
 } from 'react'
 
-import { IconChevronDown, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
+import { IconChevronDown, IconDocument, IconFolder, IconPlus, IconUpload } from '@posthog/icons'
 import {
     Button,
     DropdownMenu,
@@ -96,6 +96,30 @@ export function HogComposerFrame({
     )
 }
 
+function draftStorageKey(project: number, scope: string): string {
+    return `meep.chatDraft.${project}.${scope}`
+}
+
+function readDraft(project: number, scope: string): string {
+    try {
+        return sessionStorage.getItem(draftStorageKey(project, scope)) ?? ''
+    } catch {
+        return ''
+    }
+}
+
+function writeDraft(project: number, scope: string, text: string): void {
+    try {
+        if (text) {
+            sessionStorage.setItem(draftStorageKey(project, scope), text)
+        } else {
+            sessionStorage.removeItem(draftStorageKey(project, scope))
+        }
+    } catch {
+        return
+    }
+}
+
 export function HogChatComposer({
     project,
     hog,
@@ -108,6 +132,7 @@ export function HogChatComposer({
     context,
     placeholder = 'Message this Hog',
     onSent,
+    draftScope = hog,
 }: {
     project: number
     hog: string
@@ -120,8 +145,13 @@ export function HogChatComposer({
     context?: { label: string; text: () => string | Promise<string> }
     placeholder?: string
     onSent?: () => void
+    draftScope?: string
 }): JSX.Element {
-    const [text, setText] = useState(draft)
+    const [text, setTextState] = useState(() => draft || readDraft(project, draftScope))
+    const setText = (value: string): void => {
+        setTextState(value)
+        writeDraft(project, draftScope, value)
+    }
     const [attachments, setAttachments] = useState<ChatAttachment[]>([])
     const [paths, setPaths] = useState<string[]>()
     const logic = meepLogic({ project })
@@ -333,6 +363,7 @@ export function HogChatComposer({
                                     key={path}
                                     type="button"
                                     size="sm"
+                                    variant="outline"
                                     disabled={busy}
                                     aria-label={`Remove ${path}`}
                                     onClick={() => setAttachments(attachments.filter((file) => file.path !== path))}
@@ -416,23 +447,49 @@ export function HogChatComposer({
                 }
             />
             {paths && (
-                <div aria-label="Hog files" className="max-h-48 overflow-auto">
+                <div
+                    role="group"
+                    aria-label="Hog files"
+                    className="MeepHogFilePicker"
+                    onKeyDown={(event) => {
+                        if (event.key === 'Escape') {
+                            event.preventDefault()
+                            setPaths(undefined)
+                            field.current?.focus()
+                        }
+                    }}
+                >
+                    <header>
+                        <strong>Attach a Hog file</strong>
+                        <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => {
+                                setPaths(undefined)
+                                field.current?.focus()
+                            }}
+                        >
+                            Close
+                        </Button>
+                    </header>
                     {paths.length ? (
-                        paths.map((path) => (
-                            <Button
+                        paths.map((path, index) => (
+                            <button
                                 type="button"
-                                size="sm"
                                 key={path}
+                                autoFocus={index === 0}
                                 disabled={busy}
                                 onClick={() =>
                                     void perform(async () => {
                                         add(await attachExisting(project, hog, path))
                                         setPaths(undefined)
+                                        field.current?.focus()
                                     })
                                 }
                             >
-                                {path}
-                            </Button>
+                                <IconDocument />
+                                <span>{path}</span>
+                            </button>
                         ))
                     ) : (
                         <p>No files yet.</p>

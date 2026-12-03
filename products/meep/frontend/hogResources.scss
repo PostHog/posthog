@@ -102,25 +102,44 @@
     color: var(--muted-foreground);
 }
 
+.MeepDesk__page:has(> .MeepFiles) {
+    padding: 0;
+    overflow: hidden;
+}
+
 .MeepFiles {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
     container: meep-files / inline-size;
 }
 
 .MeepFiles__layout {
-    display: flex;
-    gap: 24px;
-    align-items: flex-start;
+    display: grid;
+    flex: 1;
+    grid-template-columns: 260px minmax(0, 1fr);
+    min-height: 0;
+}
+
+.MeepFiles__layout:not(:has(.MeepFiles__preview)),
+.MeepFiles__layout:not(:has(.MeepFiles__tree)) {
+    grid-template-columns: minmax(0, 1fr);
 }
 
 .MeepFiles__tree {
-    flex: 0 0 250px;
     min-width: 0;
+    padding: 12px 8px;
+    overflow-y: auto;
+    border-right: 1px solid var(--border);
 }
 
 .MeepFiles__tree:only-child {
-    flex: 1;
-    max-width: 720px;
+    width: 100%;
+    max-width: 760px;
+    padding: clamp(14px, 2.4vw, 32px);
     margin-inline: auto;
+    border-right: 0;
 }
 
 .MeepFiles__tree summary,
@@ -136,13 +155,55 @@
 .MeepFiles__tree small {
     padding: 1px 5px;
     font-size: 11px;
-    background: var(--color-bg-fill-secondary);
+    background: var(--fill-hover);
     border-radius: 8px;
 }
 
 .MeepFiles__preview {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.MeepFiles__previewHead {
+    display: flex;
+    flex: none;
+    gap: 8px;
+    align-items: center;
+    min-height: 52px;
+    padding: 8px 12px 8px 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.MeepFiles__previewName {
+    display: grid;
     flex: 1;
     min-width: 0;
+}
+
+.MeepFiles__previewName strong,
+.MeepFiles__previewName small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepFiles__previewName strong {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.MeepFiles__previewName small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepFiles__previewBody {
+    flex: 1;
+    min-height: 0;
+    padding: 16px 20px 24px;
+    overflow: auto;
 }
 
 .MeepFiles__tools {
@@ -156,6 +217,19 @@
     flex: 1;
     min-width: 80px;
     font-size: 14px;
+}
+
+.MeepFiles__previewHead .MeepFiles__tools {
+    flex: none;
+    flex-wrap: nowrap;
+}
+
+.MeepFiles__label {
+    display: contents;
+}
+
+.MeepFiles__compact {
+    display: none;
 }
 
 .MeepFiles__tools button {
@@ -175,16 +249,32 @@
     border-bottom: 1px solid var(--border);
 }
 
+.MeepFileTable td {
+    white-space: nowrap;
+}
+
+.MeepFileTable [data-numeric] {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+}
+
 .MeepFileTable th {
     font-size: 12px;
     font-weight: 600;
     color: var(--muted-foreground);
-    background: var(--color-bg-fill-secondary);
+    background: var(--fill-hover);
 }
 
 @container meep-files (max-width: 760px) {
-    .MeepFiles__layout:has(.MeepFiles__preview) .MeepFiles__tree,
-    .MeepFiles__tools .MeepFiles__toggle {
+    .MeepFiles__layout:has(.MeepFiles__preview) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .MeepFiles__layout:has(.MeepFiles__preview) .MeepFiles__tree {
+        display: none;
+    }
+
+    .MeepFiles__previewHead .MeepFiles__toggle {
         display: none;
     }
 }
@@ -301,12 +391,22 @@
 }
 
 .MeepDesk__bar:has(+ .MeepDesk__page .MeepFiles) {
-    container-type: inline-size;
+    container: meep-bar / inline-size;
 }
 
-@container (max-width: 810px) {
-    .MeepDesk__bar .MeepFiles__toggle {
+@container meep-files (max-width: 480px) {
+    .MeepFiles__previewHead .MeepFiles__label {
         display: none;
+    }
+
+    .MeepFiles__previewHead .MeepFiles__compact {
+        display: block;
+    }
+}
+
+@container meep-bar (max-width: 600px) {
+    .MeepDesk__bar .MeepDesk__detail {
+        min-width: 4em;
     }
 }
 
@@ -379,4 +479,42 @@
 .MeepFiles__media video {
     background: black;
     border-radius: 8px;
+}
+
+.MeepFiles__empty p {
+    margin: 0 0 12px;
+    color: var(--muted-foreground);
+}
+
+.MeepImageView {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: flex-start;
+    margin-block: 12px;
+}
+
+.MeepImageView__stage {
+    display: grid;
+    place-items: center;
+    align-self: stretch;
+    min-height: 240px;
+    padding: 16px;
+    overflow: auto;
+    background: var(--fill-hover);
+    border-radius: 10px;
+}
+
+.MeepImageView__stage:not([data-zoom='0']) {
+    place-items: start;
+}
+
+.MeepFiles__treeHead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 0 6px 8px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
 }

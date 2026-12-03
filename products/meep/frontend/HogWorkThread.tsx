@@ -5,7 +5,7 @@ import { useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useState } from 'react'
 
-import { IconArchive, IconChevronDown, IconEllipsis } from '@posthog/icons'
+import { IconArchive, IconChevronDown, IconEllipsis, IconExternal } from '@posthog/icons'
 import {
     Button,
     Collapsible,
@@ -22,6 +22,7 @@ import { Link, LinkPrimitive } from 'lib/lemon-ui/Link'
 import { QuillAssistantMarkdown } from 'products/posthog_ai/frontend/api/primitives'
 
 import { hogUrl } from './hogSections'
+import { HogTime } from './HogTime'
 import { Variant, WorkProps, WorkThread, reportThreads, useWorkState, variantName } from './hogWorkState'
 import { meepLogic } from './meepLogic'
 import { conversation } from './replica'
@@ -125,9 +126,7 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
             <header className="MeepReportDetail__head">
                 <h2>{thread.subject}</h2>
                 <DropdownMenu>
-                    <DropdownMenuTrigger
-                        render={<Button size="icon-sm" variant="outline" aria-label="Report actions" />}
-                    >
+                    <DropdownMenuTrigger render={<Button size="icon-sm" aria-label="Report actions" />}>
                         <IconEllipsis />
                     </DropdownMenuTrigger>
                     <DropdownMenuContent align="end">
@@ -153,6 +152,16 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                     </DropdownMenuContent>
                 </DropdownMenu>
             </header>
+            <p className="MeepReportDetail__meta">
+                {thread.unseen && <span className="MeepUnread" aria-label="Unread" />}
+                <span>{report ? 'Scout report' : 'Report'}</span>
+                {thread.updated_at && (
+                    <>
+                        <span aria-hidden>·</span>
+                        <HogTime time={thread.updated_at} />
+                    </>
+                )}
+            </p>
             {(report?.external?.url || (report && ordered.length > 1)) && (
                 <div className="MeepReportDetail__controls">
                     {report && ordered.length > 1 && index >= 0 && (
@@ -179,8 +188,10 @@ export function HogThreadDetail(props: WorkProps & { thread: WorkThread }): JSX.
                         <Button
                             variant="outline"
                             size="sm"
+                            nativeButton={false}
                             render={<LinkPrimitive to={report.external.url} target="_blank" />}
                         >
+                            <IconExternal />
                             Open in PostHog
                         </Button>
                     )}

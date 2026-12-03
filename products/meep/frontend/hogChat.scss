@@ -4,8 +4,13 @@
     flex-direction: column;
     width: 100%;
     min-width: 0;
-    max-width: 760px;
     min-height: 0;
+}
+
+.MeepChat__column {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 760px;
     padding-inline: clamp(14px, 3.2vw, 42px);
     margin-inline: auto;
 }
@@ -32,12 +37,23 @@
     }
 }
 
+.MeepChat .quill-chat-message__footer:has(> .MeepChat__run) {
+    flex-wrap: wrap;
+}
+
 .MeepChat__run {
     display: flex;
     flex: 1 0 100%;
     flex-direction: column;
     gap: 6px;
     align-items: flex-start;
+    order: 1;
+    min-width: 0;
+    margin-top: 6px;
+}
+
+.MeepChat__footer {
+    flex: none;
 }
 
 .MeepChatComposer {
@@ -55,7 +71,7 @@
 }
 
 .MeepChatComposer__subject {
-    max-width: 100%;
+    max-width: min(100%, 360px);
     padding: 2px 6px;
     overflow: hidden;
     font-size: 12px;
@@ -135,37 +151,166 @@
     color: var(--meep-muted);
 }
 
-.MeepChatTasks__mark {
-    display: grid;
+.MeepChatBriefing {
+    display: flex;
     flex: none;
-    place-items: center;
-    width: 13px;
-    height: 13px;
-    background-color: var(--meep-muted);
-    border-radius: 50%;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px 6px 12px;
+    margin-bottom: 4px;
+    font-size: 13px;
+    background: var(--fill-hover);
+    border-radius: 8px;
+}
 
-    svg {
-        width: 9px;
-        height: 9px;
-        color: currentColor;
-    }
+.MeepChatBriefing > svg {
+    width: 16px;
+    height: 16px;
+    color: var(--muted-foreground);
+}
 
-    &[data-state='Done'] {
-        color: color-mix(in sRGB, var(--color-text-success) 70%, var(--color-text-primary));
-        background-color: var(--color-bg-fill-success-secondary);
-        border: 1px solid currentColor;
-    }
+.MeepChatBriefing > span {
+    flex: 1;
+    color: var(--muted-foreground);
+}
 
-    &[data-state='Working'] {
-        background: transparent;
-        border: 2px solid var(--color-text-warning);
-    }
+.MeepHogFilePicker {
+    display: flex;
+    flex-direction: column;
+    max-height: 14rem;
+    padding: 4px;
+    margin-top: 6px;
+    overflow-y: auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
 
-    &[data-state='Needs you'] {
-        background-color: var(--link);
-    }
+.MeepHogFilePicker header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 4px 4px 8px;
+    font-size: 12px;
+}
 
-    &[data-state='Failed'] {
-        background-color: var(--color-text-error);
+.MeepHogFilePicker > button {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    min-width: 0;
+    padding: 6px 8px;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+}
+
+.MeepHogFilePicker > button:hover,
+.MeepHogFilePicker > button:focus-visible {
+    background: var(--fill-hover);
+}
+
+.MeepHogFilePicker > button > svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--muted-foreground);
+}
+
+.MeepHogFilePicker > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepHogFilePicker p {
+    padding: 6px 8px;
+    margin: 0;
+    color: var(--muted-foreground);
+}
+
+.MeepChat .MeepChatFooter {
+    gap: 2px;
+    min-height: 22px;
+}
+
+.MeepChat .MeepChatFooter:not(.justify-end) {
+    padding-inline: 0;
+}
+
+.MeepTime {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+}
+
+.MeepChatFooter__actions {
+    display: inline-flex;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+
+.group\/meep-turn:hover .MeepChatFooter__actions,
+.group\/meep-turn:focus-within .MeepChatFooter__actions {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .MeepChatFooter__actions {
+        transition: none;
     }
+}
+
+.MeepChat__disclosure[aria-expanded='true'] svg {
+    transform: rotate(180deg);
+}
+
+.MeepChat__runSummary {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+}
+
+.MeepChat__runSummary [data-failed] {
+    color: var(--destructive);
+}
+
+.MeepChat__steps {
+    display: grid;
+    gap: 2px;
+    padding: 0 0 0 12px;
+    margin: 0;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--foreground);
+    list-style: none;
+    border-left: 1px solid var(--border);
+}
+
+.MeepChat__steps li {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    min-width: 0;
+    line-height: 1.6;
+}
+
+.MeepChat__steps li > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepChat__steps small {
+    flex: none;
+    color: var(--muted-foreground);
+}
+
+.MeepChat__steps li[data-status='failed'] small {
+    color: var(--destructive);
 }

@@ -3,9 +3,17 @@ import './meepSidebar.scss'
 
 import { useValues } from 'kea'
 import { router } from 'kea-router'
-import { useMemo, useState } from 'react'
+import { KeyboardEvent, PointerEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { IconBell, IconChevronDown, IconEllipsis, IconFolder, IconPlus, IconSearch } from '@posthog/icons'
+import {
+    IconBell,
+    IconChevronDown,
+    IconEllipsis,
+    IconFolder,
+    IconFolderOpen,
+    IconPlus,
+    IconSearch,
+} from '@posthog/icons'
 import {
     Button,
     Input,
@@ -23,31 +31,308 @@ import { useLocalStorage } from 'lib/hooks/useLocalStorage'
 import { LemonModal } from 'lib/lemon-ui/LemonModal'
 import { Link } from 'lib/lemon-ui/Link'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
+import { stripMarkdown } from 'lib/utils/markdown'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { HogPortrait } from './HogPortrait'
+import { HogRowsSkeleton } from './HogRowsSkeleton'
 import { HogSection, hogContext, hogPreview, hogUrl, sectionItems, sections } from './hogSections'
 import { HogSettings } from './HogSettings'
 import { meepLogic } from './meepLogic'
 import { HogSnapshot, conversation } from './replica'
+import {
+    Arrangement,
+    Drop,
+    SidebarSection,
+    apply,
+    dropForTarget,
+    membersOf,
+    mergeWithPresent,
+    preserveUnavailable,
+    unchanged,
+    ungroup,
+} from './sidebarArrangement'
 
-interface Folder {
+interface SidebarDrag {
+    kind: Drop['kind']
     id: string
-    name: string
-    members: string[]
+    pointerId: number
+    captureTarget: Element
+    startX: number
+    startY: number
+    bounds: DOMRect
+    x: number
+    y: number
+}
+
+function dropHint(
+    list: HTMLDivElement,
+    arrangement: Arrangement,
+    { kind, id, x, y }: SidebarDrag
+): { drop: Drop; top: number } | undefined {
+    const target = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-sidebar-hog], [data-sidebar-section]')
+    if (!target || !list.contains(target)) {
+        return undefined
+    }
+
+    const bounds = target.getBoundingClientRect()
+    const fraction = (y - bounds.top) / bounds.height
+    const section = target.dataset.sidebarSection
+    const details = target.closest('details')
+    const drop = dropForTarget(
+        arrangement,
+        kind,
+        section === undefined
+            ? { kind: 'item', id: target.dataset.sidebarHog ?? '', fraction }
+            : { kind: 'section', id: section, fraction, folded: details?.open === false }
+    )
+    if (!drop || unchanged(arrangement, id, drop)) {
+        return undefined
+    }
+
+    const below = section !== undefined && drop.kind === 'item' ? drop.section !== null : fraction > 0.5
+    const bottom = drop.kind === 'section' ? (details ?? target).getBoundingClientRect().bottom : bounds.bottom
+    const edge = below ? bottom : bounds.top
+    return { drop, top: Math.max(1, edge - list.getBoundingClientRect().top + list.scrollTop) }
+}
+
+function useSidebarDrag(
+    arrangement: Arrangement,
+    onDrop: (id: string, drop: Drop) => void
+): {
+    listRef: React.RefObject<HTMLDivElement>
+    cardRef: React.RefObject<HTMLDivElement>
+    lineRef: React.RefObject<HTMLDivElement>
+    lifted: Pick<SidebarDrag, 'kind' | 'id'> | undefined
+    listHandlers: React.HTMLAttributes<HTMLDivElement>
+} {
+    const listRef = useRef<HTMLDivElement>(null)
+    const cardRef = useRef<HTMLDivElement>(null)
+    const lineRef = useRef<HTMLDivElement>(null)
+    const gesture = useRef<SidebarDrag | null>(null)
+    const suppressClick = useRef(false)
+    const [lifted, setLifted] = useState<Pick<SidebarDrag, 'kind' | 'id'>>()
+
+    const cancel = useCallback((): void => {
+        gesture.current = null
+        setLifted(undefined)
+    }, [])
+
+    useEffect(() => {
+        const onKeyDown = (event: globalThis.KeyboardEvent): void => {
+            if (event.key === 'Escape' && gesture.current) {
+                event.preventDefault()
+                event.stopPropagation()
+                cancel()
+            }
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        window.addEventListener('blur', cancel)
+        return () => {
+            window.removeEventListener('keydown', onKeyDown, true)
+            window.removeEventListener('blur', cancel)
+        }
+    }, [cancel])
+
+    const updateLifted = useCallback(
+        (pointer: SidebarDrag, list: HTMLDivElement): void => {
+            const card = cardRef.current
+            const line = lineRef.current
+            if (!card || !line) {
+                return
+            }
+            const { bounds, x, y } = pointer
+            card.style.width = `${Math.min(bounds.width, 240)}px`
+            card.style.transform = `translate3d(${x + 12}px, ${y + 10}px, 0)`
+
+            const hint = dropHint(list, arrangement, pointer)
+            line.hidden = !hint
+            if (hint) {
+                line.style.top = `${hint.top}px`
+            }
+        },
+        [arrangement]
+    )
+
+    useLayoutEffect(() => {
+        if (lifted && gesture.current && listRef.current) {
+            updateLifted(gesture.current, listRef.current)
+        }
+    }, [lifted, updateLifted])
+
+    const dragging = !!lifted
+    useEffect(() => {
+        if (!dragging) {
+            return
+        }
+        let frame: number
+        const scroll = (): void => {
+            const list = listRef.current
+            const pointer = gesture.current
+            if (!list || !pointer) {
+                return
+            }
+            if (!pointer.captureTarget.hasPointerCapture(pointer.pointerId)) {
+                cancel()
+                return
+            }
+            const { top, bottom, left, right } = list.getBoundingClientRect()
+            const { x, y } = pointer
+            if (x >= left && x <= right && y >= top && y <= bottom) {
+                const edge = 36
+                const up = Math.max(0, edge - (y - top)) / edge
+                const down = Math.max(0, edge - (bottom - y)) / edge
+                const step = Math.round((down - up) * 16)
+                if (step) {
+                    const before = list.scrollTop
+                    list.scrollTop += step
+                    if (list.scrollTop !== before) {
+                        updateLifted(pointer, list)
+                    }
+                }
+            }
+            frame = requestAnimationFrame(scroll)
+        }
+        frame = requestAnimationFrame(scroll)
+        return () => cancelAnimationFrame(frame)
+    }, [cancel, dragging, updateLifted])
+
+    const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
+        const previous = gesture.current
+        if (!event.isPrimary || event.button !== 0 || previous?.captureTarget.hasPointerCapture(previous.pointerId)) {
+            return
+        }
+        if (previous) {
+            cancel()
+        }
+        suppressClick.current = false
+        const target = event.target
+        if (
+            !(target instanceof Element) ||
+            target.closest('button') ||
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey
+        ) {
+            return
+        }
+        const row = target.closest<HTMLElement>('[data-sidebar-hog], [data-sidebar-section]')
+        const id = row?.dataset.sidebarHog ?? row?.dataset.sidebarSection
+        if (!row || id === undefined || !event.currentTarget.contains(row)) {
+            return
+        }
+        target.setPointerCapture(event.pointerId)
+        gesture.current = {
+            kind: row.dataset.sidebarHog === undefined ? 'section' : 'item',
+            id,
+            pointerId: event.pointerId,
+            captureTarget: target,
+            startX: event.clientX,
+            startY: event.clientY,
+            bounds: row.getBoundingClientRect(),
+            x: event.clientX,
+            y: event.clientY,
+        }
+    }
+
+    return {
+        listRef,
+        cardRef,
+        lineRef,
+        lifted,
+        listHandlers: {
+            onPointerDownCapture: onPointerDown,
+            onPointerMove: (event) => {
+                const pointer = gesture.current
+                if (!pointer || pointer.pointerId !== event.pointerId) {
+                    return
+                }
+                pointer.x = event.clientX
+                pointer.y = event.clientY
+                if (suppressClick.current) {
+                    updateLifted(pointer, event.currentTarget)
+                } else if (Math.hypot(pointer.x - pointer.startX, pointer.y - pointer.startY) >= 4) {
+                    suppressClick.current = true
+                    setLifted({ kind: pointer.kind, id: pointer.id })
+                }
+            },
+            onPointerUp: (event) => {
+                const pointer = gesture.current
+                if (!pointer || pointer.pointerId !== event.pointerId) {
+                    return
+                }
+                const hint =
+                    suppressClick.current &&
+                    dropHint(event.currentTarget, arrangement, { ...pointer, x: event.clientX, y: event.clientY })
+                cancel()
+                if (hint) {
+                    onDrop(pointer.id, hint.drop)
+                }
+            },
+            onPointerCancel: (event) => {
+                if (event.pointerId === gesture.current?.pointerId) {
+                    cancel()
+                }
+            },
+            onLostPointerCapture: (event) => {
+                if (event.pointerId === gesture.current?.pointerId) {
+                    cancel()
+                }
+            },
+            onClickCapture: (event) => {
+                if (suppressClick.current && event.detail > 0) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                }
+            },
+            onDragStartCapture: (event) => {
+                if (gesture.current) {
+                    event.preventDefault()
+                }
+            },
+            onScroll: (event) => {
+                if (gesture.current && suppressClick.current) {
+                    updateLifted(gesture.current, event.currentTarget)
+                }
+            },
+        },
+    }
 }
 
 function SidebarContents({ project, user }: { project: number; user: string }): JSX.Element {
     const { hogs, archivedHogs } = useValues(meepLogic({ project }))
     const { location } = useValues(router)
-    const [folders, setFolders] = useLocalStorage<Folder[]>(`meep.folders.${user}.${project}`, [])
+    const [folders, setFolders] = useLocalStorage<SidebarSection[]>(`meep.folders.${user}.${project}`, [])
+    const [looseOrder, setLooseOrder] = useLocalStorage<string[]>(`meep.loose.${user}.${project}`, [])
     const [query, setQuery] = useState('')
     const [editing, setEditing] = useState<string>()
+    const [pendingMove, setPendingMove] = useState<string>()
     const [folderName, setFolderName] = useState('')
     const [settings, setSettings] = useState<string>()
-    const [dragged, setDragged] = useState<string>()
+    const searchInput = useRef<HTMLInputElement>(null)
+    const resultList = useRef<HTMLDivElement>(null)
+    const closeSearch = (): void => {
+        setQuery('')
+        searchInput.current?.focus()
+    }
+    const stepResults = (e: KeyboardEvent, from: Element | null): void => {
+        const links = [...(resultList.current?.querySelectorAll<HTMLAnchorElement>('a') ?? [])]
+        const at = from ? links.indexOf(from as HTMLAnchorElement) : -1
+        if (e.key === 'Escape') {
+            e.preventDefault()
+            closeSearch()
+        } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault()
+            const next = at + (e.key === 'ArrowDown' ? 1 : -1)
+            if (next < 0) {
+                searchInput.current?.focus()
+            } else {
+                links[Math.min(next, links.length - 1)]?.focus()
+            }
+        }
+    }
     const previews = useMemo(
         () =>
             Object.fromEntries(
@@ -58,20 +343,59 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
             ),
         [hogs, archivedHogs]
     )
-    const active = Object.values(hogs ?? {}).sort(
-        (a, b) =>
-            (previews[b.state.topic.id]?.at ?? '').localeCompare(previews[a.state.topic.id]?.at ?? '') ||
-            a.state.topic.name.localeCompare(b.state.topic.name)
+    const present = useMemo(
+        () =>
+            Object.values(hogs ?? {})
+                .sort(
+                    (a, b) =>
+                        (previews[b.state.topic.id]?.at ?? '').localeCompare(previews[a.state.topic.id]?.at ?? '') ||
+                        a.state.topic.name.localeCompare(b.state.topic.name)
+                )
+                .map((hog) => hog.state.topic.id),
+        [hogs, previews]
     )
+    const stored = useMemo(
+        () => ({
+            loose: Array.isArray(looseOrder) ? looseOrder.filter((id) => typeof id === 'string') : [],
+            sections: Array.isArray(folders)
+                ? folders.filter(
+                      (folder) =>
+                          typeof folder?.id === 'string' &&
+                          typeof folder.name === 'string' &&
+                          Array.isArray(folder.members)
+                  )
+                : [],
+        }),
+        [folders, looseOrder]
+    )
+    const arrangement = useMemo(() => mergeWithPresent(stored, present), [stored, present])
     const snapshot = (id: string): HogSnapshot | undefined => hogs?.[id] ?? archivedHogs[id]
-    const move = (hog: string, folder?: string): void =>
-        setFolders((prev) =>
-            prev.map((f) => ({
-                ...f,
-                members: [...f.members.filter((id) => id !== hog), ...(f.id === folder ? [hog] : [])],
-            }))
-        )
-    const row = (entry: HogSnapshot): JSX.Element => {
+    const needsCount = Object.values(hogs ?? {}).reduce(
+        (total, entry) => total + sectionItems(hogContext(entry), 'needs').length,
+        0
+    )
+    const homeArea = new URLSearchParams(location.search).get('area')
+    const onNeeds = location.pathname.endsWith('/meep') && (!homeArea || homeArea === 'needs')
+    const saveArrangement = (next: Arrangement): void => {
+        if (next !== arrangement) {
+            const { loose, sections } = preserveUnavailable(next, stored, present)
+            setFolders(sections)
+            setLooseOrder(loose)
+        }
+    }
+    const drop = (id: string, target: Drop): void => saveArrangement(apply(arrangement, id, target))
+    const { listRef, cardRef, lineRef, lifted, listHandlers } = useSidebarDrag(arrangement, drop)
+    const liftedHog = lifted?.kind === 'item' ? hogs?.[lifted.id]?.state.topic : undefined
+    const liftedSection =
+        lifted?.kind === 'section' ? arrangement.sections.find(({ id }) => id === lifted.id) : undefined
+
+    const moveToSection = (hog: string, section: string | null): void => {
+        const members = membersOf(arrangement, section)
+        if (members) {
+            drop(hog, { kind: 'item', section, index: members.length })
+        }
+    }
+    const row = (entry: HogSnapshot, position?: { section: string | null; index: number }): JSX.Element => {
         const { topic } = entry.state
         const preview = previews[topic.id]
         const at = preview?.at ? new Date(preview.at) : null
@@ -81,14 +405,14 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 : at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
             : ''
         const current = location.pathname.endsWith('/hogs/' + topic.id)
+        const memberCount = position ? (membersOf(arrangement, position.section)?.length ?? 0) : 0
         return (
             <div
                 key={topic.id}
                 className="MeepSidebar__row"
                 data-active={current}
-                draggable
-                onDragStart={() => setDragged(topic.id)}
-                onDragEnd={() => setDragged(undefined)}
+                data-sidebar-hog={position ? topic.id : undefined}
+                data-lifted={lifted?.kind === 'item' && lifted.id === topic.id ? true : undefined}
             >
                 <Link to={hogUrl(topic.id)} aria-current={current ? 'page' : undefined}>
                     <span className="MeepSidebar__portrait">
@@ -129,63 +453,122 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                         >
                             Copy link
                         </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuSub>
-                            <DropdownMenuSubTrigger>Move to section</DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent>
-                                <DropdownMenuItem onClick={() => move(topic.id)}>Hogs</DropdownMenuItem>
-                                {folders.map((folder) => (
-                                    <DropdownMenuItem key={folder.id} onClick={() => move(topic.id, folder.id)}>
-                                        {folder.name}
-                                    </DropdownMenuItem>
-                                ))}
-                            </DropdownMenuSubContent>
-                        </DropdownMenuSub>
+                        {position && (
+                            <>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem
+                                    disabled={position.index === 0}
+                                    onClick={() =>
+                                        drop(topic.id, { ...position, kind: 'item', index: position.index - 1 })
+                                    }
+                                >
+                                    Move up
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                    disabled={position.index + 1 >= memberCount}
+                                    onClick={() =>
+                                        drop(topic.id, { ...position, kind: 'item', index: position.index + 2 })
+                                    }
+                                >
+                                    Move down
+                                </DropdownMenuItem>
+                                <DropdownMenuSub>
+                                    <DropdownMenuSubTrigger>Move to section</DropdownMenuSubTrigger>
+                                    <DropdownMenuSubContent>
+                                        <DropdownMenuItem
+                                            disabled={position.section === null}
+                                            onClick={() => moveToSection(topic.id, null)}
+                                        >
+                                            No section
+                                        </DropdownMenuItem>
+                                        {arrangement.sections.map((folder) => (
+                                            <DropdownMenuItem
+                                                key={folder.id}
+                                                disabled={position.section === folder.id}
+                                                onClick={() => moveToSection(topic.id, folder.id)}
+                                            >
+                                                {folder.name}
+                                            </DropdownMenuItem>
+                                        ))}
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem
+                                            onClick={() => {
+                                                setPendingMove(topic.id)
+                                                setEditing('new')
+                                                setFolderName('')
+                                            }}
+                                        >
+                                            <IconPlus />
+                                            New section…
+                                        </DropdownMenuItem>
+                                    </DropdownMenuSubContent>
+                                </DropdownMenuSub>
+                            </>
+                        )}
                     </DropdownMenuContent>
                 </DropdownMenu>
             </div>
         )
     }
-    const group = (id: string | undefined, label: string, entries: HogSnapshot[]): JSX.Element => (
-        <div
-            key={id ?? 'hogs'}
-            className="MeepSidebar__group"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => {
-                e.preventDefault()
-                if (dragged) {
-                    move(dragged, id)
-                }
-                setDragged(undefined)
-            }}
-        >
-            <details open>
-                <summary>
-                    <IconFolder />
-                    <span>{label}</span>
-                    {id && (
-                        <button
-                            className="MeepTool"
-                            type="button"
-                            aria-label={`Edit ${label}`}
-                            onClick={(e) => {
-                                e.preventDefault()
+    const rows = (members: string[], section: string | null): (JSX.Element | null)[] =>
+        members.map((id, index) => {
+            const entry = hogs?.[id]
+            return entry ? row(entry, { section, index }) : null
+        })
+
+    const group = ({ id, name, members }: SidebarSection): JSX.Element => (
+        <details key={id} className="MeepSidebar__group" open>
+            <summary
+                data-sidebar-section={id}
+                data-lifted={lifted?.kind === 'section' && lifted.id === id ? true : undefined}
+            >
+                <IconFolder className="MeepSidebar__folderClosed" />
+                <IconFolderOpen className="MeepSidebar__folderOpen" />
+                <span>{name}</span>
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <button
+                                className="MeepTool"
+                                type="button"
+                                title="Section actions"
+                                aria-label={`Actions for ${name}`}
+                                onClick={(e) => e.preventDefault()}
+                            />
+                        }
+                    >
+                        <IconEllipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                            onClick={() => {
                                 setEditing(id)
-                                setFolderName(label)
+                                setFolderName(name)
                             }}
                         >
-                            <IconEllipsis />
-                        </button>
-                    )}
-                    <IconChevronDown />
-                </summary>
-                {entries.map(row)}
-            </details>
-        </div>
+                            Rename section
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            variant="destructive"
+                            onClick={() => saveArrangement(ungroup(arrangement, id))}
+                        >
+                            Remove section
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+                <IconChevronDown />
+            </summary>
+            {rows(members, id)}
+        </details>
     )
     const results: { key: string; label: string; context: string; url: string }[] = []
     if (query.trim()) {
         const match = (s: string): boolean => s.toLowerCase().includes(query.trim().toLowerCase())
+        const active = Object.values(hogs ?? {}).sort(
+            (a, b) =>
+                (previews[b.state.topic.id]?.at ?? '').localeCompare(previews[a.state.topic.id]?.at ?? '') ||
+                a.state.topic.name.localeCompare(b.state.topic.name)
+        )
         for (const entry of active) {
             const { topic } = entry.state
             if (match(topic.name) || match(topic.mission)) {
@@ -221,105 +604,145 @@ function SidebarContents({ project, user }: { project: number; user: string }): 
                 <label className="MeepSidebar__search">
                     <IconSearch />
                     <Input
+                        ref={searchInput}
                         aria-label="Search Hogs and their work"
                         placeholder="Search"
                         value={query}
                         onChange={(e) => setQuery(e.target.value)}
+                        onKeyDown={(e) => stepResults(e, null)}
                     />
                 </label>
 
+                <Link
+                    to={urls.meep() + '?area=needs'}
+                    title="Needs you"
+                    aria-label={needsCount ? `Needs you, ${needsCount} waiting` : 'Needs you'}
+                    aria-current={onNeeds ? 'page' : undefined}
+                    className="MeepTool MeepSidebar__bell"
+                    data-attr="meep-workspace"
+                >
+                    <IconBell />
+                    {needsCount > 0 && <span className="MeepSidebar__count">{needsCount}</span>}
+                </Link>
                 <Link to={urls.meep() + '?area=new'} title="New Hog" aria-label="New Hog" className="MeepTool">
                     <IconPlus />
                 </Link>
-            </div>
-            {query.trim() ? (
-                <div className="MeepSidebar__results">
-                    {results.length ? (
-                        results.slice(0, 60).map((result) => (
-                            <Link key={result.key} to={result.url} onClick={() => setQuery('')}>
-                                <strong>{result.label}</strong>
-                                <small>{result.context}</small>
-                            </Link>
-                        ))
-                    ) : (
-                        <p>No matches</p>
-                    )}
-                </div>
-            ) : (
-                <>
-                    <Link className="MeepSidebar__needs" to={urls.meep() + '?area=needs'} data-attr="meep-workspace">
-                        <IconBell />
-                        Needs you
-                    </Link>
-                    {folders.map((f) =>
-                        group(
-                            f.id,
-                            f.name,
-                            active.filter((s) => f.members.includes(s.state.topic.id))
-                        )
-                    )}
-                    {group(
-                        undefined,
-                        'Hogs',
-                        active.filter((s) => !folders.some((f) => f.members.includes(s.state.topic.id)))
-                    )}
-                    <button
-                        className="MeepSidebar__new"
-                        onClick={() => {
-                            setEditing('new')
-                            setFolderName('')
-                        }}
+                <DropdownMenu>
+                    <DropdownMenuTrigger
+                        render={
+                            <button type="button" className="MeepTool" title="More" aria-label="More Hog actions" />
+                        }
                     >
-                        <IconPlus />
-                        New section
-                    </button>
-                    {Object.keys(archivedHogs).length > 0 && (
-                        <details>
-                            <summary>Archived</summary>
-                            {Object.values(archivedHogs).map(row)}
-                        </details>
-                    )}
-                </>
+                        <IconEllipsis />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                        <DropdownMenuItem
+                            onClick={() => {
+                                setEditing('new')
+                                setFolderName('')
+                            }}
+                        >
+                            New section
+                        </DropdownMenuItem>
+                        <DropdownMenuItem onClick={() => router.actions.push(urls.meep() + '?area=archived')}>
+                            Archived Hogs
+                            {Object.keys(archivedHogs).length > 0 && (
+                                <span className="ml-auto text-muted">{Object.keys(archivedHogs).length}</span>
+                            )}
+                        </DropdownMenuItem>
+                    </DropdownMenuContent>
+                </DropdownMenu>
+            </div>
+            <div className="MeepSidebar__list" ref={listRef} {...listHandlers}>
+                {query.trim() ? (
+                    <div
+                        className="MeepSidebar__results"
+                        ref={resultList}
+                        onKeyDown={(e) => stepResults(e, document.activeElement)}
+                    >
+                        {results.length ? (
+                            results.slice(0, 60).map((result) => (
+                                <Link key={result.key} to={result.url} onClick={() => setQuery('')}>
+                                    <strong>{stripMarkdown(result.label)}</strong>
+                                    <small>{result.context}</small>
+                                </Link>
+                            ))
+                        ) : (
+                            <p>No matches</p>
+                        )}
+                    </div>
+                ) : (
+                    <>
+                        {!hogs && <HogRowsSkeleton count={8} />}
+                        {arrangement.loose.length > 0 && <div>{rows(arrangement.loose, null)}</div>}
+                        {arrangement.sections.map(group)}
+                    </>
+                )}
+                {lifted && <div ref={lineRef} aria-hidden hidden className="MeepSidebar__dropLine" />}
+            </div>
+            {lifted && (liftedHog || liftedSection) && (
+                <div ref={cardRef} aria-hidden className="MeepSidebar__lifted">
+                    {liftedHog ? <HogPortrait topic={liftedHog} size={34} /> : <IconFolder />}
+                    <span>{liftedHog?.name ?? liftedSection?.name}</span>
+                </div>
             )}
             {editing && (
                 <LemonModal
                     isOpen
-                    title={editing === 'new' ? 'New section' : 'Edit section'}
-                    onClose={() => setEditing(undefined)}
+                    title={editing === 'new' ? 'New section' : 'Rename section'}
+                    onClose={() => {
+                        setPendingMove(undefined)
+                        setEditing(undefined)
+                    }}
                 >
                     <form
+                        data-quill
                         onSubmit={(e) => {
                             e.preventDefault()
                             const name = folderName.trim()
                             if (!name) {
                                 return
                             }
-                            setFolders((prev) =>
-                                editing === 'new'
-                                    ? [...prev, { id: crypto.randomUUID(), name, members: [] }]
-                                    : prev.map((f) => (f.id === editing ? { ...f, name } : f))
-                            )
+                            if (editing === 'new' && pendingMove) {
+                                saveArrangement({
+                                    loose: arrangement.loose.filter((id) => id !== pendingMove),
+                                    sections: [
+                                        ...arrangement.sections.map((f) => ({
+                                            ...f,
+                                            members: f.members.filter((id) => id !== pendingMove),
+                                        })),
+                                        { id: crypto.randomUUID(), name, members: [pendingMove] },
+                                    ],
+                                })
+                            } else {
+                                setFolders(
+                                    editing === 'new'
+                                        ? [...stored.sections, { id: crypto.randomUUID(), name, members: [] }]
+                                        : stored.sections.map((f) => (f.id === editing ? { ...f, name } : f))
+                                )
+                            }
+                            setPendingMove(undefined)
                             setEditing(undefined)
                         }}
                     >
                         <Input
+                            autoFocus
                             required
+                            placeholder="Section name"
                             aria-label="Section name"
                             value={folderName}
                             onChange={(e) => setFolderName(e.target.value)}
                         />
                         <div className="MeepActions">
-                            {editing !== 'new' && (
-                                <Button
-                                    type="button"
-                                    onClick={() => {
-                                        setFolders((prev) => prev.filter((f) => f.id !== editing))
-                                        setEditing(undefined)
-                                    }}
-                                >
-                                    Remove section
-                                </Button>
-                            )}
+                            <Button
+                                type="button"
+                                onClick={() => {
+                                    setPendingMove(undefined)
+                                    setEditing(undefined)
+                                }}
+                            >
+                                Cancel
+                            </Button>
                             <Button type="submit" variant="primary">
                                 Save
                             </Button>

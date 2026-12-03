@@ -54,19 +54,17 @@ export function useChatMarkdown(hog: string, files?: HogFileEntry[]): LemonMarkd
     )
 }
 
-export function ChatUserText({ text, hog }: { text: string; hog: string }): JSX.Element {
-    return (
-        <div className="whitespace-pre-wrap break-words">
-            {text.split('\n').map((line, index) => (
-                <span key={index}>
-                    {index > 0 && '\n'}
-                    {line.startsWith('File · ') ? (
-                        <Link to={hogUrl(hog, 'files', line.slice('File · '.length))}>{line}</Link>
-                    ) : (
-                        line
-                    )}
-                </span>
-            ))}
-        </div>
-    )
+export function splitUserText(text: string): { body: string; attachments: string[] } {
+    const lines = text.split('\n')
+    return {
+        body: lines
+            .filter((line) => !line.startsWith('File · '))
+            .join('\n')
+            .trim(),
+        attachments: lines.filter((line) => line.startsWith('File · ')).map((line) => line.slice('File · '.length)),
+    }
+}
+
+export function ChatUserText({ text }: { text: string }): JSX.Element {
+    return <div className="whitespace-pre-wrap break-words">{splitUserText(text).body}</div>
 }

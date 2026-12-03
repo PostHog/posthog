@@ -37,7 +37,7 @@ export function HogSettings({
     }
     return (
         <LemonModal isOpen onClose={onClose} title={topic.name} width={460}>
-            <div className="MeepSection">
+            <div className="MeepSection" data-quill>
                 {error && <p role="alert">{error}</p>}
                 <form
                     onSubmit={async (e) => {

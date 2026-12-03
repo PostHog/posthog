@@ -5,12 +5,13 @@
 
     display: flex;
     flex: 1;
-    width: 100%;
+    width: calc(100% + 32px);
     max-width: none;
-    height: calc(100dvh - 66px);
+    height: calc(100dvh - 50px);
     min-height: 300px;
     padding: 0;
-    container-type: inline-size;
+    margin: -16px -16px 0;
+    container: meep-scene / inline-size;
 }
 
 .MeepDesk {
@@ -20,9 +21,6 @@
     height: 100%;
     min-height: 0;
     overflow: hidden;
-    background: var(--meep-paper);
-    border: 1px solid var(--meep-border);
-    border-radius: 9px;
     transition: grid-template-columns 160ms ease;
 
     &[data-overview='false'] {
@@ -345,7 +343,7 @@
     text-align: center;
 }
 
-@container (max-width: 780px) {
+@container meep-scene (max-width: 780px) {
     .MeepDesk,
     .MeepDesk[data-overview='false'] {
         grid-template-columns: minmax(0, 1fr);
@@ -370,6 +368,7 @@
 
     .MeepDesk[data-overlay='true'] .MeepOverview {
         visibility: visible;
+        transition: transform 160ms ease;
         transform: translateX(0);
     }
 
@@ -380,6 +379,13 @@
         display: block;
         background: rgb(0 0 0 / 18%);
         border: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .MeepOverview,
+        .MeepDesk[data-overlay='true'] .MeepOverview {
+            transition: none;
+        }
     }
 }
 
@@ -461,9 +467,14 @@
 
 .MeepDesk__composer {
     flex: none;
-    width: min(100%, 752px);
-    padding: 6px 16px 14px;
-    margin-inline: auto;
+    width: 100%;
+    padding: 6px clamp(14px, 2.4vw, 32px) 14px;
+}
+
+.MeepDesk__composer > .MeepSectionComposer,
+.MeepDesk__composer > div > .MeepSectionComposer {
+    max-width: 1040px;
+    padding-inline: 0;
 }
 
 .MeepGoalTrack {
@@ -498,15 +509,23 @@
 .MeepAttention__item {
     display: flex;
     gap: 12px;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     padding: 12px 0 15px 29px;
 }
 
 .MeepAttention__item p {
+    display: -webkit-box;
     margin: 4px 0 0;
+    overflow: hidden;
     line-height: 1.5;
     color: var(--muted-foreground);
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+}
+
+.MeepLanding > .MeepHomeBar {
+    padding-inline: max(15px, calc((100% - 720px) / 2));
 }
 
 .MeepAttention__review {
@@ -535,6 +554,7 @@
 
 .MeepDesk__tools {
     display: flex;
+    flex: none;
     gap: 6px;
     align-items: center;
 
@@ -636,4 +656,135 @@
 .MeepDesk__crumb > span {
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+.MeepHogList {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+
+.MeepHogList li + li {
+    border-top: 1px solid var(--border);
+}
+
+.MeepHogList a,
+.MeepHogList a:hover {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 10px 8px;
+    color: var(--foreground);
+    border-radius: 6px;
+}
+
+.MeepHogList a:hover {
+    background: var(--fill-hover);
+}
+
+.MeepHogList a > span {
+    min-width: 0;
+}
+
+.MeepHogList strong,
+.MeepHogList small {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.MeepHogList strong {
+    font-weight: 500;
+    color: var(--foreground);
+}
+
+.MeepHogList small {
+    font-size: 12px;
+    color: var(--muted-foreground);
+}
+
+@container meep-scene (max-width: 560px) {
+    .MeepDesk__bar:has(.MeepDesk__detail) .MeepDesk__crumb > span,
+    .MeepDesk__bar:has(.MeepDesk__detail) .MeepDesk__parent,
+    .MeepDesk__bar:has(.MeepDesk__detail) .MeepDesk__parent + svg {
+        display: none;
+    }
+
+    .MeepDesk__detail {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+    .MeepDesk__bar {
+        gap: 4px;
+        padding-inline: 10px;
+    }
+}
+
+.MeepLoading {
+    display: flex;
+    flex: 1;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    min-height: 160px;
+    font-size: 13px;
+    color: var(--muted-foreground);
+}
+
+.MeepDeskSkeleton__portrait {
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
+}
+
+.MeepDeskSkeleton__name {
+    width: 140px;
+    height: 13px;
+}
+
+.MeepDeskSkeleton__thread {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+    max-width: 760px;
+    padding: 24px clamp(14px, 3.2vw, 42px);
+    margin-inline: auto;
+}
+
+.MeepDeskSkeleton__bubble {
+    align-self: flex-end;
+    width: 46%;
+    height: 40px;
+    border-radius: 10px;
+}
+
+.MeepDeskSkeleton__text {
+    width: 92%;
+    height: 12px;
+}
+
+.MeepDeskSkeleton__text--short {
+    width: 64%;
+}
+
+.MeepDeskSkeleton__composer {
+    width: 100%;
+    height: 72px;
+    margin-top: auto;
+    border-radius: 10px;
+}
+
+.MeepDeskSkeleton__overview {
+    display: grid;
+    gap: 14px;
+    padding: 16px 15px;
+}
+
+.MeepDeskSkeleton__item {
+    width: 70%;
+    height: 12px;
 }
