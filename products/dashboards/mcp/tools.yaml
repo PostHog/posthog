@@ -34,8 +34,8 @@ tools:
             an investigation with a narrative, intermediate steps, and a conclusion belongs in a notebook (`search
             notebooks-`), which interleaves prose with executable SQL and Python cells. When a deep dive turns up a few
             metrics worth tracking, save those as insights rather than reshaping the analysis into a dashboard. After
-            substantial visual changes, check the final saved dashboard once if browser access is already available.
-            Skip browser checks for small edits.
+            substantial visual changes, call `screenshot` once on the final saved dashboard (`type: dashboard`) to check
+            how it looks. Skip it for small edits.
         agent_note:
             If you have not loaded the building-a-dashboard skill in this conversation, load it now, before you add
             tiles. Consider offering the user a recurring delivery of this dashboard as a next step, but only when the
@@ -157,8 +157,8 @@ tools:
             call metric-list with search set to the measure's key terms, then metric-describe. If no governed definition
             exists, use data-catalog-metric-create instead of writing the definition in `agent_context`. Authenticated
             dashboard APIs return agent context; shared and exported dashboards omit it. After substantial visual
-            changes, check the final saved dashboard once if browser access is already available. Skip browser checks
-            for small edits.
+            changes, call `screenshot` once on the final saved dashboard (`type: dashboard`) to check how it looks. Skip
+            it for small edits.
     dashboard-delete:
         operation: dashboards_destroy
         enabled: true
@@ -351,8 +351,8 @@ tools:
             each tile's `layouts` with dashboard-update instead. This tool repacks only the tiles in `tile_order`. To
             repack the whole dashboard, include every tile ID. Tiles omitted from `tile_order` keep their positions and
             can overlap the repacked tiles. This tool does not set different sizes or positions for individual tiles.
-            After substantial visual changes, check the final saved dashboard once if browser access is already
-            available. Skip browser checks for small edits.
+            After substantial visual changes, call `screenshot` once on the final saved dashboard (`type: dashboard`) to
+            check how it looks. Skip it for small edits.
     dashboard-templates-list:
         operation: dashboard_templates_list
         enabled: true
@@ -476,8 +476,8 @@ tools:
             dashboard-widgets-batch-add instead. The response confirms the write with the dashboard settings and, per
             tile, its id, layouts, group_key, badge, and what it holds: the insight id, short_id and name, the text id,
             or the widget id, type and name. Call dashboard-get for tile content such as insight descriptions and text
-            bodies, and dashboard-insights-run for insight data. After substantial visual changes, check the final saved
-            dashboard once if browser access is already available. Skip browser checks for small edits.
+            bodies, and dashboard-insights-run for insight data. After substantial visual changes, call `screenshot`
+            once on the final saved dashboard (`type: dashboard`) to check how it looks. Skip it for small edits.
         exclude_params:
             - creation_mode
             - is_shared
@@ -545,8 +545,8 @@ tools:
             Catalog metric names, data sources, tile-specific query assumptions, caveats, or editing guidance. PostHog's
             Data Catalog is the semantic layer. Use data-catalog-metric-create or data-catalog-metric-update for
             canonical metric definitions instead of writing them in `agent_context`. Only the fields you provide are
-            updated; omitted fields are left unchanged. After substantial visual changes, check the final saved
-            dashboard once if browser access is already available. Skip browser checks for small edits.
+            updated; omitted fields are left unchanged. After substantial visual changes, call `screenshot` once on the
+            final saved dashboard (`type: dashboard`) to check how it looks. Skip it for small edits.
         param_overrides:
             id:
                 cast: string-int
@@ -587,8 +587,8 @@ tools:
             field. For a single tile, pass a one-element `widgets` array. Tiles stack at the bottom when layouts are
             omitted. Returns all created tiles; use dashboard-widgets-run to fetch live data. This only adds new tiles —
             to edit existing widget tiles, use dashboard-widgets-batch-update (no delete-and-re-add needed). After
-            substantial visual changes, check the final saved dashboard once if browser access is already available.
-            Skip browser checks for small edits.
+            substantial visual changes, call `screenshot` once on the final saved dashboard (`type: dashboard`) to check
+            how it looks. Skip it for small edits.
         param_overrides:
             id:
                 cast: string-int
@@ -612,8 +612,8 @@ tools:
             the tile's widget_type from dashboard-widget-catalog-list, passing `widget_type` to fetch only that type.
             All updates succeed or fail together. Tile placement (layout, show_description) is not changed here — use
             dashboard-update or dashboard-reorder-tiles for that. To add new widgets, use dashboard-widgets-batch-add;
-            to remove one, use dashboard-delete-tile. After substantial visual changes, check the final saved dashboard
-            once if browser access is already available. Skip browser checks for small edits.
+            to remove one, use dashboard-delete-tile. After substantial visual changes, call `screenshot` once on the
+            final saved dashboard (`type: dashboard`) to check how it looks. Skip it for small edits.
         param_overrides:
             id:
                 cast: string-int
