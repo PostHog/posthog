@@ -421,7 +421,7 @@ export class EmailStatusService {
     }
 
     private async produce(rows: EmailStatusRow[]): Promise<void> {
-        const [{ team_id, message_id }] = rows
+        const [{ message_id }] = rows
         try {
             await this.outputs.produce(EMAIL_STATUS_OUTPUT, {
                 // Keyed by message so all rows of a message go to the same partition.
@@ -431,16 +431,10 @@ export class EmailStatusService {
             for (const row of rows) {
                 counterEmailStatusRowsProduced.inc({ status: row.status, reason: row.reason })
             }
-        } catch (error) {
+        } catch {
             for (const row of rows) {
                 counterEmailStatusWriteFailed.inc({ status: row.status })
             }
-            logger.error('⚠️', 'failed to produce an email status row', {
-                error: String(error),
-                team_id,
-                message_id,
-                statuses: rows.map((row) => row.status),
-            })
         }
     }
 }
