@@ -166,6 +166,16 @@ const OWN_MESSAGE_REFUSALS: ReadonlySet<RefusedSendReason> = new Set([
 const refusedMessageId = (reason: RefusedSendReason, runId: string): string =>
     OWN_MESSAGE_REFUSALS.has(reason) ? new UUIDT().toString() : runId
 
+const warnRefusedSendsDropped = (teamId: number, reasons: RefusedSendReason[], dropped: number): void => {
+    if (dropped > 0) {
+        logger.warn('⚠️', 'dropped the rows of refused sends while too many are in flight', {
+            team_id: teamId,
+            reasons: [...new Set(reasons)],
+            dropped,
+        })
+    }
+}
+
 // The intake consumer counts the queued email and writes its status once it inserts the run, so a retry counts once.
 const producedResult = (
     produced: Produced,
@@ -390,14 +400,16 @@ export class TransactionalSends {
             const reason = LOGGED_REFUSALS[refusal]
             if (reason) {
                 const messageId = refusedMessageId(reason, invocation.id)
-                this.deps.emailStatus.queueRefusedSend({
+                const written = this.deps.emailStatus.queueRefusedSend({
                     teamId: team.id,
                     messageId,
                     recipient: to,
                     functionId: hogFlow.id,
                     reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
+                    capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
+                warnRefusedSendsDropped(team.id, [reason], written === 'dropped' ? 1 : 0)
                 void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageId))
             }
             return { outcome: refusal }
@@ -546,18 +558,22 @@ export class TransactionalSends {
         if (!reason || !requests.length) {
             return
         }
+        let dropped = 0
         const messageIds = requests.map((request) => {
             const messageId = new UUIDT().toString()
-            this.deps.emailStatus.queueRefusedSend({
+            const written = this.deps.emailStatus.queueRefusedSend({
                 teamId,
                 messageId,
                 recipient: request.to,
                 functionId: hogFlow.id,
                 reason,
                 messageCreatedAt: undefined,
+                capped: true,
             })
+            dropped += written === 'dropped' ? 1 : 0
             return messageId
         })
+        warnRefusedSendsDropped(teamId, [reason], dropped)
         void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, messageIds[0]))
     }
 
@@ -567,23 +583,27 @@ export class TransactionalSends {
         runs: { invocation: CyclotronJobInvocationHogFlow }[],
         results: (TransactionalSendResult | null)[]
     ): void {
-        let recorded = false
+        const recorded: RefusedSendReason[] = []
+        let dropped = 0
         results.forEach((result, i) => {
             const reason = result && 'outcome' in result && LOGGED_REFUSALS[result.outcome as TransactionalSendRefusal]
             if (reason) {
                 const { invocation } = runs[i]
-                this.deps.emailStatus.queueRefusedSend({
+                const written = this.deps.emailStatus.queueRefusedSend({
                     teamId: invocation.teamId,
                     messageId: refusedMessageId(reason, invocation.id),
                     recipient: requests[i].to,
                     functionId: hogFlow.id,
                     reason,
                     messageCreatedAt: messageCreatedAtOf(invocation.state.event),
+                    capped: OWN_MESSAGE_REFUSALS.has(reason),
                 })
-                recorded = true
+                recorded.push(reason)
+                dropped += written === 'dropped' ? 1 : 0
             }
         })
-        if (recorded) {
+        if (recorded.length) {
+            warnRefusedSendsDropped(runs[0].invocation.teamId, recorded, dropped)
             void this.deps.emailStatus.flush().catch((error) => warnTelemetryFlushFailed(error, runs[0].invocation.id))
         }
     }

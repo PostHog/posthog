@@ -291,6 +291,8 @@ export class EmailStatusService {
     // when it has a queued row, so the send gets a queued row and a failed row that says why it did not go out. Both
     // rows go in one Kafka message, which ClickHouse reads as two JSONEachRow rows, so they land together or not at
     // all and a refused send never shows as queued.
+    // Refusals the log listed before the cap existed are not `capped`, so their rows never wait on another project.
+    // One project gets a tenth of the slots, so a broker stall needs many projects refused in bulk to fill them.
     queueRefusedSend(send: {
         teamId: number
         messageId: string
@@ -298,34 +300,35 @@ export class EmailStatusService {
         functionId: string
         reason: RefusedSendReason
         messageCreatedAt: Date | undefined
-    }): void {
+        capped: boolean
+    }): 'queued' | 'dropped' {
         if (!this.config.EMAIL_STATUS_ENABLED) {
-            return
+            return 'queued'
         }
-        // One project gets at most half the slots, as `BatchCapacity` shares its admission slots, so a project
-        // refused in bulk during a broker stall cannot drop every other project's refused sends.
         const teamInFlight = this.refusedSendsInFlightByTeam.get(send.teamId) ?? 0
         if (
-            this.refusedSendsInFlight >= this.maxRefusedSendsInFlight ||
-            teamInFlight >= Math.max(1, Math.floor(this.maxRefusedSendsInFlight / 2))
+            send.capped &&
+            (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight ||
+                teamInFlight >= Math.max(1, Math.floor(this.maxRefusedSendsInFlight / 10)))
         ) {
             counterEmailStatusWriteFailed.inc({ status: 'failed' })
             counterEmailStatusWriteFailed.inc({ status: 'queued' })
-            logger.warn('⚠️', 'dropped the rows of a refused send while too many are in flight', {
-                team_id: send.teamId,
-                reason: send.reason,
-            })
-            return
+            return 'dropped'
         }
-        const { reason, ...fields } = send
+        const { reason, capped, ...fields } = send
         const update = { ...fields, statusAt: new Date() }
         const failed = this.build({ ...update, status: 'failed', reason })
         const queued = failed && this.build({ ...update, status: 'queued' })
         if (failed && queued) {
-            this.queuedMessages.push({ rows: [failed, queued], refusedTeamId: send.teamId })
-            this.refusedSendsInFlight++
-            this.refusedSendsInFlightByTeam.set(send.teamId, teamInFlight + 1)
+            if (capped) {
+                this.queuedMessages.push({ rows: [failed, queued], refusedTeamId: send.teamId })
+                this.refusedSendsInFlight++
+                this.refusedSendsInFlightByTeam.set(send.teamId, teamInFlight + 1)
+            } else {
+                this.queuedMessages.push({ rows: [failed, queued] })
+            }
         }
+        return 'queued'
     }
 
     // A run that fails or is canceled before its email step never reaches the email service, so the

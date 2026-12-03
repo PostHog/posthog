@@ -10,7 +10,13 @@ import { createRecordingIngestionOutputs } from '~/tests/helpers/recording-inges
 import { EMAIL_STATUS_OUTPUT, EmailStatusOutput } from '../../outputs/outputs'
 import { CyclotronJobInvocation, CyclotronJobInvocationResult } from '../../types'
 import { TRANSACTIONAL_EMAIL_EVENT } from '../hogflows/hogflow-sensitivity'
-import { EmailStatus, EmailStatusService, EmailStatusUpdate, buildEmailStatusRow } from './email-status.service'
+import {
+    EmailStatus,
+    EmailStatusService,
+    EmailStatusUpdate,
+    RefusedSendReason,
+    buildEmailStatusRow,
+} from './email-status.service'
 
 const failedWrites = async (status: EmailStatus): Promise<number> =>
     (await register.getSingleMetric('cdp_email_status_write_failed')!.get()).values.find(
@@ -238,6 +244,7 @@ describe('EmailStatusService', () => {
                 functionId: 'flow-1',
                 reason: 'transactional_email_paused',
                 messageCreatedAt: undefined,
+                capped: true,
             })
         } finally {
             global.Date = PinnedDate
@@ -271,7 +278,7 @@ describe('EmailStatusService', () => {
                 0,
                 1
             )
-            const refuse = (recipient: string): void =>
+            const refuse = (recipient: string): string =>
                 service.queueRefusedSend({
                     teamId: 2,
                     messageId: new UUIDT().toString(),
@@ -279,6 +286,7 @@ describe('EmailStatusService', () => {
                     functionId: 'flow-1',
                     reason: 'transactional_email_paused',
                     messageCreatedAt: undefined,
+                    capped: true,
                 })
             const failedBefore = await failedWrites('failed')
             const queuedBefore = await failedWrites('queued')
@@ -307,7 +315,7 @@ describe('EmailStatusService', () => {
         }
     )
 
-    it("writes another project's refused send while one project holds its share of the refused sends in flight, until the projects fill the cap", async () => {
+    it("writes another project's refused send while two projects hold their share of the refused sends in flight, until projects fill the cap, and writes a refusal the log listed before the cap even then", async () => {
         const recipientsProduced: string[] = []
         const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
             recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
@@ -317,27 +325,41 @@ describe('EmailStatusService', () => {
             { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
             { EMAIL_STATUS_ENABLED: true },
             0,
-            4
+            20
         )
-        const refuse = (teamId: number, recipient: string): void =>
+        const refuse = (teamId: number, n: number, reason: RefusedSendReason, capped: boolean): void => {
             service.queueRefusedSend({
                 teamId,
                 messageId: new UUIDT().toString(),
-                recipient,
+                recipient: `t${teamId}-${n}@example.com`,
                 functionId: 'flow-1',
-                reason: 'transactional_email_paused',
+                reason,
                 messageCreatedAt: undefined,
+                capped,
             })
-
-        for (const n of [1, 2, 3, 4]) {
-            refuse(2, `a${n}@example.com`)
         }
-        refuse(3, 'b1@example.com')
-        refuse(3, 'b2@example.com')
-        refuse(4, 'c@example.com')
+        const fill = (teamId: number, count: number): void => {
+            for (let n = 1; n <= count; n++) {
+                refuse(teamId, n, 'transactional_email_paused', true)
+            }
+        }
+
+        fill(2, 3)
+        fill(3, 3)
+        for (let teamId = 4; teamId <= 11; teamId++) {
+            fill(teamId, 2)
+        }
+        fill(12, 1)
+        refuse(12, 2, 'recipient_suppressed', false)
         await service.flush()
 
-        expect(recipientsProduced).toEqual(['a1@example.com', 'a2@example.com', 'b1@example.com', 'b2@example.com'])
+        expect(recipientsProduced).toEqual([
+            ...[2, 3, 4, 5, 6, 7, 8, 9, 10, 11].flatMap((teamId) => [
+                `t${teamId}-1@example.com`,
+                `t${teamId}-2@example.com`,
+            ]),
+            't12-2@example.com',
+        ])
     })
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
