@@ -495,6 +495,15 @@ export interface TicketAssignmentApi {
     readonly role: TicketAssignmentApiRole
 }
 
+export type LastMessageFromEnumApi = (typeof LastMessageFromEnumApi)[keyof typeof LastMessageFromEnumApi]
+
+export const LastMessageFromEnumApi = {
+    Customer: 'customer',
+    Teammate: 'teammate',
+    Ai: 'ai',
+    Workflow: 'workflow',
+} as const
+
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
 /**
@@ -564,6 +573,13 @@ export interface TicketApi {
     readonly last_message_at: string | null
     /** @nullable */
     readonly last_message_text: string | null
+    /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+    readonly last_message_from: LastMessageFromEnumApi | null
+    /**
+     * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+     * @nullable
+     */
+    readonly last_message_author_id: number | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */
