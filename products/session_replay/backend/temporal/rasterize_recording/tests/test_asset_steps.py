@@ -8,7 +8,6 @@ from parameterized import parameterized
 from temporalio.exceptions import ApplicationError
 
 from posthog.jwt import PosthogJwtAudience, decode_jwt
-from posthog.session_recordings.recordings.recording_api_jwt import recording_api_signing_keys
 
 from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRender, AssetRenderNotAllowedError
 from products.exports.backend.models.exported_asset import ExportedAsset
@@ -19,6 +18,7 @@ from products.session_replay.backend.facade.contracts import (
     NavigationChange,
     RasterizationActivityOutput,
 )
+from products.session_replay.backend.recordings.recording_api_jwt import recording_api_signing_keys
 from products.session_replay.backend.temporal.rasterize_recording.activities import (
     build_rasterization_input,
     finalize_rasterization,
