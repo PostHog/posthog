@@ -173,7 +173,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                         Checked every hour. A winner needs 95% confidence and either 7 days with 100 people per arm, or
                         1 day with 1,000 people per arm.
                     </span>
-                    <span>No winner is picked while unsubscribes, bounces or spam reports get worse.</span>
+                    <span>No winner is picked while bounces or spam complaints get worse.</span>
                     <span>
                         Once there is a winner, new people get the winning arm. People already in the test finish their
                         arm.
