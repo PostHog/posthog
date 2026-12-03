@@ -99,6 +99,7 @@ class SourceEvaluationInputs:
     source: SourceKind
     cutoff: str
     batch_key: AlertBatchKey
+    start_offset_seconds: float = 0.0
 
 
 # Where a source keeps its bound inside `source_config`. Each source gives it its own shape and

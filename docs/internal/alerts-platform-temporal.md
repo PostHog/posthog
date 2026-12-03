@@ -285,6 +285,25 @@ The alerts product imports nothing from a source: the binding holds a name, and 
 
 `logs` is bound to `logs-alert-evaluate`, which is the first real source evaluation.
 
+### Start spread
+
+The dispatcher starts every key of a tick in the same second, so without a spread every batch queries at the top of the minute.
+A binding's `start_spread` gives each key an offset inside that window, and the evaluation sleeps for it before it reads anything.
+The offset is `crc32("{source}:{team_id}")` modulo the window, so it is fixed per team and the same in every process.
+A team's batches therefore stay one minute apart.
+The dispatcher adds the offset to the child's execution timeout, so the binding's `evaluation_timeout` stays the time the work gets.
+Queries are unaffected because they read against the tick cutoff, not the wall clock.
+
+| Source            | Spread     |
+| ----------------- | ---------- |
+| `logs`, `metrics` | 20 seconds |
+| `insight`         | 45 seconds |
+| others            | none       |
+
+The wait counts towards completion lag, so a source's spread plus its typical batch time has to stay inside its completion-lag SLO.
+A source's evaluation calls `wait_for_start_offset` from `facade/temporal.py` first.
+Runs started before the spread carry an offset of 0, never record the `alerts-platform-start-offset` patch, and replay unchanged.
+
 ## Logs source evaluation
 
 `logs-alert-evaluate` evaluates one batch key, a team's alerts due in one minute, and previews one delivery per notification or incident edge.

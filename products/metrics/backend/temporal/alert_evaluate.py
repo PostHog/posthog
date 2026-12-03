@@ -25,7 +25,7 @@ with workflow.unsafe.imports_passed_through():
         SourceOutcomeInputs,
     )
     from products.alerts_platform.backend.facade.payload import outcome_chunks
-    from products.alerts_platform.backend.facade.temporal import start_deliveries
+    from products.alerts_platform.backend.facade.temporal import start_deliveries, wait_for_start_offset
 
 WORKFLOW_NAME = "metrics-alert-evaluate"
 
@@ -58,6 +58,7 @@ class MetricsAlertEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        await wait_for_start_offset(inputs)
         # One attempt. The evaluation writes nothing, so a lost attempt leaves the checks due and
         # the next tick reads them again.
         evaluation = await workflow.execute_activity(
