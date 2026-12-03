@@ -1,11 +1,6 @@
-export {
-    SupportEditor,
-    serializeToMarkdown,
-    SUPPORT_EXTENSIONS,
-    SUPPORT_PREVIEW_EXTENSIONS,
-    serializationOptions,
-} from './SupportEditor'
-export type { SupportEditorProps } from './SupportEditor'
+export { SupportEditor, serializeToMarkdown, serializationOptions } from './SupportEditor'
+export type { SupportEditorProps } from './useSupportEditor'
+export { SUPPORT_EXTENSIONS, SUPPORT_PREVIEW_EXTENSIONS } from './supportEditorExtensions'
 
 export { ImageLightbox } from './ImageLightbox'
 export type { ImageLightboxProps } from './ImageLightbox'

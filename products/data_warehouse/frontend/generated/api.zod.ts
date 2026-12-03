@@ -265,6 +265,26 @@ export const ManagedWarehouseConsoleLoginsPartialUpdateBody = /* @__PURE__ */ zo
 })
 
 /**
+ * Create a named Trino login that can read and write every project in the warehouse. The password is in this response only.
+ * @summary Create a managed warehouse full-access login
+ */
+export const managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameMax = 63
+
+export const managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameRegExp = new RegExp(
+    '^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$'
+)
+
+export const ManagedWarehouseConsoleLoginsFullAccessCreateBody = /* @__PURE__ */ zod.object({
+    username: zod
+        .string()
+        .max(managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameMax)
+        .regex(managedWarehouseConsoleLoginsFullAccessCreateBodyUsernameRegExp)
+        .describe(
+            'Name of the new login. Letters, numbers, underscores and hyphens, starting with a letter, number or underscore, up to 63 characters. root and names starting with posthog_ are reserved.'
+        ),
+})
+
+/**
  * Ask Trino to cancel a running query. Organization admins may cancel any query. Other members may cancel queries of their own SQL editor principal.
  * @summary Cancel a managed warehouse query
  */

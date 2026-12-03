@@ -14,12 +14,14 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from pydantic import JsonValue
 from redis.asyncio.client import PubSub
 
 from posthog.paging import Page, PageRequest
 
 from products.wizard.backend import metrics
 from products.wizard.backend.facade.contracts import (
+    CreateNotebookArtifactInput,
     CreatePullRequestArtifactInput,
     CreateWizardRunInput,
     ListWizardRunsInput,
@@ -34,10 +36,13 @@ from products.wizard.backend.facade.contracts import (
     WizardRunCreationResult,
     WizardRunDTO,
     WizardRunGitDiffArtifactDTO,
+    WizardRunNotebookArtifactDTO,
     WizardRunPullRequestArtifactDTO,
+    WizardRunSpendProjectionArtifactDTO,
     WizardRunTaskDTO,
     WizardScanResult,
     WizardSessionDTO,
+    WizardSpendProjection,
 )
 from products.wizard.backend.facade.enums import WizardRunStage, WizardRunStatus
 from products.wizard.backend.facade.validation import validate_wizard_version as validate_wizard_version_value
@@ -168,6 +173,20 @@ def update_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> Wizar
     return run_service.update_run_stage(team_id, run_id, stage)
 
 
+def record_app_discovery_result(team_id: int, run_id: UUID, result: JsonValue) -> WizardRunDTO:
+    """Stores the app selection from the wizard's `--discovery-only` result. Raises ValueError for a bad result."""
+    return run_service.record_app_discovery_result(team_id, run_id, result)
+
+
+def answer_app_selection(team_id: int, run_id: UUID, app: str) -> WizardRunDTO:
+    return run_service.answer_app_selection(team_id, run_id, app)
+
+
+def settle_app_selection(team_id: int, run_id: UUID) -> WizardRunDTO:
+    """Ends a run's wait for a pick: it takes its default app, or keeps having nothing to set up."""
+    return run_service.settle_app_selection(team_id, run_id)
+
+
 def cancel_run(team_id: int, run_id: UUID) -> WizardRunDTO:
     return run_service.cancel_run(team_id, run_id)
 
@@ -200,6 +219,22 @@ def create_pull_request_artifact(params: CreatePullRequestArtifactInput) -> Wiza
     Uploads a pull request artifact generated in a Wizard run.
     """
     return artifacts.create_pull_request_artifact(params)
+
+
+def create_notebook_artifact(params: CreateNotebookArtifactInput) -> WizardRunNotebookArtifactDTO:
+    """
+    Records the notebook a Wizard run created in the project, with the dashboards and insights it made for it.
+    """
+    return artifacts.create_notebook_artifact(params)
+
+
+def create_spend_projection_artifact(
+    team_id: int, run_id: UUID, projection: WizardSpendProjection
+) -> WizardRunSpendProjectionArtifactDTO:
+    """
+    Records the priced savings a spend audit run projected.
+    """
+    return artifacts.create_spend_projection_artifact(team_id, run_id, projection)
 
 
 def list_run_artifacts(team_id: int, run_id: UUID) -> list[WizardRunArtifactDTO]:

@@ -2,7 +2,7 @@
 
 It answers the calls AEO makes, in the shapes the parsers in `engines.py`, `suggestions.py` and
 `keyword_suggestions.py` read: Anthropic `/v1/messages` (site research, prompt writing, keyword picking and the
-Claude engine) and OpenAI `/v1/responses` (the OpenAI and Perplexity engines). Every answer is built from the request
+Claude engine) and OpenAI `/v1/responses` (the OpenAI engine). Every answer is built from the request
 and seeded by it, so the same request always gets the same answer while different prompts get different ones, and
 a share of the engine answers fail or leave the site uncited so every state of the page shows up.
 
@@ -549,7 +549,7 @@ def claude_check_answer(body: dict[str, Any], domain: str, rng: random.Random, o
     return _messages_body(model, content, rng)
 
 
-# --- OpenAI and Perplexity /v1/responses --------------------------------------------------------------------------
+# --- OpenAI /v1/responses ---------------------------------------------------------------------------------------
 
 
 def _responses_body(model: str, output: list[dict[str, Any]], rng: random.Random, **extra: Any) -> dict[str, Any]:
@@ -620,43 +620,6 @@ def openai_check_answer(body: dict[str, Any], domain: str, rng: random.Random, o
     return _responses_body(model, output, rng)
 
 
-def perplexity_check_answer(body: dict[str, Any], domain: str, rng: random.Random, outcome: str) -> dict[str, Any]:
-    model = str(body.get("model") or "perplexity")
-    answer = _engine_answer(body, domain, rng, outcome)
-    if outcome == OUTCOME_TRUNCATED:
-        return {
-            **_responses_body(model, [], rng),
-            "status": "incomplete",
-            "incomplete_details": {"reason": "max_output_tokens"},
-        }
-    results = [
-        {"id": index + 1, "url": url, "title": url.split("//", 1)[-1], "snippet": "", "date": None}
-        for index, url in enumerate(answer.retrieved)
-    ]
-    ids_by_url = {result["url"]: result["id"] for result in results}
-    text = ""
-    for sentence, urls in zip(answer.sentences, answer.citations_per_sentence()):
-        text += sentence + "".join(f"[{ids_by_url[url]}]" for url in urls) + " "
-    output = [
-        {
-            "type": "search_results",
-            "id": f"sr_{rng.getrandbits(40):010x}",
-            "queries": answer.queries,
-            "results": results,
-        },
-        {
-            "type": "message",
-            "id": f"msg_{rng.getrandbits(40):010x}",
-            "status": "completed",
-            "role": "assistant",
-            "content": [{"type": "output_text", "text": text.strip(), "annotations": []}],
-        },
-    ]
-    cost = round(rng.uniform(0.004, 0.02), 4)
-    extra = {"usage": {"input_tokens": 100, "output_tokens": 300, "cost": {"total_cost": cost}}}
-    return {**_responses_body(model, output, rng), **extra}
-
-
 # --- Request handling ---------------------------------------------------------------------------------------------
 
 
@@ -672,12 +635,8 @@ def _error(status: int, message: str, kind: str = "api_error") -> GatewayRespons
 
 
 def classify(path: str, body: dict[str, Any]) -> str:
-    """Which AEO call a request is: research, prompts, keywords, claude, openai or perplexity."""
+    """Which AEO call a request is: research, prompts, keywords, claude or openai."""
     if path.rstrip("/").endswith("/responses"):
-        model = str(body.get("model") or "")
-        tools = body.get("tools") or []
-        if "perplexity" in model.lower() or any("search_type" in tool for tool in tools):
-            return "perplexity"
         return "openai"
     text = _first_user_text(body)
     if RESEARCH_MARKER in text:
@@ -757,7 +716,6 @@ class FakeGateway:
         check_builder = {
             "claude": claude_check_answer,
             "openai": openai_check_answer,
-            "perplexity": perplexity_check_answer,
         }[kind]
         return GatewayResponse(200, check_builder(body, domain, rng, outcome))
 
