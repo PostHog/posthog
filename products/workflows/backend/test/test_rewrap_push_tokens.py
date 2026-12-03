@@ -15,7 +15,7 @@ from posthog.api.capture import CaptureInternalResult
 from posthog.helpers.encrypted_fields import EncryptedFieldMixin
 from posthog.models.integration import Integration
 from posthog.models.person import Person
-from posthog.models.person.util import create_person, get_persons_by_uuids
+from posthog.models.person.util import get_persons_by_uuids
 from posthog.redis import get_client
 
 from products.workflows.backend.management.commands.rewrap_push_tokens import STOP_KEY
@@ -35,7 +35,7 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         Integration.objects.create(team=self.team, kind="apns", config={"bundle_id": "com.example.app"})
-        self.old_person = _create_person(
+        _create_person(
             team=self.team,
             distinct_ids=["old"],
             properties={f"{APP_KEY}:a": _fernet(OLD_KEY).encrypt(b"old-token").decode(), "email": "a@example.com"},
@@ -85,9 +85,12 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         assert "re-emitted=1 unreadable=1 failed=0" in out
 
     def test_skips_a_token_removed_after_the_scan(self) -> None:
+        # The persons store has the logout; ClickHouse still shows the token.
         def logout_then_lookup(team_id: int, uuids: list[str], **kwargs: Any) -> list[Person]:
-            create_person(team_id=team_id, uuid=str(self.old_person.uuid), version=99, properties={})
-            return get_persons_by_uuids(team_id, uuids, **kwargs)
+            persons = get_persons_by_uuids(team_id, uuids, **kwargs)
+            for person in persons:
+                person.properties = {}
+            return persons
 
         with patch(
             "products.workflows.backend.management.commands.rewrap_push_tokens.get_persons_by_uuids",
@@ -98,9 +101,10 @@ class TestRewrapPushTokens(ClickhouseTestMixin, APIBaseTest):
         assert captured == []
         assert "re-emitted=0 unreadable=1 failed=0 changed=1" in out
 
-    def test_refuses_a_batch_size_below_one(self) -> None:
+    @parameterized.expand([("--batch-size", "0"), ("--batch-size", "10001"), ("--team-id", "0")])
+    def test_refuses_an_out_of_range_option(self, option: str, value: str) -> None:
         with self.assertRaises(CommandError):
-            self._run("--batch-size", "0")
+            self._run(option, value)
 
     def test_counts_a_skipped_person_update_as_failed(self) -> None:
         _, out = self._run("--live-run", person_processing_disabled=True)
