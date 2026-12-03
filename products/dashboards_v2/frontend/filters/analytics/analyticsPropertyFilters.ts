@@ -1,4 +1,4 @@
-import type { BreakdownFilter } from '~/queries/schema/schema-general'
+import type { BreakdownFilter, MultipleBreakdownType } from '~/queries/schema/schema-general'
 import type { BreakdownType } from '~/types'
 import { type EventPropertyFilter, type PersonPropertyFilter, PropertyFilterType, PropertyOperator } from '~/types'
 
@@ -6,6 +6,7 @@ import {
     BREAKDOWN_FILTER_TYPE,
     type BreakdownFilterConfig,
     type BreakdownFilterValue,
+    breakdownPicks,
 } from '../breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../filtersContext'
 import {
@@ -65,9 +66,13 @@ function isBreakdownFilter(
 const KINDS_WITH_BREAKDOWN = new Set(['TrendsQuery', 'FunnelsQuery', 'RetentionQuery'])
 
 export function analyticsBreakdownFilter(filters: AppliedFilter[], kind: string): BreakdownFilter | undefined {
-    const breakdown = filters.find(isBreakdownFilter)
-    if (!breakdown || !KINDS_WITH_BREAKDOWN.has(kind)) {
+    const picks = breakdownPicks(filters.find(isBreakdownFilter)?.value)
+    if (picks.length === 0 || !KINDS_WITH_BREAKDOWN.has(kind)) {
         return undefined
     }
-    return { breakdown: breakdown.value.key, breakdown_type: breakdown.value.type as BreakdownType }
+    // Funnels and Retention split by one property, so they take the first.
+    if (picks.length === 1 || kind !== 'TrendsQuery') {
+        return { breakdown: picks[0].key, breakdown_type: picks[0].type as BreakdownType }
+    }
+    return { breakdowns: picks.map(({ key, type }) => ({ property: key, type: type as MultipleBreakdownType })) }
 }

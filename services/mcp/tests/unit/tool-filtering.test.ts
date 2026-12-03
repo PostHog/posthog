@@ -1190,7 +1190,6 @@ describe('Tool Filtering - Feature Flags', () => {
                 'tasks',
                 'tasks-mcp-agent-run-start',
                 'marketing-analytics-mcp',
-                'product-business-knowledge',
                 'field-notes',
                 'mcp-analytics-intent-routing',
                 'engineering-analytics',
@@ -1213,6 +1212,7 @@ describe('Tool Filtering - Feature Flags', () => {
                 'logs-agent-tools',
                 'release-objects',
                 'signals-monitor-pr',
+                'today-custom-places',
             ])
         )
         expect(flags).toContain('ai-observability-composite-validation')

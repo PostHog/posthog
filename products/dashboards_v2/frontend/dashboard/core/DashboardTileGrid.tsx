@@ -11,7 +11,7 @@ import { type SavedPanel } from '../../panels/core/panelSchema'
 import { findPanel } from '../../panels/core/panelSpec'
 import { ContentTile } from '../../tiles/core/ContentTile'
 import { ContentTilePlaceholder } from '../../tiles/core/ContentTilePlaceholder'
-import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/tileMenuActions'
+import { useContentTileActions, useContentTilePlacementActions } from '../../tiles/menu/useTileMenuActions'
 import { type SectionGridProps, SectionTile } from '../../tiles/SectionTile'
 import { type Tile, type TilePlace, isSectionPanel } from '../document/dashboardTypes'
 import { findTile } from '../document/tileTree'
@@ -122,7 +122,7 @@ export function DashboardTileGrid({
     editable,
     onLiveRows,
 }: Omit<SectionGridProps, 'onLiveRows'> & Partial<Pick<SectionGridProps, 'onLiveRows'>>): JSX.Element {
-    const { dashboard, onEdit, sizeOf, can, panels } = useDashboard()
+    const { dashboard, onEdit, sizeOf, isAbleTo, panels } = useDashboard()
     const renderTile = useCallback(
         (tile: Tile, columnPx: number, onSectionRows: OnSectionRows) => (
             <TileFrame
@@ -162,7 +162,7 @@ export function DashboardTileGrid({
             renderTile={renderTile}
             findCarried={findCarried}
             onPlaceTiles={onPlaceTiles}
-            onMoveTile={can('moveTile') ? onMoveTile : undefined}
+            onMoveTile={isAbleTo('moveTile') ? onMoveTile : undefined}
             onLiveRows={onLiveRows}
         />
     )

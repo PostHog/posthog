@@ -3,7 +3,11 @@ import { expectLogic } from 'kea-test-utils'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { SignalScoutConfigApi, SlackScoutChannelSourceApi } from 'products/signals/frontend/generated/api.schemas'
+import type {
+    SignalScoutConfigApi,
+    SlackScoutChannelSourceApi,
+    SlackScoutGoalEnumApi,
+} from 'products/signals/frontend/generated/api.schemas'
 
 import { scoutFleetLogic } from './scoutFleetLogic'
 import { slackChannelScoutLogic } from './slackChannelScoutLogic'
@@ -113,5 +117,17 @@ describe('slackChannelScoutLogic', () => {
             },
         ])
         expect(logic.values.isSlackScoutModalOpen).toBe(false)
+    })
+
+    it.each([
+        ['problems', '', undefined],
+        ['highlights', '', undefined],
+        ['custom', '  ', 'Describe what the scout should look for'],
+        ['custom', 'Mentions of a competitor', undefined],
+    ])('with the %s goal and focus %j, the focus error is %s', (goal, steer, error) => {
+        logic.actions.openSlackScoutModal()
+        logic.actions.setSlackScoutValues({ goal: goal as SlackScoutGoalEnumApi, steer })
+
+        expect(logic.values.slackScoutValidationErrors.steer).toEqual(error)
     })
 })

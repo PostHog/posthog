@@ -1,5 +1,6 @@
 import type { Ticket } from '../../types'
-import { personDistinctIdForTicket, scene, simplifiedRepliesFor } from './SupportTicketScene'
+import { scene, simplifiedRepliesFor } from './SupportTicketScene'
+import { personDistinctIdForTicket } from './ticketPerson'
 
 describe('SupportTicketScene', () => {
     describe('paramsToProps', () => {

@@ -73,6 +73,19 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "status": "Status of the chain deployment.",
         },
     },
+    "chain_environments": {
+        "description": "Environments (e.g. production, staging) configured for each chain.",
+        "docs_url": "https://docs.baseten.co/reference/management-api/environments/get-all-chain-environments",
+        "columns": {
+            "name": "Name of the environment.",
+            "created_at": "Time the environment was created, in ISO 8601 format.",
+            "chain_id": "Unique identifier of the chain this environment belongs to.",
+            "promotion_settings": "Promotion settings for the environment.",
+            "chainlet_settings": "Environment settings for the chainlets of the chain.",
+            "current_deployment": "Current chain deployment of the environment.",
+            "candidate_deployment": "Candidate chain deployment being promoted, if a promotion is in progress.",
+        },
+    },
     "training_projects": {
         "description": "Training projects in your workspace.",
         "docs_url": "https://docs.baseten.co/reference/management-api/training/lists-all-training-projects",
@@ -100,6 +113,21 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "priority": "Queue priority. Higher values are dequeued first; null is treated as 0.",
             "availability_model": "Capacity guarantee for the job (dedicated on-demand vs preemptible spot).",
             "user": "The user who created the training job.",
+        },
+    },
+    "training_job_checkpoints": {
+        "description": "Checkpoints that each training job produced.",
+        "docs_url": "https://docs.baseten.co/reference/training-api/get-training-job-checkpoints",
+        "columns": {
+            "checkpoint_id": "Identifier of the checkpoint.",
+            "created_at": "Time the checkpoint was created, in ISO 8601 format.",
+            "checkpoint_type": "Type of the checkpoint.",
+            "base_model": "Base model of the checkpoint.",
+            "lora_adapter_config": "LoRA adapter config of the checkpoint.",
+            "size_bytes": "Size of the checkpoint, in bytes.",
+            "sync_status": "Sync state of the checkpoint: SYNCING or COMPLETE.",
+            "training_job_id": "ID of the training job that produced the checkpoint.",
+            "training_project_id": "ID of the training project of the training job.",
         },
     },
     "users": {

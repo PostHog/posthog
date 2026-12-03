@@ -147,6 +147,17 @@ export const TicketMacroVisibilityEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -190,6 +201,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -479,6 +495,15 @@ export interface TicketAssignmentApi {
     readonly role: TicketAssignmentApiRole
 }
 
+export type LastMessageFromEnumApi = (typeof LastMessageFromEnumApi)[keyof typeof LastMessageFromEnumApi]
+
+export const LastMessageFromEnumApi = {
+    Customer: 'customer',
+    Teammate: 'teammate',
+    Ai: 'ai',
+    Workflow: 'workflow',
+} as const
+
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
 /**
@@ -548,6 +573,13 @@ export interface TicketApi {
     readonly last_message_at: string | null
     /** @nullable */
     readonly last_message_text: string | null
+    /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+    readonly last_message_from: LastMessageFromEnumApi | null
+    /**
+     * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+     * @nullable
+     */
+    readonly last_message_author_id: number | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */

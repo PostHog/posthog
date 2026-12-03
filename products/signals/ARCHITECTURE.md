@@ -625,14 +625,15 @@ Notes:
 
 Per-team singleton config for Signals settings, including the default autonomy priority threshold.
 
-| Field                            | Type            | Description                                                                  |
-| -------------------------------- | --------------- | ---------------------------------------------------------------------------- |
-| `id`                             | UUID (PK)       | Primary key (UUIDModel)                                                      |
-| `team`                           | OneToOne → Team | Owning team (`related_name="signal_team_config"`)                            |
-| `default_autostart_priority`     | CharField       | Default severity threshold for auto-start (`P0`–`P4`, where `P0` is highest) |
-| `github_issue_writeback_enabled` | Boolean         | Opt-in public comments on source GitHub issues. Defaults to `false`.         |
-| `created_at`                     | DateTime        | Auto-set on creation                                                         |
-| `updated_at`                     | DateTime        | Auto-set on save                                                             |
+| Field                                    | Type            | Description                                                                      |
+| ---------------------------------------- | --------------- | -------------------------------------------------------------------------------- |
+| `id`                                     | UUID (PK)       | Primary key (UUIDModel)                                                          |
+| `team`                                   | OneToOne → Team | Owning team (`related_name="signal_team_config"`)                                |
+| `default_autostart_priority`             | CharField       | Default severity threshold for auto-start (`P0`–`P4`, where `P0` is highest)     |
+| `github_issue_writeback_enabled`         | Boolean         | Opt-in public comments on source GitHub issues. Defaults to `false`.             |
+| `auto_close_inactive_reports_after_days` | SmallInt (null) | Days without activity before a report closes. 0 is off. Null means never chosen. |
+| `created_at`                             | DateTime        | Auto-set on creation                                                             |
+| `updated_at`                             | DateTime        | Auto-set on save                                                                 |
 
 Notes:
 
@@ -641,6 +642,11 @@ Notes:
 - A project that never set `autostart_enabled` and still stores `P4`, or has no row, runs on `P2` (`effective_autostart_priority` in `backend/models.py`). The API reads that threshold back. Setting the switch on such a project stores `P2`, and choosing `P4` also stores the switch as on. Other picks leave the switch null, because an explicit `true` waives the per-reviewer opt-in for trial PRs.
 - `SignalUserAutonomyConfig.autostart_priority` holds a per-user override (`null` = use the team default). The inbox UI exposes it as the "My threshold" control on the same card, where a "Default" segment maps to `null` and inherits the project threshold.
 - `github_issue_writeback_enabled` adds a report link to each source GitHub issue after the report notification completes. The comment contains no report title or research. The report requires project access.
+- `auto_close_inactive_reports_after_days` sets the window of the hourly inactivity sweep (`backend/report_auto_close.py`), and 0 turns the sweep off. The API accepts 0 and the windows in `SUPPORTED_INACTIVITY_DAYS`. The sweep moves a `ready` or `pending_input` report to `suppressed` when the report had no activity for that many days, and writes a `dismissal` artefact with the reason `inactive`.
+- Activity is a change to the report row (a new signal, a research pass), a work log artefact other than `ranking_score` that was written or edited, a `SignalReportAction` row (a person opened or rated the report), or a webhook event on a linked pull request. A person's conversation comment counts through the `signals_pull_request_comments` consumer (`backend/webhook_consumers.py`), and a bot's comment does not. Reports written by a person (`user_authored`) never close this way.
+- A null value means the team never chose. The sweep then covers the project only when the project was created on or after `AUTO_CLOSE_DEFAULT_ON_FROM`, so an older project keeps its backlog until the team turns the setting on. The API reads the applied number of days back.
+- The dismissal receiver queues `close_inactive_report_pr`, which closes the pull requests that PostHog opened on its own, with a comment that names the inactivity and the setting. A pull request under a person's claim stays open, also when a task that the person started opened it. It uses the batch GitHub lane and retries, because nobody waits on the close and the sweep never selects a dismissed report again. A step closed for inactivity does not roll up into its plan. A person can restore the report. A later matching signal starts a new report linked `recurrence_of`, because a suppressed report never promotes again (`backend/recurrence.py`).
+- One run closes at most `SWEEP_TEAM_BATCH_SIZE` reports per project, so a project that turns the setting on sees its backlog close over several runs. A run that stops at `SWEEP_BATCH_SIZE` or its deadline leaves the rest for the next run and counts in `signals_inactive_reports_sweep_stopped_at_bound_total`.
 - GitHub comments run in a separate Temporal activity on every settle, including settles after the first notification. GitHub failures cannot prevent the report notification.
 - `SignalReportGithubComment` holds one claim per report and issue, with a lowercase repository name. Completed claims prevent repeat comments. Pending claims expire after ten minutes.
 - A later settle checks existing comments for a stable marker before it retries an expired claim. An incomplete comment read leaves the claim pending. GitHub provides no atomic comment idempotency key, so this is best-effort recovery.
@@ -1491,7 +1497,7 @@ A pull request that already has an assignee is left alone, and so is one that so
 Without the flag the older rule stands: every suggested reviewer who opted in is added as an assignee, and there is no DRI.
 
 > [!WARNING]
-> Keep the `signals-pr-dri-assignee` flag on the PostHog organization only until a team-level off switch exists in the inbox settings. Assigning people on a customer's GitHub is that team's decision, and today a team cannot turn the rule off: removing `owners.yaml` only changes who gets picked.
+> Keep the `signals-pr-dri-assignee` flag on the PostHog organization only until a team-level off switch exists in the Self-driving settings. Assigning people on a customer's GitHub is that team's decision, and today a team cannot turn the rule off: removing `owners.yaml` only changes who gets picked.
 
 The ownership lookup reads the files through `posthog.ownership`, with the GitHub integration the team already connected, so a private repository resolves wherever that installation covers it. A repository no installation covers is still read anonymously, which answers for a public repository only. The lookup reads `owners.yaml` and nothing else, so a repository declaring ownership in CODEOWNERS alone falls back to the suggested reviewers. CODEOWNERS as a second format behind the same resolver interface is still open.
 

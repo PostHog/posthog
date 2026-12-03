@@ -12,7 +12,6 @@ import { MemberSelect } from 'lib/components/MemberSelect'
 import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { TagSelect } from 'lib/components/TagSelect'
 import { TagsInputSelect } from 'lib/components/TagsInputSelect'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { LemonField } from 'lib/lemon-ui/LemonField'
@@ -57,7 +56,6 @@ export function MessageTemplatesTable(): JSX.Element {
         setTransactionalOnly,
         setTagsFilter,
     } = useActions(messageTemplatesLogic)
-    const transactionalEmailsEnabled = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const { startNewTemplate } = useActions(newTemplateAgentLogic)
 
     const showProductIntroduction = !templatesLoading && templates.length === 0 && !hasActiveFilters
@@ -110,16 +108,14 @@ export function MessageTemplatesTable(): JSX.Element {
                         listDataAttr="templates-tags-filter-list"
                     />
                 </div>
-                {transactionalEmailsEnabled && (
-                    <LemonCheckbox
-                        label="Transactional only"
-                        checked={transactionalOnly}
-                        onChange={setTransactionalOnly}
-                        bordered
-                        size="small"
-                        data-attr="templates-transactional-only"
-                    />
-                )}
+                <LemonCheckbox
+                    label="Transactional only"
+                    checked={transactionalOnly}
+                    onChange={setTransactionalOnly}
+                    bordered
+                    size="small"
+                    data-attr="templates-transactional-only"
+                />
             </div>
             {templatesLoading && templates.length === 0 ? (
                 <Spinner className="text-6xl" />
