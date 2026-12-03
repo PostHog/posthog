@@ -819,7 +819,7 @@ export function useLiveComparison(filterTestAccounts: boolean, paused: boolean):
     const read = async (signal: AbortSignal): Promise<LiveReadResult<LiveActivity[]>> => {
         const now = Date.now()
         const window = liveWindow(now)
-        const data = await Promise.all(
+        const results = await Promise.allSettled(
             (['web', 'mobile'] as const).map(async (audience) => {
                 const source = sourceFor(mode, scope, audience, filterTestAccounts, trafficFilters)
                 if (!source) throw new Error('No Live data source')
@@ -837,6 +837,10 @@ export function useLiveComparison(filterTestAccounts: boolean, paused: boolean):
                 return liveActivity(answer, now)
             })
         )
+        const data = results.map((result) => {
+            if (result.status === 'rejected') throw result.reason
+            return result.value
+        })
         return { data, complete: true }
     }
     return usePoller({

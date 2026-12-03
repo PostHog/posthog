@@ -1,4 +1,4 @@
-import { type ReactElement, useMemo, useState } from 'react'
+import { type ReactElement, useEffect, useMemo, useState } from 'react'
 import { Text, View } from 'react-native'
 import { groupThousands } from '@/model/adapters/text'
 import type { LiveActivity } from '@/model/live'
@@ -8,9 +8,15 @@ import { seriesColor } from '@/ui/chart/palette'
 import { SegmentedPill } from '@/ui/SegmentedPill'
 import { createStyles, useTheme } from '@/ui/theme'
 import { type } from '@/ui/tokens'
+import { trackLiveActivityModeChanged, trackLiveComparisonResult } from './analytics'
 import { useLiveComparison } from './hooks'
 import { LiveActivityCard } from './LiveActivityCard'
 import { LiveCard, LiveCardLoading, LiveCardNote } from './LiveCard'
+
+const modes = [
+    { key: 'overview', label: 'Overview' },
+    { key: 'compare', label: 'Compare audiences' },
+] as const
 
 type ComparisonProps = { filterTestAccounts: boolean; paused: boolean }
 
@@ -18,20 +24,24 @@ export function LiveActivitySwitch({
     activity,
     ...props
 }: ComparisonProps & { activity: LiveActivity | null }): ReactElement {
-    const [compare, setCompare] = useState(false)
+    const [mode, setMode] = useState<'overview' | 'compare'>('overview')
     const styles = useStyles()
     return (
         <View style={styles.container}>
             <SegmentedPill
-                segments={['Overview', 'Compare audiences'].map((label, i) => ({
-                    key: label,
+                segments={modes.map(({ key, label }) => ({
+                    key,
                     accessibilityLabel: label,
-                    selected: compare === Boolean(i),
-                    onPress: () => setCompare(Boolean(i)),
+                    selected: mode === key,
+                    onPress: () => {
+                        if (mode === key) return
+                        setMode(key)
+                        trackLiveActivityModeChanged({ mode: key })
+                    },
                     children: <Text style={styles.label}>{label}</Text>,
                 }))}
             />
-            {compare ? <Comparison {...props} /> : <LiveActivityCard activity={activity} audience="mixed" />}
+            {mode === 'compare' ? <Comparison {...props} /> : <LiveActivityCard activity={activity} audience="mixed" />}
         </View>
     )
 }
@@ -41,6 +51,11 @@ function Comparison({ filterTestAccounts, paused }: ComparisonProps): ReactEleme
     const styles = useStyles()
     const legend = useChartLegend()
     const state = useLiveComparison(filterTestAccounts, paused)
+    const failed = state.failures > 0
+    const outcome = failed ? (state.data ? 'refresh_failed' : 'load_failed') : state.data ? 'loaded' : null
+    useEffect(() => {
+        if (outcome) trackLiveComparisonResult({ outcome })
+    }, [outcome])
     const labels = ['Web', 'Mobile']
     const series = useMemo(
         () =>
@@ -57,6 +72,7 @@ function Comparison({ filterTestAccounts, paused }: ComparisonProps): ReactEleme
         <LiveCard title="Active users by audience" meta="Last 30 minutes">
             {state.data ? (
                 <>
+                    {failed && <LiveCardNote text="Couldn’t refresh audience activity. Showing the last update." />}
                     <View style={styles.totals}>
                         {state.data.map((activity, i) => (
                             <Text key={labels[i]} style={{ color: seriesColor(i, chartPalette) }}>
@@ -73,16 +89,17 @@ function Comparison({ filterTestAccounts, paused }: ComparisonProps): ReactEleme
                         height={168}
                         selectionId="live-audiences"
                         hiddenKeys={legend.state.hiddenKeys}
-                        trackingContext="view"
+                        trackingContext="live_comparison"
                     />
                     <ChartLegend
                         series={series}
                         state={legend.state}
                         onChange={legend.setState}
+                        trackingContext="live_comparison"
                         selectionId="live-audiences"
                     />
                 </>
-            ) : state.failures ? (
+            ) : failed ? (
                 <LiveCardNote text="Couldn’t load audience activity. Retrying…" />
             ) : (
                 <LiveCardLoading />

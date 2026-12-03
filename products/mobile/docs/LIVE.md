@@ -111,7 +111,7 @@ Many pulls to refresh in a row can still empty the minute bucket. Reads then fai
 
 Home pairs its traffic chart and recent events with audience-specific metrics when the scene has room for two columns. Opening an event on a wide screen shows the full stream beside its details. Narrow screens stack the cards and open event details in a sheet. The session list shows matching events from the most recent 50.
 
-With All selected, choose **Compare audiences** above the chart to compare Web and Mobile active users on one scale. Scrub the chart to inspect both series in the same minute. The comparison runs two audience-filtered activity queries on the Live cadence while open. **Overview** restores the combined chart.
+With All selected, choose **Compare audiences** above the chart to compare Web and Mobile active users on one scale. Scrub the chart to inspect both series in the same minute. The comparison runs two audience-filtered activity queries on the Live cadence while open. If a refresh fails, the last complete comparison stays visible with a notice until both audiences refresh. **Overview** restores the combined chart.
 
 1. Title. Home and pushed Live show the Filters button beside More. The pushed screen retains its live dot and status line. There is no Pause control.
 2. Mobile activity shows DAU, WAU, sessions and installs; information buttons explain each metric.
@@ -193,7 +193,7 @@ The map draws the viewBox from x 90 to 2670 and y 16 to 1172, without the empty 
 | `mobile_live_setup_opened`       | Open setup guide on Not set up                                                                                                                                                   |
 | `mobile_live_meanwhile_opened`   | `target`: `view` or `inbox`                                                                                                                                                      |
 
-The chart also sends the shared `mobile_chart_*` events with the `view` context.
+Switching between Overview and Compare audiences sends `mobile_live_activity_mode_changed` with the selected `mode` (`overview` or `compare`). The comparison sends `mobile_live_comparison_result` when the displayed outcome changes to `loaded`, `load_failed`, or `refresh_failed`. Point selection, range comparison, tooltip dismissal, and legend changes in Compare audiences use the `live_comparison` context.
 
 ## Demo mode
 
