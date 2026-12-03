@@ -26,7 +26,7 @@ from posthog.api.tagged_item import (
     TaggedItemViewSetMixin,
 )
 from posthog.api.utils import MAX_LISTED_IDS, action
-from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication
+from posthog.auth import ProjectSecretAPIKeyAuthentication, SessionAuthentication, is_mcp_request
 from posthog.exceptions_capture import capture_exception
 from posthog.helpers.impersonation import get_original_user_from_session, is_impersonated
 from posthog.models.activity_logging.activity_log import ActivityLog, get_activity_page
@@ -1733,12 +1733,12 @@ class EnterpriseExperimentsViewSet(
         request_serializer = RecalculateMetricsRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        if request.headers.get("x-posthog-client") == "mcp":
-            trigger = RECALCULATION_TRIGGER_AGENT_MCP
-        elif not isinstance(request.successful_authenticator, SessionAuthentication):
-            trigger = api_client_recalculation_trigger(request_serializer.validated_data["trigger"])
-        else:
+        if isinstance(request.successful_authenticator, SessionAuthentication):
             trigger = request_serializer.validated_data["trigger"]
+        elif is_mcp_request(request):
+            trigger = RECALCULATION_TRIGGER_AGENT_MCP
+        else:
+            trigger = api_client_recalculation_trigger(request_serializer.validated_data["trigger"])
 
         # request.user is User | AnonymousUser at the DRF level; the viewset enforces auth so it's a User here.
         experiments_facade.assert_user_may_run_warehouse_native_sources(

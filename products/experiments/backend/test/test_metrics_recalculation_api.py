@@ -192,20 +192,44 @@ class TestMetricsRecalculationAPI(APIBaseTest):
             task_queue=settings.EXPERIMENTS_RECALCULATION_TASK_QUEUE,
         )
 
-    @parameterized.expand([("session", _session_headers), ("personal_api_key", _personal_api_key_headers)])
+    @parameterized.expand(
+        [
+            (
+                "personal_api_key_mcp_user_agent",
+                _personal_api_key_headers,
+                {"User-Agent": "posthog/mcp-server; version: 1.0.0"},
+                ExperimentMetricsRecalculation.Trigger.AGENT_MCP,
+            ),
+            (
+                "personal_api_key_mcp_header_only",
+                _personal_api_key_headers,
+                {"X-PostHog-Client": "mcp"},
+                ExperimentMetricsRecalculation.Trigger.API,
+            ),
+            (
+                "session_mcp_user_agent",
+                _session_headers,
+                {"User-Agent": "posthog/mcp-server; version: 1.0.0", "X-PostHog-Client": "mcp"},
+                ExperimentMetricsRecalculation.Trigger.MANUAL,
+            ),
+        ]
+    )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_from_mcp_client_attributes_trigger_to_agent(
-        self, _name: str, auth_headers: Callable[[APIBaseTest], dict[str, str]], mock_run, mock_connect
+    def test_post_attributes_mcp_only_to_token_requests_with_the_mcp_user_agent(
+        self,
+        _name: str,
+        auth_headers: Callable[[APIBaseTest], dict[str, str]],
+        client_headers: dict[str, str],
+        expected_trigger: str,
+        mock_run,
+        mock_connect,
     ):
         exp = self._launched_experiment()
-        headers = {**auth_headers(self), "X-PostHog-Client": "mcp"}
-        resp = self.client.post(self._post_url(exp.id), format="json", headers=headers)
+        headers = {**auth_headers(self), **client_headers}
+        resp = self.client.post(self._post_url(exp.id), {"trigger": "manual"}, format="json", headers=headers)
         assert resp.status_code == status.HTTP_201_CREATED, resp.content
-        assert (
-            ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger
-            == ExperimentMetricsRecalculation.Trigger.AGENT_MCP
-        )
+        assert ExperimentMetricsRecalculation.objects.get(experiment=exp).trigger == expected_trigger
 
     @parameterized.expand(
         [
@@ -250,7 +274,7 @@ class TestMetricsRecalculationAPI(APIBaseTest):
     )
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.sync_connect")
     @mock.patch("products.experiments.backend.temporal.recalculation.dispatch.asyncio.run")
-    def test_post_without_mcp_header_sets_trigger_by_credential(
+    def test_post_without_mcp_client_sets_trigger_by_credential(
         self,
         _name: str,
         auth_headers: Callable[[APIBaseTest], dict[str, str]],
