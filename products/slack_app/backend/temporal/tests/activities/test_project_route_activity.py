@@ -16,6 +16,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
+from products.slack_app.backend.models import SlackSettings, UntaggedFollowupMode
 from products.slack_app.backend.temporal.activities.classifiers import classify_slack_app_project_route_activity
 from products.slack_app.backend.temporal.types import SlackAppProjectRouteInput
 
@@ -47,13 +48,17 @@ class TestClassifySlackAppProjectRouteActivity:
         )
         self.offered = [self.default, self.other]
 
-    def _input(self, text: str = "how many signups on staging yesterday") -> SlackAppProjectRouteInput:
+    def _input(
+        self, text: str = "how many signups on staging yesterday", *, automatic_untagged_question: bool = False
+    ) -> SlackAppProjectRouteInput:
         return SlackAppProjectRouteInput(
             integration_id=self.default.id,
             slack_team_id=WORKSPACE,
             event_text=text,
             user_id=self.user.id,
             slack_user_id=SLACK_USER,
+            channel="C1",
+            automatic_untagged_question=automatic_untagged_question,
         )
 
     @contextmanager
@@ -85,6 +90,26 @@ class TestClassifySlackAppProjectRouteActivity:
 
         assert result is not None
         assert result.integration_id == self.other.id
+
+    @pytest.mark.parametrize(
+        "_name, automatic, destination_mode, expect_move",
+        [
+            ("tagged mention", False, None, True),
+            ("automatic run to a project that asks first", True, None, False),
+            ("automatic run to a project that answers automatically", True, UntaggedFollowupMode.AUTO, True),
+        ],
+    )
+    def test_an_automatic_untagged_run_moves_only_to_a_project_that_answers_it(
+        self, _name, automatic, destination_mode, expect_move
+    ):
+        if destination_mode is not None:
+            SlackSettings.objects.create(
+                slack_workspace_id=WORKSPACE, slack_user_id=SLACK_USER, untagged_question_mode=destination_mode
+            )
+        with self._classifier(return_value=self.other):
+            result = classify_slack_app_project_route_activity(self._input(automatic_untagged_question=automatic))
+
+        assert (result.integration_id if result else None) == (self.other.id if expect_move else None)
 
     def test_a_gateway_failure_leaves_the_run_where_routing_put_it(self):
         with self._classifier(side_effect=RuntimeError("boom")):

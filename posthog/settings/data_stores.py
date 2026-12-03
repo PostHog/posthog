@@ -943,6 +943,13 @@ CACHES["current_alias_usage"] = {
     "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.1, "SOCKET_TIMEOUT": 0.1},
 }
 
+# A Slack frustration GIF is optional, so a stalled Redis must not hold the thread reply.
+CACHES["slack_app_frustration_gif"] = {
+    **CACHES["default"],
+    "LOCATION": REDIS_URL,
+    "OPTIONS": {**CACHES["default"]["OPTIONS"], "SOCKET_CONNECT_TIMEOUT": 0.2, "SOCKET_TIMEOUT": 0.2},
+}
+
 # A pending WorkOS Radar login attempt is read when the session signs in, seconds after the password step wrote it.
 # Read from the writer, and give up fast, so the optional report never holds a login.
 CACHES["radar_login_attempt"] = {
@@ -1042,6 +1049,7 @@ if TEST:
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]
     CACHES["current_alias_usage"] = CACHES["default"]
+    CACHES["slack_app_frustration_gif"] = CACHES["default"]
     CACHES["vercel_installation_tokens"] = CACHES["default"]
     CACHES["radar_login_attempt"] = CACHES["default"]
 
