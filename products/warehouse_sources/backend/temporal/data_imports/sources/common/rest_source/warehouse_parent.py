@@ -21,6 +21,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
     TransientObjectStoreError,
     is_transient_object_store_error,
+    is_transient_parent_snapshot_log_race,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import VACUUM_RETENTION
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
@@ -646,11 +647,11 @@ def iter_parent_pages_with_positions(
         outcome = "stopped"
         raise
     except (OSError, deltalake.exceptions.DeltaError) as e:
-        # The table opened fine (resolve_parent_table_ref already succeeded), but a refusal or
-        # blip reading one file's bytes surfaces here instead — same object store, same failure
-        # shapes every Delta read/write path in this package already classifies, just missed on
-        # this one because it opens its own handle and scans fragments directly. Without this, the
-        # raw error crashes the activity with the bucket and object key in the message.
+        # resolve_parent_table_ref already opened this table and pinned this exact version, but a
+        # refusal or blip can still surface here — same object store, same failure shapes every
+        # Delta read/write path in this package already classifies, just missed on this one because
+        # it opens its own handle and scans fragments directly. Without this, the raw error crashes
+        # the activity with the bucket and object key in the message.
         if is_object_store_permission_denied(e):
             logger.warning(
                 "data_imports.fanout_parent_scan_denied",
@@ -667,6 +668,17 @@ def iter_parent_pages_with_positions(
                 exc_info=True,
             )
             raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from e
+        if is_transient_parent_snapshot_log_race(e):
+            # Classified separately from is_transient_delta_log_listing_race (see errors.py) so
+            # this message keeps triggering DeltaTableRef's own wipe-and-resync for a genuinely
+            # orphaned table instead of racing it to a TransientObjectStoreError first.
+            logger.warning(
+                "data_imports.fanout_parent_scan_transient",
+                schema=schema_name,
+                parent=parent_name,
+                exc_info=True,
+            )
+            raise TransientObjectStoreError(str(e)) from e
         if isinstance(e, FileNotFoundError):
             logger.warning(
                 "data_imports.fanout_parent_scan_file_missing",
