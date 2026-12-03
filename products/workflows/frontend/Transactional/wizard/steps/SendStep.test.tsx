@@ -126,9 +126,40 @@ describe('SendStep', () => {
         fireEvent.click(await screen.findByText('Send me a test'))
         await screen.findByText('Sent from the PostHog test sender.')
 
-        logic.actions.updateEmail({ subject: 'Reset your password now' })
+        logic.actions.updateDraft({ email: { ...logic.values.draft.email, subject: 'Reset your password now' } })
 
         await waitFor(() => expect(screen.queryByText('Sent from the PostHog test sender.')).not.toBeInTheDocument())
+    })
+
+    it('does not show a result for an email that changed while its test was sending', async () => {
+        testResult = { status: 'success', logs: [], nextActionId: null, execResult: { status: 'accepted' } }
+        let release = (): void => {}
+        const held = new Promise<void>((resolve) => (release = resolve))
+        useMocks({
+            post: {
+                '/api/environments/:team_id/hog_flows/:id/invocations/': async ({ request }) => {
+                    invocations.push({ url: request.url, body: (await request.json()) as Record<string, any> })
+                    await held
+                    return [200, testResult]
+                },
+            },
+        })
+
+        fireEvent.click(await screen.findByText('Send me a test'))
+        await waitFor(() => expect(invocations).toHaveLength(1))
+        logic.actions.updateDraft({ email: { ...logic.values.draft.email, subject: 'Reset your password now' } })
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(screen.queryByText('Sent from the PostHog test sender.')).not.toBeInTheDocument()
+    })
+
+    it('sends nothing when the email is marked sensitive while the editor hands over its edit', async () => {
+        fireEvent.click(await screen.findByText('Send me a test'))
+        logic.actions.updateDraft({ sensitive: true })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(invocations).toEqual([])
     })
 
     it('sends the edit the email editor has not handed over yet', async () => {
@@ -137,7 +168,7 @@ describe('SendStep', () => {
         let editorHtml = '<p>Hi {{ variables.first_name }}</p>'
         const templater = emailTemplaterLogic({
             value: logic.values.draft.email,
-            onChange: (email) => logic.actions.updateEmail(email),
+            onChange: (email) => logic.actions.updateDraft({ email }),
             type: 'native_email_template',
             layout: 'inline',
         })

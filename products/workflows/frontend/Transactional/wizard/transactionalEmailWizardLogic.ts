@@ -252,18 +252,20 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
             null as HogflowTestResult | null,
             {
                 sendTestEmail: async () => {
-                    if (!(await latestEmailEditSaved())) {
+                    if (!(await latestEmailEditSaved()) || values.draft.sensitive) {
                         return null
                     }
-                    return await sendFromTestSender({
-                        name: values.draft.name,
-                        email: values.draft.email,
+                    const draft = values.draft
+                    const result = await sendFromTestSender({
+                        name: draft.name,
+                        email: draft.email,
                         templating: 'liquid',
                         recipient: values.user?.email ?? '',
                         variables: values.variables,
                         surface: 'transactional_wizard',
                         messageCategoryType: 'transactional',
                     })
+                    return values.draft === draft ? result : null
                 },
             },
         ],

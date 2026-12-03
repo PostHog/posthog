@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { Provider } from 'kea'
+import { Provider, useValues } from 'kea'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -246,9 +246,12 @@ describe('messageTemplateTestSendLogic', () => {
                 return undefined
             })
 
+            const TemplatePageModal = (): JSX.Element => (
+                <SendTestEmailModal id="new" isOpen={useValues(logic).isModalOpen} />
+            )
             render(
                 <Provider>
-                    <SendTestEmailModal id="new" isOpen />
+                    <TemplatePageModal />
                 </Provider>
             )
             fireEvent.click(await screen.findByText('Send test email', { selector: 'button *' }))
@@ -270,7 +273,9 @@ describe('messageTemplateTestSendLogic', () => {
                     properties: { step_type: 'email_sandbox', sender_kind: 'sandbox', surface: 'message_template' },
                 },
             ])
-            expect(logic.values.isModalOpen).toBe(false)
+            await waitFor(() =>
+                expect(screen.queryByText('Send test email', { selector: 'button *' })).not.toBeInTheDocument()
+            )
         })
 
         it('does not offer the PostHog test sender for a sensitive template', async () => {
