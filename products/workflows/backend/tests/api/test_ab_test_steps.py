@@ -287,6 +287,36 @@ class TestABTestSteps(APIBaseTest):
             assert error in str(response.json())
             assert HogFlow.objects.get(id=flow_id).status == "draft"
 
+    @parameterized.expand(
+        [
+            ("missing_arm_edge", _with(lambda g, c: g["edges"].pop()), "fix index 1"),
+            (
+                "second_control_edge",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 0})),
+                "one 'branch' edge per arm",
+            ),
+            ("arm_edge_to_missing_step", _with(lambda g, c: g["edges"][2].update(to="gone")), "fix index 1"),
+            (
+                "arm_edge_to_missing_step_beside_a_valid_one",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "gone", "type": "branch", "index": 1})),
+                "fix index 1",
+            ),
+            (
+                "a_third_arm_edge",
+                _with(lambda g, c: g["edges"].append({"from": STEP_ID, "to": "exit_b", "type": "branch", "index": 2})),
+                "fix index 2",
+            ),
+            ("personless_trigger", _graph("schedule"), "always have a person"),
+        ]
+    )
+    def test_publishing_refuses_a_graph_that_could_not_split_people(self, _name: str, graph: dict, error: str):
+        flow_id, response = self._publish(graph)
+
+        assert response.status_code == 400, response.json()
+        assert error in str(response.json())
+        assert HogFlow.objects.get(id=flow_id).status == "draft"
+        assert not Experiment.objects.filter(team=self.team).exists()
+
     def test_publishing_measures_the_goal_it_checked(self):
         goal = {
             "events": [{"filters": {"source": "person-updates", "events": [SIGNED_UP], "properties": [PAID_PERSON]}}]

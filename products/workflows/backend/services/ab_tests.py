@@ -283,6 +283,8 @@ def launch_ab_tests(
     ]
     if not drafts:
         return actions
+    trigger = next(((action.get("config") or {}) for action in actions if action.get("type") == "trigger"), {})
+    validate_ab_test_flow(actions, edges, trigger)
     if user_id is None:
         raise serializers.ValidationError({"actions": "Publish this workflow as a user to start its A/B test."})
     # Imported here because the experiments facade reaches back into workflows while it loads.
