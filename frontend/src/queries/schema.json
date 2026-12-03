@@ -35451,6 +35451,7 @@
                 "s3-compatible",
                 "snowflake",
                 "motherduck",
+                "notion",
                 "youtube-analytics",
                 "twitter-ads"
             ],
@@ -64239,8 +64240,7 @@
                     "type": ["string", "null"]
                 },
                 "type": {
-                    "enum": ["human", "service_account"],
-                    "type": "string"
+                    "$ref": "#/definitions/UserTypeEnumApi"
                 },
                 "uuid": {
                     "type": "string"
@@ -64248,6 +64248,11 @@
             },
             "required": ["distinct_id", "email", "first_name", "id", "uuid"],
             "type": "object"
+        },
+        "UserTypeEnumApi": {
+            "description": "* `human` - Human\n* `service_account` - Service account",
+            "enum": ["human", "service_account"],
+            "type": "string"
         },
         "UserUIConfiguration": {
             "additionalProperties": {},

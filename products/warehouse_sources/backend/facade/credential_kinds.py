@@ -1101,6 +1101,7 @@ CREDENTIAL_KINDS: Mapping[str, str] = {
     "SAPFieldglass": "sap-fieldglass",
     "SFTP": "sftp",
     "SQLite": "sqlite",
+    "SafeBase": "safe-base",
     "SafetyCulture": "safety-culture",
     "SageHR": "sage-hr",
     "SageIntacct": "sage-intacct",

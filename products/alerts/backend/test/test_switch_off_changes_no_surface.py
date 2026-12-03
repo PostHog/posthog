@@ -148,16 +148,8 @@ class TestSwitchOffChangesNoInsightSurface(ClickhouseTestMixin, APIBaseTest):
                 "AI detector limit": count_enabled_llm_alerts(team_id=self.team.id),
             }
 
-    @parameterized.expand(
-        [
-            ("switching_off", _switch_off, set()),
-            # The thresholds endpoint lists `Threshold` rows, which move to the copies in their own step.
-            ("deleting", _delete_rows, {"thresholds"}),
-        ]
-    )
-    def test_retiring_the_rows_changes_no_surface(
-        self, _name: str, retire: Callable[[int], None], not_moved_yet: set[str]
-    ) -> None:
+    @parameterized.expand([("switching_off", _switch_off), ("deleting", _delete_rows)])
+    def test_retiring_the_rows_changes_no_surface(self, _name: str, retire: Callable[[int], None]) -> None:
         before = self._surfaces()
         assert (before["chart thresholds"], before["AI detector limit"], before["slack team"]) == (
             ["ai sibling", "alert"],
@@ -169,9 +161,7 @@ class TestSwitchOffChangesNoInsightSurface(ClickhouseTestMixin, APIBaseTest):
 
         assert not AlertConfiguration.objects.filter(team_id=self.team.id, enabled=True).exists()
         after = self._surfaces()
-        assert {name: after[name] for name in before if after[name] != before[name]} == {
-            name: after[name] for name in not_moved_yet
-        }
+        assert {name: after[name] for name in before if after[name] != before[name]} == {}
 
     @parameterized.expand([("switched_off", _switch_off), ("deleted", _delete_rows)])
     def test_an_alert_whose_row_is_retired_still_snoozes_and_edits_as_on(

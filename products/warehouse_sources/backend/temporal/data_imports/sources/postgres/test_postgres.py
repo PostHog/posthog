@@ -472,6 +472,9 @@ class TestPostgresSourceNonRetryableErrors:
             # The one "(EAUTHQUERY)" outcome that clears on its own, so a key on the bare code must
             # not disable it along with the missing-user and secret-format outcomes.
             'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  (EAUTHQUERY) auth_query secret check timed out',
+            # Scaleway's serverless proxy has refused an existing database this way for a day, then
+            # served it again, so the refusal must not disable the sync.
+            'connection failed: connection to server at "10.0.0.1", port 5432 failed: FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000',
         ],
     )
     def test_transient_connection_errors_are_retryable(self, source, error_msg):
@@ -822,6 +825,11 @@ class TestPostgresSourceNonRetryableErrors:
             (
                 "canceling statement due to lock timeout",
                 "lock timeout",
+            ),
+            (
+                'OperationalError: connection failed: connection to server at "db.example.com" (10.0.0.1), port 5432 failed: '
+                "FATAL:  No database with this UUID: 00000000-0000-4000-8000-000000000000",
+                "couldn't find the database",
             ),
         ],
     )
@@ -5786,6 +5794,13 @@ class TestValidateCredentialsErrorMapping:
                 'provided"). On the shared pooler host the username must include your project ref '
                 '(for example "postgres.<project-ref>"). Update the username to the pooler username '
                 "shown in your Supabase dashboard and try again.",
+            ),
+            # Supavisor rejects a user or database name it can't parse, for example a pasted connection string.
+            (
+                'connection failed: connection to server at "203.0.113.20", port 5432 failed: FATAL:  '
+                '(EINVALIDUSERINFO) Authentication error, reason: "Invalid format for user or db_name"',
+                "Your connection pooler rejected the user or database name. Enter only the pooler user, such as "
+                "<role>.<project-ref>, and the database name, such as postgres.",
             ),
             # Invalid SSL-negotiation response — the host/port isn't a Postgres server speaking SSL.
             (

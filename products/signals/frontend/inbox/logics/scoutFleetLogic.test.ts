@@ -70,6 +70,7 @@ const BASE_CONFIG: SignalScoutConfigApi = {
     description: 'Finds error trends.',
     scout_origin: 'canonical',
     scout_role: 'specialist',
+    run_billing: 'billed',
     owners: [],
     enabled: true,
     status: 'active',
@@ -121,6 +122,7 @@ const OWNER: UserBasicApi = {
     last_name: 'Ellis',
     email: 'ada@example.com',
     is_email_verified: true,
+    type: 'human',
     hedgehog_config: null,
 }
 

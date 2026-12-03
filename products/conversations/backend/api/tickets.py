@@ -10,7 +10,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 from django.conf import settings
 from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q, QuerySet, Sum
+from django.db.models import CharField, Exists, OuterRef, Q, QuerySet, Subquery, Sum
+from django.db.models.functions import Cast
 from django.http import Http404
 from django.utils import timezone
 
@@ -41,10 +42,13 @@ from posthog.api.pagination import BoundedLimitOffsetPagination
 from posthog.api.person import get_person_name
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.tagged_item import (
+    TAG_NAME_MAX_LENGTH,
+    BulkUpdateTagsAction,
     BulkUpdateTagsUUIDRequestSerializer,
     BulkUpdateTagsUUIDResponseSerializer,
     TaggedItemSerializerMixin,
     TaggedItemViewSetMixin,
+    apply_bulk_tag_changes,
     current_tag_names,
     normalize_tag_names,
     set_tags_on_object,
@@ -121,9 +125,11 @@ from products.conversations.backend.models import (
     TicketView,
 )
 from products.conversations.backend.models.constants import (
+    WORKFLOW_AUTHOR_TYPE,
     AiFeedbackReason,
     Channel,
     ChannelDetail,
+    LastMessageFrom,
     Status,
     TicketMessageType,
 )
@@ -136,7 +142,11 @@ from products.conversations.backend.services.attachments import (
     save_uploaded_media,
 )
 from products.conversations.backend.services.delivery import cancel_open_deliveries_for_ticket
-from products.conversations.backend.services.messages import ticket_message_type
+from products.conversations.backend.services.messages import (
+    TICKET_MESSAGE_SCOPE,
+    public_ticket_message_context,
+    ticket_message_type,
+)
 from products.conversations.backend.services.setup_test_ticket import (
     DEFAULT_SETUP_TEST_MESSAGE,
     create_setup_test_ticket,
@@ -511,6 +521,15 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
     person = TicketPersonSerializer(read_only=True, allow_null=True)
     email_to = serializers.SerializerMethodField()
     session_context = TicketSessionContextField(read_only=True)
+    last_message_from = serializers.SerializerMethodField(
+        help_text=(
+            "Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. "
+            "Private notes are skipped. Null when the ticket has no public messages."
+        )
+    )
+    last_message_author_id = serializers.SerializerMethodField(
+        help_text="User ID of the teammate who wrote the latest customer-visible message. Null otherwise."
+    )
 
     class Meta:
         model = Ticket
@@ -533,6 +552,8 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             "message_count",
             "last_message_at",
             "last_message_text",
+            "last_message_from",
+            "last_message_author_id",
             "unread_team_count",
             "unread_customer_count",
             "session_id",
@@ -637,6 +658,14 @@ class TicketSerializer(UserAccessControlSerializerMixin, TaggedItemSerializerMix
             data["ai_triage"] = triage
         return data
 
+    @extend_schema_field(serializers.ChoiceField(choices=LastMessageFrom.choices, allow_null=True))
+    def get_last_message_from(self, obj: Ticket) -> str | None:
+        return getattr(obj, "last_message_from", None)
+
+    @extend_schema_field(serializers.IntegerField(allow_null=True))
+    def get_last_message_author_id(self, obj: Ticket) -> int | None:
+        return getattr(obj, "last_message_author_id", None)
+
     def get_email_to(self, obj: Ticket) -> str | None:
         config = getattr(obj, "email_config", None)
         if config is not None:
@@ -690,11 +719,22 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
         help_text="User or role to assign. Pass null to remove the current assignee.",
     )
     tags = serializers.ListField(
-        child=serializers.CharField(),
+        child=serializers.CharField(max_length=TAG_NAME_MAX_LENGTH),
         required=False,
         help_text=(
-            "Tag names to set on the ticket. The list replaces the ticket's current tags. "
-            f"A request can add up to {MAX_TAGS_ADDED_PER_UPDATE} new tags."
+            f"Tag names to apply to the ticket, each up to {TAG_NAME_MAX_LENGTH} characters. "
+            "By default the list replaces the ticket's current tags; "
+            f"see tags_mode. A request can add up to {MAX_TAGS_ADDED_PER_UPDATE} new tags."
+        ),
+    )
+    tags_mode = serializers.ChoiceField(
+        choices=BulkUpdateTagsAction.choices,
+        required=False,
+        default=BulkUpdateTagsAction.SET,
+        write_only=True,
+        help_text=(
+            "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, "
+            "'remove' deletes only these. Defaults to 'set'."
         ),
     )
 
@@ -710,6 +750,7 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
             "sla_due_at",
             "snoozed_until",
             "tags",
+            "tags_mode",
         ]
         extra_kwargs = {
             "status": {"help_text": "Ticket status: new, open, pending, on_hold, or resolved."},
@@ -742,6 +783,7 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
     def update(self, instance: Ticket, validated_data: dict[str, Any]) -> Ticket:
         validated_data.pop("assignee", None)
         tags = validated_data.pop("tags", None)
+        validated_data.pop("tags_mode", None)
         traits = validated_data.get("anonymous_traits")
         if isinstance(traits, dict):
             existing = instance.anonymous_traits if isinstance(instance.anonymous_traits, dict) else {}
@@ -754,6 +796,17 @@ class TicketUpdateRequestSerializer(TaggedItemSerializerMixin, serializers.Model
         instance.save(update_fields=[*validated_data, "updated_at"])
         self._attempt_set_tags(tags, instance)
         return instance
+
+    def _attempt_set_tags(self, tags, obj):
+        tags_mode = self.validated_data.get("tags_mode", BulkUpdateTagsAction.SET)
+        if tags is None or tags_mode == BulkUpdateTagsAction.SET:
+            super()._attempt_set_tags(tags, obj)
+            return
+        # Resolved from the tags read under the tag lock, not the ones loaded with the ticket,
+        # so a tag another request added in between survives.
+        apply_bulk_tag_changes([obj], tags_mode, tags)
+        # That read is left on the ticket; drop it so the response reads the new tags.
+        del obj.prefetched_tags
 
 
 class TicketUnreadCountResponseSerializer(serializers.Serializer):
@@ -1132,6 +1185,52 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             "See https://posthog.com/docs/support/javascript-api for details.",
         )
 
+    def _attach_last_message_authors(self, tickets: Sequence[Ticket]) -> None:
+        """Batch-fetch who wrote each ticket's latest customer-visible message, so the list can show who replied."""
+        if not tickets:
+            return
+        # One indexed LIMIT 1 per ticket, so the cost stays flat as threads grow.
+        latest_public_message = (
+            Comment.objects.filter(
+                team_id=self.team_id,
+                scope=TICKET_MESSAGE_SCOPE,
+                item_id=Cast(OuterRef("id"), output_field=CharField()),
+                deleted=False,
+            )
+            .filter(public_ticket_message_context())
+            .order_by("-created_at")[:1]
+        )
+        latest_messages = (
+            Ticket.objects.filter(team_id=self.team_id, id__in=[ticket.id for ticket in tickets])
+            .annotate(
+                latest_message_id=Subquery(latest_public_message.values("id")),
+                latest_created_by_id=Subquery(latest_public_message.values("created_by_id")),
+                latest_item_context=Subquery(latest_public_message.values("item_context")),
+            )
+            .filter(latest_message_id__isnull=False)
+            .values("id", "latest_created_by_id", "latest_item_context")
+        )
+        by_ticket_id = {
+            str(row["id"]): {"created_by_id": row["latest_created_by_id"], "item_context": row["latest_item_context"]}
+            for row in latest_messages
+        }
+        for ticket in tickets:
+            row = by_ticket_id.get(str(ticket.id))
+            if row is None:
+                continue
+            context = row["item_context"] if isinstance(row["item_context"], dict) else {}
+            author_type = context.get("author_type")
+            # Messages without an author type are customer messages, as the widget reads them.
+            if author_type == "customer" or (author_type is None and row["created_by_id"] is None):
+                ticket.last_message_from = LastMessageFrom.CUSTOMER
+            elif author_type == "AI":
+                ticket.last_message_from = LastMessageFrom.AI
+            elif author_type == WORKFLOW_AUTHOR_TYPE:
+                ticket.last_message_from = LastMessageFrom.WORKFLOW
+            else:
+                ticket.last_message_from = LastMessageFrom.TEAMMATE
+                ticket.last_message_author_id = row["created_by_id"]
+
     def _attach_persons_to_tickets(self, tickets: Sequence[Ticket]) -> None:
         """Batch-fetch persons by distinct_id and attach to tickets."""
         distinct_ids = sorted([t.distinct_id for t in tickets if t.distinct_id])
@@ -1332,7 +1431,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             ),
         ],
     )
-    def list(self, request, *args, **kwargs):
+    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """List tickets with person data attached."""
         # _search_path starts as the class default (None) on each request's fresh
         # viewset instance; filter_queryset sets it when a search filter is applied.
@@ -1343,11 +1442,13 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
             if page is not None:
                 self._attach_persons_to_tickets(page)
+                self._attach_last_message_authors(page)
                 serializer = self.get_serializer(page, many=True)
                 return self.get_paginated_response(serializer.data)
 
             tickets = list(queryset)
             self._attach_persons_to_tickets(tickets)
+            self._attach_last_message_authors(tickets)
             serializer = self.get_serializer(tickets, many=True)
             return Response(serializer.data)
         finally:
@@ -1356,7 +1457,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                     time.perf_counter() - start
                 )
 
-    def retrieve(self, request, *args, **kwargs):
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Get single ticket and mark as read by team."""
         instance = self.get_object()
         # Marking as read is a write to shared team state - gate it by editor access so a
@@ -1370,6 +1471,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
 
         # Attach person data
         self._attach_persons_to_tickets([instance])
+        self._attach_last_message_authors([instance])
 
         # Track internal analytics
         try:
@@ -1386,7 +1488,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         serializer = self.get_serializer(instance)
         return Response(serializer.data)
 
-    def update(self, request, *args, **kwargs):
+    def update(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         """Handle ticket updates including assignee changes."""
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
@@ -1417,7 +1519,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
                 instance,
                 validated_assignee,
                 self.organization,
-                request.user,
+                cast("User", request.user),
                 self.team_id,
                 is_impersonated(request),
             )
@@ -1431,6 +1533,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         self._emit_update_side_effects(request, instance, diff)
 
         # Re-serialize to include updated assignee
+        self._attach_last_message_authors([instance])
         response_serializer = self.get_serializer(instance)
         return Response(response_serializer.data)
 

@@ -2062,6 +2062,7 @@ class IntegrationKind(StrEnum):
     S3_COMPATIBLE = "s3-compatible"
     SNOWFLAKE = "snowflake"
     MOTHERDUCK = "motherduck"
+    NOTION = "notion"
     YOUTUBE_ANALYTICS = "youtube-analytics"
     TWITTER_ADS = "twitter-ads"
 
@@ -3489,7 +3490,7 @@ class UsageMetricFormat(StrEnum):
     CURRENCY = "currency"
 
 
-class Type(StrEnum):
+class UserTypeEnumApi(StrEnum):
     HUMAN = "human"
     SERVICE_ACCOUNT = "service_account"
 

@@ -249,6 +249,12 @@ jobs:
               uses: actions/checkout@v6.0.2
               with:
                   ref: ${{ github.sha }}
+                  # Ordered release tag generation counts first-parent commits to github.sha, so keep full history.
+                  # No step reads working-tree files, so pair blob:none with a minimal sparse path.
+                  fetch-depth: 0
+                  filter: blob:none
+                  sparse-checkout: .github/workflows/cd-llm-analytics-image.yml
+                  sparse-checkout-cone-mode: false
 
             - name: Configure AWS credentials
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag

@@ -79,6 +79,14 @@ const MOCK_QUERY_USAGE: Record<string, QueryUsageApi> = {
     '5': mockQueryUsage((index) => 90 + (index % 4) * 10),
 }
 
+const MOCK_EXAMPLE_VALUES: Record<string, string[]> = {
+    '1': ['Chrome', 'Firefox', 'Safari'],
+    '2': ['Android', 'Mac OS X', 'Windows'],
+    '3': ['enterprise', 'free', 'pro'],
+    '4': ['12.5', '49', '99.99'],
+    '5': ['https://example.com/', 'https://example.com/pricing', 'https://example.com/signup'],
+}
+
 const meta: Meta = {
     component: App,
     title: 'Scenes-App/Data Management/Property Definitions',
@@ -102,8 +110,12 @@ const meta: Meta = {
                     }
 
                     const ordering = searchParams.get('ordering')
-                    if (searchParams.get('include') === 'query_usage' || ordering) {
+                    const includes = searchParams.get('include')?.split(',') ?? []
+                    if (includes.includes('query_usage') || ordering) {
                         results = results.map((p) => ({ ...p, query_usage: MOCK_QUERY_USAGE[p.id] }))
+                    }
+                    if (includes.includes('example_values')) {
+                        results = results.map((p) => ({ ...p, example_values: MOCK_EXAMPLE_VALUES[p.id] ?? [] }))
                     }
                     if (ordering) {
                         const direction = ordering.startsWith('-') ? -1 : 1
