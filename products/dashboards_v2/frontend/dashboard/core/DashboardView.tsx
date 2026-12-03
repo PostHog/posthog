@@ -31,6 +31,7 @@ import {
     withDefaultValues,
     withLockedValues,
 } from '../../filters/filtersContext'
+import { presetFilters } from '../../filters/presets/filterPresets'
 import { TIME_FILTER_TYPE, defaultTime, parseTimeRange, pickableTimeFilterId } from '../../filters/time/timeFilterSpec'
 import type { DropTarget } from '../../grid/drag/dropTargets'
 import { GridDragContext, type GridDragState } from '../../grid/drag/gridDrag'
@@ -336,8 +337,17 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
         })
     )
     useEffect(() => () => timing.dispose(), [timing])
-    const savedFilters = controller.dashboard.filters
     const rawFilters = controller.filters
+    const boardFilters = controller.dashboard.filters
+    const presets = rawFilters?.presets
+    // A preset can set a field the board has no filter on, so the bar adds one for this viewer without saving it.
+    const savedFilters = useMemo(
+        () =>
+            presets?.length && rawFilters && boardFilters
+                ? [...boardFilters, ...presetFilters(presets, boardFilters, rawFilters.kinds)]
+                : boardFilters,
+        [presets, rawFilters, boardFilters]
+    )
     const canLockFilters = state.isAbleTo('setFilterLocked')
     // A shared URL can carry any value, so one that doesn't fit its filter's type never reaches a control or panel.
     const filters = useMemo(() => {
@@ -345,7 +355,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
             return undefined
         }
         const picked = withDefaultValues(
-            withLockedValues(rawFilters.values, savedFilters ?? [], canLockFilters),
+            withLockedValues(rawFilters.values, boardFilters ?? [], canLockFilters),
             savedFilters ?? [],
             rawFilters.kinds
         )
@@ -356,7 +366,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
     const { activeTab, isAbleTo, history } = state
     const filterValues = filters?.values
     const filtersOn = !!filters && filters.kinds.length > 0 && !!controller.dashboard.showFilterBar
-    const savedDefaultTime = useMemo(() => defaultTime(savedFilters), [savedFilters])
+    const savedDefaultTime = useMemo(() => defaultTime(boardFilters), [boardFilters])
     const applied = useMemo(
         () =>
             filtersOn && filterValues
@@ -439,6 +449,7 @@ function DashboardViewContent({ header, surface, timezone, ...props }: Dashboard
                                                             kinds={filters.kinds}
                                                             values={filters.values}
                                                             onValueChange={filters.onValueChange}
+                                                            presets={presets}
                                                             onAdd={
                                                                 isAbleTo('addFilter')
                                                                     ? (filter) =>
