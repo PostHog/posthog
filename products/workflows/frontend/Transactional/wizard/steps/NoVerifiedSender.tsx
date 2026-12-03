@@ -5,6 +5,8 @@ import { LemonButton } from '@posthog/lemon-ui'
 import { ProductIntroduction } from 'lib/components/ProductIntroduction/ProductIntroduction'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 
+import { sandboxSenderLogic } from '../../../Channels/sandboxSenderLogic'
+import { workflowsEmailSuspensionLogic } from '../../../workflowsEmailSuspensionLogic'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
 
 export function NoVerifiedSender({ onAddSender }: { onAddSender: () => void }): JSX.Element {
@@ -12,6 +14,15 @@ export function NoVerifiedSender({ onAddSender }: { onAddSender: () => void }): 
     const { chooseTestSender } = useActions(transactionalEmailWizardLogic)
     const { integrationsLoading } = useValues(integrationsLogic)
     const { loadIntegrations } = useActions(integrationsLogic)
+    const { sandboxStatusLoading } = useValues(sandboxSenderLogic)
+    const { loadSandboxStatus } = useActions(sandboxSenderLogic)
+    const { suspensionStatusLoading } = useValues(workflowsEmailSuspensionLogic)
+    const { loadSuspensionStatus } = useActions(workflowsEmailSuspensionLogic)
+    const checkAgain = (): void => {
+        loadIntegrations()
+        loadSandboxStatus()
+        loadSuspensionStatus()
+    }
 
     return (
         <ProductIntroduction
@@ -19,7 +30,7 @@ export function NoVerifiedSender({ onAddSender }: { onAddSender: () => void }): 
             thingName="email sender"
             description={
                 testSenderOffered
-                    ? 'Transactional emails send from a verified domain. Set one up here, or write the email now with the PostHog test sender and save it. It goes live once your domain is verified.'
+                    ? "Transactional emails send from a verified domain. Set one up here, or write the email now with the PostHog test sender and save it. Once your domain is verified, make it transactional on the email's API tab."
                     : "Transactional emails send from a verified domain. Set one up here. Once it's verified, you can finish this email."
             }
             isEmpty
@@ -44,8 +55,8 @@ export function NoVerifiedSender({ onAddSender }: { onAddSender: () => void }): 
                     {/* Verification can finish after the setup closes, so this picks up the sender then. */}
                     <LemonButton
                         type="secondary"
-                        onClick={loadIntegrations}
-                        loading={integrationsLoading}
+                        onClick={checkAgain}
+                        loading={integrationsLoading || sandboxStatusLoading || suspensionStatusLoading}
                         data-attr="transactional-email-wizard-check-senders"
                     >
                         Check again

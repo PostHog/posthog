@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'kea'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
@@ -10,9 +10,8 @@ import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
+import { TransactionalEmailWizard } from '../TransactionalEmailWizard'
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
-import { ContentStep } from './ContentStep'
-import { SenderStep } from './SenderStep'
 
 jest.mock('lib/lemon-ui/LemonToast', () => ({ lemonToast: { success: jest.fn(), error: jest.fn() } }))
 
@@ -24,22 +23,33 @@ const ADOPTABLE_TEST_SENDER = {
     adoption_enabled: true,
 }
 
-describe('SenderStep', () => {
+const UNVERIFIED_SENDER = {
+    id: 7,
+    kind: 'email',
+    display_name: 'mail.example.com',
+    config: { email: 'hello@mail.example.com', verified: false },
+}
+
+type Reply = [number, unknown]
+
+describe('the transactional email wizard without a verified sender', () => {
     let logic: ReturnType<typeof transactionalEmailWizardLogic.build>
     let createdTemplates: Record<string, any>[]
     let makeTransactionalCalls: number
-    let testSender: typeof ADOPTABLE_TEST_SENDER
+    let integrationsReply: () => Reply
+    let sandboxStatusReply: () => Reply
     let emailSendingSuspended: boolean
 
     beforeEach(() => {
         createdTemplates = []
         makeTransactionalCalls = 0
-        testSender = ADOPTABLE_TEST_SENDER
+        integrationsReply = () => [200, { results: [UNVERIFIED_SENDER] }]
+        sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
         emailSendingSuspended = false
         useMocks({
             get: {
-                '/api/environments/:team_id/integrations/': { results: [] },
-                '/api/projects/:team_id/workflow_email_sandbox/status/': () => [200, testSender],
+                '/api/environments/:team_id/integrations/': () => integrationsReply(),
+                '/api/projects/:team_id/workflow_email_sandbox/status/': () => sandboxStatusReply(),
                 '/api/projects/:team_id/hog_flows/email_sending_suspension/': () => [
                     200,
                     { email_sending_suspended: emailSendingSuspended, email_sending_suspension_reason: '' },
@@ -63,58 +73,80 @@ describe('SenderStep', () => {
         router.actions.push('/transactional/new')
         logic = transactionalEmailWizardLogic()
         logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-        logic.actions.updateDraft({ name: 'Password reset' })
-        logic.actions.setStep('sender')
         render(
             <Provider>
-                <SenderStep />
+                <TransactionalEmailWizard />
             </Provider>
         )
+        await expectLogic(logic).toFinishAllListeners()
+        fireEvent.change(screen.getByTestId('transactional-email-wizard-name'), { target: { value: 'Password reset' } })
+        fireEvent.click(screen.getByTestId('transactional-email-wizard-next'))
         await screen.findByText('Set up a sending domain')
     }
+
+    const nextButton = (): HTMLElement => screen.getByTestId('transactional-email-wizard-next')
 
     afterEach(() => {
         cleanup()
         logic?.unmount()
     })
 
-    it('lets a project with no verified domain write the email on the PostHog test sender and save it for later', async () => {
+    it('writes the email on the PostHog test sender and saves it without a sender or going live', async () => {
         await openSenderStep()
+        logic.actions.updateEmail({ from: { integrationId: UNVERIFIED_SENDER.id } })
 
         fireEvent.click(await screen.findByText('Use the PostHog test sender'))
-        expect(logic.values.currentStepErrors).toEqual([])
+        expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true')
+        fireEvent.click(nextButton())
 
-        cleanup()
-        render(
-            <Provider>
-                <ContentStep />
-            </Provider>
-        )
-        expect(await screen.findByText('Once you verify a sending domain, this email can go to anyone.')).toBeVisible()
+        expect(
+            await screen.findByText('After you verify a sending domain, make this email transactional on its API tab.')
+        ).toBeVisible()
         expect(screen.queryByText('No email senders yet')).not.toBeInTheDocument()
 
+        // The email editor is a third-party iframe, so the content arrives as the editor would report it.
         logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Reset it here.</p>' })
-        await expectLogic(logic, () => logic.actions.createTransactionalEmail()).toFinishAllListeners()
+        await waitFor(() => expect(nextButton()).not.toHaveAttribute('aria-disabled', 'true'))
+        fireEvent.click(nextButton())
+        fireEvent.click(await screen.findByText('Save email'))
 
-        expect(createdTemplates).toEqual([expect.objectContaining({ name: 'Password reset' })])
-        expect(createdTemplates[0].content.email.from ?? {}).not.toHaveProperty('integrationId')
-        expect(makeTransactionalCalls).toBe(0)
-        expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
-            '/transactional/library/templates/created-id'
+        await waitFor(() =>
+            expect(removeProjectIdIfPresent(router.values.location.pathname)).toEqual(
+                '/transactional/library/templates/created-id'
+            )
         )
+        expect(createdTemplates).toEqual([expect.objectContaining({ name: 'Password reset' })])
+        expect(createdTemplates[0].content.email.from).toEqual({})
+        expect(makeTransactionalCalls).toBe(0)
     })
 
-    it.each([
-        ['the organization cannot adopt it', { ...ADOPTABLE_TEST_SENDER, adoption_enabled: false }, false],
-        ['email sending is suspended', ADOPTABLE_TEST_SENDER, true],
-    ])('does not offer the PostHog test sender when %s', async (_, sender, suspended) => {
-        testSender = sender
-        emailSendingSuspended = suspended
+    it.each<[string, () => void]>([
+        [
+            'the organization cannot adopt it',
+            () => {
+                sandboxStatusReply = () => [200, { ...ADOPTABLE_TEST_SENDER, adoption_enabled: false }]
+            },
+        ],
+        ['email sending is suspended', () => (emailSendingSuspended = true)],
+        ['the senders could not be loaded', () => (integrationsReply = () => [500, { detail: 'Server error' }])],
+    ])('does not offer the PostHog test sender when %s', async (_, setUp) => {
+        setUp()
         await openSenderStep()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(screen.queryByText('Use the PostHog test sender')).not.toBeInTheDocument()
-        expect(logic.values.currentStepErrors).toEqual(['Choose who the email comes from'])
+        expect(nextButton()).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it('offers the PostHog test sender after Check again when its status failed to load at first', async () => {
+        sandboxStatusReply = () => [500, { detail: 'Server error' }]
+        await openSenderStep()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(screen.queryByText('Use the PostHog test sender')).not.toBeInTheDocument()
+
+        sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
+        fireEvent.click(screen.getByText('Check again'))
+
+        expect(await screen.findByText('Use the PostHog test sender')).toBeInTheDocument()
     })
 })

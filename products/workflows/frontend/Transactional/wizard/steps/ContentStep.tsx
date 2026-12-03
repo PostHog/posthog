@@ -25,7 +25,6 @@ export function ContentStep(): JSX.Element {
     const fromLine = sandboxStatus?.from_address
         ? `${sandboxStatus.display_name} <${sandboxStatus.from_address}>`
         : null
-    // Without this choice the editor's sender row reads "No email senders yet", although the person picked the test sender.
     const testSenderChoice = useMemo<SandboxSenderChoice | null>(
         () =>
             sendsFromTestSender
@@ -34,7 +33,7 @@ export function ContentStep(): JSX.Element {
                       onlySender: true,
                       fromLine,
                       onSelect: () => {},
-                      nextStepNote: 'Once you verify a sending domain, this email can go to anyone.',
+                      nextStepNote: 'After you verify a sending domain, make this email transactional on its API tab.',
                   }
                 : null,
         [sendsFromTestSender, fromLine]

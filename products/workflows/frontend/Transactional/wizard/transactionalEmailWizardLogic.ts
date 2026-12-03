@@ -73,6 +73,11 @@ export function wizardStepErrors(
     }
 }
 
+// Without a sender, make_transactional later picks the project's verified default, not a sender set up here.
+function withoutSender(email: EmailTemplate): EmailTemplate {
+    return { ...email, from: {} }
+}
+
 async function makeTransactional(
     teamId: string,
     templateId: string,
@@ -156,6 +161,7 @@ export interface transactionalEmailWizardLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         senders: (integrations: IntegrationType[] | null) => IntegrationType[]
         testSenderOffered: (
+            integrations: IntegrationType[] | null,
             senders: IntegrationType[],
             canAdoptSandbox: boolean,
             suspensionStatus: EmailSendingSuspensionStatusApi | null,
@@ -289,14 +295,23 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 ),
         ],
         testSenderOffered: [
-            (s) => [s.senders, s.canAdoptSandbox, s.suspensionStatus, s.currentTeamIdStrict, s.currentProjectId],
+            (s) => [
+                s.integrations,
+                s.senders,
+                s.canAdoptSandbox,
+                s.suspensionStatus,
+                s.currentTeamIdStrict,
+                s.currentProjectId,
+            ],
             (
+                integrations: IntegrationType[] | null,
                 senders: IntegrationType[],
                 canAdoptSandbox: boolean,
                 suspensionStatus: EmailSendingSuspensionStatusApi | null,
                 currentTeamId: number | string,
                 currentProjectId: number | null
             ): boolean =>
+                integrations !== null &&
                 senders.length === 0 &&
                 canAdoptSandbox &&
                 suspensionStatus?.email_sending_suspended === false &&
@@ -360,7 +375,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                     ...(sensitive && clickTrackingEnabled ? { click_tracking_enabled: true } : {}),
                     content: {
                         templating: 'liquid',
-                        email: omitNullDesign(email),
+                        email: omitNullDesign(sendsFromTestSender ? withoutSender(email) : email),
                     } as unknown as MessageTemplateContentApi,
                 })
                 templateId = template.id
@@ -373,10 +388,9 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
                 variable_count: values.variables.length,
                 sensitive,
                 ...(sensitive ? { click_tracking_enabled: clickTrackingEnabled } : {}),
-                sender_kind: sendsFromTestSender ? 'sandbox' : 'own_domain',
             }
             if (sendsFromTestSender) {
-                posthog.capture('transactional email created', createdProperties)
+                posthog.capture('transactional email saved', createdProperties)
                 lemonToast.success('Email saved. Verify a sending domain, then make it transactional on its API tab.')
             } else {
                 await makeTransactional(teamId, templateId, createdProperties)
