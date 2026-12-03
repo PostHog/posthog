@@ -723,7 +723,7 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 (),
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
-                (),
+                ("an address at another domain",),
             ),
             (
                 "workflow_refused_in_the_pipeline",
@@ -732,7 +732,7 @@ class TestTransactionalEmail(APIBaseTest):
                 None,
                 ("/project/{team}/workflows/{flow}/workflow", "/project/{team}/workflows?status=archived"),
                 "https://posthog.com/docs/workflows/transactional/retries-and-errors#what-to-retry",
-                ("History tab", "template transactional again"),
+                ("History tab", "template transactional again", "new `template_key`"),
             ),
             (
                 "workflow_archived",
