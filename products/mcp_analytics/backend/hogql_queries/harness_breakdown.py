@@ -32,8 +32,6 @@ if TYPE_CHECKING:
     from posthog.models.user import User
 
 
-_HARNESS_INPUT_COLUMNS_SQL = ", ".join(mcp_harness.HARNESS_INPUT_COLUMNS)
-
 _TOOL_BREAKDOWN_SQL = f"""
 SELECT
     {{label}} AS harness,
@@ -58,7 +56,7 @@ FROM (
         FROM events
         WHERE {{where}}
     )
-    GROUP BY {_HARNESS_INPUT_COLUMNS_SQL}
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
 )
 GROUP BY harness
 HAVING sum(tool_calls) > 0
@@ -86,7 +84,7 @@ FROM (
         FROM events
         WHERE {{where}}
     )
-    GROUP BY {_HARNESS_INPUT_COLUMNS_SQL}
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
 )
 GROUP BY harness
 ORDER BY total_calls DESC

@@ -781,7 +781,7 @@ FROM (
         WHERE event = {{tool_call_event}} AND timestamp >= {{date_from}}
             AND {{shared_filters}}
     )
-    GROUP BY {", ".join(mcp_harness.HARNESS_INPUT_COLUMNS)}
+    GROUP BY {mcp_harness.HARNESS_INPUT_COLUMNS_SQL}
 )
 GROUP BY client
 ORDER BY calls DESC

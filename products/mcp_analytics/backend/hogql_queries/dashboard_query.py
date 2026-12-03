@@ -65,7 +65,7 @@ from products.mcp_analytics.backend.hogql_queries.protocol_version_breakdown imp
     MCPProtocolVersionBreakdownQueryRunner,
 )
 from products.mcp_analytics.backend.mcp_harness import (
-    HARNESS_INPUT_COLUMNS,
+    HARNESS_INPUT_COLUMNS_SQL,
     HARNESS_INPUTS_SQL,
     HARNESS_TOKEN_FROM_INPUTS_SQL,
     harness_label_sql,
@@ -288,7 +288,7 @@ FROM (
         FROM events
         WHERE {TOOL_CALL_WHERE}
     )
-    GROUP BY bucket, {", ".join(HARNESS_INPUT_COLUMNS)}
+    GROUP BY bucket, {HARNESS_INPUT_COLUMNS_SQL}
 )
 GROUP BY bucket, label
 ORDER BY bucket

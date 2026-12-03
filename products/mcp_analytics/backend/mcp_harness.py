@@ -40,18 +40,15 @@ from posthog.hogql.escape_sql import escape_hogql_string
 
 from products.mcp_analytics.backend.facade.contracts import CustomHarnessRule
 
-_PROPERTY_INPUTS = (
-    "toString(properties.$mcp_vendor_client)",
-    "toString(properties.mcp_vendor_client)",
-    "toString(properties.$mcp_client_user_agent)",
-    "toString(properties.$mcp_client_name)",
-)
+_HARNESS_INPUTS = {
+    "harness_vendor": "toString(properties.$mcp_vendor_client)",
+    "harness_vendor_legacy": "toString(properties.mcp_vendor_client)",
+    "harness_user_agent": "toString(properties.$mcp_client_user_agent)",
+    "harness_client_name": "toString(properties.$mcp_client_name)",
+}
 
-HARNESS_INPUT_COLUMNS = ("harness_vendor", "harness_vendor_legacy", "harness_user_agent", "harness_client_name")
-
-HARNESS_INPUTS_SQL = ", ".join(
-    f"{value} AS {column}" for value, column in zip(_PROPERTY_INPUTS, HARNESS_INPUT_COLUMNS, strict=True)
-)
+HARNESS_INPUTS_SQL = ", ".join(f"{value} AS {column}" for column, value in _HARNESS_INPUTS.items())
+HARNESS_INPUT_COLUMNS_SQL = ", ".join(_HARNESS_INPUTS)
 
 # Prefer these User-Agents because the client name can identify a shared transport or SDK.
 _UA_FIRST_PRODUCTS = ("grok", "kimchi", "devin", "cloudflare-mcp-portal", "opencode")
@@ -114,11 +111,11 @@ def _display_name_sql(raw_token: str) -> str:
     return f"trim(replaceRegexpAll({raw_token}, '(?i)\\\\s*\\\\(via mcp-remote[^)]*\\\\)\\\\s*', ''))"
 
 
-HARNESS_TOKEN_SQL = _token_sql(_raw_token_sql(*_PROPERTY_INPUTS))
-HARNESS_DISPLAY_NAME_SQL = _display_name_sql(_raw_token_sql(*_PROPERTY_INPUTS))
+HARNESS_TOKEN_SQL = _token_sql(_raw_token_sql(*_HARNESS_INPUTS.values()))
+HARNESS_DISPLAY_NAME_SQL = _display_name_sql(_raw_token_sql(*_HARNESS_INPUTS.values()))
 
-HARNESS_TOKEN_FROM_INPUTS_SQL = _token_sql(_raw_token_sql(*HARNESS_INPUT_COLUMNS))
-HARNESS_DISPLAY_NAME_FROM_INPUTS_SQL = _display_name_sql(_raw_token_sql(*HARNESS_INPUT_COLUMNS))
+HARNESS_TOKEN_FROM_INPUTS_SQL = _token_sql(_raw_token_sql(*_HARNESS_INPUTS))
+HARNESS_DISPLAY_NAME_FROM_INPUTS_SQL = _display_name_sql(_raw_token_sql(*_HARNESS_INPUTS))
 
 # Shown by `harness_label_or_token_sql` when an event carries no identity signal at
 # all — not a client anyone runs, unlike every other label this module emits.
