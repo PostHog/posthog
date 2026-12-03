@@ -723,6 +723,7 @@ def _slack_mcp(installed: bool) -> Iterator[None]:
     with (
         patch(f"{agent}.slack_mcp_installation_id", return_value="slack-installation" if installed else None),
         patch(f"{agent}.slack_link_connects_slack_mcp", return_value=True),
+        patch(f"{agent}.is_slack_daily_focus_agent_light_enabled", return_value=False),
     ):
         yield
 

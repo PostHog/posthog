@@ -1,0 +1,21 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "channel_id": {
+            "description": "Slack ID of the channel, as a search result gives it.",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[CG][A-Z0-9]+$",
+            "type": "string"
+        },
+        "ts": {
+            "description": "Slack timestamp of any message in the thread, as a search result gives it.",
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^\\d+\\.\\d+$",
+            "type": "string"
+        }
+    },
+    "required": ["channel_id", "ts"],
+    "type": "object"
+}

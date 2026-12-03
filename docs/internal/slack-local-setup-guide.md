@@ -172,6 +172,8 @@ Django must be up at that moment.
 > `slack_app_slacksettings`. That also lets the work focus DM run again the next time you link your account. With
 > the `slack-app-daily-focus-agent` flag on and a working Slack MCP for your Slack account, linking starts an agent that reads your Slack through that Slack MCP and sends the first work focus DM, which also turns on a daily one.
 > With the flag off or without a Slack MCP, no work focus DM is sent at all.
+> With the `slack-daily-focus-agent-light` flag also on, the agent needs no Slack MCP. It reads Slack through the PostHog MCP tools `slack-user-search` and `slack-user-thread`, and the server calls Slack with the user token of your account link.
+> That link must hold `search:read.public`. With this flag on, the link also asks for `channels:history` and `groups:history`, so the thread tool can read whole threads and their reactions.
 > The agent runs in a task sandbox, so it needs the Temporal worker and the tasks stack. To run it without
 > waiting for the next workday, set `next_run_at` on your row in `slack_app_slackdailyfocus` to a past time. The
 > `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. With the

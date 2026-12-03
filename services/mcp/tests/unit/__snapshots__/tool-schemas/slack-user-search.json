@@ -1,0 +1,24 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "after": {
+            "description": "Unix timestamp in seconds. Only messages posted after this time are returned.",
+            "minimum": 0,
+            "type": "number"
+        },
+        "cursor": {
+            "description": "The next_cursor value of the previous page. Leave it out for the first page.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+        },
+        "query": {
+            "description": "What to search for in Slack. A `<@U…>` mention finds messages that mention that person. Words find messages about them, by meaning and by keyword.",
+            "maxLength": 500,
+            "minLength": 1,
+            "type": "string"
+        }
+    },
+    "required": ["query"],
+    "type": "object"
+}

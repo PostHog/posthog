@@ -366,6 +366,8 @@ SLACK_OAUTH_V2_AUTHORIZE_URL = "https://slack.com/oauth/v2/authorize"
 # `users:read.email` keeps the email that the OIDC link stores for support.
 SEARCH_USER_SCOPES = ("search:read.public", "search:read.users", "users:read", "users:read.email")
 OPTIONAL_SEARCH_USER_SCOPES = tuple(sorted(SLACK_OPTIONAL_USER_SCOPES))
+# The light daily focus agent reads a whole thread, with its reactions, through `conversations.replies`.
+THREAD_USER_SCOPES = ("channels:history", "groups:history")
 
 
 class SlackUserOAuthError(Exception):
@@ -419,6 +421,7 @@ def build_authorize_url(
     slack_team_id: str,
     search_scopes: bool = False,
     mcp_user_scopes: tuple[str, ...] = (),
+    thread_scopes: bool = False,
 ) -> str:
     """The full Slack OIDC URL the user is redirected to. Only identity
     scopes are requested — bot scopes belong to the separate workspace
@@ -429,13 +432,21 @@ def build_authorize_url(
     Slack cannot grant the search scopes. ``team`` keeps the consent screen on the invite's workspace.
     ``mcp_user_scopes``, the Slack MCP's allowlist, replaces them: the MCP store sends the link's token upstream, so
     the link must hold exactly what the server may read. The work focus needs nothing outside that list.
+    ``thread_scopes`` adds the history scopes to the search scopes. The MCP allowlist already holds them.
     """
     client_id, _ = _credentials()
     if search_scopes:
         search_params = {
             "client_id": client_id,
             "user_scope": ",".join(
-                dict.fromkeys(mcp_user_scopes or (*SEARCH_USER_SCOPES, *OPTIONAL_SEARCH_USER_SCOPES))
+                dict.fromkeys(
+                    mcp_user_scopes
+                    or (
+                        *SEARCH_USER_SCOPES,
+                        *OPTIONAL_SEARCH_USER_SCOPES,
+                        *(THREAD_USER_SCOPES if thread_scopes else ()),
+                    )
+                )
             ),
             "redirect_uri": redirect_uri,
             "state": state,

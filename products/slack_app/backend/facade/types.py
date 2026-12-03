@@ -166,3 +166,70 @@ class ChannelOption:
 class ChannelJoinResult:
     channel_id: str
     error: str | None
+
+
+class DailyFocusSlackDenied(Exception):
+    """The token is not from a live daily focus run, or that run's Slack person is not linked to the token's user."""
+
+
+class DailyFocusSlackBudgetSpent(Exception):
+    """The run used all of its Slack calls."""
+
+
+class DailyFocusSlackScopeMissing(Exception):
+    """The account link's user token does not hold the Slack scope that this read needs."""
+
+
+class DailyFocusSlackUnavailable(Exception):
+    def __init__(self, retry_after: int | None = None) -> None:
+        super().__init__("Slack did not answer.")
+        self.retry_after = retry_after
+
+
+@frozen
+class DailyFocusSlackContextMessage:
+    user_id: str | None
+    ts: str
+    text: str
+
+
+@frozen
+class DailyFocusSlackMessage:
+    channel_id: str
+    channel_name: str | None
+    author_user_id: str | None
+    author_is_bot: bool
+    ts: str
+    text: str
+    permalink: str | None
+    context_before: tuple[DailyFocusSlackContextMessage, ...]
+    context_after: tuple[DailyFocusSlackContextMessage, ...]
+
+
+@frozen
+class DailyFocusSlackSearchPage:
+    messages: tuple[DailyFocusSlackMessage, ...]
+    next_cursor: str | None
+
+
+@frozen
+class DailyFocusSlackReaction:
+    name: str
+    user_ids: tuple[str, ...]
+    count: int
+
+
+@frozen
+class DailyFocusSlackThreadMessage:
+    user_id: str | None
+    is_bot: bool
+    ts: str
+    text: str
+    reactions: tuple[DailyFocusSlackReaction, ...]
+
+
+@frozen
+class DailyFocusSlackThread:
+    channel_id: str
+    messages: tuple[DailyFocusSlackThreadMessage, ...]
+    has_more: bool

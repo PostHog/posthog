@@ -254,21 +254,23 @@ def test_a_daily_run_hands_the_person_to_the_agent_workflow(org_team_user, link_
 
 
 @pytest.mark.parametrize(
-    "answer, expected, posthog_context",
+    "answer, expected, posthog_context, light",
     [
-        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", True),
-        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable", False),
+        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", True, False),
+        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable", False, False),
         (
             DailyFocusAgentOutput(slack_unavailable="not_authorized", intro="👀 Release day.", suggestions=[_offer(1)]),
             "slack_unavailable",
             False,
+            False,
         ),
+        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", True, True),
     ],
-    ids=["sends once", "quiet day", "slack refused the reads"],
+    ids=["sends once", "quiet day", "slack refused the reads", "light run"],
 )
 @pytest.mark.django_db
 def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
-    answer, expected, posthog_context, org_team_user, link_user
+    answer, expected, posthog_context, light, org_team_user, link_user
 ) -> None:
     _, team, user = org_team_user
     integration = _install(team)
@@ -280,6 +282,7 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
         patch(f"{AGENT}.agent_owner_id", return_value=user.id),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation"),
         patch(f"{AGENT}.is_slack_app_daily_focus_posthog_context_enabled", return_value=posthog_context),
+        patch(f"{AGENT}.is_slack_daily_focus_agent_light_enabled", return_value=light),
         patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock(return_value=(session, answer))) as start,
         patch(f"{WORK_FOCUS}.SlackIntegration") as bot,
         patch(f"{AGENT}.SlackIntegration") as workspace,
@@ -292,14 +295,17 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
 
     assert first == expected
     dispatch_state = start.call_args.kwargs["before_task_dispatch"]("run-id")
-    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor.
+    context = start.call_args.kwargs["context"]
+    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor. The light run mounts no connection,
+    # names its Slack person for the Slack tools, and only its token can call them.
     assert dispatch_state == {
-        "config_snapshot": {"connectors": {"mcp_installation_ids": ["slack-installation"]}},
+        "config_snapshot": {"connectors": {"mcp_installation_ids": [] if light else ["slack-installation"]}},
         "sandbox_cpu_cores": 2,
         "sandbox_memory_gb": 4,
         "slack_actor_user_id": user.id,
+        **({"slack_user": {"slack_team_id": SLACK_TEAM_ID, "slack_user_id": SLACK_USER_ID}} if light else {}),
     }
-    context = start.call_args.kwargs["context"]
+    assert ("slack-user-search" in start.call_args.kwargs["prompt"]) is light
     # Slack messages steer the run, so it never holds the person's GitHub credential. Without the Slack origin the AI
     # gateway refuses to fund the run.
     assert (context.model, context.github_access, context.interaction_origin) == (
@@ -309,9 +315,8 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
     )
     # The PostHog reads reach only people the flag is on for, and their token holds only the scopes those reads need.
     assert ("activity-summary-get" in start.call_args.kwargs["prompt"]) == posthog_context
-    assert context.posthog_mcp_scopes == (
-        ["project:read", "task:read", "feature_flag:read"] if posthog_context else "read_only"
-    )
+    scopes = ["project:read", "task:read", "feature_flag:read"] if posthog_context else "read_only"
+    assert context.posthog_mcp_scopes == ([*scopes, "slack_user:read"] if light else scopes)
     posts = bot.return_value.client.chat_postMessage.call_args_list
     if expected == "sent":
         assert retry == "already_sent" and start.call_count == 1 and len(posts) == 1

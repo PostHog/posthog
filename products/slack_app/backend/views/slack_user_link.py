@@ -48,7 +48,10 @@ from posthog.views import login_required
 
 from products.mcp_store.backend.facade.api import connect_slack_mcp_from_slack_link, slack_mcp_user_scopes
 from products.slack_app.backend.analytics import alias_slack_user, capture_slack_event
-from products.slack_app.backend.feature_flags import is_slack_app_oauth_enabled
+from products.slack_app.backend.feature_flags import (
+    is_slack_app_oauth_enabled,
+    is_slack_daily_focus_agent_light_enabled,
+)
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
 from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
@@ -197,6 +200,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
             search_scopes=True,
             # The same token then connects the person's Slack MCP, so they see one consent screen.
             mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id),
+            thread_scopes=is_slack_daily_focus_agent_light_enabled(workspace_integration, posthog_user.distinct_id),
         )
     except SlackUserOAuthError:
         logger.exception("slack_app_user_link_authorize_misconfigured")
