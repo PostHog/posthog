@@ -3712,10 +3712,10 @@ Note: Coda has been rebranded to Superhuman Docs, but the OpenAPI spec is still 
 
 Re-audited 2026-11-19 against: <https://coda.io/apis/v1/openapi.json>
 
-- [ ] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium)
-- [ ] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low)
-- [ ] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low)
-- [ ] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low)
+- [x] `Page content (GET /docs/{docId}/pages/{pageIdOrName}/content)` — Text content elements of each page we sync, for content search and doc quality analysis (medium) — synced as `page_content` (plain text, canvas pages only; embed and sync pages have no content elements)
+- [x] `Doc categories (GET /categories)` — Lookup of the published doc categories used to classify docs (low) — synced as `categories`, keyed on `name` (the only field)
+- [x] `Pack formula analytics (GET /analytics/packs/{packId}/formulas)` — Usage per formula inside each Pack, one grain below the pack analytics table (low) — synced as `pack_formula_analytics`, fanned out over the Packs that `/analytics/packs` returns
+- [x] `Packs (GET /packs)` — Packs the token can see, parent list for Pack releases, versions and reviews (low) — synced as `packs`
 - [ ] `Pack reviews (GET /packs/{packId}/reviews)` — Ratings and reviews of published Packs, for Pack makers (low)
 
 Note (2026-11-19): Parsed the current OpenAPI spec (v1.7.0) and listed all GET routes against the synced tables. Excluded single-record GETs, summary scalars already skipped, mutation and export status, link resolution, ACL search, custom domain routes, Pack source code, diff, OAuth and listing draft routes, and the Go tenant agent log routes (a separate agent product with its own IDs). Page content needs a fan-out per page and is paged with pageToken. Pack routes only return data for Pack makers.
