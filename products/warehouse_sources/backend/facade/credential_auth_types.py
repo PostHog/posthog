@@ -1152,6 +1152,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "sevdesk": "token",
     "seven-shifts": "credentials",
     "sftp": "credentials",
+    "shapelessai": "token",
     "sharepoint": "credentials",
     "sharetribe": "credentials",
     "ship-station": "credentials",

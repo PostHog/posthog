@@ -1142,6 +1142,7 @@ Servicetrade,,,,,,servicetrade
 Sevalla,,,,,,sevalla
 Sevdesk,api_token,,,,,sevdesk
 SevenShifts,access_token company_id,,,,,seven-shifts
+ShapelessAI,api_key,,,,,shapelessai
 SharePoint,tenant_id client_id client_secret,,,site_urls import_files,,sharepoint
 Sharetribe,,,,,,sharetribe
 ShipStation,api_key api_secret,,,,,ship-station
