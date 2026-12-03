@@ -178,7 +178,7 @@ def _log_share_password_attempt(
 
 # A check raises PermissionDenied when the requesting user doesn't hold ``required_level`` on the target.
 SharingResourceAccessCheck = Callable[
-    ["SharingConfigurationViewSet", UserAccessControl, Model, AccessControlLevel], None
+    ["SharingConfigurationViewSet", UserAccessControl, SharingConfiguration, AccessControlLevel], None
 ]
 
 
@@ -188,13 +188,16 @@ def _denied_message(resource_label: str, required_level: AccessControlLevel) -> 
     return f"You don't have access to this {resource_label}."
 
 
-def _require_resource_access(resource: APIScopeObject, resource_label: str) -> SharingResourceAccessCheck:
+def _require_resource_access(
+    field_name: str, resource: APIScopeObject, resource_label: str
+) -> SharingResourceAccessCheck:
     def check(
         _view: "SharingConfigurationViewSet",
         user_access_control: UserAccessControl,
-        target: Model,
+        sharing: SharingConfiguration,
         required_level: AccessControlLevel,
     ) -> None:
+        target = cast(Model, getattr(sharing, field_name))
         access_level = user_access_control.get_user_access_level(target)
         if not access_level or not access_level_satisfied_for_resource(resource, access_level, required_level):
             raise PermissionDenied(_denied_message(resource_label, required_level))
@@ -202,11 +205,17 @@ def _require_resource_access(resource: APIScopeObject, resource_label: str) -> S
     return check
 
 
-def _require_recording_access(user: User, sharing: SharingConfiguration, required_level: AccessControlLevel) -> None:
+def _require_recording_access(
+    _view: "SharingConfigurationViewSet",
+    user_access_control: UserAccessControl,
+    sharing: SharingConfiguration,
+    required_level: AccessControlLevel,
+) -> None:
+    # A recording may have no row before it is shared, so session replay decides by its session id.
     if not session_replay_api.recording_access_satisfied(
         sharing.team_id,
         str(sharing.recording_id),
-        Subject(user_id=user.pk),
+        Subject(user_id=cast(User, user_access_control.user).pk),
         "editor" if required_level == "editor" else "viewer",
     ):
         raise PermissionDenied(_denied_message("recording", required_level))
@@ -217,10 +226,10 @@ def _require_recording_access(user: User, sharing: SharingConfiguration, require
 # a config ever reaches the gate we fail closed rather than fall through to "allowed". The relationship is
 # enforced against the model below, so a newly added shareable resource cannot ship without a decision here.
 SHARING_RESOURCE_ACCESS_CHECKS: dict[str, SharingResourceAccessCheck | None] = {
-    "dashboard": _require_resource_access("dashboard", "dashboard"),
-    "insight": _require_resource_access("insight", "insight"),
-    "recording": _require_resource_access("session_recording", "recording"),
-    "notebook": _require_resource_access("notebook", "notebook"),
+    "dashboard": _require_resource_access("dashboard", "dashboard", "dashboard"),
+    "insight": _require_resource_access("insight", "insight", "insight"),
+    "recording": _require_recording_access,
+    "notebook": _require_resource_access("notebook", "notebook", "notebook"),
     # The user interviews product is retired. No flow creates these configs, and this viewset never edits them.
     "interviewee_context": None,
 }
@@ -264,17 +273,11 @@ def check_can_access_sharing_configuration(
     user_access_control = UserAccessControl(cast(User, request.user), team=view.team)
 
     for field_name, access_check in SHARING_RESOURCE_ACCESS_CHECKS.items():
-        if field_name == "recording":
-            # A recording may have no row before it is shared, so session replay decides by its session id.
-            if sharing.recording_id is not None:
-                _require_recording_access(cast(User, request.user), sharing, required_level)
-            continue
-        target = getattr(sharing, field_name)
-        if target is None:
+        if getattr(sharing, f"{field_name}_id") is None:
             continue
         if access_check is None:
             raise PermissionDenied("This resource cannot be shared through this endpoint.")
-        access_check(view, user_access_control, target, required_level)
+        access_check(view, user_access_control, sharing, required_level)
 
     return True
 

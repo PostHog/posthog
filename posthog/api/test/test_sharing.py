@@ -2213,9 +2213,8 @@ class TestSharingResourceEditChecks(APIBaseTest):
     def test_gate_fails_closed_for_a_resource_with_no_edit_check(self, _mock_user_access_control):
         sharing = Mock(spec=SharingConfiguration)
         for field_name in SharingConfiguration.shareable_resource_fields():
-            setattr(sharing, field_name, None)
-        sharing.recording_id = None
-        sharing.interviewee_context = Mock()
+            setattr(sharing, f"{field_name}_id", None)
+        sharing.interviewee_context_id = 1
         sharing.team = self.team
 
         request = Mock(method="PATCH", data={})
