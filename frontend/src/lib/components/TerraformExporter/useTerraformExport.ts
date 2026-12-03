@@ -2,6 +2,7 @@ import { useValues } from 'kea'
 import posthog from 'posthog-js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { loadAllPages } from 'lib/utils/pagination'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { DashboardType, HogFunctionType, InsightModel } from '~/types'
@@ -125,19 +126,6 @@ async function exportInsight(
     }
 }
 
-async function fetchAllPages<T>(
-    fetchPage: (offset: number) => Promise<{ results: T[]; next?: string | null }>
-): Promise<T[]> {
-    const all: T[] = []
-    for (;;) {
-        const page = await fetchPage(all.length)
-        all.push(...page.results)
-        if (!page.next || page.results.length === 0) {
-            return all
-        }
-    }
-}
-
 async function exportAccessControl(
     { projectId, organizationId }: { projectId: number; organizationId: string },
     checkStale: () => boolean
@@ -147,8 +135,8 @@ async function exportAccessControl(
         api.get<{ access_controls: AccessControlRule[] }>(`api/projects/${projectId}/access_controls`),
         // nosemgrep: prefer-codegen-api -- the access control endpoints are excluded from the OpenAPI schema
         api.get<{ access_controls: AccessControlRule[] }>(`api/projects/${projectId}/resource_access_controls`),
-        fetchAllPages((offset) => rolesList(organizationId, { offset })),
-        fetchAllPages((offset) => membersList(organizationId, { offset })),
+        loadAllPages((offset) => rolesList(organizationId, { offset })),
+        loadAllPages((offset) => membersList(organizationId, { offset })),
     ])
 
     if (checkStale()) {

@@ -33,6 +33,16 @@ These controls reduce risk. They do not guarantee that an agent will detect ever
 
 Network access depends on the task environment. Restricted access is the default for Self-driving agents. A restricted environment allows approved destinations. An environment configured for full network access permits unrestricted outbound connections. See [sandbox network access](/handbook/engineering/ai/sandboxed-agents#network-access) for the available settings.
 
+## GitHub team and member mappings
+
+In **Settings → Self-driving → Code access**, you can see which GitHub usernames map to PostHog members and which GitHub teams map to roles. The GitHub App needs read access to organization members to sync team rosters.
+
+When AI data processing is enabled and Self-driving quota is available, Self-driving uses repository history and CODEOWNERS to suggest matches. Existing team links can sync without AI. Members can confirm their own GitHub username for lookup. To use a mapping for role membership, the member must connect their personal GitHub account or an organization admin or owner must approve the mapping. Both methods link the member to a GitHub account ID, so a username change preserves the link.
+
+Organization admins and owners create roles in **Organization settings → Roles**. In **Code access**, they can link an existing role to a GitHub team. **Sync once** sets the role’s human members to the linked members on the GitHub roster. **Keep in sync** also applies future roster changes. **Pause sync** keeps the current members. Service accounts keep their role memberships through all sync operations. Manage them separately in **Organization settings → Roles**.
+
+Removing an active team link or pointing it at a different role clears the former role’s human members. The same happens if GitHub deletes the team or its last connected installation goes away. Only an organization admin or owner can disconnect the last installation that manages a role from PostHog.
+
 ## GitHub permissions
 
 During [GitHub installation](/docs/libraries/github#all-repositories-or-selected-repositories), choose **Only select repositories** to limit the repositories that PostHog can access.

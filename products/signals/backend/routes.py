@@ -3,6 +3,7 @@ from posthog.api.routing import RouterRegistry
 import products.signals.backend.views as signals
 from products.signals.backend.presentation.activity_summary import ActivitySummaryMembersViewSet, ActivitySummaryViewSet
 from products.signals.backend.presentation.anomalies import AnomalyViewSet
+from products.signals.backend.presentation.github_identity import SignalGitHubIdentityViewSet
 from products.signals.backend.presentation.inbox_status import InboxStatusViewSet
 from products.signals.backend.presentation.inbox_summary import InboxSummaryViewSet
 from products.signals.backend.presentation.monitor_pr import MonitorPRViewSet, PRBrowserViewSet
@@ -70,6 +71,12 @@ def register_routes(routers: RouterRegistry) -> None:
         r"signals/reviewer_exclusions",
         SignalReviewerExclusionViewSet,
         "project_signals_reviewer_exclusions",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"signals/github_identity",
+        SignalGitHubIdentityViewSet,
+        "project_signals_github_identity",
         ["team_id"],
     )
     routers.projects.register(r"signals", SignalViewSet, "project_signals", ["team_id"])

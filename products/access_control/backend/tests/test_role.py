@@ -81,6 +81,16 @@ class TestRoleCrossOrgAuthorization(APILicensedTest):
         self.user.current_organization = org
         self.user.save()
 
+    def test_role_options_only_return_ids_and_names_from_the_requested_organization(self) -> None:
+        role = Role.objects.create(name="Platform", organization=self.org_a)
+        other = Role.objects.create(name="Elsewhere", organization=self.org_b)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(f"/api/organizations/{self.org_a.id}/roles/options/")
+        assert response.status_code == status.HTTP_200_OK
+        assert {"id": str(role.id), "name": "Platform"} in response.json()["results"]
+        assert str(other.id) not in [row["id"] for row in response.json()["results"]]
+        assert all("posthog_rolemembership" not in query["sql"] for query in queries)
+
     def test_cross_org_admin_cannot_create_roles_in_other_org(self):
         self._switch_active_org(self.org_a)
         res = self.client.post(f"/api/organizations/{self.org_b.id}/roles", {"name": "Hacked Role"})
@@ -129,8 +139,9 @@ class TestRoleCrossOrgAuthorization(APILicensedTest):
 
 
 class TestRoleAPI(APILicensedTest):
-    def test_only_organization_admins_and_higher_can_create(self):
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+    @parameterized.expand([(OrganizationMembership.Level.ADMIN,), (OrganizationMembership.Level.OWNER,)])
+    def test_only_organization_admins_and_higher_can_create(self, level):
+        self.organization_membership.level = level
         self.organization_membership.save()
         admin_create_res = self.client.post(
             "/api/organizations/@current/roles",

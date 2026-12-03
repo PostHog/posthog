@@ -1,4 +1,5 @@
 import {
+    ActivityChange,
     ActivityLogItem,
     ActivityLogUserName,
     Description,
@@ -99,29 +100,52 @@ export function organizationActivityDescriber(logItem: ActivityLogItem, asNotifi
     return defaultDescriber(logItem, asNotification, nameOrLinkToOrganization(logItem?.detail.name))
 }
 
+function githubRoleSyncApprovalActivity(logItem: ActivityLogItem, change: ActivityChange): HumanizedChange {
+    const verb = change.after ? (change.before ? 'Reapproved' : 'Approved') : 'Revoked'
+    const handle = `@${logItem.detail.name}`
+    return {
+        summary: activityLogSummary(logItem, `${verb} GitHub role sync for`, handle),
+        description: (
+            <>
+                <ActivityLogUserName logItem={logItem} /> {verb.toLowerCase()} GitHub role sync for{' '}
+                <strong>{handle}</strong>
+            </>
+        ),
+    }
+}
+
+function organizationMembershipTarget(logItem: ActivityLogItem): {
+    member: JSX.Element
+    organization: string | JSX.Element
+    target: JSX.Element
+} {
+    const context = logItem.detail.context || {}
+    const userEmail = context.user_email || ''
+    const userName = context.user_name || userEmail
+    const organization = nameOrLinkToOrganization(context.organization_name || 'the organization')
+    const target = (
+        <>
+            <UserNameWithEmail name={userName} email={userEmail} /> in {organization}
+        </>
+    )
+
+    const member = (
+        <strong>
+            {userName} ({userEmail})
+        </strong>
+    )
+    return { member, organization, target }
+}
+
 function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNotification?: boolean): HumanizedChange {
-    const context = logItem?.detail?.context
-    const userEmail = context?.user_email || ''
-    const userName = context?.user_name || userEmail
-    const organizationName = context?.organization_name || 'the organization'
+    const { member, organization, target } = organizationMembershipTarget(logItem)
 
     if (logItem.activity == 'created') {
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Added an organization member',
-                <>
-                    <UserNameWithEmail name={userName} email={userEmail} /> in{' '}
-                    {nameOrLinkToOrganization(organizationName)}
-                </>
-            ),
+            summary: activityLogSummary(logItem, 'Added an organization member', target),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> added user{' '}
-                    <strong>
-                        {userName} ({userEmail})
-                    </strong>{' '}
-                    to organization{nameOrLinkToOrganization(organizationName)}
+                    <ActivityLogUserName logItem={logItem} /> added user {member} to organization {organization}
                 </>
             ),
         }
@@ -129,21 +153,10 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
 
     if (logItem.activity == 'deleted') {
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Removed an organization member',
-                <>
-                    <UserNameWithEmail name={userName} email={userEmail} /> in{' '}
-                    {nameOrLinkToOrganization(organizationName)}
-                </>
-            ),
+            summary: activityLogSummary(logItem, 'Removed an organization member', target),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> removed user{' '}
-                    <strong>
-                        {userName} ({userEmail})
-                    </strong>{' '}
-                    from organization {nameOrLinkToOrganization(organizationName)}
+                    <ActivityLogUserName logItem={logItem} /> removed user {member} from organization {organization}
                 </>
             ),
         }
@@ -151,6 +164,10 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
 
     if (logItem.activity == 'updated') {
         const changes = logItem.detail.changes || []
+        const approvalChange = changes.find((change) => change.field === 'github_role_sync_approval')
+        if (approvalChange) {
+            return githubRoleSyncApprovalActivity(logItem, approvalChange)
+        }
         const levelChange = changes.find((c) => c.field === 'level')
 
         if (levelChange) {
@@ -165,40 +182,24 @@ function organizationMembershipActivityDescriber(logItem: ActivityLogItem, asNot
                     <>
                         Changed role from {String(beforeLevel)} to {String(afterLevel)}
                     </>,
-                    <>
-                        <UserNameWithEmail name={userName} email={userEmail} /> in{' '}
-                        {nameOrLinkToOrganization(organizationName)}
-                    </>
+                    target
                 ),
                 description: (
                     <>
-                        <ActivityLogUserName logItem={logItem} /> changed{' '}
-                        <strong>
-                            {userName} ({userEmail})
-                        </strong>
+                        <ActivityLogUserName logItem={logItem} /> changed {member}
                         's role from <strong>{String(beforeLevel)}</strong> to <strong>{String(afterLevel)}</strong> in
-                        organization {nameOrLinkToOrganization(organizationName)}
+                        organization {organization}
                     </>
                 ),
             }
         }
 
         return {
-            summary: activityLogSummary(
-                logItem,
-                'Updated organization membership',
-                <>
-                    <UserNameWithEmail name={userName} email={userEmail} /> in{' '}
-                    {nameOrLinkToOrganization(organizationName)}
-                </>
-            ),
+            summary: activityLogSummary(logItem, 'Updated organization membership', target),
             description: (
                 <>
-                    <ActivityLogUserName logItem={logItem} /> updated{' '}
-                    <strong>
-                        {userName} ({userEmail})
-                    </strong>
-                    's membership in organization {nameOrLinkToOrganization(organizationName)}
+                    <ActivityLogUserName logItem={logItem} /> updated {member}
+                    's membership in organization {organization}
                 </>
             ),
         }

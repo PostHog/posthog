@@ -17899,6 +17899,33 @@ export namespace Schemas {
     }
 
     /**
+     * * `once` - Sync once
+     * * `auto` - Keep in sync
+     * * `manual` - Manual only
+     */
+    export type RoleSyncActionModeEnum = typeof RoleSyncActionModeEnum[keyof typeof RoleSyncActionModeEnum];
+
+
+    export const RoleSyncActionModeEnum = {
+      Once: 'once',
+      Auto: 'auto',
+      Manual: 'manual',
+    } as const;
+
+    export interface ApplyRoleSyncRequest {
+      /** UUID of the `RoleExternalReference` to update. */
+      reference_id: string;
+      /** Last modification time of the external role reference being reviewed. */
+      updated_at: string;
+      /** Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).
+       *
+       * * `once` - Sync once
+       * * `auto` - Keep in sync
+       * * `manual` - Manual only */
+      mode: RoleSyncActionModeEnum;
+    }
+
+    /**
      * * `setup_tab` - setup_tab
      * * `apply_all_safe` - apply_all_safe
      * * `mcp` - mcp
@@ -61374,6 +61401,34 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface GitHubIdentityError {
+      /** Why the request failed. */
+      detail: string;
+    }
+
+    export interface GitHubIdentitySyncResponse {
+      /** True when at least one GitHub organization installation lacked `members: read` permission. */
+      readonly skipped_missing_members_permission: boolean;
+      /** True when an on-demand background sandbox sync was queued for the organization. */
+      readonly sync_queued: boolean;
+    }
+
+    /**
+     * * `idle` - Idle
+     * * `running` - Running
+     * * `succeeded` - Succeeded
+     * * `failed` - Failed
+     */
+    export type GitHubIdentitySyncStatusEnum = typeof GitHubIdentitySyncStatusEnum[keyof typeof GitHubIdentitySyncStatusEnum];
+
+
+    export const GitHubIdentitySyncStatusEnum = {
+      Idle: 'idle',
+      Running: 'running',
+      Succeeded: 'succeeded',
+      Failed: 'failed',
+    } as const;
+
     /**
      * * `pending` - Pending
      * * `approved` - Approved
@@ -61461,6 +61516,115 @@ export namespace Schemas {
          * @nullable
          */
       installation_id?: string | null;
+    }
+
+    /**
+     * * `verified` - Verified
+     * * `confirmed` - Confirmed
+     * * `proposed` - Proposed
+     * * `unmatched` - Unmatched
+     */
+    export type GitHubMemberMappingStatusEnum = typeof GitHubMemberMappingStatusEnum[keyof typeof GitHubMemberMappingStatusEnum];
+
+
+    export const GitHubMemberMappingStatusEnum = {
+      Verified: 'verified',
+      Confirmed: 'confirmed',
+      Proposed: 'proposed',
+      Unmatched: 'unmatched',
+    } as const;
+
+    export interface GitHubMemberMapping {
+      /** UUID of the GitHub member mapping row. */
+      readonly id: string;
+      /**
+         * PostHog organization membership UUID matched to this GitHub handle, or null when unmatched.
+         * @nullable
+         */
+      readonly organization_member_id: string | null;
+      /**
+         * PostHog user integer ID for the matched member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_id: number | null;
+      /**
+         * PostHog user UUID for the matched member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_uuid: string | null;
+      /**
+         * Email address of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_email: string | null;
+      /**
+         * First name of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_first_name: string | null;
+      /**
+         * Last name of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_last_name: string | null;
+      /** Normalized lowercased GitHub login (without leading `@`). */
+      readonly github_login: string;
+      /**
+         * Numeric GitHub account ID when known.
+         * @nullable
+         */
+      readonly github_user_id: number | null;
+      /** Verification state: `verified`, `confirmed`, `proposed`, or `unmatched`.
+       *
+       * * `verified` - Verified
+       * * `confirmed` - Confirmed
+       * * `proposed` - Proposed
+       * * `unmatched` - Unmatched */
+      readonly status: GitHubMemberMappingStatusEnum;
+      /** Whether GitHub OAuth or an organization admin verified this mapping for role sync. */
+      readonly role_sync_approved: boolean;
+      /** Confidence score between 0.0 and 1.0. */
+      readonly confidence: number;
+      /** Matching evidence for organization admins and owners. */
+      readonly reason: string;
+      /**
+         * When automated evaluation last checked this GitHub handle.
+         * @nullable
+         */
+      readonly last_evaluated_at: string | null;
+      /** When this mapping record was last modified. */
+      readonly updated_at: string;
+    }
+
+    export interface GitHubMemberMappingListResponse {
+      /** Total number of visible mappings matching the search. */
+      readonly count: number;
+      /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
+      readonly mappings: readonly GitHubMemberMapping[];
+      /** Status of the latest requested GitHub sync.
+       *
+       * * `idle` - Idle
+       * * `running` - Running
+       * * `succeeded` - Succeeded
+       * * `failed` - Failed */
+      readonly sync_status: GitHubIdentitySyncStatusEnum;
+      /** True while a background GitHub identity and role sync is running for this organization. */
+      readonly sync_in_progress: boolean;
+    }
+
+    export interface GitHubMemberMappingReview {
+      /** PostHog organization membership UUID shown in this mapping. */
+      organization_member_id: string;
+    }
+
+    export interface GitHubMemberMappingUpsert {
+      /** PostHog organization membership UUID shown in this mapping. */
+      organization_member_id: string;
+      /**
+         * GitHub username to link (with or without leading `@`).
+         * @maxLength 255
+         */
+      github_login: string;
     }
 
     export interface GitHubOAuthAuthorizeRequest {
@@ -88270,6 +88434,20 @@ export namespace Schemas {
       results: ReviewRun[];
     }
 
+    /**
+     * * `manual` - Manual
+     * * `proposed` - Proposed
+     * * `auto` - Auto
+     */
+    export type RoleSyncModeEnum = typeof RoleSyncModeEnum[keyof typeof RoleSyncModeEnum];
+
+
+    export const RoleSyncModeEnum = {
+      Manual: 'manual',
+      Proposed: 'proposed',
+      Auto: 'auto',
+    } as const;
+
     export interface RoleExternalReference {
       readonly id: string;
       /**
@@ -88300,8 +88478,30 @@ export namespace Schemas {
       provider_role_name: string;
       /** PostHog role UUID this external role maps to. */
       role: string;
+      /** How membership updates from the external team apply (`manual`, `proposed`, or `auto`).
+       *
+       * * `manual` - Manual
+       * * `proposed` - Proposed
+       * * `auto` - Auto */
+      readonly sync_mode: RoleSyncModeEnum;
+      /**
+         * Matching evidence for organization admins and owners.
+         * @nullable
+         */
+      readonly match_reason: string | null;
+      /**
+         * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
+         * @nullable
+         */
+      readonly orphaned_at: string | null;
+      /**
+         * Timestamp of the most recent external team sync.
+         * @nullable
+         */
+      readonly last_synced_at: string | null;
       readonly created_at: string;
-      readonly created_by: UserBasic;
+      readonly updated_at: string;
+      readonly created_by: UserBasic | null;
     }
 
     export interface PaginatedRoleExternalReferenceList {
@@ -88352,6 +88552,20 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: RoleMembership[];
+    }
+
+    export interface RoleOption {
+      id: string;
+      name: string;
+    }
+
+    export interface PaginatedRoleOptionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: RoleOption[];
     }
 
     export interface PaginatedRunList {
@@ -102975,6 +103189,62 @@ export namespace Schemas {
       readonly is_default?: boolean;
     }
 
+    export interface PatchedRoleExternalReference {
+      readonly id?: string;
+      /**
+         * Integration kind (e.g., github, linear, jira, slack).
+         * @maxLength 32
+         */
+      provider?: string;
+      /**
+         * Provider organization/workspace/site identifier.
+         * @maxLength 255
+         */
+      provider_organization_id?: string;
+      /**
+         * Stable provider role identifier.
+         * @maxLength 255
+         */
+      provider_role_id?: string;
+      /**
+         * Human-friendly provider role identifier.
+         * @maxLength 255
+         * @nullable
+         */
+      provider_role_slug?: string | null;
+      /**
+         * Display name of the provider role.
+         * @maxLength 255
+         */
+      provider_role_name?: string;
+      /** PostHog role UUID this external role maps to. */
+      role?: string;
+      /** How membership updates from the external team apply (`manual`, `proposed`, or `auto`).
+       *
+       * * `manual` - Manual
+       * * `proposed` - Proposed
+       * * `auto` - Auto */
+      readonly sync_mode?: RoleSyncModeEnum;
+      /**
+         * Matching evidence for organization admins and owners.
+         * @nullable
+         */
+      readonly match_reason?: string | null;
+      /**
+         * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
+         * @nullable
+         */
+      readonly orphaned_at?: string | null;
+      /**
+         * Timestamp of the most recent external team sync.
+         * @nullable
+         */
+      readonly last_synced_at?: string | null;
+      readonly created_at?: string;
+      readonly updated_at?: string;
+      readonly created_by?: UserBasic | null;
+    }
+
     /**
      * Request body for renaming / re-describing a custom sandbox base image.
      */
@@ -104975,6 +105245,7 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
+     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -105009,6 +105280,7 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
+      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',
@@ -105074,6 +105346,7 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
+       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -132120,6 +132393,7 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
+       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -133950,6 +134224,7 @@ export namespace Schemas {
        * * `posthog_ai` - PostHog AI
        * * `experiments` - Experiments
        * * `signal_report` - Signal Report
+       * * `github_identity` - GitHub identity matching
        * * `autoresearch` - Autoresearch
        * * `signals_scout` - Signals Scout
        * * `scout_suggestions` - Signals Scout Suggestions
@@ -144738,6 +145013,20 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    /**
+     * Filter references by integration kind (e.g., github, linear, jira, slack).
+     * @minLength 1
+     */
+    provider?: string;
+    /**
+     * Filter references by provider organization/workspace/site identifier.
+     * @minLength 1
+     */
+    provider_organization_id?: string;
+    /**
+     * Filter references mapped to a specific PostHog role UUID.
+     */
+    role_id?: string;
     };
 
     export type RoleExternalReferencesLookupRetrieveParams = {
@@ -144775,6 +145064,17 @@ export namespace Schemas {
     };
 
     export type RolesRoleMembershipsListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type RolesOptionsListParams = {
     /**
      * Number of results to return per page.
      */
@@ -159094,6 +159394,7 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
+     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -159132,6 +159433,7 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
+      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',
@@ -159738,6 +160040,22 @@ export namespace Schemas {
       Number45: 45,
       Number90: 90,
     } as const;
+
+    export type SignalsGithubIdentityListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 200
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Search by GitHub login, member name, or email.
+     */
+    search?: string;
+    };
 
     export type SignalsProcessingListParams = {
     /**
@@ -161197,6 +161515,7 @@ export namespace Schemas {
      * * `posthog_ai` - PostHog AI
      * * `experiments` - Experiments
      * * `signal_report` - Signal Report
+     * * `github_identity` - GitHub identity matching
      * * `autoresearch` - Autoresearch
      * * `signals_scout` - Signals Scout
      * * `scout_suggestions` - Signals Scout Suggestions
@@ -161363,6 +161682,7 @@ export namespace Schemas {
       PosthogAi: 'posthog_ai',
       Experiments: 'experiments',
       SignalReport: 'signal_report',
+      GithubIdentity: 'github_identity',
       Autoresearch: 'autoresearch',
       SignalsScout: 'signals_scout',
       ScoutSuggestions: 'scout_suggestions',

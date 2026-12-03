@@ -85,7 +85,7 @@ def _can_act_on_team(user_id: int, team: Team) -> bool:
     return user is not None and user_can_access_team(user, team)
 
 
-def resolve_acting_user_id_for_team(team_id: int) -> int | None:
+def resolve_acting_user_id_for_team(team_id: int, *, github: GitHubIntegrationBase | None = None) -> int | None:
     """Resolve the user a Signals scout sandbox acts as. Does not require a GitHub integration.
 
     `resolve_user_id_for_team` requires GitHub because its callers clone a repo. The scout cadence
@@ -103,7 +103,8 @@ def resolve_acting_user_id_for_team(team_id: int) -> int | None:
     (missing team, DB failures) still propagate.
     """
     team = Team.objects.select_related("organization").get(id=team_id)
-    github = resolve_team_github_integration(team_id, team=team)
+    if github is None:
+        github = resolve_team_github_integration(team_id, team=team)
     if github is not None:
         try:
             github_user_id = resolve_user_id_for_team(team_id, github=github)

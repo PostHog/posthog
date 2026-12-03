@@ -11,6 +11,7 @@ from enum import Enum
 from uuid import UUID
 
 from posthog.dataclasses import frozen
+from posthog.enums import LabeledStrEnum
 from posthog.scopes.catalog import APIScopeObject
 
 
@@ -203,6 +204,36 @@ class ObjectAccessRuleInput:
 class UserRole:
     id: UUID
     name: str
+
+
+class RoleSyncMode(LabeledStrEnum):
+    MANUAL = "manual", "Manual"
+    PROPOSED = "proposed", "Proposed"
+    AUTO = "auto", "Auto"
+
+
+@frozen
+class OrganizationRole:
+    id: UUID
+    name: str
+    member_user_ids: frozenset[int]
+
+
+@frozen
+class ExternalRoleReference:
+    id: UUID
+    provider: str
+    provider_organization_id: str
+    provider_role_id: str
+    provider_role_slug: str | None
+    provider_role_name: str
+    role_id: UUID
+    role_name: str
+    updated_at: datetime
+    sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
+    match_reason: str | None = None
+    orphaned_at: datetime | None = None
+    last_synced_at: datetime | None = None
 
 
 @frozen

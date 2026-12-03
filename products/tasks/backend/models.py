@@ -504,6 +504,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         # Unlike the others (which indicate direct creation from that product, e.g. a "fix this error" button),
         # signal report tasks originate indirectly via signals from other products.
         SIGNAL_REPORT = "signal_report", "Signal Report"
+        SIGNALS_GITHUB_IDENTITY = "github_identity", "GitHub identity matching"
         AUTORESEARCH = "autoresearch", "Autoresearch"
         # Headless Signals scout — proactively explores a project and emits signals.
         SIGNALS_SCOUT = "signals_scout", "Signals Scout"
@@ -564,6 +565,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             # behind its own rate limits and daily cap.
             OriginProduct.ONBOARDING,
             OriginProduct.ACCOUNT_AUDIT,
+            OriginProduct.SIGNALS_GITHUB_IDENTITY,
             # Exempt from the Desktop code-access gate on run endpoints, so a forged origin
             # would bypass the waitlist. Only the signals scout-chat endpoint sets it.
             OriginProduct.SIGNALS_CHAT,
@@ -1593,6 +1595,24 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         return profile.github_resolution == GithubResolution.ALWAYS
 
     @staticmethod
+    def _team_github_integration_id(team_id: int, *, allowed: bool, selected_id: int | None) -> int | None:
+        if allowed:
+            candidates = (
+                IntegrationManager.github.oauth.list(team_id)
+                if selected_id is None
+                else IntegrationManager.github.oauth.get_many(team_id, [selected_id]).values()
+            )
+            for row in candidates:
+                if (
+                    row.errors != ERROR_TOKEN_REFRESH_FAILED
+                    and INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY not in row.config
+                ):
+                    return row.id
+        if selected_id is not None:
+            raise ValueError("The selected GitHub integration is unavailable for this project and task.")
+        return None
+
+    @staticmethod
     def _build_task(
         *,
         team: Team,
@@ -1603,6 +1623,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         title_manually_set: bool = False,
         repository: str | None = None,
         repositories: list[str] | None = None,
+        selected_github_integration_id: int | None = None,
         channel: Channel | None = None,
         slack_thread_context: Optional["SlackThreadContext"] = None,
         slack_thread_url: str | None = None,
@@ -1681,18 +1702,9 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         github_resolution_allowed = Task.attaches_github(
             origin_product, profile, has_repository=bool(repository), github_access=github_access
         )
-        github_integration = None
-        if github_resolution_allowed:
-            github_integration = next(
-                (
-                    row
-                    for row in IntegrationManager.github.oauth.list(team.id)
-                    if row.errors != ERROR_TOKEN_REFRESH_FAILED
-                    and INSTALLATION_UNAVAILABLE_SINCE_CONFIG_KEY not in row.config
-                ),
-                None,
-            )
-        github_integration_id = github_integration.id if github_integration is not None else None
+        github_integration_id = Task._team_github_integration_id(
+            team.id, allowed=github_resolution_allowed, selected_id=selected_github_integration_id
+        )
         github_user_integration = None
         task_stub = Task(
             team=team,
@@ -1715,7 +1727,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             )
             if user_github_integration_is_usable(user_github_integration):
                 github_user_integration = user_github_integration.integration if user_github_integration else None
-        elif authorship_mode == PrAuthorshipMode.BOT and github_integration is None:
+        elif authorship_mode == PrAuthorshipMode.BOT and github_integration_id is None:
             # If BOT starts a task, provides a repo, but there's no team GitHub Integration,
             # then use the user_id BOT provided and get user's GitHub Integration instead
             user_github_integration = resolve_user_github_integration_for_task(
@@ -1726,7 +1738,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             if user_github_integration is not None:
                 github_user_integration = user_github_integration.integration
 
-        if not github_integration and github_user_integration is None:
+        if github_integration_id is None and github_user_integration is None:
             # Every entry is cloned, so a private second repository fails the run just as surely
             # as a private first one.
             private_repositories = [name for name in resolved_repositories if not is_public_sandbox_repo(name)]
@@ -2024,6 +2036,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         title_manually_set: bool = False,
         repository: str | None = None,  # Format: "organization/repository", e.g. "posthog/posthog-js"
         repositories: list[str] | None = None,
+        selected_github_integration_id: int | None = None,
         channel: Channel | None = None,
         create_pr: bool = True,
         mode: str = "background",
@@ -2139,6 +2152,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
         if runtime is None:
             runtime = profile.runtimes[0]
         task, extra_state = Task._build_task(
+            selected_github_integration_id=selected_github_integration_id,
             team=team,
             title=title,
             description=description,

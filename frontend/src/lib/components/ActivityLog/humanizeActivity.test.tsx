@@ -13,6 +13,7 @@ import {
 import { cohortActivityDescriber } from 'scenes/cohorts/activityDescriptions'
 import { dataManagementActivityDescriber } from 'scenes/data-management/dataManagementDescribers'
 import { notebookActivityDescriber } from 'scenes/notebooks/Notebook/notebookActivityDescriber'
+import { organizationActivityDescriber } from 'scenes/settings/organization/activityDescriptions'
 import { surveyActivityDescriber } from 'scenes/surveys/surveyActivityDescriber'
 import { teamActivityDescriber } from 'scenes/team-activity/teamActivityDescriber'
 
@@ -52,6 +53,30 @@ describe('humanizeActivity', () => {
         scope: ActivityScope.FEATURE_FLAG,
         detail: { merge: null, trigger: null, changes: null, name: 'my-flag' },
         ...overrides,
+    })
+
+    const approval = { organization_member_id: 'member-1', github_login: 'octocat', approved_by_id: 1 }
+    it.each([
+        ['Approved', null, approval],
+        ['Revoked', approval, null],
+        ['Reapproved', approval, { ...approval, approved_by_id: 2 }],
+    ] as const)('describes a GitHub role sync approval as %s', (verb, before, after) => {
+        const scope = ActivityScope.ORGANIZATION_MEMBERSHIP
+        const result = organizationActivityDescriber(
+            makeLogItem({
+                scope,
+                detail: {
+                    name: 'octocat',
+                    merge: null,
+                    trigger: null,
+                    changes: [{ type: scope, action: 'changed', field: 'github_role_sync_approval', before, after }],
+                },
+            })
+        )
+        expect(result.summary).toMatchObject({ action: `${verb} GitHub role sync for`, target: '@octocat' })
+        expect(render(<>{result.description}</>).container.textContent).toContain(
+            `${verb.toLowerCase()} GitHub role sync for @octocat`
+        )
     })
 
     it.each<{

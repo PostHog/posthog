@@ -49,6 +49,22 @@ from products.access_control.backend.activity_logging import (
     get_access_control_log_entry,
     resolve_access_rule_names,
 )
+from products.access_control.backend.external_role_references import (
+    ExternalRoleReferenceNotFoundError,
+    ExternalRoleSyncConflictError,
+    external_role_reference_conflict_field,
+    get_external_role_reference,
+    has_active_external_role_source,
+    list_external_role_references,
+    list_organization_roles,
+    mark_external_role_references_orphaned,
+    prepare_external_role_reference_edit,
+    propose_external_role_reference,
+    refresh_external_role_reference,
+    refresh_moved_external_role_slugs,
+    set_external_role_sync,
+    valid_role_member_user_ids_by_role,
+)
 from products.access_control.backend.models.role import Role, RoleMembership
 from products.event_definitions.backend.models import PropertyDefinition, effective_project_id_expr
 
@@ -1241,15 +1257,29 @@ def connect_access_change_receivers(
 
 
 __all__ = [
-    "connect_access_change_receivers",
-    "stored_property_rule_floor",
+    "ExternalRoleReferenceNotFoundError",
+    "ExternalRoleSyncConflictError",
     "InvalidPropertyAccessControlTargetError",
     "PropertyAccessControlRuleNotFoundError",
     "PropertyAccessLevel",
     "PropertyDefinitionNotFoundError",
     "available_access_levels",
+    "connect_access_change_receivers",
     "delete_property_access_control",
+    "external_role_reference_conflict_field",
+    "get_external_role_reference",
+    "has_active_external_role_source",
     "get_property_access_state",
+    "list_external_role_references",
+    "list_organization_roles",
     "list_property_access_controls",
+    "prepare_external_role_reference_edit",
+    "mark_external_role_references_orphaned",
+    "propose_external_role_reference",
+    "refresh_external_role_reference",
+    "refresh_moved_external_role_slugs",
+    "set_external_role_sync",
+    "stored_property_rule_floor",
     "upsert_property_access_control",
+    "valid_role_member_user_ids_by_role",
 ]
