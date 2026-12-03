@@ -523,10 +523,10 @@ export interface ReplicationLinkProjectApi {
 export interface FeatureFlagReplicationLinkApi {
     /** ID of the link. */
     readonly id: number
-    /** The project that sends flags. */
-    source_project: ReplicationLinkProjectApi
-    /** The project that receives flags. */
-    target_project: ReplicationLinkProjectApi
+    /** The project that sends flags. Null when you can't access it. */
+    source_project: ReplicationLinkProjectApi | null
+    /** The project that receives flags. Null when you can't access it. */
+    target_project: ReplicationLinkProjectApi | null
     /** When the projects were linked. */
     readonly created_at: string
 }

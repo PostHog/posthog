@@ -7,6 +7,7 @@ one of them to unlink them.
 
 from collections.abc import Iterable
 from typing import Literal
+from uuid import UUID
 
 from django.db import connection, transaction
 from django.db.models import Q
@@ -53,11 +54,14 @@ def _lock_organization_links(organization_id: str) -> None:
         cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [f"ff-replication-links:{organization_id}"])
 
 
-def _validate_new_link(source: Team, target: Team) -> None:
+def _validate_new_link(source: Team, target: Team, organization_id: UUID) -> None:
     if source.pk == target.pk:
         raise ValidationError({"target_project_id": "A project can't send flags to itself."})
-    if source.organization_id != target.organization_id:
-        raise ValidationError({"target_project_id": "Both projects must be in the same organization."})
+    if source.organization_id != organization_id or target.organization_id != organization_id:
+        raise ValidationError({"target_project_id": "Both projects must be in this organization."})
+    # Access checks run on the project, so an environment ID would skip the check of the project that owns it.
+    if source.pk != source.project_id or target.pk != target.project_id:
+        raise ValidationError({"target_project_id": "Link projects, not their environments."})
     links = FeatureFlagReplicationLink.objects.unscoped()
     if links.filter(target_team_id=source.pk).exists():
         raise ValidationError(
@@ -67,11 +71,8 @@ def _validate_new_link(source: Team, target: Team) -> None:
         raise ValidationError(
             {"target_project_id": f"{target.name} sends flags, so it can't receive them. A project can't do both."}
         )
-    existing_source = links.filter(target_team_id=target.pk).select_related("team").first()
-    if existing_source is not None:
-        raise ValidationError(
-            {"target_project_id": f"{target.name} already receives flags from {existing_source.team.name}."}
-        )
+    if links.filter(target_team_id=target.pk).exists():
+        raise ValidationError({"target_project_id": f"{target.name} already receives flags from another project."})
 
 
 def _log_link_change(
@@ -99,13 +100,15 @@ def _log_link_change(
 
 
 def create_link(source: Team, target: Team, *, user: User, was_impersonated: bool) -> FeatureFlagReplicationLink:
+    # The caller checked access in this organization, so both projects must still be in it.
+    organization_id = source.organization_id
     with transaction.atomic():
-        _lock_organization_links(str(source.organization_id))
+        _lock_organization_links(str(organization_id))
         # Read both projects again under the lock: a project that moved to another organization meanwhile
         # must fail the same-organization rule.
         source = Team.objects.get(pk=source.pk)
         target = Team.objects.get(pk=target.pk)
-        _validate_new_link(source, target)
+        _validate_new_link(source, target, organization_id)
         link = FeatureFlagReplicationLink.objects.unscoped().create(team=source, target_team=target, created_by=user)
         _log_link_change(link, user, was_impersonated, "created")
     return link

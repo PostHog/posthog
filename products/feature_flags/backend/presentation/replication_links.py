@@ -1,4 +1,4 @@
-from typing import cast
+from typing import Any, cast
 
 from drf_spectacular.utils import OpenApiResponse
 from rest_framework import serializers, status, viewsets
@@ -16,6 +16,7 @@ from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
 from products.authorization.backend.facade.enums import Action
 from products.feature_flags.backend.facade.replication import (
+    ReplicationLink,
     create_replication_link,
     delete_replication_link,
     links_of_project,
@@ -24,6 +25,7 @@ from products.feature_flags.backend.facade.replication import (
 
 ADMIN_OF_BOTH_PROJECTS_ERROR = "You need admin access to both projects to link them."
 ADMIN_TO_UNLINK_ERROR = "You need admin access to this project to remove the link."
+PROJECT_NOT_FOUND_ERROR = "Project not found in this organization."
 
 
 class ReplicationLinkProjectSerializer(serializers.Serializer):
@@ -33,8 +35,12 @@ class ReplicationLinkProjectSerializer(serializers.Serializer):
 
 class FeatureFlagReplicationLinkSerializer(serializers.Serializer):
     id = serializers.IntegerField(read_only=True, help_text="ID of the link.")
-    source_project = ReplicationLinkProjectSerializer(help_text="The project that sends flags.")
-    target_project = ReplicationLinkProjectSerializer(help_text="The project that receives flags.")
+    source_project = ReplicationLinkProjectSerializer(
+        allow_null=True, help_text="The project that sends flags. Null when you can't access it."
+    )
+    target_project = ReplicationLinkProjectSerializer(
+        allow_null=True, help_text="The project that receives flags. Null when you can't access it."
+    )
     created_at = serializers.DateTimeField(read_only=True, help_text="When the projects were linked.")
 
 
@@ -60,13 +66,28 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
             resource=Resource.project(project_id), action=Action.EDIT, subject=request_subject(request)
         )
 
+    def _can_view(self, request: Request, project_id: int) -> bool:
+        return project_id == self.team.pk or (
+            credential_admits_team(request, project_id, self.team.organization_id)
+            and authorization.check(
+                resource=Resource.project(project_id), action=Action.VIEW, subject=request_subject(request)
+            )
+        )
+
+    def _visible_link_data(self, request: Request, link: ReplicationLink) -> dict[str, Any]:
+        data = dict(FeatureFlagReplicationLinkSerializer(link).data)
+        for field in ("source_project", "target_project"):
+            if not self._can_view(request, data[field]["id"]):
+                data[field] = None
+        return data
+
     @validated_request(
         responses={200: OpenApiResponse(response=FeatureFlagReplicationLinkSerializer(many=True))},
         summary="List replication links",
         description="List the links where this project sends feature flags or receives them.",
     )
     def list(self, request: Request, *args, **kwargs) -> Response:
-        return Response(FeatureFlagReplicationLinkSerializer(links_of_project(self.team.pk), many=True).data)
+        return Response([self._visible_link_data(request, link) for link in links_of_project(self.team.pk)])
 
     @validated_request(
         request_serializer=CreateFeatureFlagReplicationLinkSerializer,
@@ -81,12 +102,15 @@ class FeatureFlagReplicationLinkViewSet(TeamAndOrgViewSetMixin, viewsets.Generic
         user = cast(User, request.user)
         if not replication_enabled(user, str(self.team.organization_id)):
             raise PermissionDenied("Feature flag replication isn't available for this organization yet.")
+        if not self._can_admin(request, self.team.pk):
+            raise PermissionDenied(ADMIN_OF_BOTH_PROJECTS_ERROR)
         target = Team.objects.filter(
             pk=request.validated_data["target_project_id"], organization_id=self.team.organization_id
         ).first()
-        if target is None:
-            raise NotFound("Project not found in this organization.")
-        if not (self._can_admin(request, self.team.pk) and self._can_admin(request, target.pk)):
+        # A project the caller can't see gets the same answer as a missing one, so IDs can't be probed.
+        if target is None or not self._can_view(request, target.pk):
+            raise NotFound(PROJECT_NOT_FOUND_ERROR)
+        if not self._can_admin(request, target.pk):
             raise PermissionDenied(ADMIN_OF_BOTH_PROJECTS_ERROR)
         link = create_replication_link(self.team, target, user=user, was_impersonated=is_impersonated(request))
         return Response(FeatureFlagReplicationLinkSerializer(link).data, status=status.HTTP_201_CREATED)

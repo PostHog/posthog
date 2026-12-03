@@ -58946,10 +58946,10 @@ export namespace Schemas {
     export interface FeatureFlagReplicationLink {
       /** ID of the link. */
       readonly id: number;
-      /** The project that sends flags. */
-      source_project: ReplicationLinkProject;
-      /** The project that receives flags. */
-      target_project: ReplicationLinkProject;
+      /** The project that sends flags. Null when you can't access it. */
+      source_project: ReplicationLinkProject | null;
+      /** The project that receives flags. Null when you can't access it. */
+      target_project: ReplicationLinkProject | null;
       /** When the projects were linked. */
       readonly created_at: string;
     }

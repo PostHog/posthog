@@ -1,23 +1,46 @@
 import { useActions, useValues } from 'kea'
 
 import { IconTrash } from '@posthog/icons'
-import { LemonButton, LemonSelect, LemonSkeleton } from '@posthog/lemon-ui'
+import { LemonBanner, LemonButton, LemonSelect, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { TeamMembershipLevel } from 'lib/constants'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 
+import type { ReplicationLinkProjectApi } from 'products/feature_flags/frontend/generated/api.schemas'
+
 import { featureFlagReplicationLinksLogic } from './featureFlagReplicationLinksLogic'
 
+function projectName(project: ReplicationLinkProjectApi | null): string {
+    return project?.name ?? "a project you can't access"
+}
+
 export function FeatureFlagReplicationSettings(): JSX.Element {
-    const { links, linksLoading, sourceLink, targetLinks, targetOptions } = useValues(featureFlagReplicationLinksLogic)
-    const { addTarget, removeLink } = useActions(featureFlagReplicationLinksLogic)
+    const { links, linksLoading, linksLoadFailed, sourceLink, targetLinks, targetOptions } = useValues(
+        featureFlagReplicationLinksLogic
+    )
+    const { addTarget, removeLink, loadLinks } = useActions(featureFlagReplicationLinksLogic)
     const restrictedReason = useRestrictedArea({
         scope: RestrictionScope.Project,
         minimumAccessLevel: TeamMembershipLevel.Admin,
     })
 
     if (links === null) {
+        if (linksLoadFailed && !linksLoading) {
+            return (
+                <LemonBanner
+                    type="error"
+                    className="max-w-160"
+                    action={{
+                        children: 'Try again',
+                        onClick: loadLinks,
+                        'data-attr': 'feature-flag-replication-links-retry',
+                    }}
+                >
+                    Couldn't load the replication links.
+                </LemonBanner>
+            )
+        }
         return <LemonSkeleton className="h-10 max-w-160" />
     }
 
@@ -40,7 +63,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
         return (
             <div className="flex items-center gap-2 max-w-160">
                 <span>
-                    Receives flags from <strong>{sourceLink.source_project.name}</strong>
+                    Receives flags from <strong>{projectName(sourceLink.source_project)}</strong>
                 </span>
                 <LemonButton
                     size="small"
@@ -49,7 +72,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
                     tooltip="Stop receiving flags"
                     disabledReason={restrictedReason}
                     loading={linksLoading}
-                    onClick={() => confirmRemove(sourceLink.id, sourceLink.source_project.name)}
+                    onClick={() => confirmRemove(sourceLink.id, projectName(sourceLink.source_project))}
                     data-attr="feature-flag-replication-link-remove"
                 />
             </div>
@@ -63,7 +86,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
                     {targetLinks.map((link) => (
                         <li key={link.id} className="flex items-center gap-2">
                             <span>
-                                Sends flags to <strong>{link.target_project.name}</strong>
+                                Sends flags to <strong>{projectName(link.target_project)}</strong>
                             </span>
                             <LemonButton
                                 size="small"
@@ -72,7 +95,7 @@ export function FeatureFlagReplicationSettings(): JSX.Element {
                                 tooltip="Stop sending flags"
                                 disabledReason={restrictedReason}
                                 loading={linksLoading}
-                                onClick={() => confirmRemove(link.id, link.target_project.name)}
+                                onClick={() => confirmRemove(link.id, projectName(link.target_project))}
                                 data-attr="feature-flag-replication-link-remove"
                             />
                         </li>

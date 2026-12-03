@@ -5,13 +5,17 @@ from unittest.mock import patch
 
 from parameterized import parameterized
 from rest_framework import status
+from rest_framework.exceptions import ValidationError
 
+from posthog.constants import AvailableFeature
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
+from products.feature_flags.backend.facade.replication import create_replication_link
 from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
 
 
@@ -29,6 +33,24 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
 
     def _link(self, source: Team, target: Team) -> Any:
         return self.client.post(self._links_url(source), {"target_project_id": target.id}, format="json")
+
+    def _hide_production_from_member_admin_of_team(self) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+        AccessControl.objects.create(
+            team=self.team,
+            resource="project",
+            resource_id=str(self.team.id),
+            organization_member=self.organization_membership,
+            access_level="admin",
+        )
+        AccessControl.objects.create(
+            team=self.production, resource="project", resource_id=str(self.production.id), access_level="none"
+        )
 
     def test_link_is_listed_by_both_projects_and_logged_in_both(self, _flag_enabled: Any) -> None:
         response = self._link(self.team, self.production)
@@ -48,7 +70,8 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
             ("itself", "self", "A project can't send flags to itself."),
             ("a project that sends", "sender", "EU sends flags, so it can't receive them. A project can't do both."),
             ("from a project that receives", "receiver", "receives flags, so it can't send them"),
-            ("a project that already receives", "taken", "Production already receives flags from EU."),
+            ("a project that already receives", "taken", "Production already receives flags from another project."),
+            ("an environment of a project", "environment", "Link projects, not their environments."),
         ]
     )
     def test_rejects_link_to(self, _flag_enabled: Any, _name: str, case: str, message: str) -> None:
@@ -62,17 +85,47 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
             FeatureFlagReplicationLink.objects.unscoped().create(team=self.eu, target_team=self.team)
         elif case == "taken":
             FeatureFlagReplicationLink.objects.unscoped().create(team=self.eu, target_team=self.production)
+        elif case == "environment":
+            target = Team.objects.create(organization=self.organization, project=self.production.project)
 
         response = self._link(source, target)
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert message in response.json()["detail"]
 
-    def test_rejects_project_of_another_organization(self, _flag_enabled: Any) -> None:
-        other_organization = Organization.objects.create(name="Other")
-        other_team = Team.objects.create(organization=other_organization)
+    @parameterized.expand([("of another organization",), ("the caller can't access",), ("that doesn't exist",)])
+    def test_rejects_project_not_found(self, _flag_enabled: Any, case: str) -> None:
+        if case == "of another organization":
+            target_id = Team.objects.create(organization=Organization.objects.create(name="Other")).id
+        elif case == "the caller can't access":
+            self._hide_production_from_member_admin_of_team()
+            target_id = self.production.id
+        else:
+            target_id = 999999
 
-        assert self._link(self.team, other_team).status_code == status.HTTP_404_NOT_FOUND
+        response = self.client.post(self._links_url(self.team), {"target_project_id": target_id}, format="json")
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+        assert not FeatureFlagReplicationLink.objects.unscoped().exists()
+
+    def test_hides_the_other_project_from_a_member_who_cannot_access_it(self, _flag_enabled: Any) -> None:
+        FeatureFlagReplicationLink.objects.unscoped().create(team=self.team, target_team=self.production)
+        self._hide_production_from_member_admin_of_team()
+
+        [link] = self.client.get(self._links_url(self.team)).json()
+
+        assert link["source_project"] == {"id": self.team.id, "name": self.team.name}
+        assert link["target_project"] is None
+
+    def test_rejects_projects_that_moved_to_another_organization_after_the_access_check(
+        self, _flag_enabled: Any
+    ) -> None:
+        other_organization = Organization.objects.create(name="Other")
+        Team.objects.filter(pk__in=[self.team.pk, self.production.pk]).update(organization=other_organization)
+
+        with self.assertRaises(ValidationError):
+            create_replication_link(self.team, self.production, user=self.user, was_impersonated=False)
+
         assert not FeatureFlagReplicationLink.objects.unscoped().exists()
 
     def test_members_cannot_link_or_unlink(self, _flag_enabled: Any) -> None:
@@ -97,7 +150,7 @@ class TestFeatureFlagReplicationLinks(APIBaseTest):
         self.client.logout()
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
 
-        assert self._link(self.team, self.production).status_code == status.HTTP_403_FORBIDDEN
+        assert self._link(self.team, self.production).status_code == status.HTTP_404_NOT_FOUND
         assert not FeatureFlagReplicationLink.objects.unscoped().exists()
 
     def test_cannot_remove_a_link_of_other_projects(self, _flag_enabled: Any) -> None:

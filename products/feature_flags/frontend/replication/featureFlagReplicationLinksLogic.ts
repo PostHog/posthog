@@ -1,4 +1,4 @@
-import { MakeLogicType, afterMount, connect, kea, listeners, path, selectors } from 'kea'
+import { MakeLogicType, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
 import posthog from 'posthog-js'
 
@@ -24,6 +24,7 @@ export interface featureFlagReplicationLinksLogicValues {
     currentOrganization: OrganizationType | null // organizationLogic
     currentTeamId: number | null // teamLogic
     links: FeatureFlagReplicationLinkApi[] | null
+    linksLoadFailed: boolean
     linksLoading: boolean
     sourceLink: FeatureFlagReplicationLinkApi | null
     targetLinks: FeatureFlagReplicationLinkApi[]
@@ -128,16 +129,26 @@ export const featureFlagReplicationLinksLogic = kea<featureFlagReplicationLinksL
             },
         ],
     })),
+    reducers({
+        linksLoadFailed: [
+            false,
+            {
+                loadLinks: () => false,
+                loadLinksSuccess: () => false,
+                loadLinksFailure: () => true,
+            },
+        ],
+    }),
     selectors({
         sourceLink: [
             (s) => [s.links, s.currentTeamId],
             (links: FeatureFlagReplicationLinkApi[] | null, currentTeamId: number | null) =>
-                links?.find((link) => link.target_project.id === currentTeamId) ?? null,
+                links?.find((link) => link.target_project?.id === currentTeamId) ?? null,
         ],
         targetLinks: [
             (s) => [s.links, s.currentTeamId],
             (links: FeatureFlagReplicationLinkApi[] | null, currentTeamId: number | null) =>
-                links?.filter((link) => link.source_project.id === currentTeamId) ?? [],
+                links?.filter((link) => link.source_project?.id === currentTeamId) ?? [],
         ],
         targetOptions: [
             (s) => [s.currentOrganization, s.currentTeamId, s.targetLinks],
@@ -146,7 +157,7 @@ export const featureFlagReplicationLinksLogic = kea<featureFlagReplicationLinksL
                 currentTeamId: number | null,
                 targetLinks: FeatureFlagReplicationLinkApi[]
             ): ReplicationProjectOption[] => {
-                const linkedIds = new Set(targetLinks.map((link) => link.target_project.id))
+                const linkedIds = new Set(targetLinks.map((link) => link.target_project?.id))
                 return (currentOrganization?.teams ?? [])
                     .filter((team) => team.id !== currentTeamId && !linkedIds.has(team.id))
                     .map((team) => ({ id: team.id, name: team.name }))
