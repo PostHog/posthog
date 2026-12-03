@@ -33,8 +33,6 @@ logger = structlog.get_logger(__name__)
 
 # Cymbal suppresses receipt writes for up to one hour after a successful write.
 RECEIPT_CACHE_WINDOW = timedelta(hours=1)
-# Cymbal caches an opt-out for 60 seconds. Leave room for batches already in flight to reach ClickHouse.
-RECEIPT_WARMUP = timedelta(minutes=5)
 ISSUES_PER_SWEEP = 500
 CANDIDATES_PER_QUERY = 5000
 MAX_PAGES_PER_ACTIVITY = 5
@@ -105,7 +103,6 @@ def _resolve_batch(
     cutoff: datetime,
     issue_ids: list[UUID],
     *,
-    armed_before: datetime,
     limit: int,
     dry_run: bool,
 ) -> int | None:
@@ -116,7 +113,7 @@ def _resolve_batch(
     with transaction.atomic():
         if (
             not ErrorTrackingSettings.objects.select_for_update()
-            .filter(team_id=team.pk, auto_resolve_after_days=days, auto_resolve_enabled_at__lte=armed_before)
+            .filter(team_id=team.pk, auto_resolve_after_days=days)
             .exists()
         ):
             return None
@@ -167,12 +164,7 @@ def auto_resolve_issues(
 ) -> SweepProgress:
     if not team_flag_enabled(AUTO_RESOLVE_FLAG, team_id, only_evaluate_locally=True):
         return SweepProgress(resolved=progress.resolved)
-    armed_before = as_of - RECEIPT_WARMUP
-    config = (
-        ErrorTrackingSettings.objects.select_related("team")
-        .filter(team_id=team_id, auto_resolve_enabled_at__lte=armed_before)
-        .first()
-    )
+    config = ErrorTrackingSettings.objects.select_related("team").filter(team_id=team_id).first()
     if config is None or config.auto_resolve_after_days is None or not is_exception_ingestion_enabled(team_id):
         return SweepProgress(resolved=progress.resolved)
 
@@ -199,7 +191,6 @@ def auto_resolve_issues(
             days,
             cutoff,
             quiet,
-            armed_before=armed_before,
             limit=ISSUES_PER_SWEEP - resolved,
             dry_run=dry_run,
         )

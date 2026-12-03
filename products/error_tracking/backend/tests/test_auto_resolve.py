@@ -10,9 +10,8 @@ from parameterized import parameterized
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.events_retention_config import TeamEventsRetentionConfig
-from posthog.models.team.team import Team
 
-from products.error_tracking.backend.logic import auto_resolve, update_settings
+from products.error_tracking.backend.logic import auto_resolve
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
     ErrorTrackingIssueFingerprintV2,
@@ -31,31 +30,7 @@ def _create_issue(team, *, created_at: datetime = CUTOFF - timedelta(days=1), **
     return issue
 
 
-def _enable_auto_resolve(team: Team, *, days: int = 14) -> None:
-    ErrorTrackingSettings.objects.create(
-        team=team, auto_resolve_after_days=days, auto_resolve_enabled_at=NOW - timedelta(hours=1)
-    )
-
-
 class TestAutoResolve(BaseTest):
-    def test_sweep_waits_for_receipts_without_resetting_quiet_time(self) -> None:
-        issue = _create_issue(self.team)
-        with (
-            patch.object(auto_resolve, "team_flag_enabled", return_value=True),
-            patch.object(auto_resolve.timezone, "now", return_value=NOW),
-            patch.object(auto_resolve, "_issues_seen_since", return_value=set()),
-            patch.object(auto_resolve, "sync_issues_to_clickhouse"),
-        ):
-            update_settings(self.team.pk, {"auto_resolve_after_days": 14})
-            auto_resolve.auto_resolve_issues(self.team.pk, as_of=NOW, progress=auto_resolve.SweepProgress())
-            issue.refresh_from_db()
-            assert issue.status == "active"
-
-            after_warmup = NOW + auto_resolve.RECEIPT_WARMUP
-            auto_resolve.auto_resolve_issues(self.team.pk, as_of=after_warmup, progress=auto_resolve.SweepProgress())
-            issue.refresh_from_db()
-            assert issue.status == "resolved"
-
     @parameterized.expand(
         [
             ("old_receipt", -61, None, -1, "active", False, 1),
@@ -70,7 +45,7 @@ class TestAutoResolve(BaseTest):
     def test_sweep_rechecks_postgres_eligibility(
         self, _name, receipt_minutes, state_minutes, created_minutes, initial_status, dry_run, count
     ):
-        _enable_auto_resolve(self.team)
+        ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=14)
         issue = _create_issue(
             self.team,
             created_at=CUTOFF + timedelta(minutes=created_minutes),
@@ -103,7 +78,7 @@ class TestAutoResolve(BaseTest):
         self.team.save(update_fields=["event_retention_months"])
         if project_months is not None:
             TeamEventsRetentionConfig.objects.create(team=self.team, events_retention_months=project_months)
-        _enable_auto_resolve(self.team, days=90)
+        ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=90)
         issue = _create_issue(self.team, created_at=NOW - timedelta(days=180))
 
         with (
@@ -118,7 +93,7 @@ class TestAutoResolve(BaseTest):
         assert issue.status == "active"
 
     def test_continuation_advances_past_issues_seen_in_clickhouse(self) -> None:
-        _enable_auto_resolve(self.team)
+        ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=14)
         first, second = sorted((_create_issue(self.team), _create_issue(self.team)), key=lambda issue: issue.pk)
 
         with (
@@ -165,7 +140,7 @@ class TestAutoResolveHistory(ClickhouseTestMixin, BaseTest):
                 properties={"$exception_fingerprint": fingerprint},
             )
         flush_persons_and_events()
-        _enable_auto_resolve(self.team)
+        ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=14)
 
         with (
             patch.object(auto_resolve, "team_flag_enabled", return_value=True),
@@ -193,7 +168,7 @@ class TestAutoResolveHistory(ClickhouseTestMixin, BaseTest):
 
 class TestAutoResolveReceiptRace(NonAtomicBaseTest):
     def test_sweep_skips_an_issue_with_an_in_flight_receipt(self):
-        _enable_auto_resolve(self.team)
+        ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=14)
         issue = _create_issue(self.team)
         issues = ErrorTrackingIssue.objects.filter(team=self.team, pk=issue.pk)
         team_id = self.team.id
