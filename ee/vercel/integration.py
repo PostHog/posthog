@@ -10,6 +10,7 @@ from django.conf import settings
 from django.contrib.auth import login
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
+from django.http import HttpRequest
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -26,7 +27,7 @@ from posthog.exceptions_capture import capture_exception
 from posthog.helpers.email_utils import EmailLookupHandler
 from posthog.helpers.normal_login import normal_login_required_reason
 from posthog.integrations import CrossTeamFilter, IntegrationConflict, IntegrationManager, IntegrationRecord
-from posthog.models.organization import Organization, OrganizationMembership
+from posthog.models.organization import ExclusiveMembershipError, Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_integration import OrganizationIntegration
 from posthog.models.organization_provisioning import OrganizationProvisioning
@@ -1061,7 +1062,7 @@ class VercelIntegration:
         return user
 
     @staticmethod
-    def complete_sso_for_logged_in_user(request, params: SSOParams) -> str:
+    def complete_sso_for_logged_in_user(request: HttpRequest, params: SSOParams) -> str:
         if not request.user.is_authenticated:
             raise exceptions.AuthenticationFailed("User must be logged in")
 
@@ -1140,6 +1141,8 @@ class VercelIntegration:
                 integration="vercel",
             )
             return redirect_url
+        except ExclusiveMembershipError as e:
+            raise exceptions.AuthenticationFailed(e.message)
         except Exception as e:
             logger.exception("Vercel SSO completion failed", error=str(e), integration="vercel")
             capture_exception(e)
@@ -1214,7 +1217,7 @@ class VercelIntegration:
         return f"/verify_email/{blocked.user.uuid}?{urlencode(params)}"
 
     @staticmethod
-    def authenticate_sso(request, params: SSOParams) -> str:
+    def authenticate_sso(request: HttpRequest, params: SSOParams) -> str:
         claims: VercelClaims | None = None
         try:
             # First check for cached claims (from a previous attempt with email mismatch)
@@ -1272,6 +1275,8 @@ class VercelIntegration:
             return VercelIntegration._verify_email_redirect(e, next_url)
         except SSOLoginRefused:
             return ACCOUNT_BLOCKED_LOGIN_URL
+        except ExclusiveMembershipError as e:
+            raise exceptions.AuthenticationFailed(e.message)
         except Exception as e:
             logger.exception("Vercel SSO authentication failed", error=str(e), integration="vercel")
             capture_exception(e)

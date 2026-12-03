@@ -71,6 +71,7 @@ from posthog.models import (
     User,
 )
 from posthog.models.identity_provider_config import ConfigScope, IdentityProviderConfig
+from posthog.models.organization import exclusive_membership_conflict
 from posthog.models.organization_invite import INVITE_DAYS_VALIDITY
 from posthog.models.webauthn_credential import WebauthnCredential
 from posthog.permissions import CanCreateOrg
@@ -1307,6 +1308,15 @@ def process_social_domain_jit_provisioning_signup(
             # Auto-join because JIT provisioning is enabled
             # SCIM (if enabled) will update roles/groups after they join
             if not user.organizations.filter(pk=domain_instance.organization_id).exists():
+                # Refusing the login here could lock the user out of the organization they must leave first.
+                if conflict := exclusive_membership_conflict(user.id, domain_instance.organization):
+                    logger.info(
+                        "process_social_domain_jit_provisioning_join_refused_exclusive_membership",
+                        domain=domain,
+                        organization=domain_instance.organization_id,
+                        reason=conflict.reason,
+                    )
+                    return user
                 user.join(organization=domain_instance.organization)
                 logger.info(
                     f"process_social_domain_jit_provisioning_join_existing",
