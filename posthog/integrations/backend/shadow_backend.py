@@ -728,7 +728,7 @@ def _count_each(kinds: frozenset[str], outcome: ShadowOutcome) -> None:
 
 def _snapshot(result: object) -> ExpectedResult:
     if result is NOT_FOUND or isinstance(result, bool | int):
-        return result  # type: ignore[return-value]
+        return result
     if isinstance(result, dict | builtins.list):
         rows = builtins.list(result.values() if isinstance(result, dict) else result)
         if len(rows) > MAX_TEAM_ROWS:
