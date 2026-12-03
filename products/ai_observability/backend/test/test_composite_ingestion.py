@@ -1,15 +1,18 @@
 from dataclasses import replace
 from uuid import uuid4
 
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import Organization, Team
+from posthog.constants import AvailableFeature
+from posthog.models import Organization, Team, User
 
+from products.access_control.backend.facade.testing import create_access_control
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.ai_observability.backend.models.offline_evaluations import (
     OfflineEvaluationResult,
     OfflineEvaluationUsageLedger,
@@ -226,10 +229,16 @@ class TestCompositeIngestion(TestCase):
             (summary.result_count, summary.missing_result_count, summary.not_requested_count, summary.mean),
             (1, 0, 1, 1.0),
         )
-        denied_access = Mock()
-        denied_access.filter_queryset_by_access_level.side_effect = lambda queryset, **kwargs: queryset.exclude(
-            id=self.source.id
+        organization = self.team.organization
+        organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        organization.save(update_fields=["available_product_features"])
+        member = User.objects.create_and_join(organization, "scorer-reader@example.com", None)
+        create_access_control(
+            team_id=self.team.id, resource="llm_analytics", resource_id=str(self.source.id), access_level="none"
         )
+        denied_access = UserAccessControl(user=member, team=self.team)
         denied_reads = OfflineEvaluationReadService(
             team_id=self.team.id, user_access_control=denied_access, can_read_scores=True
         )
