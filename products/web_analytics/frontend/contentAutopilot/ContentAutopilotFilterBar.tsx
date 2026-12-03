@@ -1,59 +1,27 @@
 import { useActions, useValues } from 'kea'
 
-import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Text } from '@posthog/quill'
+import { Button, Text } from '@posthog/quill'
 
 import { AiVisibilityDateFilter } from './AiVisibilityDateFilter'
 import type { AiVisibilityFilter, AiVisibilityFilterTab } from './aiVisibilityFilters'
+import { AiVisibilityFilterSelect } from './AiVisibilityFilterSelect'
 import { ContentAutopilotBrandedFilter } from './ContentAutopilotBrandedFilter'
 import { ContentAutopilotDataFreshness } from './ContentAutopilotDataFreshness'
-import { contentAutopilotFilterBarLogic, type FilterOption } from './contentAutopilotFilterBarLogic'
+import { contentAutopilotFilterBarLogic } from './contentAutopilotFilterBarLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
-
-// A quill Select reads a null value as nothing chosen, so the "All …" option, whose value is null, gets a key of its own.
-// Every real value takes a prefix, so no topic name can collide with that key.
-const ALL = 'all'
-const VALUE_PREFIX = 'value:'
-const toKey = (value: string | null): string => (value === null ? ALL : `${VALUE_PREFIX}${value}`)
-const fromKey = (key: string): string | null => (key === ALL ? null : key.slice(VALUE_PREFIX.length))
-
-const FilterSelect = ({
-    label,
-    value,
-    options,
-    onChange,
-    dataAttr,
-}: {
-    label: string
-    value: string | null
-    options: FilterOption[]
-    onChange: (value: string | null) => void
-    dataAttr: string
-}): JSX.Element => (
-    <Select<string> value={toKey(value)} onValueChange={(key) => key !== null && onChange(fromKey(key))}>
-        <SelectTrigger aria-label={label} data-attr={dataAttr}>
-            <SelectValue>
-                {(key: string | null) => options.find((option) => toKey(option.value) === key)?.label}
-            </SelectValue>
-        </SelectTrigger>
-        <SelectContent>
-            {options.map((option) => (
-                <SelectItem key={toKey(option.value)} value={toKey(option.value)}>
-                    {option.label}
-                </SelectItem>
-            ))}
-        </SelectContent>
-    </Select>
-)
 
 export const ContentAutopilotFilterBar = ({
     tab,
     filters,
     showFreshness = true,
+    children,
 }: {
     tab: AiVisibilityFilterTab
     filters: readonly AiVisibilityFilter[]
     /** Off where the page shows when the data was updated elsewhere, such as the workspace tab row. */
     showFreshness?: boolean
+    /** Filters only this tab has, shown after the shared ones. */
+    children?: React.ReactNode
 }): JSX.Element => {
     const { engine } = useValues(contentAutopilotFiltersLogic)
     const { setEngine, setTopic } = useActions(contentAutopilotFiltersLogic)
@@ -65,7 +33,7 @@ export const ContentAutopilotFilterBar = ({
         <div className="flex flex-wrap items-center gap-2" data-attr={`content-autopilot-${tab}-filters`}>
             {filters.includes('dateRange') ? <AiVisibilityDateFilter tab={tab} /> : null}
             {filters.includes('engine') ? (
-                <FilterSelect
+                <AiVisibilityFilterSelect
                     label="Engine"
                     value={engine}
                     options={engineOptions}
@@ -90,7 +58,7 @@ export const ContentAutopilotFilterBar = ({
                         </Button>
                     </span>
                 ) : (
-                    <FilterSelect
+                    <AiVisibilityFilterSelect
                         label="Topic"
                         value={topicValue}
                         options={topicOptions}
@@ -100,6 +68,7 @@ export const ContentAutopilotFilterBar = ({
                 )
             ) : null}
             {filters.includes('branded') ? <ContentAutopilotBrandedFilter tab={tab} /> : null}
+            {children}
             {showFreshness ? <ContentAutopilotDataFreshness /> : null}
         </div>
     )
