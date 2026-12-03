@@ -141,6 +141,11 @@ def is_dreaming(organization_id: uuid.UUID | str) -> bool:
     )
 
 
+def get_active_dream_task_id(organization_id: uuid.UUID | str) -> uuid.UUID | None:
+    run = tasks_facade.get_latest_active_internal_task_run_for_organization(organization_id, ai_stage=DREAM_AI_STAGE)
+    return None if run is None else run.task_id
+
+
 def _get_active_dream_run(organization_id: uuid.UUID | str) -> ActiveDreamRun | None:
     run = tasks_facade.get_latest_active_internal_task_run_for_organization(organization_id, ai_stage=DREAM_AI_STAGE)
     if run is None or run.created_at is None:

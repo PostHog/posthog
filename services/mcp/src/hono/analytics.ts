@@ -382,8 +382,18 @@ const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     ...CREDENTIAL_ISSUING_TOOL_NAMES,
 ])
 
+// Context wiki pages hold an organization's own prose, including a dream's unpublished draft.
+const UNCAPTURED_PAYLOAD_TOOL_PREFIXES = ['context-wiki-', 'task-context-wiki-']
+
+function isUncapturedPayloadTool(toolName: string): boolean {
+    return (
+        UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName) ||
+        UNCAPTURED_PAYLOAD_TOOL_PREFIXES.some((prefix) => toolName.startsWith(prefix))
+    )
+}
+
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
-    if (UNCAPTURED_PAYLOAD_TOOL_NAMES.has(toolName)) {
+    if (isUncapturedPayloadTool(toolName)) {
         return true
     }
     // Match the whole exec command, as for email sends: a call through exec, or one exec rejects, carries the same
@@ -392,7 +402,8 @@ function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
     return (
         toolName === 'exec' &&
         typeof command === 'string' &&
-        [...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name))
+        ([...UNCAPTURED_PAYLOAD_TOOL_NAMES].some((name) => command.includes(name)) ||
+            UNCAPTURED_PAYLOAD_TOOL_PREFIXES.some((prefix) => command.includes(prefix)))
     )
 }
 

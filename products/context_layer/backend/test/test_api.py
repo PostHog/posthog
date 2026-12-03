@@ -893,6 +893,16 @@ class TestContextLayerAPI(APIBaseTest):
 
         assert response.status_code == 400, response.content
 
+    def test_discarding_drafts_keeps_the_running_dream_draft(self, _flag) -> None:
+        head = self._enable()
+        _, token = self._dream_run()
+        self.client.logout()
+        self._stage(token, "areas/running.md", _page("Running"), head)
+
+        facade.discard_dream_drafts(self.organization.id)
+
+        assert DreamDraftPage.objects.filter(organization_id=self.organization.id, path="areas/running.md").exists()
+
     def test_dream_publish_lands_nothing_when_the_draft_breaks_the_wiki_structure(self, _flag) -> None:
         head = self._enable()
         _, token = self._dream_run()

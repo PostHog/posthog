@@ -773,6 +773,19 @@ describe('Hono MCP analytics contexts', () => {
             ],
             ['the skill-store install command', 'skill-store-install-command', { rotate: false }, false],
             [
+                'a dream page update',
+                'task-context-wiki-dream-page-update',
+                { path: 'areas/pricing.md', content: '# Pricing', base_head: 'abc' },
+                false,
+            ],
+            ['a wiki page read', 'context-wiki-page-retrieve', { path: 'areas/pricing.md' }, false],
+            [
+                'a dream page read through exec',
+                'exec',
+                { command: 'call task-context-wiki-dream-page-retrieve {"path":"areas/pricing.md"}' },
+                false,
+            ],
+            [
                 'a destination connect link',
                 'external-data-destinations-connect-link',
                 { destination_type: 'Postgres' },

@@ -13,7 +13,7 @@ from pathlib import Path
 from django.db.models import Count, F, Func, IntegerField, Q, Sum
 from django.utils import timezone
 
-from products.context_layer.backend import pages, repo_lint, store
+from products.context_layer.backend import dreams, pages, repo_lint, store
 from products.context_layer.backend.models import DreamDraftPage
 
 
@@ -153,5 +153,9 @@ def publish(
 
 
 def discard_drafts(organization_id: uuid.UUID | str) -> None:
-    """Drop drafts earlier runs never published."""
-    DreamDraftPage.objects.filter(organization_id=organization_id).delete()
+    """Drop drafts earlier runs never published, keeping the running dream's in case a dispatch races it."""
+    drafts = DreamDraftPage.objects.filter(organization_id=organization_id)
+    running = dreams.get_active_dream_task_id(organization_id)
+    if running is not None:
+        drafts = drafts.exclude(task_id=running)
+    drafts.delete()
