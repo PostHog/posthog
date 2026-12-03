@@ -84,6 +84,20 @@ class _RecordingBackend:
         return call
 
 
+class _CannedSession:
+    """Answers the first request with `answer`, or raises it, and keeps the timeout of each request."""
+
+    def __init__(self, answer: requests.Response | Exception) -> None:
+        self.answer = answer
+        self.timeouts: list[float | None] = []
+
+    def request(self, *args: Any, timeout: float | None = None, **kwargs: Any) -> requests.Response:
+        self.timeouts.append(timeout)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
 class _FailingSession:
     def __init__(self) -> None:
         self.calls = 0
@@ -103,10 +117,16 @@ class _ShadowTestBase(BaseTest):
             rollout.DUAL_WRITE_FLAG: {"kinds": ["*"]},
         }
         self.definitions: list[dict[str, Any]] | None = None
-        self.evaluate = MagicMock(side_effect=lambda key, *_args, **_kwargs: _flag(key, self.payloads[key]))
+        # The keys of the flags that the SDK evaluated, in order.
+        self.flag_evaluations: list[str] = []
+
+        def evaluate(key: str, *_args: Any, **_kwargs: Any) -> FeatureFlagResult | None:
+            self.flag_evaluations.append(key)
+            return _flag(key, self.payloads[key])
+
         for name, value in (
             ("setup", MagicMock(return_value=MagicMock(disabled=False))),
-            ("get_feature_flag_result", self.evaluate),
+            ("get_feature_flag_result", evaluate),
             ("feature_flag_definitions", MagicMock(side_effect=lambda: self.definitions)),
         ):
             self.enterContext(patch.object(rollout.posthoganalytics, name, value))
@@ -162,7 +182,7 @@ class _ShadowTestBase(BaseTest):
     def _prime_shadow_cache(self, kinds: list[str]) -> None:
         self.payloads[rollout.SHADOW_READ_FLAG] = {"kinds": kinds}
         rollout.shadow_read_settings(self.team.id)
-        self.evaluate.reset_mock()
+        self.flag_evaluations.clear()
 
 
 class TestShadowReadBackend(_ShadowTestBase):
@@ -217,9 +237,13 @@ class TestShadowReadBackend(_ShadowTestBase):
 
         self.backend.get(SLACK, team_id=self.team.id, id=row.id)
 
-        assert (self.evaluate.call_count, self.factory_calls, self.shadow.calls) == (0, 0, [])
+        assert (self.flag_evaluations, self.factory_calls, self.shadow.calls) == ([], 0, [])
         self.worker.drain()
-        assert (self.evaluate.call_count > 0, self.factory_calls, self.shadow.calls) == (True, 1, ["get"])
+        assert (rollout.SHADOW_READ_FLAG in self.flag_evaluations, self.factory_calls, self.shadow.calls) == (
+            True,
+            1,
+            ["get"],
+        )
 
     @parameterized.expand(
         [
@@ -533,7 +557,7 @@ class TestShadowReadAcceptance(_ShadowTestBase):
         self.worker.drain()
 
         assert len(wrapped.captured_queries) == len(plain.captured_queries)
-        assert (self.factory_calls, self.evaluate.call_count, session.calls) == (0, 0, 0)
+        assert (self.factory_calls, self.flag_evaluations, session.calls) == (0, [], 0)
 
 
 class TestShadowReadOverTheServiceStub(_ShadowTestBase):
@@ -599,16 +623,15 @@ class TestShadowReadOverTheServiceStub(_ShadowTestBase):
         self, _name: str, answer: requests.Response | Exception, outcome: str
     ) -> None:
         row = self._row("T1")
-        session = MagicMock()
-        session.request.side_effect = [answer]
+        session = _CannedSession(answer)
         self.session = session
         before = _sample("slack", outcome)
 
         self._backend().get(SLACK, team_id=self.team.id, id=row.id)
         self.worker.drain()
 
-        assert (_sample("slack", outcome) - before, session.request.call_count) == (1, 1)
-        assert session.request.call_args.kwargs["timeout"] == 2
+        # One request with the shadow timeout: the shadow transport does not retry.
+        assert (_sample("slack", outcome) - before, session.timeouts) == (1, [2])
 
 
 class TestConfiguredShadowBackend(SimpleTestCase):
