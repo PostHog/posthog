@@ -158,10 +158,7 @@ CI runs the typecheck and the test suite on any change under `services/oauth-pro
 
 ## Deploying
 
-```sh
-pnpm --filter @posthog/auth-proxy deploy
-```
-
-This needs Cloudflare credentials for the PostHog account.
+Cloudflare Workers Builds deploys the worker on every push to `master`, so merging a change here deploys it.
+Nobody deploys it by hand.
 The worker name, KV binding, and observability settings live in `wrangler.jsonc`.
 Secrets are not in that file. wrangler has no declaration for a `secret put` secret, so `wrangler.jsonc` only names them in a comment and the typed contract lives on `Env` in `src/index.ts`.
