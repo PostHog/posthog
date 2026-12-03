@@ -476,9 +476,54 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             ]
         )
 
-        process = subprocess.run([node_executable()], input=harness, capture_output=True, text=True, timeout=60)
+        process = subprocess.run(
+            [node_executable()],
+            input=harness,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            cwd=Path(__file__).resolve().parents[4],
+        )
 
         self.assertEqual(process.returncode, 0, process.stderr or process.stdout)
+
+    def test_notebook_chart_appearance_updates_without_rebuilding_the_component(self) -> None:
+        result = run_cloud_builder(self._notebook_project("void ph.notebookComponents"))
+        self.assertEqual(result["status"], "ready", result["diagnostics"])
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            """
+            const assert = require('node:assert/strict');
+            const React = require('./products/canvas/packages/canvas_builder/node_modules/react');
+            const { renderToStaticMarkup } = require('./products/canvas/packages/canvas_builder/node_modules/react-dom/server');
+            const { Metric } = ph.notebookComponents(React);
+            const metric = React.createElement(Metric, {id:'activation', title:'Activation', value:0.42});
+            const render = () => renderToStaticMarkup(metric);
+            let checkpoint = 0;
+            async function update(editable, settings) {
+                const next = ++checkpoint;
+                await new Promise(resolve => {
+                    const unsubscribe = ph.watchInput('checkpoint', value => {
+                        if(value === next) { unsubscribe(); resolve(); }
+                    });
+                    host.postMessage({channel:'posthog-canvas', type:'notebook-update', frames:[],
+                        inputs:[{name:'checkpoint', type:'number', value:next}], chartAppearance:{editable, settings}});
+                });
+            }
+            (async () => {
+                assert(!render().includes('Edit appearance'));
+                const settings = [{id:'activation', title:'Activated accounts', color:'green', number_format:'percent', show_legend:false}];
+                await update(true, settings);
+                assert(render().includes('Activated accounts'));
+                assert(render().includes('42%'));
+                assert(render().includes('Edit appearance'));
+                await update(false, settings);
+                assert(render().includes('42%'));
+                assert(!render().includes('Edit appearance'));
+            })().then(() => process.exit(0), error => {console.error(error);process.exit(1)});
+            """,
+        )
 
     def test_builds_vanilla_typescript_with_the_shared_contract(self) -> None:
         project = self._project('document.querySelector("#root")!.textContent = "Hello"')

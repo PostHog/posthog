@@ -2,6 +2,7 @@ import { coerceNotebookVariableValue, type NotebookVariableValue } from 'scenes/
 
 import type { WidgetFrameApi } from 'products/notebooks/frontend/generated/api.schemas'
 
+import { parseChartAppearance } from '../AppBuilder/notebookChartAppearance'
 import { acceptsNotebookInputValue, allowedByInput } from '../notebookInputValue'
 import type { NotebookCanvasSession } from './widgetFrameSession'
 
@@ -76,6 +77,20 @@ export function updateCanvasSession(
     }
     if (payload.key === '__posthog_notebook_refresh__:apply' && payload.value === true) {
         session.apply()
+        return
+    }
+    if (payload.key.startsWith('__posthog_notebook_chart__:')) {
+        if (!session.changeChart) {
+            throw new Error('Chart appearance can only be changed in the app builder.')
+        }
+        const setting = parseChartAppearance(payload.value, payload.key.slice('__posthog_notebook_chart__:'.length))
+        if (
+            (session.chartSettings?.length ?? 0) >= 64 &&
+            !session.chartSettings?.some((item) => item.id === setting.id)
+        ) {
+            throw new Error('An app can save appearance settings for up to 64 charts.')
+        }
+        session.changeChart(setting)
         return
     }
     if (payload.key === '__posthog_notebook_refresh__:auto' && typeof payload.value === 'boolean') {

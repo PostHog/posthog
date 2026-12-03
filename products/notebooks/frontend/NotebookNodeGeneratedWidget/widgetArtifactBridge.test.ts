@@ -21,6 +21,49 @@ const frame: WidgetFrameApi = {
 }
 
 describe('widgetArtifactBridge', () => {
+    it('accepts bounded chart appearance only for an editable app draft', () => {
+        const changes: unknown[] = []
+        const setting = {
+            id: 'weekly',
+            title: 'Weekly activity',
+            color: 'blue' as const,
+            number_format: 'compact' as const,
+            show_legend: true,
+        }
+        const session: NotebookCanvasSession = {
+            inputs: [],
+            frames: {},
+            chartSettings: [],
+            changeInput: jest.fn(),
+            refreshState: { auto: false, busy: false, dirty: false, failed: false },
+            apply: jest.fn(),
+            setAuto: jest.fn(),
+            setLegacyControls: jest.fn(),
+        }
+        const command = { key: '__posthog_notebook_chart__:weekly', value: setting }
+        expect(() => updateCanvasSession(session, command)).toThrow('app builder')
+        session.changeChart = (value) => changes.push(value)
+        for (const patch of [
+            { id: 'different' },
+            { title: 'x'.repeat(257) },
+            { title: 'Invalid\0title' },
+            { color: 'url(https://example.com)' },
+            { number_format: 'code' },
+            { show_legend: 'true' },
+        ]) {
+            expect(() => updateCanvasSession(session, { ...command, value: { ...setting, ...patch } })).toThrow(
+                'Invalid chart'
+            )
+        }
+        updateCanvasSession(session, command)
+        expect(changes).toEqual([setting])
+        session.chartSettings = Array.from({ length: 64 }, (_, i) => ({ ...setting, id: String(i) }))
+        expect(() => updateCanvasSession(session, command)).toThrow('64 charts')
+        session.chartSettings[0] = setting
+        updateCanvasSession(session, { ...command, value: { ...setting, title: 'Updated' } })
+        expect(changes[1]).toEqual({ ...setting, title: 'Updated' })
+    })
+
     it('applies only valid changes to a published viewer input and rejects other storage keys', async () => {
         const changes: unknown[] = []
         const replies: Record<string, unknown>[] = []

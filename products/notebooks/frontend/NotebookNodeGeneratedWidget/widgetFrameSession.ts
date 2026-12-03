@@ -2,7 +2,12 @@ import { createContext } from 'react'
 
 import type { NotebookVariable, NotebookVariableValue } from 'scenes/notebooks/Notebook/notebookVariables'
 
-import type { NotebookAppBlockApi, NotebookAppInputKindEnumApi, WidgetFrameApi } from '../generated/api.schemas'
+import type {
+    NotebookAppBlockApi,
+    NotebookAppInputKindEnumApi,
+    NotebookChartAppearanceApi,
+    WidgetFrameApi,
+} from '../generated/api.schemas'
 
 export interface CanvasInput extends NotebookVariable {
     label: string
@@ -14,6 +19,8 @@ export interface CanvasInput extends NotebookVariable {
 }
 
 export interface NotebookCanvasSession {
+    chartSettings?: NotebookChartAppearanceApi[]
+    changeChart?: (setting: NotebookChartAppearanceApi) => void
     exports?: NotebookAppBlockApi['canvas_exports']
     inputs: CanvasInput[]
     frames: Record<string, string>
