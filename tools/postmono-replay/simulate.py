@@ -301,6 +301,14 @@ class ProductFiles:
         return f"products/{self.unit}/backend/{SIM_NAME}.py"
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PolicyGlob:
+    """A glob postmono.toml names, and the section it sits in."""
+
+    where: str
+    pattern: str
+
+
 class TargetedCases:
     """One mutation per case, covering every policy rule, boundary and product file kind."""
 
@@ -308,7 +316,7 @@ class TargetedCases:
         self.base = base
         self.config = tomllib.loads(config_path.read_text())
 
-    def policy_globs(self) -> list[tuple[str, str]]:
+    def policy_globs(self) -> list[PolicyGlob]:
         """Every glob postmono.toml names, with where it sits. A `!` glob gives a case on its excluded side."""
         config = self.config
         sections: list[tuple[str, list[str]]] = [
@@ -328,7 +336,7 @@ class TargetedCases:
             sections.append(("inputs", [row["path"]]))
         for name, source in config.get("evidence", {}).items():
             sections.append((f"evidence.{name}.triggers", source.get("triggers", [])))
-        return [(where, pattern) for where, patterns in sections for pattern in patterns]
+        return [PolicyGlob(where=where, pattern=pattern) for where, patterns in sections for pattern in patterns]
 
     def specs(self) -> list[DiffSpec]:
         specs: list[DiffSpec] = []
@@ -340,10 +348,10 @@ class TargetedCases:
             seen.add(("modify", file))
             specs.append(DiffSpec(spec_id, (Mutation("modify", file),), description=description))
 
-        for where, pattern in self.policy_globs():
-            matches = self.base.matching(pattern.removeprefix("!"))
+        for glob in self.policy_globs():
+            matches = self.base.matching(glob.pattern.removeprefix("!"))
             if matches:
-                modify(f"rule-{where}-{pattern}", matches[0], f"{where} glob {pattern}")
+                modify(f"rule-{glob.where}-{glob.pattern}", matches[0], f"{glob.where} glob {glob.pattern}")
         for pattern in BOUNDARIES:
             matches = self.base.matching(pattern)
             if matches:
@@ -929,6 +937,14 @@ class StartRule:
         return deciding_glob(path, self.joins_always)
 
 
+@dataclass(frozen=True, kw_only=True, slots=True, order=True)
+class GlobGroup:
+    """Base files grouped by the glob that admits them and their product. Sorts by glob, then product."""
+
+    glob: str
+    unit: str
+
+
 class RealisticDiffs:
     """The default `mixed` shape: seeded diffs shaped like recent backend PRs on master. Most change one product's
     code together with its tests and snapshots, a few only its tests, some reach into core or a second product, a
@@ -1066,16 +1082,16 @@ class RealisticDiffs:
         changed[index] = self.changes.import_change(rng, mutations[index].path)
         return changed
 
-    def _grouped(self, glob_of: Callable[[str], str | None]) -> dict[tuple[str, str], list[str]]:
+    def _grouped(self, glob_of: Callable[[str], str | None]) -> dict[GlobGroup, list[str]]:
         """The base files `glob_of` gives a glob for, by that glob and their product ("" outside products/)."""
-        grouped: dict[tuple[str, str], list[str]] = {}
+        grouped: dict[GlobGroup, list[str]] = {}
         for file in self.base.files:
             glob = glob_of(file)
             if glob is not None:
-                grouped.setdefault((glob, unit_of(file) or ""), []).append(file)
+                grouped.setdefault(GlobGroup(glob=glob, unit=unit_of(file) or ""), []).append(file)
         return grouped
 
-    def _pick_grouped(self, rng: random.Random, grouped: dict[tuple[str, str], list[str]]) -> str:
+    def _pick_grouped(self, rng: random.Random, grouped: dict[GlobGroup, list[str]]) -> str:
         """A glob and product first, then a file, so the vendor tree weighs no more than one product's owners file."""
         return rng.choice(grouped[rng.choice(sorted(grouped))])
 

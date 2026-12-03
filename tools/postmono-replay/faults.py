@@ -115,16 +115,31 @@ FACTS_FAULTS: tuple[tuple[str, Callable[[dict[str, Any]], str | None]], ...] = (
 )
 
 
-def deferred_parts(plan: dict[str, Any]) -> set[tuple[str, str]]:
-    """The targets a plan defers, as (target, ""), and the suite variants it defers or narrows, as (target, variant)."""
-    parts: set[tuple[str, str]] = set()
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PlanPart:
+    """A whole target (variant "") or one suite variant of it."""
+
+    target: str
+    variant: str = ""
+
+
+def deferred_parts(plan: dict[str, Any]) -> set[PlanPart]:
+    """The targets a plan defers, and the suite variants it defers or narrows."""
+    parts: set[PlanPart] = set()
     for target, entry in plan["targets"].items():
         if entry["verdict"] == "deferred":
-            parts.add((target, ""))
+            parts.add(PlanPart(target=target))
         for variant, decision in entry.get("variants", {}).items():
             if decision["run"] == "deferred" or decision.get("rest_later"):
-                parts.add((target, variant))
+                parts.add(PlanPart(target=target, variant=variant))
     return parts
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class PickResult:
+    plan: dict[str, Any] | None
+    returncode: int
+    stderr: str
 
 
 class Picker:
@@ -133,7 +148,7 @@ class Picker:
     def __init__(self, command: list[str]) -> None:
         self.command = command
 
-    def plan(self, workdir: Path, facts_text: str | None, name: str) -> tuple[dict[str, Any] | None, int, str]:
+    def plan(self, workdir: Path, facts_text: str | None, name: str) -> PickResult:
         facts_file = workdir / f"facts-{name}.json"
         facts_file.unlink(missing_ok=True)
         if facts_text is not None:
@@ -144,7 +159,7 @@ class Picker:
         args += ["--facts", str(facts_file), "--out", str(out)]
         result = subprocess.run([*self.command, *args], capture_output=True, text=True)
         plan = json.loads(out.read_text()) if out.exists() else None
-        return plan, result.returncode, result.stderr.strip()
+        return PickResult(plan=plan, returncode=result.returncode, stderr=result.stderr.strip())
 
 
 class FaultInjection:
@@ -160,7 +175,7 @@ class FaultInjection:
         for stage in self.stages:
             for full_pass in (False, True):
                 facts = json.dumps({**case.facts, "stage": stage, "full_pass": full_pass})
-                plans[stage, full_pass], _, _ = self.picker.plan(workdir, facts, f"{label}-{stage}-{full_pass}")
+                plans[stage, full_pass] = self.picker.plan(workdir, facts, f"{label}-{stage}-{full_pass}").plan
         return plans
 
     def run_case(self, case: Case) -> list[str]:
@@ -217,7 +232,8 @@ class FaultInjection:
             dropped = sorted(
                 item.label()
                 for item in ExecutedSet.from_plan(before).items
-                if not kept.covers(item) and not {(item.target, ""), (item.target, item.variant)} & deferred
+                if not kept.covers(item)
+                and not {PlanPart(target=item.target), PlanPart(target=item.target, variant=item.variant)} & deferred
             )
             if dropped:
                 problems.append(f"{where}: NARROWER than {reference_name}, dropped {dropped[:5]}")
@@ -236,11 +252,11 @@ class FaultInjection:
     def _facts_faults(self, case: Case, workdir: Path) -> list[str]:
         problems: list[str] = []
         for name, change in FACTS_FAULTS:
-            plan, returncode, stderr = self.picker.plan(workdir, change(case.facts), name)
-            if plan is not None:
+            result = self.picker.plan(workdir, change(case.facts), name)
+            if result.plan is not None:
                 problems.append(f"{name}: wrote a plan from facts it should refuse")
-            elif returncode == 0 or not stderr:
-                problems.append(f"{name}: wrote no plan but did not fail with a reason (exit {returncode})")
+            elif result.returncode == 0 or not result.stderr:
+                problems.append(f"{name}: wrote no plan but did not fail with a reason (exit {result.returncode})")
         return problems
 
 

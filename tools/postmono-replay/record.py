@@ -302,6 +302,12 @@ class RunFacts:
         return self.event
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class HoglintAnswer:
+    watched: Path
+    imports: Path
+
+
 class Reproduction:
     """Runs the revision's turbo-discover.js on the run's recorded inputs and keeps Hoglint's answer."""
 
@@ -366,7 +372,7 @@ class Reproduction:
         output = run(command, cwd=self.checkout.path, env=self._env(facts, selection))
         return json.loads(output)
 
-    def hoglint_answer(self) -> tuple[Path, Path]:
+    def hoglint_answer(self) -> HoglintAnswer:
         """Hoglint's answer from the reproduction, or from a run of its own when turbo-discover.js needed none."""
         watched, imports = self.capture / "watched.json", self.capture / "map.json"
         if not (watched.exists() and imports.exists()):
@@ -375,7 +381,7 @@ class Reproduction:
             env = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
             command = ["uv", "run", "--no-project", ".github/scripts/hoglint_run.py", "watched", "--level", "isolated"]
             run([*command, "--out", str(watched), "--map", str(imports)], cwd=self.checkout.path, env=env)
-        return watched, imports
+        return HoglintAnswer(watched=watched, imports=imports)
 
 
 def touches(file: str, target: str) -> bool:
@@ -564,9 +570,11 @@ class Recorder:
         evidence = EvidenceBuilder(self.checkout, package_dirs)
         diff = self.checkout.diff(facts.base(), facts.sha) if facts.is_pull_request() else []
         changed = [line.split("\t", 1)[1] for line in diff]
-        watched_file, map_file = self.reproduction.hoglint_answer()
+        hoglint = self.reproduction.hoglint_answer()
         links = evidence.links(changed)
-        files: dict[str, Any] = {"hoglint-evidence.json": evidence.graph(watched_file, map_file, changed, links)}
+        files: dict[str, Any] = {
+            "hoglint-evidence.json": evidence.graph(hoglint.watched, hoglint.imports, changed, links)
+        }
         selection = json.loads(selection_file.read_text()) if selection_file else None
         selector = evidence.selector(selection, changed, kill_switch=facts.kill_switch)
         if selector is not None:
