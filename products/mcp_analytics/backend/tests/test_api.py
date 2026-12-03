@@ -229,6 +229,35 @@ class TestListMCPSessions(_MCPAnalyticsTeamScopedTestMixin, ClickhouseTestMixin,
         ]
         assert page.has_next is True
 
+    @parameterized.expand([("seven_calendar_days", 7, True), ("six_calendar_days", 6, False)])
+    def test_error_filter_picks_the_page_first_only_on_a_window_as_long_as_the_overlap_buffer(
+        self, _name: str, calendar_days: int, pages_first: bool
+    ) -> None:
+        session_id = str(uuid7())
+        self._seed_session(session_id, ["query_run"], is_error=True)
+        flush_persons_and_events()
+        today = datetime.now(tz=UTC).date()
+
+        printed: list[str] = []
+
+        def execute_and_record(*args: Any, **kwargs: Any) -> Any:
+            response = execute_hogql_query(*args, **kwargs)
+            printed.append(response.clickhouse or "")
+            return response
+
+        with patch.object(logic, "execute_hogql_query", side_effect=execute_and_record):
+            page = api.list_mcp_sessions(
+                self.team,
+                limit=50,
+                offset=0,
+                date_from=(today - timedelta(days=calendar_days - 1)).isoformat(),
+                date_to=today.isoformat(),
+                has_errors=True,
+            )
+
+        assert [(s.session_id, s.error_calls) for s in page.results] == [(session_id, 1)]
+        assert ["page_sessions" in sql for sql in printed] == [pages_first]
+
     @parameterized.expand([("on", True, {"reported"}), ("off", False, {"reported", "quiet", "praised"})])
     def test_feedback_only_keeps_sessions_with_a_missing_capability_report(
         self, _name: str, feedback_only: bool, expected: set[str]

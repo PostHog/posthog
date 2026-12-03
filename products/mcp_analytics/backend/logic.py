@@ -231,6 +231,8 @@ WHERE event = {event}
 # The page's sessions, picked from columns stored outside `properties` apart from the error flag.
 # Parsing `properties` for every event in the scan is most of the cost of _MCP_SESSIONS_SQL, so the
 # outer query parses it only for these sessions. Sorts and searches on tools or client can't use it.
+# An error filter uses it only when the window, in whole days, is at least as long as SESSION_OVERLAP_BUFFER,
+# because it reads the error flag for every event in the scan, and a shorter window is a small part of that scan.
 _SESSIONS_PAGE_SQL = """
 WITH (
     SELECT tuple(min(session_start), max(session_end), groupArray(session_id))
@@ -482,7 +484,9 @@ def _query_mcp_sessions(
 
     has_errors_text = "" if has_errors is None else _SESSION_HAS_ERRORS_FILTER[has_errors]
     context = _sessions_query_context(team, user, properties, filter_test_accounts)
-    if not search_text and column not in _SORT_FIELDS_READING_PROPERTIES:
+    window_days = round((window_to - window_from) / timedelta(days=1))
+    error_filter_can_page_first = not has_errors_text or window_days >= SESSION_OVERLAP_BUFFER.days
+    if not search_text and column not in _SORT_FIELDS_READING_PROPERTIES and error_filter_can_page_first:
         # The page query evaluates the filters on every event in the scan. When they read a JSON blob, narrowing to
         # sessions that match inside the window first reads less of it. Otherwise the narrowing is one more sequential
         # pass over events, which costs more than it saves.
