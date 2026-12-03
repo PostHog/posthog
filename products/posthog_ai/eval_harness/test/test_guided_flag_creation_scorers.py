@@ -3,18 +3,21 @@ from __future__ import annotations
 import json
 import asyncio
 import itertools
-from types import SimpleNamespace
+from datetime import timedelta
 from typing import Any
 
 import pytest
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.utils import timezone
+
 from braintrust import Score as BraintrustScore
 
 from posthog.models.activity_logging.activity_log import ActivityLog
 
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.version_history import reconstruct_flag_at_version
 from products.feature_flags.evals.eval_guided_flag_creation import STOPPED_FLAG_KEY, seed_stopped_flag_project
 from products.feature_flags.evals.guided_creation_scorers import (
     _INVERTED_KEY_RE,
@@ -42,6 +45,7 @@ from products.feature_flags.evals.guided_creation_scorers import (
     report_message,
 )
 from products.posthog_ai.eval_harness.log_parser import LogParser
+from products.tasks.backend.facade.agents import CustomPromptSandboxContext
 
 FLAG_ID = 9
 FLAG_URL = f"https://us.posthog.com/project/7/feature-flags/{FLAG_ID}"
@@ -481,7 +485,9 @@ def test_offers_to_do_it_reads_the_first_reply():
 
 class TestStoppedFlagSeeder(BaseTest):
     def test_records_a_teammate_turning_the_rollout_down_this_morning(self):
-        seed = seed_stopped_flag_project(SimpleNamespace(team_id=self.team.id, user_id=self.user.id))
+        seed = seed_stopped_flag_project(
+            CustomPromptSandboxContext(team_id=self.team.id, user_id=self.user.id, runtime_adapter="claude")
+        )
 
         flag = FeatureFlag.objects.get(team=self.team, key=STOPPED_FLAG_KEY)
         history = ActivityLog.objects.filter(team_id=self.team.id, scope="FeatureFlag", item_id=str(flag.id))
@@ -491,3 +497,6 @@ class TestStoppedFlagSeeder(BaseTest):
         assert history.get(activity="created").user == self.user
         assert update.user is not None and update.user.first_name == "Alex"
         assert update.created_at > history.get(activity="created").created_at
+        assert flag.version == 2
+        assert reconstruct_flag_at_version(flag, 1, self.team.id)["filters"]["groups"][0]["rollout_percentage"] == 100
+        assert flag.updated_at is not None and flag.updated_at < timezone.now() - timedelta(hours=2)

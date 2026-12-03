@@ -8,6 +8,7 @@ from django.utils import timezone
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 
+from products.feature_flags.backend.facade.api import create_flag, update_flag
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.evals.guided_creation_scorers import (
     CREATE_TOOL,
@@ -106,24 +107,30 @@ def seed_stopped_flag_project(context: CustomPromptSandboxContext) -> dict[str, 
         raise ValueError(f"The stopped flag case needs the key {STOPPED_FLAG_KEY} to be unused")
     user = User.objects.get(id=context.user_id)
     teammate = User.objects.create_and_join(team.organization, f"alex+{team.id}@hedgebox.dev", None, first_name="Alex")
-    flag = FeatureFlag.objects.create(
+    flag = create_flag(
+        {
+            "key": STOPPED_FLAG_KEY,
+            "name": "Thumbnails in shared folders",
+            "active": True,
+            "filters": {"groups": [{"properties": [], "rollout_percentage": 100}]},
+        },
         team=team,
-        created_by=user,
-        last_modified_by=user,
-        key=STOPPED_FLAG_KEY,
-        name="Thumbnails in shared folders",
-        active=True,
-        filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        user=user,
     )
-    flag.filters = {"groups": [{"properties": [], "rollout_percentage": 0}]}
-    flag.last_modified_by = teammate
-    flag.save()
+    flag = update_flag(
+        flag,
+        {"filters": {"groups": [{"properties": [], "rollout_percentage": 0}]}},
+        team=team,
+        user=teammate,
+    )
 
     now = timezone.now()
     history = ActivityLog.objects.filter(team_id=team.id, scope="FeatureFlag", item_id=str(flag.id))
     history.filter(activity="created").update(created_at=now - timedelta(days=30))
     history.filter(activity="updated").update(created_at=now - timedelta(hours=3))
-    FeatureFlag.objects.filter(id=flag.id).update(created_at=now - timedelta(days=30))
+    FeatureFlag.objects.filter(id=flag.id).update(
+        created_at=now - timedelta(days=30), updated_at=now - timedelta(hours=3)
+    )
     return {
         "team_id": team.id,
         "project_summary": (
