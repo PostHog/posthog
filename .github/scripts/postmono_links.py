@@ -14,14 +14,13 @@ the chain ends at. A change to any of them reaches the link, so the evidence lis
 The file carries a `base` stamp, the full SHA the caller diffs against, and a `head` stamp, the commit checked out at
 --root. The reader reads the head tree only, so the base is the caller's to give.
 
-A failed `git ls-files`, a product manifest that is no regular file inside --root, or a checkout whose HEAD
-git cannot resolve exits nonzero and writes nothing, and PostMono widens the plan for missing evidence. The file is
-written to a temporary name and then renamed, so a failed write never leaves a partial file at --out.
+A failed `git ls-files`, or a checkout whose HEAD git cannot resolve, exits nonzero and writes nothing, and PostMono
+widens the plan for missing evidence. The file is written to a temporary name and then renamed, so a failed write
+never leaves a partial file at --out.
 """
 
 import os
 import sys
-import json
 import argparse
 import subprocess
 from pathlib import Path
@@ -29,45 +28,15 @@ from typing import Any
 
 MAX_HOPS = 40
 SYMLINK_MODE = "120000"
-PRODUCTS_DIR = "products/"
-PRODUCT_PACKAGE_PREFIX = "@posthog/products-"
-TEST_SCRIPT = "backend:test"
 # The repo files this producer reads besides the diff and the links themselves. PostMono's producer registry reads
 # this literal list by AST.
-PRODUCER_INPUTS = ["products/*/package.json"]
-
-
-class ManifestError(Exception):
-    pass
+PRODUCER_INPUTS: list[str] = []
 
 
 class LinkReader:
     def __init__(self, root: Path) -> None:
         self.root = str(root.absolute())
         self.real_root = os.path.realpath(self.root)
-
-    def tested_products(self) -> set[str]:
-        """The dashed product names whose package has a backend test script, as getAllProducts names them."""
-        products: set[str] = set()
-        for package_file in sorted(Path(self.root, PRODUCTS_DIR).glob("*/package.json")):
-            # A checkout can commit the manifest as a symlink to a device or a FIFO outside the tree, where a read
-            # would block.
-            real = Path(os.path.realpath(package_file))
-            if not real.is_relative_to(self.real_root) or not real.is_file():
-                raise ManifestError(f"{package_file} is no regular file inside {self.root}")
-            package = json.loads(real.read_text())
-            name = package.get("name", "")
-            if name.startswith(PRODUCT_PACKAGE_PREFIX) and TEST_SCRIPT in package.get("scripts", {}):
-                products.add(name.removeprefix(PRODUCT_PACKAGE_PREFIX))
-        return products
-
-    def reaches_tests(self, link: str, tested: set[str]) -> bool:
-        if not link.startswith(PRODUCTS_DIR):
-            return True
-        product, _, rest = link.removeprefix(PRODUCTS_DIR).partition("/")
-        if not rest:
-            return True
-        return product.replace("_", "-") in tested
 
     def links(self, under: list[str]) -> list[str]:
         command = ["git", "ls-files", "-s", "-z", "--", *under]
@@ -114,8 +83,9 @@ class LinkReader:
         return subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True).stdout.strip()
 
     def evidence(self, under: list[str]) -> dict:
-        tested = self.tested_products()
-        links = [link for link in self.links(under) if self.reaches_tests(link, tested)]
+        # Every link counts, also one in a product without tests: turbo-discover.js kept only products with a
+        # backend:test script, and those scripts are gone, so keeping all of them is the wider reading.
+        links = self.links(under)
         pairs = [{"link": link, "target": target} for link in links for target in self.run_paths(link)]
         return {"format": 1, "links": pairs}
 

@@ -124,7 +124,7 @@ schema = { kind = "reach", file = "schema-impact.json" }
 # Over-run: the reach also fires beside a [shared] change and for package files that are no Turbo input of the lib,
 # where turbo-discover.js often runs only the selector's subset. Narrowing it needs its own decision.
 libs = { kind = "reach", file = "lib-importers.json", triggers = ["packages/owners-yaml/**"] }
-# Tracked symlinks under products/, kept only for products with a backend:test script, as turbo-discover.js does.
+# Tracked symlinks under products/, every one: no product has a backend:test script any more.
 # Over-run: links also count beside a [shared] change, where turbo-discover.js ignores them. Narrowing it needs its
 # own decision.
 links = { kind = "links", file = "links.json" }
