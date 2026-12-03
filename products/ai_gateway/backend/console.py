@@ -521,8 +521,7 @@ class AIGatewayChangeLogTool(ConsoleTool):
 
 
 def _change_log_url(request: HttpRequest, cursor: str | None) -> str:
-    """The same filters at another page. The gateway's cursor gives no total and no way back, so the pager is a
-    link to older changes and a link to the newest."""
+    """The gateway's cursor gives no total and no way back, so the pager links to older changes and to the newest."""
     query = request.GET.copy()
     query.pop(CHANGE_LOG_CURSOR_PARAM, None)
     if cursor:

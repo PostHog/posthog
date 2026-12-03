@@ -284,7 +284,6 @@ class TestListAdminActions:
         "before": {"version": 1},
         "after": {"version": 2},
     }
-    # A write that stored no target, reason, before or after.
     BARE = {
         "seq": 6,
         "when": "2026-03-01T09:00:00Z",

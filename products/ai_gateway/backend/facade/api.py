@@ -101,13 +101,9 @@ def organization_wallet(org_id: str, start: date, end: date) -> contracts.Organi
 
 
 def change_log_tools() -> list[contracts.ChangeLogTool]:
-    """The tools the change log can be filtered by."""
     return logic.change_log_tools()
 
 
 def change_log(query: contracts.ChangeLogQuery) -> contracts.ChangeLogPage:
-    """Reads one page of the manual staff changes the gateway recorded, newest first.
-
-    Raises `contracts.ChangeLogUnavailable`.
-    """
+    """One page of the manual staff changes the gateway recorded, newest first. Raises `contracts.ChangeLogUnavailable`."""
     return logic.change_log(query)

@@ -215,7 +215,6 @@ class ChangeLogQuery:
     # The UTC days [start, end). None leaves that side open.
     start: date | None = None
     end: date | None = None
-    # The `next_cursor` of the page before. None starts at the newest change.
     cursor: str | None = None
 
 
@@ -225,8 +224,7 @@ class ChangeLogEntry:
     # The name the caller sent with the change. The gateway does not verify it.
     actor: str
     change: str
-    # What the change was made to: a model, a product, a team ID, an organization ID or a host. Empty when the
-    # gateway stored none.
+    # A model, a product, a team ID, an organization ID or a host. Empty when the gateway stored none.
     target: str
     # "pending", "applied" or "failed".
     status: str

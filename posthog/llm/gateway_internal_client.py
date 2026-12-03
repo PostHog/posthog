@@ -233,7 +233,6 @@ def get_org_spend(org_id: str, start: date, end: date) -> OrgSpend:
 class AdminAction:
     seq: int
     when: str
-    # The name the caller sent with the write. The gateway does not verify it.
     actor: str
     action: str
     target: str
@@ -257,14 +256,11 @@ def list_admin_actions(
     limit: int,
     cursor: str | None = None,
 ) -> AdminActionsPage:
-    """One page of the manual admin writes the gateway recorded, newest first, created in [start, end).
-
-    `cursor` is the `next_cursor` of the page before. The gateway sets `next_cursor` on every full page, so the
-    page after the last full one can be empty. Each row's `before` and `after` records are not read.
-    """
+    """One page of the manual admin writes created in [start, end), newest first. Every full page has a
+    `next_cursor`, so the page after the last can be empty."""
     url, token = _config()
     params = {"limit": str(limit)}
-    # The gateway reads an empty value as no filter, so a filter with nothing in it sends no parameter.
+    # The gateway reads an empty value as no filter, so an empty filter sends no parameter.
     for name, value in (
         ("action_prefix", action_prefix),
         ("actor", actor),

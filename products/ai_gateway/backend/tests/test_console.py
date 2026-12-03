@@ -309,7 +309,7 @@ class TestAIGatewayChangeLog(BaseTest):
                     status="failed",
                     reason="Contract rate",
                 ),
-                # An action the change log has no name for, from a write that stored no target or reason.
+                # The change log has no name for this action, so its gateway name shows.
                 _admin_action(1, actor="anonymous", action="team.new_thing.set", target="", reason=""),
             ],
             next_cursor=None,
@@ -389,7 +389,6 @@ class TestAIGatewayChangeLog(BaseTest):
         assert response.status_code == 200
         content = unescape(response.content.decode())
         assert expected in content
-        # The filters stay, so staff can try again from the same page.
         assert 'value="staff@example.com"' in content
 
     def test_the_change_log_is_closed_to_staff_without_the_control_plane_flag(self) -> None:
