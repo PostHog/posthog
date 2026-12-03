@@ -96,6 +96,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
     INCOMPLETE_RUN_ERROR,
     IncompleteRunError,
     _refuse_incomplete_run,
+    complete_already_written_run,
     finalize_run,
     mark_job_completed,
     run_post_load_for_already_processed_batch,
@@ -1336,6 +1337,58 @@ class TestHistoryProjection:
         assert post_loads == expected_post_loads
         assert history_rows_at_completion == ([] if expected_history_rows is None else [expected_history_rows])
         assert staged is (rebuild_run is None)
+
+    @parameterized.expand(
+        [
+            (
+                "final_batch",
+                lambda signal, verify: finalize_run(
+                    signal,
+                    job=MagicMock(),
+                    schema=MagicMock(),
+                    delta_table_ref=MagicMock(),
+                    internal_schema=HogQLSchema(),
+                    verify_ownership=verify,
+                ),
+            ),
+            ("redelivered_final_batch", complete_already_written_run),
+        ]
+    )
+    @patch(f"{_RUN_COMPLETION}.BatchQueue.get_unfinished_earlier_batches_sync", return_value=_COMPLETE_RUN)
+    @patch(f"{_RUN_COMPLETION}.ExternalDataJob")
+    @patch(f"{_RUN_COMPLETION}.run_post_load_for_already_processed_batch", return_value=_POST_LOAD_RESULT)
+    @patch(f"{_RUN_COMPLETION}.run_post_load_operations", new_callable=AsyncMock, return_value=_POST_LOAD_RESULT)
+    @patch(f"{_RUN_COMPLETION}.publish_history_projection")
+    @patch(f"{_RUN_COMPLETION}.complete_run")
+    @patch(f"{_RUN_COMPLETION}.posthoganalytics")
+    def test_lease_lost_during_table_post_load_leaves_history_staging_alone(
+        self,
+        _name: str,
+        complete: Callable[[ExportSignalMessage, Callable[[], None]], None],
+        _analytics: MagicMock,
+        mock_complete: MagicMock,
+        mock_publish: MagicMock,
+        _post_load: AsyncMock,
+        _already_written_post_load: MagicMock,
+        _job_model: MagicMock,
+        _unfinished: MagicMock,
+    ) -> None:
+        checks = {"count": 0}
+
+        def verify_ownership() -> None:
+            checks["count"] += 1
+            if checks["count"] > 1:
+                raise _LeaseLost()
+
+        signal = ExportSignalMessage.from_dict(
+            _message(projections=[IDENTITY_PROJECTION, SCD2_PROJECTION], is_final_batch=True)
+        )
+        with pytest.raises(_LeaseLost):
+            complete(signal, verify_ownership)
+
+        # Publishing finalizes and clears staging that the new owner of the schema may be reading.
+        mock_publish.assert_not_called()
+        mock_complete.assert_not_called()
 
 
 class TestHistoryLaneFinalBatch:
