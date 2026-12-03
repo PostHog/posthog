@@ -1,5 +1,6 @@
 import { useValues } from 'kea'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { SceneExport } from 'scenes/sceneTypes'
 
 import { SceneContent } from '~/layout/scenes/components/SceneContent'
@@ -10,9 +11,11 @@ import { IngestionLimitBanner } from '../components/IngestionLimitBanner'
 import { RecordingsBlockBanner } from '../components/RecordingsBlockBanner'
 import { ReplayVisionFeedbackButton } from '../components/ReplayVisionFeedbackButton'
 import { replayVisionEmptyState } from '../emptyState/replayVisionEmptyState'
+import { CreateScannerButton } from './components/CreateScannerButton'
 import { FieldGuideBanner } from './components/FieldGuideBanner'
 import { HighlightFeedHeader } from './components/HighlightFeedHeader'
 import { HighlightFeedTab } from './components/HighlightFeedTab'
+import { QuillCreateScannerButton } from './components/QuillCreateScannerButton'
 import { VisionScannerRail } from './components/VisionScannerRail'
 import { highlightFeedLogic } from './highlightFeedLogic'
 import { visionHomeSceneLogic } from './visionHomeSceneLogic'
@@ -25,6 +28,7 @@ export const scene: SceneExport = {
 }
 
 export function VisionHomeScene(): JSX.Element {
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const { emptyReason, feedItems } = useValues(highlightFeedLogic)
 
     return (
@@ -33,7 +37,16 @@ export function VisionHomeScene(): JSX.Element {
                 name="Replay vision"
                 description="Set up AI scanners that automatically analyze new session recordings as they come in. Each result emits a queryable event."
                 resourceType={{ type: 'replay_vision' }}
-                actions={<ReplayVisionFeedbackButton />}
+                actions={
+                    <>
+                        <ReplayVisionFeedbackButton />
+                        {todayRailNav ? (
+                            <QuillCreateScannerButton acceptedLabel="New scanner" dataAttr="vision-scanner-create" />
+                        ) : (
+                            <CreateScannerButton acceptedLabel="New scanner" dataAttr="vision-scanner-create" />
+                        )}
+                    </>
+                }
             />
 
             <IngestionLimitBanner />

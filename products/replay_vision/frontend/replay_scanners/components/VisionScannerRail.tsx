@@ -137,7 +137,7 @@ export function VisionScannerRail({
                         <li className="rounded-lg border border-dashed border-accent bg-accent-highlight-secondary p-1">
                             <CreateScannerButton
                                 acceptedLabel="New scanner"
-                                dataAttr="vision-scanner-create"
+                                dataAttr="vision-home-rail-new-scanner"
                                 type="tertiary"
                                 fullWidth
                                 className="min-h-12 font-semibold text-accent"

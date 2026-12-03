@@ -20,7 +20,7 @@ import { HighlightFeedEmptyState } from './HighlightFeedEmptyState'
  * Columns follow the scene's width, so cards stay a similar size and a wide window fills with them rather than empty margin.
  * A narrow window keeps two cards across, and a wide laptop window gets three.
  */
-const FEED_GRID = 'grid grid-cols-1 items-start gap-4 @[44rem]:grid-cols-2 @[72rem]:grid-cols-3 @[120rem]:grid-cols-4'
+const FEED_GRID = 'grid grid-cols-1 items-start gap-4 @[44rem]:grid-cols-2 @[72rem]:grid-cols-3'
 
 const POSTER_WAIT_CAP_MS = 10000
 const SKIP_POSTER_WAIT = inStorybookTestRunner()
