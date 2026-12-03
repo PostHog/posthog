@@ -56,7 +56,12 @@ describe('SendFromCodeSnippet', () => {
         expect(snippet).toHaveTextContent(`curl -X POST ${backendHost ?? 'http://localhost'}/api/projects/`)
 
         const link = new URL((screen.getByText('project secret API key').closest('a') as HTMLAnchorElement).href)
-        expect(link.pathname).toMatch(/\/settings\/project-secret-api-keys$/)
+        // In OAuth mode the shared Link renders no project prefix; the copied prompt below names the project in every mode.
+        expect(link.pathname).toBe(
+            backendHost
+                ? '/settings/project-secret-api-keys'
+                : `/project/${MOCK_DEFAULT_TEAM.id}/settings/project-secret-api-keys`
+        )
         expect(link.search).toBe('?preset=transactional_email')
 
         let copied = ''
@@ -73,7 +78,7 @@ describe('SendFromCodeSnippet', () => {
         await waitFor(() => expect(copied).toMatch(/create one at \S+ and/))
         const prompt = new URL(copied.match(/create one at (\S+) and/)![1])
         expect(prompt.origin).toBe(backendHost ?? 'http://localhost')
-        expect(prompt.pathname).toMatch(/\/settings\/project-secret-api-keys$/)
+        expect(prompt.pathname).toBe(`/project/${MOCK_DEFAULT_TEAM.id}/settings/project-secret-api-keys`)
         expect(prompt.search).toBe('?preset=transactional_email')
     })
 })

@@ -47,8 +47,8 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
-// An HTTP fake of the key endpoint for the default project. Like the API, it refuses scopes outside the project
-// secret key allowlist and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
+// An HTTP fake of the key endpoint for the default project. Like the API, it refuses a blank or taken label and scopes
+// outside the project secret key allowlist, and keeps only the label and scopes of a new key. The key list answers once `keysLoad` settles.
 const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> = Promise.resolve()): void => {
     const keysPath = `/api/projects/${MOCK_DEFAULT_TEAM.project_id}/project_secret_api_keys`
     useMocks({
@@ -62,6 +62,9 @@ const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[], keysLoad: Promise<void> 
             [keysPath]: async ({ request }) => {
                 const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
                 const allowed: readonly string[] = PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION
+                if (!label?.trim() || keys.some((key) => key.label === label)) {
+                    return [400, { attr: 'label', detail: 'Invalid label.' }]
+                }
                 if (scopes.length === 0 || !scopes.every((scope) => allowed.includes(scope))) {
                     return [400, { attr: 'scopes', detail: 'Invalid scope.' }]
                 }
@@ -338,6 +341,7 @@ describe('<ProjectSecretAPIKeys />', () => {
                 expect(screen.getByText('Send transactional email')).toBeInTheDocument()
                 fireEvent.click(screen.getByText('Create key'))
                 const createdRow = (await screen.findByText('transactional_email:write')).closest('tr')!
+                expect(within(createdRow).getByText('Send transactional email')).toBeInTheDocument()
                 expect(
                     within(createdRow)
                         .getAllByText(/^[a-z_]+:(read|write)$/)
