@@ -4,7 +4,6 @@ import { LemonBanner, LemonButton, Spinner } from '@posthog/lemon-ui'
 
 import { ImportWizardStepActions } from './ImportWizardStepActions'
 import { ImportWizardStepHeading } from './ImportWizardStepHeading'
-import { previewFailedMessage } from './sentryMigrationFormat'
 import { sentryMigrationLogic } from './sentryMigrationLogic'
 import { SentryMigrationProjectPicker } from './SentryMigrationProjectPicker'
 
@@ -16,7 +15,7 @@ export function SentryProjectStep(): JSX.Element {
         items,
         itemsLoading,
         previewFailed,
-        previewThrottled,
+        previewFailureMessage,
         omittedFilterNames,
     } = useValues(sentryMigrationLogic)
     const { disconnect, loadPreview, goToNextStep, goToPreviousStep } = useActions(sentryMigrationLogic)
@@ -55,7 +54,7 @@ export function SentryProjectStep(): JSX.Element {
                                 'data-attr': 'error-tracking-sentry-migration-retry-preview',
                             }}
                         >
-                            {previewFailedMessage(previewThrottled)}
+                            {previewFailureMessage}
                         </LemonBanner>
                     ) : items === null ? (
                         <Spinner />

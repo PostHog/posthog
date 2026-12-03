@@ -23,6 +23,7 @@ import { rateLimitConfigLogic } from '../rate_limit/rateLimitConfigLogic'
 import { rulesLogic } from '../rules/rulesLogic'
 import { ErrorTrackingRuleType } from '../rules/types'
 import type { ImportWizardStepperStep } from './ImportWizardStepper'
+import { type SentryMigrationThrottle, describePreviewFailure } from './sentryMigrationFormat'
 import {
     type SentryImportPlan,
     buildImportPlan,
@@ -41,6 +42,12 @@ export const SENTRY_CLOUD_URL = 'https://sentry.io'
  */
 function isOmittedInboundFilter(item: SentryMigrationItemApi): boolean {
     return item.category === 'inbound_filter' && item.fit === 'unsupported'
+}
+
+// Reads only the delay-seconds form of Retry-After, because that is the form DRF throttles send.
+function retryAfterSeconds(error: { headers?: Headers } | undefined): number | null {
+    const retryAfter = error?.headers?.get('Retry-After')
+    return retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) : null
 }
 
 export type ImportSource = 'sentry'
@@ -107,7 +114,8 @@ export interface sentryMigrationLogicValues {
     itemsLoading: boolean
     omittedFilterNames: string[]
     previewFailed: boolean
-    previewThrottled: boolean
+    previewFailureMessage: string
+    previewThrottle: SentryMigrationThrottle | null
     projects: SentryProjectApi[] | null
     projectsByOrganization: SentryOrganizationProjects[]
     projectsLoading: boolean
@@ -232,6 +240,7 @@ export interface sentryMigrationLogicMeta {
         projectsByOrganization: (projects: SentryProjectApi[] | null) => SentryOrganizationProjects[]
         importPlan: (items: SentryMigrationItemApi[] | null, selectedItemIds: string[]) => SentryImportPlan
         steps: (items: SentryMigrationItemApi[] | null) => ImportWizardStepperStep<ImportWizardStep>[]
+        previewFailureMessage: (previewThrottle: SentryMigrationThrottle | null) => string
     }
 }
 
@@ -331,17 +340,23 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
             {
                 applyImport: async () => {
                     const project = values.selectedProject
-                    if (!project || values.selectedItemIds.length === 0) {
+                    const itemIds = values.selectedItemIds
+                    if (!project || itemIds.length === 0) {
                         return null
                     }
-                    return await errorTrackingSentryMigrationApplyCreate(String(values.currentTeamId), {
+                    const response = await errorTrackingSentryMigrationApplyCreate(String(values.currentTeamId), {
                         auth_token: values.authToken,
                         base_url: values.baseUrl,
                         organization_slug: project.organization_slug,
                         project_slug: project.project_slug,
                         region_url: project.region_url,
-                        item_ids: values.selectedItemIds,
+                        item_ids: itemIds,
                     })
+                    // Mark the sent IDs, because the user can change the selection or the project during the request.
+                    if (values.selectedProjectKey === sentryProjectKey(project)) {
+                        actions.markItemsImported(itemIds)
+                    }
+                    return response
                 },
             },
         ],
@@ -440,15 +455,16 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
                 resetWizard: () => false,
             },
         ],
-        previewThrottled: [
-            false,
+        previewThrottle: [
+            null as SentryMigrationThrottle | null,
             {
-                loadProjects: () => false,
-                loadPreview: () => false,
-                loadPreviewFailure: (_, { errorObject }) => errorObject?.status === 429,
-                selectProject: () => false,
-                disconnect: () => false,
-                resetWizard: () => false,
+                loadProjects: () => null,
+                loadPreview: () => null,
+                loadPreviewFailure: (_, { errorObject }) =>
+                    errorObject?.status === 429 ? { retryAfterSeconds: retryAfterSeconds(errorObject) } : null,
+                selectProject: () => null,
+                disconnect: () => null,
+                resetWizard: () => null,
             },
         ],
         selectedItemIds: [
@@ -495,6 +511,10 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
             (s) => [s.items],
             (items: SentryMigrationItemApi[] | null): ImportWizardStepperStep<ImportWizardStep>[] => wizardSteps(items),
         ],
+        previewFailureMessage: [
+            (s) => [s.previewThrottle],
+            (previewThrottle: SentryMigrationThrottle | null): string => describePreviewFailure(previewThrottle),
+        ],
     }),
 
     listeners(({ actions, values }) => ({
@@ -530,7 +550,6 @@ export const sentryMigrationLogic = kea<sentryMigrationLogicType>([
             rulesLogic.findMounted({ ruleType: ErrorTrackingRuleType.Suppression })?.actions.loadRules()
             rateLimitConfigLogic.findMounted()?.actions.loadConfig()
             builtInFiltersLogic.findMounted()?.actions.loadBuiltInFilters()
-            actions.markItemsImported(values.selectedItemIds)
         },
         // Only a new preview has item IDs that match Sentry again, and no other control in the wizard reloads it.
         applyImportFailure: ({ errorObject }) => {

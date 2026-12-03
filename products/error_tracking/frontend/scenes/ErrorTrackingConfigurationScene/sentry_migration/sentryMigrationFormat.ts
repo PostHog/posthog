@@ -58,10 +58,25 @@ export function importButtonLabel(selectedCount: number): string {
     return selectedCount === 1 ? 'Import 1 setting' : `Import ${selectedCount} settings`
 }
 
-export function previewFailedMessage(throttled: boolean): string {
-    return throttled
-        ? 'Too many requests to Sentry in a short time. Wait a minute, then try again.'
-        : "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."
+/** A throttled request to the import endpoint, with the wait from its `Retry-After` header when it has one. */
+export interface SentryMigrationThrottle {
+    retryAfterSeconds: number | null
+}
+
+function formatWait(seconds: number): string {
+    if (seconds < 60) {
+        return seconds <= 1 ? '1 second' : `${seconds} seconds`
+    }
+    const minutes = Math.ceil(seconds / 60)
+    return minutes === 1 ? '1 minute' : `${minutes} minutes`
+}
+
+export function describePreviewFailure(throttle: SentryMigrationThrottle | null): string {
+    if (!throttle) {
+        return "Couldn't load this project from Sentry. Try again. If it keeps failing, the token may have expired, so go back and use another token."
+    }
+    const retry = throttle.retryAfterSeconds === null ? 'later' : `in ${formatWait(throttle.retryAfterSeconds)}`
+    return `Too many requests to Sentry in a short time. Try again ${retry}.`
 }
 
 /** One readable row per condition of a flat suppression rule, in the words the rule editor uses. */

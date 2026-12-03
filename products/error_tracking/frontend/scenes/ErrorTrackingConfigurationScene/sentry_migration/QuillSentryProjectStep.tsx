@@ -5,7 +5,6 @@ import { Button, Item, ItemActions, ItemContent, ItemDescription, Spinner, Text 
 import { QuillImportWizardStepActions } from './QuillImportWizardStepActions'
 import { QuillImportWizardStepHeading } from './QuillImportWizardStepHeading'
 import { QuillSentryMigrationProjectPicker } from './QuillSentryMigrationProjectPicker'
-import { previewFailedMessage } from './sentryMigrationFormat'
 import { sentryMigrationLogic } from './sentryMigrationLogic'
 
 export function QuillSentryProjectStep(): JSX.Element {
@@ -16,7 +15,7 @@ export function QuillSentryProjectStep(): JSX.Element {
         items,
         itemsLoading,
         previewFailed,
-        previewThrottled,
+        previewFailureMessage,
         omittedFilterNames,
     } = useValues(sentryMigrationLogic)
     const { disconnect, loadPreview, goToNextStep, goToPreviousStep } = useActions(sentryMigrationLogic)
@@ -55,7 +54,7 @@ export function QuillSentryProjectStep(): JSX.Element {
                     ) : previewFailed ? (
                         <Item tone="destructive" size="sm">
                             <ItemContent>
-                                <ItemDescription>{previewFailedMessage(previewThrottled)}</ItemDescription>
+                                <ItemDescription>{previewFailureMessage}</ItemDescription>
                             </ItemContent>
                             <ItemActions>
                                 <Button
