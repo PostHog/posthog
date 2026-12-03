@@ -57,7 +57,7 @@ from products.tasks.backend.models import (
 )
 from products.tasks.backend.prompts import WIZARD_HEAD_BRANCH_PLACEHOLDER, build_wizard_pr_agent_prompt
 from products.tasks.backend.run_options import run_options_record
-from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, TaskOptions
 from products.tasks.backend.task_profiles import USER
 
 SIGNAL_REPORT_PROFILE = get_task_profile("signals.custom_agent")
@@ -2217,7 +2217,11 @@ class TestFacadeReadsAndMappers(TestCase):
         )
 
         task = Task.objects.get(id=created if isinstance(created, UUID) else created.task_id)
-        self.assertEqual((task.repositories, task.options), (["posthog/posthog"], run_options_record(options)))
+        run_states = TaskRun.objects.filter(task=task).values_list("state", flat=True)
+        recorded = {key: value for state in run_states for key, value in TaskOptions.settings_of(state).items()}
+        self.assertEqual(
+            (task.repositories, task.options), (["posthog/posthog"], {**run_options_record(options), **recorded})
+        )
 
     @parameterized.expand([("create_and_run_task",), ("create_task_without_run",)])
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
@@ -3046,7 +3050,8 @@ class TestApplyTaskRunModelConfig(TestCase):
         send_mock.return_value = MagicMock(success=True)
         run = self._run()
 
-        applied = self._apply(run, model="claude-fable-5", reasoning_effort="xhigh")
+        with self.captureOnCommitCallbacks(execute=True):
+            applied = self._apply(run, model="claude-fable-5", reasoning_effort="xhigh")
 
         self.assertTrue(applied)
         self.assertEqual(
@@ -3056,6 +3061,8 @@ class TestApplyTaskRunModelConfig(TestCase):
         run.refresh_from_db()
         self.assertEqual(run.state["model"], "claude-fable-5")
         self.assertEqual(run.state["reasoning_effort"], "xhigh")
+        options = Task.objects.get(pk=run.task_id).options
+        self.assertEqual((options["model"], options["reasoning_effort"]), ("claude-fable-5", "xhigh"))
 
     @patch("products.tasks.backend.logic.services.agent_command.send_set_config_option")
     def test_a_rejected_model_leaves_the_effort_alone(self, send_mock):

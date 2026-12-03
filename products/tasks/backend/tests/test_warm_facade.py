@@ -46,7 +46,7 @@ from products.tasks.backend.models import (
     TaskRun,
 )
 from products.tasks.backend.redis import get_tasks_cache
-from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, TaskOptions
 from products.tasks.backend.task_profiles import USER
 
 FACADE = "products.tasks.backend.facade.api"
@@ -2581,6 +2581,15 @@ class TestRunTaskWarmActivation(APIBaseTest):
         log_started.assert_called_once_with(run, [live.id])
         run.refresh_from_db()
         assert "await_user_message" not in run.state
+
+    def test_a_delivered_first_message_records_the_run_settings_on_the_task(self) -> None:
+        task, run = self._warm_run()
+        waiting = Task.objects.get(pk=task.pk).options
+
+        facade.activate_warm_task_run(run.id)
+
+        run.refresh_from_db()
+        assert (waiting, Task.objects.get(pk=task.pk).options) == (None, TaskOptions.settings_of(run.state))
 
     def test_falls_back_to_description_when_no_pending_message(self):
         task, run = self._warm_run()

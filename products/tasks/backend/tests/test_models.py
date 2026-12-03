@@ -59,7 +59,7 @@ from products.tasks.backend.models import (
     bump_task_activity,
 )
 from products.tasks.backend.run_options import run_options_record
-from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, TaskOptions
 from products.tasks.backend.task_profiles import USER
 
 SCOUT_PROFILE = get_task_profile("signals.scout")
@@ -254,7 +254,10 @@ class TestTask(TestCase):
         from_options.refresh_from_db()
 
         self.assertEqual(_task_settings(from_options), _task_settings(legacy))
-        self.assertEqual((legacy.options, from_options.options), (None, run_options_record(options)))
+        recorded = TaskOptions.settings_of(TaskRun.objects.get(task=from_options).state)
+        self.assertEqual(
+            (legacy.options, from_options.options), (recorded, {**run_options_record(options), **recorded})
+        )
 
     @parameterized.expand(
         [
@@ -1829,6 +1832,27 @@ class TestTaskRun(TestCase):
         self.assertEqual(run.ownership_version, ownership_version)
         self.assertEqual(run.stored_ownership_version, ownership_version)
         self.assertTrue(run.matches_task_ownership(self.task))
+
+    @parameterized.expand(
+        [
+            ("a_started_run", {}, True),
+            ("a_warm_run_still_waiting_for_its_first_message", {"await_user_message": True}, False),
+        ]
+    )
+    def test_create_run_records_its_settings_on_the_task(self, _name, extra_state, recorded):
+        run = self.task.create_run(extra_state={"reasoning_effort": "high", **extra_state})
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.options, TaskOptions.settings_of(run.state) if recorded else None)
+
+    def test_a_later_setting_change_reaches_the_task_once_committed(self):
+        run = self.task.create_run()
+
+        with self.captureOnCommitCallbacks(execute=True):
+            TaskRun.update_state_atomic(run.id, updates={"reasoning_effort": "low", "sandbox_id": "sb-1"})
+
+        self.task.refresh_from_db()
+        self.assertEqual(self.task.options["reasoning_effort"], "low")
 
     def test_ownership_version_read_makes_no_query_when_the_column_is_not_loaded(self):
         self.task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "owner"}

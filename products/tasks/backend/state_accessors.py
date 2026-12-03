@@ -1,4 +1,4 @@
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -9,6 +9,18 @@ if TYPE_CHECKING:
 
 TASK_OWNERSHIP_VERSION_STATE_KEY = "task_ownership_version"
 OWNERSHIP_VERSION_FIELD = "stored_ownership_version"
+WARM_RUN_STATE_KEY = "await_user_message"
+INHERITED_SETTINGS = {
+    "adapter": "runtime_adapter",
+    "model": "model",
+    "reasoning_effort": "reasoning_effort",
+    "context_window": "context_window",
+    "fast_mode": "fast_mode",
+    "permission_mode": "initial_permission_mode",
+    "pr_authorship_mode": "pr_authorship_mode",
+    "auto_publish": "auto_publish",
+    "sandbox_template": "sandbox_template",
+}
 
 
 class OwnershipVersion:
@@ -41,3 +53,30 @@ class OwnershipVersion:
         if version is not None:
             run_state[TASK_OWNERSHIP_VERSION_STATE_KEY] = version
         return version
+
+
+class TaskOptions:
+    @staticmethod
+    def settings_of(run_state: Mapping[str, Any] | None) -> dict[str, Any]:
+        state = run_state or {}
+        return {option: state.get(state_key) for option, state_key in INHERITED_SETTINGS.items()}
+
+    @staticmethod
+    def merged(options: Mapping[str, Any] | None, run_state: Mapping[str, Any] | None) -> dict[str, Any]:
+        return {**(options or {}), **TaskOptions.settings_of(run_state)}
+
+    @staticmethod
+    def is_waiting_warm_run(run_state: Mapping[str, Any] | None) -> bool:
+        return (run_state or {}).get(WARM_RUN_STATE_KEY) is True
+
+    @staticmethod
+    def inherited_state(
+        task: "Task", run_state: Mapping[str, Any] | None, *, settings: Collection[str] = tuple(INHERITED_SETTINGS)
+    ) -> dict[str, Any]:
+        state = dict(run_state or {})
+        if "options" not in task.get_deferred_fields():
+            recorded = task.options or {}
+            from_run = TaskOptions.settings_of(state)
+            if any(recorded.get(option) != from_run[option] for option in settings):
+                observe_state_shadow_mismatch(key="options", model="task")
+        return state

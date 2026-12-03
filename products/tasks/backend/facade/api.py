@@ -189,6 +189,7 @@ from products.tasks.backend.logic.services.space_setup import (
     space_setup_task_title,
 )
 from products.tasks.backend.logic.services.state_backfill import (
+    backfill_task_options as backfill_task_options,
     backfill_task_ownership_version as backfill_task_ownership_version,
 )
 from products.tasks.backend.logic.services.unattended_plan import (
@@ -273,7 +274,7 @@ from products.tasks.backend.stale_runs import (
     reopen_swept_runs,
     runs_to_sweep,
 )
-from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, OwnershipVersion
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, OwnershipVersion, TaskOptions
 from products.tasks.backend.storage import (
     TaskRunLog as TaskRunLog,
     read_run_log,
@@ -375,6 +376,7 @@ __all__ = [
     "append_imported_task_run_log",
     "append_task_run_log",
     "attach_task_run_input_files",
+    "backfill_task_options",
     "backfill_task_ownership_version",
     "create_imported_task",
     "create_imported_task_run",
@@ -2705,6 +2707,7 @@ def activate_warm_task_run(run_id: str | UUID) -> None:
             return
         run.state.pop("await_user_message", None)
         run.save(update_fields=["state", "updated_at"])
+        Task.sync_options_from_latest_run(task.id)
         task.observe_run_started_beside_live_runs(run)
 
 
@@ -10086,6 +10089,7 @@ def _deliver_warm_run_message(
             activated_run.state.pop("await_user_message", None)
             activated_run.state["warm_activated"] = True
             activated_run.save(update_fields=["state", "updated_at"])
+            Task.sync_options_from_latest_run(task.id)
             task.observe_run_started_beside_live_runs(activated_run)
     except WarmRunActivationUnavailable as error:
         log = logger.info if error.retry_token else logger.warning
@@ -10501,7 +10505,7 @@ def warm_task_resume_sandbox(
     if not latest_is_expected_source and not latest_is_expected_warm and not latest_is_released_warm:
         return None
 
-    previous_state = parse_run_state(previous_run.state)
+    previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state))
     if previous_state.run_source == RunSource.AGENT or previous_state.model_access.kind == "own-subscription":
         return None
     resolved_runtime_adapter = runtime_adapter or previous_state.runtime_adapter
@@ -10761,7 +10765,7 @@ def run_task(
                     detail="This run belongs to a previous task owner. Start a new run instead.",
                 )
             )
-        previous_state = parse_run_state(previous_run.state)
+        previous_state = parse_run_state(TaskOptions.inherited_state(task, previous_run.state))
         if previous_state.run_source == RunSource.AGENT:
             run_source = RunSource.AGENT
         previous_branch = previous_state.pr_base_branch

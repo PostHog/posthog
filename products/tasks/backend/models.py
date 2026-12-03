@@ -5,6 +5,7 @@ import json
 import uuid
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, Optional, cast
 
 from django.db.models.signals import post_delete, post_save, pre_delete
@@ -88,7 +89,7 @@ from products.tasks.backend.metrics import (
 from products.tasks.backend.pr_urls import read_pr_urls
 from products.tasks.backend.redis import dedicated_stream_configured, run_uses_dedicated_stream
 from products.tasks.backend.run_options import RunSettings, apply_run_options, run_options_record, validate_run_options
-from products.tasks.backend.state_accessors import OwnershipVersion
+from products.tasks.backend.state_accessors import OwnershipVersion, TaskOptions
 from products.tasks.backend.storage import TaskRunLog, append_jsonl_object, read_run_log
 from products.tasks.backend.task_sources import apply_task_source, idempotency_key_startswith_q
 
@@ -1045,6 +1046,30 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     def ownership_version(self) -> str | None:
         return OwnershipVersion.of(self)
 
+    def record_run_settings(self, run_state: dict[str, Any] | None) -> bool:
+        options = TaskOptions.merged(self.options, run_state)
+        if options == self.options:
+            return False
+        Task.objects.filter(pk=self.pk).update(options=options)
+        self.options = options
+        return True
+
+    @classmethod
+    def sync_options_from_latest_run(cls, task_id: str | uuid.UUID) -> bool:
+        with transaction.atomic():
+            task = (
+                cls.objects.select_for_update(no_key=True).only("id", "team_id", "options").filter(id=task_id).first()
+            )
+            if task is None:
+                return False
+            run_states = (
+                TaskRun.objects.filter(task_id=task.id, team_id=task.team_id)
+                .exclude(state__contains={"await_user_message": True})
+                .order_by("-created_at", "-id")
+                .values_list("state", flat=True)[:1]
+            )
+            return any(task.record_run_settings(run_state) for run_state in run_states)
+
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
         default preferences when the caller pinned none.
@@ -1245,6 +1270,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             # A workflow task's later runs must keep the connector allowlist selected by the workflow.
             if carry_config_snapshot and previous_state.get("config_snapshot"):
                 state["config_snapshot"] = previous_state["config_snapshot"]
+            if carry_sandbox_template and previous_state:
+                previous_state = TaskOptions.inherited_state(task, previous_state, settings=("sandbox_template",))
             # Later runs keep the image the task was first provisioned with.
             if carry_sandbox_template and previous_state.get("sandbox_template"):
                 state["sandbox_template"] = previous_state["sandbox_template"]
@@ -1355,6 +1382,8 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 stored_ownership_version=OwnershipVersion.read(state),
                 branch=branch,
             )
+            if not TaskOptions.is_waiting_warm_run(state) and task.record_run_settings(state):
+                self.options = task.options
             if (
                 task.origin_product == Task.OriginProduct.SIGNAL_REPORT
                 and effective_environment == TaskRun.Environment.CLOUD
@@ -3116,7 +3145,13 @@ class TaskRun(models.Model):
             locked_task_run = cls.objects.select_for_update().get(id=run_id)
             state = dict(locked_task_run.state or {})
             previous_sandbox = (state.get("sandbox_id"), state.get("sandbox_backend", "modal"))
+            previous_settings = (TaskOptions.settings_of(state), TaskOptions.is_waiting_warm_run(state))
             mutator(state)
+            if not TaskOptions.is_waiting_warm_run(state) and previous_settings != (
+                TaskOptions.settings_of(state),
+                False,
+            ):
+                transaction.on_commit(partial(Task.sync_options_from_latest_run, locked_task_run.task_id))
             if previous_sandbox != (state.get("sandbox_id"), state.get("sandbox_backend", "modal")):
                 cls.revoke_agent_egress_registrations(run_id, reason="sandbox_changed")
             locked_task_run.state = state
