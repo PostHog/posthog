@@ -25,6 +25,7 @@ from products.ai_observability.backend.logic.evaluations.overview_queries import
 )
 from products.ai_observability.backend.logic.evaluations.pass_filters import build_pass_rules
 from products.ai_observability.backend.logic.evaluations.period import (
+    PERIOD_TOO_LONG_CODE,
     InvalidPeriodError,
     OverviewPeriod,
     PeriodBounds,
@@ -43,6 +44,7 @@ PERIOD = OverviewPeriod(
 
 
 NEW_YORK = ZoneInfo("America/New_York")
+UTC_ZONE = ZoneInfo("UTC")
 
 
 def _midnight(day: int) -> datetime:
@@ -97,6 +99,77 @@ def test_period_from_request(
     with pytest.raises(InvalidPeriodError) as raised:
         PeriodBounds.from_request(date_from, date_to, NEW_YORK)
     assert (raised.value.field or "out of range") == error
+
+
+RESOLVED_AT = datetime(2026, 10, 22, 10, 30, 15, tzinfo=UTC)
+
+
+def _day(day: date, tz: ZoneInfo = UTC_ZONE) -> datetime:
+    return datetime.combine(day, datetime.min.time(), tz)
+
+
+@parameterized.expand(
+    [
+        ("last 7 days is the 7 whole days ending today", "-7d", None, date(2026, 10, 16), date(2026, 10, 23)),
+        ("last 2 weeks is the 14 whole days ending today", "-2w", None, date(2026, 10, 9), date(2026, 10, 23)),
+        ("last 90 days fits the limit", "-90d", None, date(2026, 7, 25), date(2026, 10, 23)),
+        (
+            "last 24 hours is exact instants up to the current minute",
+            "-24h",
+            None,
+            datetime(2026, 10, 21, 10, 30, tzinfo=UTC),
+            datetime(2026, 10, 22, 10, 30, tzinfo=UTC),
+        ),
+        (
+            "exact instants stay exact",
+            "2026-10-21T10:30:00Z",
+            "2026-10-22T10:30:00Z",
+            datetime(2026, 10, 21, 10, 30, tzinfo=UTC),
+            datetime(2026, 10, 22, 10, 30, tzinfo=UTC),
+        ),
+        ("this month is whole days from its first day", "mStart", None, date(2026, 10, 1), date(2026, 10, 23)),
+        ("yesterday is that whole day", "-1dStart", "-1dEnd", date(2026, 10, 21), date(2026, 10, 22)),
+        ("last week starts on the project's first day", "-1wStart", "-1wEnd", date(2026, 10, 12), date(2026, 10, 19)),
+        ("a relative start with an end is the day it falls on", "-7d", "-1d", date(2026, 10, 15), date(2026, 10, 22)),
+        ("dates are whole days", "2026-10-01", "2026-10-02", date(2026, 10, 1), date(2026, 10, 3)),
+        ("no bounds is the last 14 days", None, None, date(2026, 10, 9), date(2026, 10, 23)),
+    ]
+)
+def test_period_resolve(
+    _name: str,
+    date_from: str | None,
+    date_to: str | None,
+    start: date | datetime,
+    end: date | datetime,
+) -> None:
+    period = PeriodBounds.resolve(date_from, date_to, UTC_ZONE, RESOLVED_AT, week_start_day=1)
+
+    expected = [bound if isinstance(bound, datetime) else _day(bound) for bound in (start, end)]
+    assert [period.start, period.end] == expected
+
+
+def test_period_resolve_reads_relative_days_in_the_project_timezone() -> None:
+    # 10:30 UTC on October 22 is already October 23 in Kiritimati, 14 hours ahead.
+    kiritimati = ZoneInfo("Pacific/Kiritimati")
+
+    period = PeriodBounds.resolve("-7d", None, kiritimati, RESOLVED_AT, week_start_day=0)
+
+    assert (period.start, period.end) == (_day(date(2026, 10, 17), kiritimati), _day(date(2026, 10, 24), kiritimati))
+
+
+@parameterized.expand(
+    [
+        ("all time", "all", None, "date_from", PERIOD_TOO_LONG_CODE),
+        ("180 days", "-180d", None, "date_from", PERIOD_TOO_LONG_CODE),
+        ("a malformed start", "last week", None, "date_from", None),
+        ("a malformed end", "-7d", "2026-13-01", "date_to", None),
+    ]
+)
+def test_period_resolve_refuses(_name: str, date_from: str, date_to: str | None, field: str, code: str | None) -> None:
+    with pytest.raises(InvalidPeriodError) as raised:
+        PeriodBounds.resolve(date_from, date_to, UTC_ZONE, RESOLVED_AT, week_start_day=0)
+
+    assert (raised.value.field, raised.value.code) == (field, code)
 
 
 class TestEvaluationsOverviewQueries(ClickhouseTestMixin, BaseTest):
@@ -214,7 +287,7 @@ class TestEvaluationsOverviewQueries(ClickhouseTestMixin, BaseTest):
             self.team,
             None,
             [str(judge.id)],
-            evaluations_period(self.team, date(2026, 3, 9), date(2026, 3, 10)),
+            evaluations_period(self.team, "2026-03-09", "2026-03-10"),
         )
 
         [row] = overview.evaluations
@@ -238,7 +311,7 @@ class TestEvaluationsOverviewQueries(ClickhouseTestMixin, BaseTest):
             self.team,
             None,
             [str(judge.id)],
-            evaluations_period(self.team, date(2026, 3, 8), date(2026, 3, 11)),
+            evaluations_period(self.team, "2026-03-08", "2026-03-11"),
         )
 
         [row] = overview.evaluations
@@ -307,6 +380,26 @@ class TestEvaluationsOverviewQueries(ClickhouseTestMixin, BaseTest):
 
         assert overview.evaluations[0].graded_count == 1
         assert len(runs.results) == 1
+
+    @time_machine.travel(datetime(2026, 3, 12, 12, 0, tzinfo=UTC), tick=False)
+    def test_rows_keep_their_order_and_carry_their_urgency_rank(self) -> None:
+        busy = self._judge()
+        silent = self._judge()
+        silent.enabled = True
+        silent.save()
+        # An evaluation created after the period could not have run in it, so this one predates it.
+        Evaluation.objects.filter(id=silent.id).update(created_at=datetime(2026, 3, 1, tzinfo=UTC))
+        self._run(busy, "2026-03-11T10:00:00Z", **{"$ai_evaluation_result": True})
+        flush_persons_and_events()
+
+        overview = get_evaluations_overview(
+            self.team,
+            None,
+            [str(busy.id), str(silent.id)],
+            evaluations_period(self.team, "2026-03-10", "2026-03-11"),
+        )
+
+        assert {row.id: row.urgency_rank for row in overview.evaluations} == {str(busy.id): 1, str(silent.id): 0}
 
     def test_query_size_does_not_grow_with_the_number_of_evaluations(self) -> None:
         def printed_size(count: int) -> int:

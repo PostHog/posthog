@@ -712,6 +712,14 @@ def test_ignores_clickhouse_cte_materialization_hint() -> None:
             "(CAST(CASE WHEN (1 = 1) THEN ('' IS NULL OR '' = '') ELSE ('a' IS NOT NULL AND 'a' <> '') END AS INTEGER) + 1)",
         ),
         (
+            "if(id > 0, 1, user_id = 'a')",
+            'CASE WHEN ("users"."id" > 0) THEN 1 ELSE CAST(("users"."user_id" = \'a\') AS INTEGER) END',
+        ),
+        (
+            "multiIf(id > 0, 1, id < 0, match(user_id, 'a'), 0)",
+            'THEN 1 WHEN ("users"."id" < 0) THEN CAST(regexp_like("users"."user_id", \'a\') AS INTEGER) ELSE 0 END',
+        ),
+        (
             "coalesce(empty(''), empty('a')) + 1",
             "(CAST(coalesce(('' IS NULL OR '' = ''), ('a' IS NULL OR 'a' = '')) AS INTEGER) + 1)",
         ),
@@ -984,6 +992,12 @@ def _shared_projection_chain(depth: int) -> str:
             6,
         ),
         ("SELECT toDecimal(id, 5) AS share, multiplyDecimal(amount, share) FROM ledger", 5),
+        ("SELECT multiplyDecimal(toDecimal(-1.0, 4), roundBankers(multiplyDecimal(amount, rate), 2)) FROM ledger", 8),
+        ("SELECT multiplyDecimal(round(amount, 1), toDecimal(1, 1)) FROM ledger", 2),
+        ("SELECT multiplyDecimal(rate - coalesce(amount, 0), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(amount + 1, amount) FROM ledger", 2),
+        ("SELECT multiplyDecimal(if(id > 0, amount - rate, least(amount, rate - amount)), amount) FROM ledger", 8),
+        ("SELECT multiplyDecimal(greatest(amount, toDecimal(1, 4)), amount) FROM ledger", 4),
     ],
 )
 def test_multiply_decimal_takes_the_largest_operand_scale(query: str, scale: int) -> None:
@@ -1231,6 +1245,18 @@ def test_regex_character_classes_keep_clickhouse_meaning(pattern: str, expected:
             "TRY_CAST(truncate(",
         ),
         ("SELECT toInt(toDecimal(id, 2)) FROM users", "TRY_CAST(truncate(element_at(", "TRY_CAST(truncate(CAST("),
+        (
+            "SELECT toDecimal(-1.125, 2)",
+            "TRY_CAST(TRY_CAST(truncate(IF(typeof(__hogql_accurate_cast_value) = 'real', "
+            "CAST(__hogql_accurate_cast_value AS REAL) * REAL '1e2', "
+            "CAST(__hogql_accurate_cast_value AS DOUBLE) * DOUBLE '1e2')) AS BIGINT) * DECIMAL '0.01'",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
+        (
+            "SELECT toDecimal(user_id, 2) FROM users",
+            "truncate(TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 18)), 2)",
+            "TRY_CAST(__hogql_accurate_cast_value AS DECIMAL(38, 2))",
+        ),
         (
             "SELECT toDecimal(1 / 0, 8)",
             "BETWEEN DECIMAL '-92233720368.54775808' AND DECIMAL '92233720368.54775807'",
@@ -3677,11 +3703,39 @@ def test_lowers_lag_in_frame_when_the_offset_is_inside_the_frame() -> None:
 
 
 @pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        (
+            "SELECT row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT rank() OVER (ORDER BY created_at RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'rank() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT dense_rank() OVER (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM users",
+            'row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+        (
+            "SELECT first_value(user_id) OVER w, row_number() OVER w FROM users "
+            "WINDOW w AS (ORDER BY created_at ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+            'first_value("users"."user_id") OVER "w", row_number() OVER (ORDER BY "users"."created_at" ASC)',
+        ),
+    ],
+)
+def test_drops_the_frame_from_ranking_window_functions(query: str, expected: str) -> None:
+    sql, _ = prepare_and_print_ast(parse_select(query), _context_with_trino_table(), "trino")
+
+    assert expected in sql
+
+
+@pytest.mark.parametrize(
     ("expression", "feature_code"),
     [
         ("lag(user_id) OVER ()", "TRINO_WINDOW_ORDER_REQUIRED"),
         (
-            "row_number() OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
+            "lag(user_id) OVER (ORDER BY created_at ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
             "TRINO_WINDOW_FRAME_UNSUPPORTED",
         ),
     ],

@@ -109,6 +109,7 @@ from products.tasks.backend.constants import (
     RESERVED_SANDBOX_ENVIRONMENT_VARIABLE_KEYS,
     SANDBOX_REPOSITORIES_ROOT,
     SERVER_OWNED_RESUME_STATE_KEYS,
+    SNAPSHOT_PENDING_DELETE_STATE_KEY,
     STOPPED_BEFORE_TURN_CLOSED_STATE_KEY,
     SUBSCRIPTION_PLAN_NAMES,
     TASK_ANALYSIS_ACTIVITIES_STATE_KEY,
@@ -171,6 +172,9 @@ from products.tasks.backend.logic.services.image_builder import (
 from products.tasks.backend.logic.services.network_policy import (
     MAX_SANDBOX_ALLOWED_DOMAINS,
     normalize_requested_domains,
+)
+from products.tasks.backend.logic.services.resume_snapshot_cleanup import (
+    delete_stale_resume_snapshots as _delete_stale_resume_snapshots,
 )
 from products.tasks.backend.logic.services.run_actor import get_actor_distinct_id
 from products.tasks.backend.logic.services.sandbox import get_sandbox_class_for_sandbox_id, is_public_sandbox_repo
@@ -422,6 +426,7 @@ __all__ = [
     "delete_organization_task_storage",
     "delete_sandbox_custom_image",
     "delete_sandbox_environment",
+    "delete_stale_resume_snapshots",
     "delete_team_task_session_storage_page",
     "delete_team_task_storage",
     "ensure_personal_channel_id",
@@ -2206,6 +2211,14 @@ def reopen_swept_task_runs(
     return [contracts.ReopenedSweptRunsRow(outcome=outcome.value, count=count) for outcome, count in outcomes.items()]
 
 
+def delete_stale_resume_snapshots(
+    *, older_than_days: int | None = None, team_id: int | None = None, dry_run: bool = True
+) -> contracts.StaleResumeSnapshotCleanup:
+    return _delete_stale_resume_snapshots(
+        now=django_timezone.now(), older_than_days=older_than_days, team_id=team_id, dry_run=dry_run
+    )
+
+
 def fence_ended_task_runs() -> list[contracts.FencedRunTokensRow]:
     from products.tasks.backend.temporal.process_task.ai_gateway_token import revoke_scoped_token_hashes
 
@@ -3543,6 +3556,8 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
         "snapshot_external_id",
         "snapshot_kind",
         "snapshot_mount_path",
+        "snapshot_expires_at",
+        SNAPSHOT_PENDING_DELETE_STATE_KEY,
         *SERVER_OWNED_RESUME_STATE_KEYS,
         "workflow_id",
         "pending_dispatch",

@@ -27,7 +27,6 @@ import { SaveConflictDialog } from '../dashboard/saved/SaveConflictDialog'
 import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { analyticsFilterKinds } from '../filters/analytics/analyticsFilterKinds'
-import { BREAKDOWN_FILTER_TYPE } from '../filters/breakdown/breakdownFilterSpec'
 import type { FiltersController } from '../filters/useFiltersController'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import { ImportDashboardDialog } from '../import/ImportDashboardDialog'
@@ -179,12 +178,7 @@ function DashboardV2(): JSX.Element {
             KITCHEN_SINK_CUSTOM_PANEL,
         ]
     }, [runsRealQueries, currentTeamId, sampleData])
-    // TODO(2026-11-30): Offer the breakdown filter with real queries once the query batch request carries it.
-    // The batch carries property filters only, so a breakdown there would split nothing.
-    const filterKinds = useMemo(() => {
-        const kinds = analyticsFilterKinds({ timezone })
-        return runsRealQueries ? kinds.filter((kind) => kind.type !== BREAKDOWN_FILTER_TYPE) : kinds
-    }, [runsRealQueries, timezone])
+    const filterKinds = useMemo(() => analyticsFilterKinds({ timezone }), [timezone])
     const filters = useMemo<FiltersController>(
         () => ({ kinds: filterKinds, values: filterValues, onValueChange: setFilterValue }),
         [filterKinds, filterValues, setFilterValue]
@@ -193,7 +187,7 @@ function DashboardV2(): JSX.Element {
         (actions: MenuAction[]): MenuAction[] => [
             {
                 key: 'import',
-                label: 'Import from Grafana or New Relic',
+                label: 'Import a dashboard',
                 dataAttr: 'dashboard-v2-import-open-dialog',
                 // Without real queries, charts show sample numbers, which would pass as the imported board's own.
                 disabledReason: runsRealQueries
@@ -255,6 +249,8 @@ function DashboardV2(): JSX.Element {
             <SaveConflictDialog />
             <ImportDashboardDialog
                 open={importing}
+                filterKinds={filterKinds}
+                panels={panels}
                 onClose={() => setImporting(false)}
                 onOpenBoard={(imported) => {
                     openDashboard(imported)

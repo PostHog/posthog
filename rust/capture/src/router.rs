@@ -119,7 +119,6 @@ pub struct State {
     pub replay_overflow_limiter: Option<Arc<RedisLimiter>>,
     pub capture_v1_scatter_gather_min_batch: usize,
     pub ai_gateway_signing_secret: Option<String>,
-    pub capture_v1_gateway_provenance_in_options: bool,
     /// Best-effort v2 ingestion warnings emitter (fire-and-forget Kafka
     /// producer behind a per-(token, type) throttle). `None` when disabled —
     /// emit points skip on `is_none()`, same optionality pattern as
@@ -199,7 +198,6 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
     replay_overflow_limiter: Option<Arc<RedisLimiter>>,
     capture_v1_scatter_gather_min_batch: usize,
     ai_gateway_signing_secret: Option<String>,
-    capture_v1_gateway_provenance_in_options: bool,
     ingestion_warning_emitter: Option<Arc<dyn WarningEmitter>>,
 ) -> Router {
     let state = State {
@@ -229,7 +227,6 @@ pub fn router<TZ: TimeSource + Send + Sync + 'static, R: Client + Send + Sync + 
         replay_overflow_limiter,
         capture_v1_scatter_gather_min_batch,
         ai_gateway_signing_secret,
-        capture_v1_gateway_provenance_in_options,
         ingestion_warning_emitter,
         capture_mode,
     };

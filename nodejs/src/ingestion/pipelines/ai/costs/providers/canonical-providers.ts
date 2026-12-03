@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-12-02 10:04:54 UTC
+// Generated at: 2026-12-02 20:02:57 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -165,7 +165,6 @@ export type CanonicalProvider =
     | 'nextbit-fp4'
     | 'nextbit-fp8'
     | 'nextbit-int4'
-    | 'novita-fp8'
     | 'nvidia'
     | 'nvidia-bf16'
     | 'nvidia-nvfp4'
@@ -183,7 +182,6 @@ export type CanonicalProvider =
     | 'parasail-fp4'
     | 'parasail-fp8'
     | 'parasail-int4'
-    | 'pareto-alpha-us'
     | 'pareto-inference-fp8'
     | 'pareto-inference-mxfp4'
     | 'pareto-inference-nvfp4'
@@ -228,6 +226,7 @@ export type CanonicalProvider =
     | 'streamlake-fp8'
     | 'tencent-fp4'
     | 'tencent-fp8'
+    | 'tenstorrent-fast'
     | 'tenstorrent-fp8'
     | 'together'
     | 'together-fast'

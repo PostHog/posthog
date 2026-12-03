@@ -179,7 +179,7 @@ class ObservationSearchFilters:
         clauses: list[str],
         params: dict[str, Any],
         key: str,
-        value: Any,
+        value: list[str] | float | datetime,
         clause: str,
     ) -> None:
         """Register one filter atomically: the value goes into `params` (parameterized), the clause is the

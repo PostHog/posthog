@@ -15,16 +15,25 @@ describe('HighlightFeedCard helpers', () => {
                 name: 'names the category of an embedding pick with no similar sessions',
                 reason: {
                     kind: 'embedding_pick',
-                    watch_category: 'failure',
+                    highlight_category: 'failure',
                     similar_count: 0,
                 } as HighlightFeedReasonApi,
                 expected: 'Something failed in this session.',
             },
             {
+                name: 'names the category from a backend that sends only the old field',
+                reason: {
+                    kind: 'embedding_pick',
+                    watch_category: 'revenue',
+                    similar_count: 0,
+                } as HighlightFeedReasonApi,
+                expected: 'A payment problem came up in this session.',
+            },
+            {
                 name: 'counts the similar sessions behind an embedding pick',
                 reason: {
                     kind: 'embedding_pick',
-                    watch_category: 'struggle',
+                    highlight_category: 'struggle',
                     similar_count: 1,
                 } as HighlightFeedReasonApi,
                 expected: 'The user struggled here and in 1\u00a0similar session.',
@@ -33,7 +42,7 @@ describe('HighlightFeedCard helpers', () => {
                 name: 'counts sessions rather than people, so the sentence matches the similar sessions button',
                 reason: {
                     kind: 'embedding_pick',
-                    watch_category: 'failure',
+                    highlight_category: 'failure',
                     similar_count: 5,
                     affected_people: 4,
                 } as HighlightFeedReasonApi,
