@@ -1,12 +1,9 @@
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from difflib import SequenceMatcher
 from itertools import groupby
 from typing import Literal
 from urllib.parse import parse_qsl, quote, urlencode, urlsplit
-
-import tldextract
 
 from posthog.schema import (
     MarketingAnalyticsRecommendation,
@@ -22,6 +19,7 @@ from posthog.schema import (
 from posthog.dataclasses import frozen
 from posthog.taxonomy.taxonomy import CAMPAIGN_PROPERTIES
 
+from products.marketing_analytics.backend.hogql_queries.brand_matcher import BrandMatcher
 from products.marketing_analytics.backend.hogql_queries.recommendation_identity import (
     ACCOUNT_AGNOSTIC_RULES,
     SEARCH_TERM_RULES,
@@ -113,13 +111,7 @@ COMPETITOR_PATTERNS = (
     re.compile(r"(?:alternatives? to|vs\.?) ([a-z0-9.-]+)"),
 )
 DOMAIN_SUFFIX = re.compile(r"\.(com|io|co|ai|app|net|org)$")
-SITE_HOST = re.compile(r"^(?:sc-domain:|https?://)([a-z0-9.-]+)")
-MIN_BRAND_LENGTH = 3
-# How close a search must spell the brand to count as a misspelling of it, as a SequenceMatcher ratio.
-MIN_MISSPELLING_SIMILARITY = 0.75
 MAX_BRAND_MISSPELLINGS = 5
-# The bundled public suffix snapshot, so parsing a site never fetches the list over the network.
-DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=(), include_psl_private_domains=True)
 
 Direction = Literal["save", "gain", "invest", "keep"]
 # Google Ads KeywordMatchType values, for tables that stored the enum number.
@@ -524,15 +516,6 @@ class _Advice:
     steps: tuple[Step, ...]
 
 
-def _site_brand(site_url: str) -> str | None:
-    match = SITE_HOST.match(site_url.lower())
-    if not match:
-        return None
-    # A URL-prefix property can be app.example.com or blog.example.com, so the brand is the registrable label.
-    brand = DOMAIN_PARTS(match.group(1).strip(".")).domain
-    return brand if len(brand) >= MIN_BRAND_LENGTH else None
-
-
 def _is_meaningful(word: str) -> bool:
     return len(word) >= 3 and word not in GENERIC_WORDS
 
@@ -598,18 +581,10 @@ def _page_key(url: str) -> str:
     return f"{page}?{urlencode(query)}" if query else page
 
 
-def _similarity(brand: str, compact_term: str) -> float:
-    return SequenceMatcher(None, brand, compact_term).ratio()
-
-
 def _brand_follow_up(has_brand_campaign: bool) -> str:
     if has_brand_campaign:
         return "Your brand campaign can serve them at a lower cost."
     return "People who search your brand often find you without an ad."
-
-
-def brands_from_site_urls(site_urls: Iterable[str]) -> frozenset[str]:
-    return frozenset(brand for url in site_urls if (brand := _site_brand(url)))
 
 
 def _merge_organic(queries: Iterable[OrganicQueryStats]) -> dict[str, OrganicQueryStats]:
@@ -740,7 +715,7 @@ class _Recommender:
         self.inputs = inputs
         self.per_month = 30 / max(inputs.days, 1)
         self.min_conversions = inputs.settings.min_campaign_conversions
-        self.brands = brands_from_site_urls(inputs.site_urls)
+        self.brands = BrandMatcher.resolve(inputs.settings.brand_names, inputs.site_urls)
         # Query rows come back in no fixed order, and the campaign that carries a shared budget's recommendation must not change between runs.
         self.campaigns = {campaign.id: campaign for campaign in sorted(inputs.campaigns, key=lambda c: c.id)}
         self.search_cost = sum(
@@ -1677,16 +1652,18 @@ class _Recommender:
 
     def _brand_negated(self, brand: str, campaign_ids: set[str]) -> bool:
         # Misspellings are a follow-up step, so the brand's own spelling decides whether the action is done.
-        compact_brand = brand.replace(" ", "")
         searches = {
             ExcludedSearch(term=row.term, campaign_id=row.campaign_id)
             for row in self.inputs.search_terms
-            if row.campaign_id in campaign_ids and compact_brand in row.term.replace(" ", "")
+            if row.campaign_id in campaign_ids and self._spells(brand, row.term)
         }
         return bool(searches) and searches <= self.inputs.excluded_searches
 
     def _paste_brand_negatives(self, brand: str, campaign_ids: set[str]) -> Step:
-        negatives = [brand, *self._brand_misspellings(campaign_ids, brand)]
+        named = self.brands.by_name(brand)
+        # A phrase match negative for "post hog" does not block "posthog", which also counts as the brand.
+        joined = [named.compact] if named and len(named.words) > 1 else []
+        negatives = [brand, *joined, *self._brand_misspellings(campaign_ids, brand)]
         return Step(
             text="Paste this keyword. The quotes make it phrase match, so it blocks searches that contain it "
             "spelled this way."
@@ -2341,15 +2318,16 @@ class _Recommender:
         }
 
     def _names_brand(self, query: str) -> bool:
-        compact = query.replace(" ", "")
-        return any(brand in compact for brand in self.brands)
+        return self.brands.named_in(query) is not None
 
     def _brand_spelled_by(self, term: str) -> str | None:
-        compact = term.replace(" ", "")
-        if named := next((brand for brand in sorted(self.brands) if brand in compact), None):
-            return named
-        closest = max(sorted(self.brands), key=lambda brand: _similarity(brand, compact), default=None)
-        return closest if closest and _similarity(closest, compact) >= MIN_MISSPELLING_SIMILARITY else None
+        brand = self.brands.spelled_by(term)
+        return brand.name if brand else None
+
+    def _spells(self, name: str, term: str) -> bool:
+        # A navigational search with no brand in it stands in for the brand, matched by its own spelling.
+        brand = self.brands.by_name(name)
+        return self.brands.spells(brand, term) if brand else name.replace(" ", "") in term.replace(" ", "")
 
     def _brand_misspellings(self, campaign_ids: set[str], brand: str) -> list[str]:
         cost_by_term: dict[str, float] = defaultdict(float)
@@ -2362,7 +2340,7 @@ class _Recommender:
                 or row.term not in self.brand_terms
             ):
                 continue
-            if brand not in row.term.replace(" ", "") and self._brand_spelled_by(row.term) == brand:
+            if not self._spells(brand, row.term) and self._brand_spelled_by(row.term) == brand:
                 cost_by_term[row.term] += row.cost
         return sorted(cost_by_term, key=lambda term: (-cost_by_term[term], term))[:MAX_BRAND_MISSPELLINGS]
 
@@ -2499,7 +2477,7 @@ class _Recommender:
             if count >= 2
             and len(name) >= 3
             and name in queries
-            and name not in self.brands
+            and name not in self.brands.compact_names
             and name not in GENERIC_WORDS
             and count / appearances[name] >= COMPETITOR_COMPARISON_SHARE
         }

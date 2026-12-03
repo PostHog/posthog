@@ -1151,7 +1151,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             "94% of Google Ads visits in the selected dates came from people who were already customers (30 of 32)"
         ]
 
-    def test_marking_a_goal_as_customer_changes_the_cache_key(self) -> None:
+    def test_customer_goals_and_brand_names_change_the_cache_key(self) -> None:
         def cache_key() -> str:
             return MarketingAnalyticsRecommendationsQueryRunner(
                 query=MarketingAnalyticsRecommendationsQuery(dateRange=DateRange(date_from="2026-01-01")),
@@ -1172,8 +1172,11 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         before = cache_key()
         self.team.marketing_analytics_config.conversion_goals = [{**goal, "counts_as_customer": True}]
         self.team.marketing_analytics_config.save()
+        with_customers = cache_key()
+        self.team.marketing_analytics_config.brand_names = ["acme"]
+        self.team.marketing_analytics_config.save()
 
-        assert cache_key() != before
+        assert len({before, with_customers, cache_key()}) == 3
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):

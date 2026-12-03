@@ -308,6 +308,16 @@ class TeamMarketingAnalyticsConfig(models.Model):
         "admin",
     )
 
+    brand_names = field_access_control(
+        models.JSONField(
+            null=True,
+            blank=True,
+            help_text="Brand names that recommendations treat as brand searches, in place of the Search Console domain",
+        ),
+        "project",
+        "admin",
+    )
+
     # Mangled fields incoming:
     # Because we want to validate the schema for these fields, we'll have mangled DB fields/columns
     # that are then wrapped by schema-validation getters/setters

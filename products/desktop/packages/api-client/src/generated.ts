@@ -17842,6 +17842,7 @@ export namespace Schemas {
         campaign_name_mappings: MarketingAnalyticsCampaignNameMappings;
         custom_source_mappings: MarketingAnalyticsCustomSourceMappings;
         campaign_field_preferences: MarketingAnalyticsCampaignFieldPreferences;
+        brand_names: Array<string> | null;
     }>;
     export type TeamCustomerAnalyticsPinnedAccountProperty = {
         /**

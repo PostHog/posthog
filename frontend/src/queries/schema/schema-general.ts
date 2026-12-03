@@ -9748,6 +9748,7 @@ export interface MarketingAnalyticsConfig {
     campaign_name_mappings?: Record<string, Record<string, string[]>>
     custom_source_mappings?: Record<string, string[]>
     campaign_field_preferences?: Record<string, CampaignFieldPreference>
+    brand_names?: string[] | null
 }
 
 export enum MarketingAnalyticsDrillDownLevel {

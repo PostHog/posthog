@@ -1,6 +1,6 @@
 import json
 from collections import defaultdict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timedelta
 from functools import cached_property
 from typing import Any, Optional
@@ -88,7 +88,10 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     hidden_search_spend,
     recommend,
 )
-from products.marketing_analytics.backend.hogql_queries.recommendation_settings import DEFAULT_RECOMMENDATION_SETTINGS
+from products.marketing_analytics.backend.hogql_queries.recommendation_settings import (
+    DEFAULT_RECOMMENDATION_SETTINGS,
+    RecommendationSettings,
+)
 from products.marketing_analytics.backend.hogql_queries.utils import (
     convert_team_conversion_goals_to_objects,
     test_account_conditions,
@@ -278,7 +281,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 "filter_test_accounts": config.filter_test_accounts,
                 "test_account_filters": self.team.test_account_filters,
             }
-        payload["settings"] = asdict(DEFAULT_RECOMMENDATION_SETTINGS)
+        payload["settings"] = asdict(self._settings)
         return payload
 
     def _is_transient_result(self, cached: GenericCachedQueryResponse) -> bool:
@@ -286,6 +289,13 @@ class MarketingAnalyticsRecommendationsQueryRunner(
         return any(
             gap.kind == MarketingAnalyticsRecommendationsDataGapKind.POSTHOG_CONVERSIONS_NOT_READY
             for gap in getattr(cached, "dataGaps", None) or []
+        )
+
+    @cached_property
+    def _settings(self) -> RecommendationSettings:
+        brand_names = self.team.marketing_analytics_config.brand_names
+        return replace(
+            DEFAULT_RECOMMENDATION_SETTINGS, brand_names=tuple(brand_names) if brand_names is not None else None
         )
 
     @cached_property
@@ -519,6 +529,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         active_keywords=active_keywords,
                         negative_keywords=negative_keywords,
                         customer_visits=self._customer_visits,
+                        settings=self._settings,
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )

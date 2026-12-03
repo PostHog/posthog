@@ -2050,6 +2050,13 @@ export interface TeamMarketingAnalyticsConfigApi {
     custom_source_mappings?: MarketingAnalyticsCustomSourceMappingsApi
     /** Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence. */
     campaign_field_preferences?: MarketingAnalyticsCampaignFieldPreferencesApi
+    /**
+     * Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.
+     * @maxItems 20
+     * @nullable
+     * @items.maxLength 80
+     */
+    brand_names?: string[] | null
 }
 
 /**

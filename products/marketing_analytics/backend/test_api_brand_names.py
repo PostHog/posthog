@@ -1,0 +1,59 @@
+from posthog.test.base import APIBaseTest
+
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from posthog.api.team.marketing_config import MAX_BRAND_NAMES, TeamMarketingAnalyticsConfigSerializer
+from posthog.models import TeamMarketingAnalyticsConfig
+from posthog.models.organization import OrganizationMembership
+
+
+class TestBrandNamesValidation(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("null_uses_the_site_domain", None, None),
+            ("empty_list_is_kept", [], []),
+            ("trimmed_and_deduplicated_ignoring_case", [" Acme ", "acme", "Acme Labs"], ["Acme", "Acme Labs"]),
+        ]
+    )
+    def test_valid_brand_names(self, _name: str, brand_names: list[str] | None, expected: list[str] | None) -> None:
+        serializer = TeamMarketingAnalyticsConfigSerializer(data={"brand_names": brand_names}, partial=True)
+
+        assert serializer.is_valid(), serializer.errors
+        assert serializer.validated_data["brand_names"] == expected
+
+    @parameterized.expand(
+        [
+            ("blank_name", [" "]),
+            ("too_many_names", [f"brand {index}" for index in range(MAX_BRAND_NAMES + 1)]),
+        ]
+    )
+    def test_invalid_brand_names(self, _name: str, brand_names: object) -> None:
+        serializer = TeamMarketingAnalyticsConfigSerializer(data={"brand_names": brand_names}, partial=True)
+
+        assert not serializer.is_valid()
+        assert "brand_names" in serializer.errors
+
+
+class TestBrandNamesApi(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def _patch(self, brand_names: list[str] | None) -> list[str] | None:
+        response = self.client.patch(
+            f"/api/projects/{self.team.pk}/",
+            {"marketing_analytics_config": {"brand_names": brand_names}},
+            format="json",
+        )
+        assert response.status_code == 200, response.json()
+        return response.json()["marketing_analytics_config"]["brand_names"]
+
+    def test_saved_brand_names_reach_the_config_and_null_clears_them(self) -> None:
+        assert self._patch(["Acme"]) == ["Acme"]
+        assert TeamMarketingAnalyticsConfig.objects.get(team=self.team).brand_names == ["Acme"]
+
+        assert self._patch(None) is None
+        assert TeamMarketingAnalyticsConfig.objects.get(team=self.team).brand_names is None

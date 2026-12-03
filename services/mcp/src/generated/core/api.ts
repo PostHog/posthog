@@ -366,6 +366,10 @@ export const organizationsProjectsCreateBodyMarketingAnalyticsConfigConversionGo
 export const organizationsProjectsCreateBodyMarketingAnalyticsConfigConversionGoalsOneItemThreePropertiesOneItemSixTypeDefault = `data_warehouse`
 export const organizationsProjectsCreateBodyMarketingAnalyticsConfigAttributionWindowDaysMax = 90
 
+export const organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesItemMax = 80
+
+export const organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesMax = 20
+
 export const organizationsProjectsCreateBodyCustomerAnalyticsConfigDefaultPinnedPropertiesItemIdMax = 64
 
 export const organizationsProjectsCreateBodyCustomerAnalyticsConfigRoleDefaultPinnedPropertiesItemPinnedPropertiesItemIdMax = 64
@@ -2814,6 +2818,13 @@ export const OrganizationsProjectsCreateBody = () => zod
                     .describe(
                         'Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence.'
                     ),
+                brand_names: zod
+                    .array(zod.string().max(organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesItemMax))
+                    .max(organizationsProjectsCreateBodyMarketingAnalyticsConfigBrandNamesMax)
+                    .nullish()
+                    .describe(
+                        'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
+                    ),
             })
             .optional(),
         customer_analytics_config: zod
@@ -3333,6 +3344,10 @@ export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigConve
 export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigConversionGoalsOneItemThreePropertiesOneItemFiveTypeDefault = `hogql`
 export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigConversionGoalsOneItemThreePropertiesOneItemSixTypeDefault = `data_warehouse`
 export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigAttributionWindowDaysMax = 90
+
+export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesItemMax = 80
+
+export const organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesMax = 20
 
 export const organizationsProjectsPartialUpdateBodyCustomerAnalyticsConfigDefaultPinnedPropertiesItemIdMax = 64
 
@@ -5791,6 +5806,17 @@ export const OrganizationsProjectsPartialUpdateBody = () => zod
                     .optional()
                     .describe(
                         'Which field to match campaigns on per integration type, campaign_name or campaign_id. Manual mappings in campaign_name_mappings still take precedence.'
+                    ),
+                brand_names: zod
+                    .array(
+                        zod
+                            .string()
+                            .max(organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesItemMax)
+                    )
+                    .max(organizationsProjectsPartialUpdateBodyMarketingAnalyticsConfigBrandNamesMax)
+                    .nullish()
+                    .describe(
+                        'Brand names that marketing recommendations treat as brand searches, replacing the brand read from the Search Console domain. Null uses the domain. An empty list leaves only searches that behave like brand searches. Matched as whole words, joined or not, ignoring case, accents and punctuation.'
                     ),
             })
             .optional(),
