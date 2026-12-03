@@ -56,7 +56,7 @@ function TileBody({
                     ) : null}
                 </div>
                 <div aria-hidden="true" className="pointer-events-none h-8 opacity-40" {...INERT}>
-                    <KpiTileSparkline series={EXAMPLE_SERIES} />
+                    <KpiTileSparkline series={EXAMPLE_SERIES} lastBucketPartial={false} />
                 </div>
             </>
         )
