@@ -1,4 +1,4 @@
-import { MOCK_DEFAULT_USER } from 'lib/api.mock'
+import { MOCK_DEFAULT_PROJECT, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
@@ -9,6 +9,7 @@ import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
+import { projectLogic } from 'scenes/projectLogic'
 import { userLogic } from 'scenes/userLogic'
 
 import { useMocks } from '~/mocks/jest'
@@ -32,6 +33,7 @@ const ADOPTABLE: WorkflowEmailSandboxStatusApi = {
 } as WorkflowEmailSandboxStatusApi
 const VERIFIED_SENDER = { id: 3, kind: 'email', display_name: 'team@example.com', config: { verified: true } }
 const TEST_EVENTS = ['workflows sandbox test sent', 'workflows test email sent']
+const PARENT_PROJECT_ID = 9001
 const SAVED_DRAFT = {
     id: 'broadcast-1',
     status: 'draft',
@@ -108,6 +110,7 @@ describe('BroadcastContentStep', () => {
         let submitted: Record<string, any>[]
         let provisioned: number
         let statusReads: number
+        let suspensionReads: number
         let provisionWorks: boolean
         let provisionGate: Promise<void>
 
@@ -120,6 +123,7 @@ describe('BroadcastContentStep', () => {
             submitted = []
             provisioned = 0
             statusReads = 0
+            suspensionReads = 0
             provisionWorks = true
             provisionGate = Promise.resolve()
             return {
@@ -131,9 +135,9 @@ describe('BroadcastContentStep', () => {
                         statusReads++
                         return [200, status]
                     },
-                    '/api/projects/:team_id/hog_flows/email_sending_suspension/': {
-                        email_sending_suspended: suspended,
-                        email_sending_suspension_reason: '',
+                    '/api/projects/:team_id/hog_flows/email_sending_suspension/': () => {
+                        suspensionReads++
+                        return [200, { email_sending_suspended: suspended, email_sending_suspension_reason: '' }]
                     },
                 },
                 patch: {
@@ -301,8 +305,14 @@ describe('BroadcastContentStep', () => {
             expect(submitted).toHaveLength(0)
         })
 
-        it('reads no test sender status with a verified sender', async () => {
-            useMocks(boundary({ senders: [VERIFIED_SENDER] }))
+        it.each([
+            { case: 'a verified sender', senders: [VERIFIED_SENDER], childEnvironment: false },
+            { case: 'no sender in a child environment', senders: [], childEnvironment: true },
+        ])('reads no test sender status with $case', async ({ senders, childEnvironment }) => {
+            useMocks(boundary({ senders }))
+            if (childEnvironment) {
+                projectLogic.actions.loadCurrentProjectSuccess({ ...MOCK_DEFAULT_PROJECT, id: PARENT_PROJECT_ID })
+            }
             await openDraftFrom('cohort_persons_table')
 
             await expectLogic(integrationsLogic).toDispatchActions(['loadIntegrationsSuccess'])
@@ -310,6 +320,7 @@ describe('BroadcastContentStep', () => {
             expect(await screen.findByText(/Track opens and link clicks/)).toBeInTheDocument()
             expect(screen.queryByText('Send me a test')).not.toBeInTheDocument()
             expect(statusReads).toBe(0)
+            expect(suspensionReads).toBe(0)
         })
 
         it('drops the sent banner once the email changes or a retry starts', async () => {
