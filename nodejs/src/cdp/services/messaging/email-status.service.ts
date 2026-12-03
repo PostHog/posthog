@@ -303,6 +303,7 @@ export class EmailStatusService {
         }
         if (this.refusedSendsInFlight >= this.maxRefusedSendsInFlight) {
             counterEmailStatusWriteFailed.inc({ status: 'failed' })
+            counterEmailStatusWriteFailed.inc({ status: 'queued' })
             logger.warn('⚠️', 'dropped the rows of a refused send while too many are in flight', {
                 team_id: send.teamId,
                 reason: send.reason,

@@ -251,11 +251,12 @@ describe('EmailStatusService', () => {
         ])
     })
 
-    it('drops and counts a refused send while the refused sends in flight are at their cap', async () => {
+    it('drops and counts a refused send while the refused sends in flight are at their cap, and takes refusals again once a write settles', async () => {
         const recipientsProduced: string[] = []
+        const settleWrites: (() => void)[] = []
         const produce = (_output: string, message: { value: Buffer }): Promise<void> => {
             recipientsProduced.push(parseJSON(message.value.toString().split('\n')[0]).recipient)
-            return new Promise<void>(() => {})
+            return new Promise<void>((resolve) => settleWrites.push(resolve))
         }
         const service = new EmailStatusService(
             { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
@@ -273,6 +274,7 @@ describe('EmailStatusService', () => {
                 messageCreatedAt: undefined,
             })
         const failedBefore = await failedWrites('failed')
+        const queuedBefore = await failedWrites('queued')
 
         refuse('first@example.com')
         await service.flush()
@@ -280,7 +282,17 @@ describe('EmailStatusService', () => {
         await service.flush()
 
         expect(recipientsProduced).toEqual(['first@example.com'])
-        expect(await failedWrites('failed')).toBe(failedBefore + 1)
+        expect([await failedWrites('failed'), await failedWrites('queued')]).toEqual([
+            failedBefore + 1,
+            queuedBefore + 1,
+        ])
+
+        settleWrites[0]()
+        await new Promise((resolve) => setImmediate(resolve))
+        refuse('third@example.com')
+        await service.flush()
+
+        expect(recipientsProduced).toEqual(['first@example.com', 'third@example.com'])
     })
 
     it('writes a row of a keyed message whose carried time is inside the window with that exact created_at', async () => {
