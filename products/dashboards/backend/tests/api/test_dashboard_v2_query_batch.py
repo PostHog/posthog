@@ -1520,7 +1520,9 @@ class TestResolveQuery(SimpleTestCase):
             ("operator_compares_values", {"key": "12", "type": "cohort", "operator": "exact"}, None, "operator"),
         ]
     )
-    def test_a_cohort_property_becomes_the_filter_queries_read(self, _name, sent, applied, error_field) -> None:
+    def test_a_cohort_property_becomes_the_filter_queries_read(
+        self, _name: str, sent: dict[str, str], applied: dict[str, Any] | None, error_field: str | None
+    ) -> None:
         serializer = QueryBatchPropertySerializer(data=sent)
 
         if error_field:
