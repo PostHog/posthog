@@ -453,7 +453,46 @@ class TestCanvasCloudBuilder(SimpleTestCase):
             """,
         )
 
-    def _check_notebook_runtime(self, runtime: str, checks: str) -> None:
+    def test_notebook_ready_sources_bypass_pending_reads_and_resume_without_row_changes(self) -> None:
+        frames = [f"frame{index}" for index in range(6)]
+        pending = [*frames[:4], frames[5]]
+        result = run_cloud_builder(self._notebook_project("void ph.watchFrame", frames))
+        runtime = next(file["content"] for file in result["files"] if file["path"] == "assets/canvas-runtime.js")
+        self._check_notebook_runtime(
+            runtime,
+            f"const frames = {json.dumps(frames)};"
+            + """
+            const assert = require('node:assert/strict');
+            const reads = [];
+            host.on('message', message => {
+                if (message.method !== 'stateGet') return;
+                const name = message.payload.key.split(':')[1];
+                if (!reads.length) assert.equal(name, 'frame4');
+                reads.push(name);
+                host.postMessage({channel:'posthog-canvas', type:'data-response', id:message.id,
+                    ok:true, result:{name, rows:[[42]]}});
+            });
+            const subscriptions = frames.slice(0, 5).map(name => new Promise((resolve, reject) => {
+                ph.watchFrame(name, frame => {
+                    assert.equal(frame.name, name);
+                    if (name === 'frame4') {
+                        assert.deepEqual(reads, ['frame4']);
+                        assert.equal(timers.size, 0);
+                        host.postMessage({channel:'posthog-canvas', type:'notebook-update', frames:[], pending:[]});
+                    }
+                    resolve();
+                }, reject);
+            }));
+            Promise.all([...subscriptions, ph.readFrame('frame5')]).then(results => {
+                assert.equal(results[5].name, 'frame5');
+                assert.deepEqual(reads.sort(), frames);
+                process.exit(0);
+            }, error => {console.error(error);process.exit(1)});
+            """,
+            initial_pending=pending,
+        )
+
+    def _check_notebook_runtime(self, runtime: str, checks: str, initial_pending: list[str] | None = None) -> None:
         harness = "\n".join(
             [
                 "const listeners = {};",
@@ -472,6 +511,9 @@ class TestCanvasCloudBuilder(SimpleTestCase):
                 "globalThis.setTimeout = (fn) => { timers.set(++timerId, fn); return timerId; };",
                 "globalThis.clearTimeout = (id) => { timers.delete(id); };",
                 runtime,
+                "host.postMessage({channel:'posthog-canvas', type:'notebook-update', frames:[], inputs:[], pending:"
+                + json.dumps(initial_pending or [])
+                + "});",
                 checks,
             ]
         )

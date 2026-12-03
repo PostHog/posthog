@@ -137,6 +137,8 @@ export function WidgetArtifactFrame({
                 settle()
             })
         }
+        const waitForFrameReady = (name: string, _offset: number, _limit: number, signal: AbortSignal): Promise<void> =>
+            waitForFrame(name, signal)
         let lastUpdates = latest.current.frameUpdates
         let sentPending = '[]'
         let sentInputs: string | undefined
@@ -189,12 +191,15 @@ export function WidgetArtifactFrame({
                         streaming(true)
                     }
                 },
+                onDataReady: latest.current.canvas
+                    ? (payload, signal) =>
+                          readWidgetFrame(latest.current.allowedFrames, waitForFrameReady, payload, signal)
+                    : undefined,
                 onDataRequest: async (_method, payload, signal) =>
                     await readWidgetFrame(
                         latest.current.allowedFrames,
                         async (name, offset, limit, requestSignal) => {
                             if (latest.current.canvas) {
-                                await waitForFrame(name, requestSignal)
                                 return latest.current.onReadFrame(name, offset, limit, undefined, requestSignal)
                             }
                             const revision = latest.current.frameUpdates?.[name] ?? 0

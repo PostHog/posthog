@@ -127,13 +127,14 @@ async function resolveViewerOutputs(
     retryIds: Set<string>,
     onProgress: (outputs: Record<string, ViewerOutput>, states: Record<string, ViewerQueryState>) => void
 ): Promise<{ outputs: Record<string, ViewerOutput>; queried: boolean }> {
-    const outputs: Record<string, ViewerOutput> = {}
-    const states: Record<string, ViewerQueryState> = {}
+    const outputs: Record<string, ViewerOutput> = Object.create(null)
+    const states: Record<string, ViewerQueryState> = Object.create(null)
     const queries = new ConcurrencyController(4)
     const pending: Promise<void>[] = []
     let completed = 0
     for (const plan of plans) {
-        const previous = previousOutputs?.[plan.node_id]
+        const previous =
+            previousOutputs && Object.hasOwn(previousOutputs, plan.node_id) ? previousOutputs[plan.node_id] : undefined
         states[plan.node_id] = { loading: false }
         if (!canvas && !force && !previous && plan.matches_defaults) {
             continue
@@ -399,7 +400,11 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
                             force,
                             controller,
                             release.layout.blocks.some((block) => block.canvas_exports !== undefined),
-                            new Set(Object.keys(values.queryStates).filter((id) => values.queryStates[id].error)),
+                            new Set(
+                                Object.keys(values.queryStates).filter(
+                                    (id) => values.queryStates[id].error || values.queryStates[id].loading
+                                )
+                            ),
                             (outputs, states) => {
                                 if (controller.signal.aborted) {
                                     throw new DOMException('Aborted', 'AbortError')

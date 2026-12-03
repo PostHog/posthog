@@ -115,11 +115,19 @@ describe('viewer widget frames', () => {
         expect((await loading.read('records', 0, 1, async () => authorized)).rows).toEqual([['first']])
         const failed = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
             weekly: { loading: false },
-            slow: { loading: false, error: 'Source unavailable' },
+            slow: { loading: false, error: 'Unknown table private_warehouse_table' },
         })
         expect(failed.canvas?.pendingFrames).toEqual([])
         expect(failed.canvas?.frames.pending).not.toEqual(loading.canvas?.frames.pending)
-        await expect(failed.read('pending', 0, 1, async () => authorized)).rejects.toThrow('Source unavailable')
+        await expect(failed.read('pending', 0, 1, async () => authorized)).rejects.toThrow(
+            'This dataframe is unavailable for this canvas release.'
+        )
+        const failedBound = viewerWidgetSession({ weekly: output }, 'card', 'active', exports, controls, {
+            weekly: { loading: false, error: 'Unknown table private_warehouse_table' },
+        })
+        await expect(failedBound.read('records', 0, 1, async () => authorized)).rejects.toThrow(
+            'This source could not be refreshed.'
+        )
     })
 
     it('pages viewer rows and refuses a changed source or an unexpected column', () => {

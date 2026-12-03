@@ -36,13 +36,15 @@ const notebookFrameKeyPrefix = '__posthog_notebook_frame__:'
 // load-bearing controls. Navigation interception is defense in depth: the Navigation
 // API covers Chromium, while click, submit, and window.open guards reduce accidental
 // navigation in other browsers.
-function installNotebookAppRuntime(port, allowedFrames, stateSet) {
+function installNotebookAppRuntime(port, allowedFrames, stateSet, loadFrame) {
     const inputs = new Map()
     const pendingInputs = new Map()
     const inputListeners = new Map()
     const frameListeners = new Map()
     const loadingListeners = new Map()
     let pending = new Set()
+    let initialized = false
+    const waitingFrameReads = new Set()
     const fallbackControls = new Map()
     const frameReadQueue = []
     let activeFrameReads = 0
@@ -54,26 +56,42 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
         }
     }
 
+    function wakeFrameReads() {
+        const waiting = Array.from(waitingFrameReads)
+        waitingFrameReads.clear()
+        for (const schedule of waiting) {
+            schedule()
+        }
+        drainFrameReads()
+    }
+
     function readFrame(name, options, current) {
+        if (typeof name !== 'string' || !allowedFrames.has(name)) {
+            throw new Error('Notebook dataframe is not available')
+        }
         return new Promise((resolve, reject) => {
-            const read = () => {
+            const schedule = () => {
                 if (!current()) {
                     resolve(undefined)
                     return
                 }
+                if (!initialized || pending.has(name)) {
+                    waitingFrameReads.add(schedule)
+                    return
+                }
+                if (activeFrameReads >= 4) {
+                    frameReadQueue.push(schedule)
+                    return
+                }
                 ++activeFrameReads
-                ph.readFrame(name, options)
+                loadFrame(name, options)
                     .then(resolve, reject)
                     .finally(() => {
                         --activeFrameReads
                         drainFrameReads()
                     })
             }
-            if (activeFrameReads < 4) {
-                read()
-            } else {
-                frameReadQueue.push(read)
-            }
+            schedule()
         })
     }
 
@@ -276,6 +294,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
             ++revision
             unsubscribe()
             unwatchLoading()
+            wakeFrameReads()
         }
     }
     port.addEventListener('message', ({ data }) => {
@@ -300,20 +319,24 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
                 }
             }
         }
-        for (const name of data.frames ?? []) {
-            frameListeners.get(name)?.forEach((fn) => fn())
-        }
+        const previous = pending
         if (data.pending) {
-            const previous = pending
             pending = new Set(data.pending)
-            for (const name of new Set([...previous, ...pending])) {
-                if (previous.has(name) !== pending.has(name)) {
-                    loadingListeners.get(name)?.forEach((fn) => fn())
-                }
+        }
+        initialized = true
+        for (const name of new Set([...previous, ...pending])) {
+            if (previous.has(name) !== pending.has(name)) {
+                loadingListeners.get(name)?.forEach((fn) => fn())
             }
         }
+        const ready = [...previous].filter((name) => !pending.has(name))
+        for (const name of new Set([...(data.frames ?? []), ...ready])) {
+            frameListeners.get(name)?.forEach((fn) => fn())
+        }
+        wakeFrameReads()
     })
     Object.defineProperties(ph, {
+        readFrame: { value: (name, options = {}) => readFrame(name, options, () => true) },
         setInput: { value: setInput },
         watchInput: { value: watchInput },
         watchFrame: { value: watchFrame },
@@ -321,7 +344,7 @@ function installNotebookAppRuntime(port, allowedFrames, stateSet) {
 }
 
 const notebookRuntime = (allowedFrameNames) =>
-    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get,stateSet=ph.state.set;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect",notebookApp:1,notebookRefresh:1},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});Object.defineProperty(ph,"readFrame",{value:(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})},writable:false,configurable:false});(${installNotebookAppRuntime.toString()})(bridge.port1,allowedFrames,stateSet);(${installNotebookRefresh.toString()})(bridge.port1,stateSet);})();`
+    `(()=>{const channel="posthog-canvas",bridge=new MessageChannel,allowedFrames=new Set(${JSON.stringify(allowedFrameNames)}),stateGet=ph.state.get,stateSet=ph.state.set;delete ph.state;dispatchEvent(new MessageEvent("message",{data:{channel,type:"connect"},source:parent,ports:[bridge.port1]}));parent.postMessage({channel,type:"notebook-connect",notebookApp:1,notebookRefresh:1},"*",[bridge.port2]);const preventDefault=Event.prototype.preventDefault;const blockNavigation=event=>preventDefault.call(event);globalThis.navigation?.addEventListener("navigate",blockNavigation);globalThis.addEventListener("click",event=>{if(event.target instanceof Element&&event.target.closest("a"))blockNavigation(event)},true);globalThis.addEventListener("submit",blockNavigation,true);Object.defineProperty(globalThis,"open",{value:()=>null,writable:false,configurable:false});const loadFrame=(name,options={})=>{if(typeof name!=="string"||!allowedFrames.has(name))throw new Error("Notebook dataframe is not available");return stateGet(${JSON.stringify(notebookFrameKeyPrefix)}+encodeURIComponent(name)+":"+(options.offset??0)+":"+(options.limit??100),{scope:"user"})};(${installNotebookAppRuntime.toString()})(bridge.port1,allowedFrames,stateSet,loadFrame);(${installNotebookRefresh.toString()})(bridge.port1,stateSet);})();`
 // A published canvas runs the runtime baked into its artifact by this builder,
 // while an unpublished one runs the desktop's sandbox document — two copies of
 // the same selection behavior. The pair below is ported from the desktop's

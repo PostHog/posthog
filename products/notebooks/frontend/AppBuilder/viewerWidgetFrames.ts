@@ -51,15 +51,18 @@ export function viewerWidgetSession(
     states: Record<string, ViewerQueryState> = {}
 ): WidgetFrameSession {
     const frames = viewerWidgetFrames(outputs, widgetId, versionId)
-    const revisions = Object.fromEntries(
-        Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
-            name,
-            JSON.stringify([sourceNodeId, runId, output.generation]),
-        ])
+    const revisions = Object.assign(
+        Object.create(null) as Record<string, string>,
+        Object.fromEntries(
+            Array.from(frames, ([name, { sourceNodeId, runId, output }]) => [
+                name,
+                JSON.stringify([sourceNodeId, runId, output.generation]),
+            ])
+        )
     )
     for (const entry of canvasExports ?? []) {
         if (states[entry.source_node_id]?.error) {
-            revisions[entry.slot] = JSON.stringify(['error', states[entry.source_node_id].error])
+            revisions[entry.slot] = 'error'
         }
     }
     return {
@@ -78,9 +81,6 @@ export function viewerWidgetSession(
         read: async (slot, offset, limit, load) => {
             const source = canvasExports?.find((entry) => entry.slot === slot)
             const state = source && states[source.source_node_id]
-            if (state?.error || state?.loading) {
-                throw new Error(state.error || 'This source is updating. Wait for it to finish.')
-            }
             const viewer = frames.get(slot)
             if (
                 canvasExports &&
@@ -88,6 +88,13 @@ export function viewerWidgetSession(
                     !canvasExports.some((entry) => entry.slot === slot && entry.source_node_id === viewer.sourceNodeId))
             ) {
                 throw new Error('This dataframe is unavailable for this canvas release.')
+            }
+            if (state?.error || state?.loading) {
+                throw new Error(
+                    state.loading
+                        ? 'This source is updating. Wait for it to finish.'
+                        : 'This source could not be refreshed.'
+                )
             }
             if (!viewer) {
                 return await load(offset, limit)

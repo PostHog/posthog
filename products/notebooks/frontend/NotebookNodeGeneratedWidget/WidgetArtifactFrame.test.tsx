@@ -135,6 +135,10 @@ describe('WidgetArtifactFrame', () => {
             },
         })
         expect(props.onReadFrame).not.toHaveBeenCalled()
+        await act(async () => {
+            jest.advanceTimersByTime(31000)
+        })
+        expect(port.postMessage.mock.calls.some(([message]) => message.id === 'pending-sales')).toBe(false)
         rerender(<WidgetArtifactFrame {...props} canvas={{ ...changed, pendingFrames: [] }} />)
         await request
         expect(props.onReadFrame).toHaveBeenCalledWith('sales', 0, 100, undefined, expect.any(AbortSignal))

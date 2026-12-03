@@ -239,7 +239,7 @@ describe('published viewer refreshes', () => {
         }
     })
 
-    it('keeps completed results when another source fails and retries the failed source', async () => {
+    it.each(['slow', '__proto__'])('keeps partial results and retries a failed %s source', async (slowId) => {
         const viewer = notebookAppViewerLogic({
             project: '1',
             shortId: 'partial',
@@ -257,7 +257,7 @@ describe('published viewer refreshes', () => {
         })
         jest.spyOn(notebookApi, 'notebooksAppDraftQueriesCreate').mockResolvedValue([
             { node_id: 'fast', query: 'SELECT 1', matches_defaults: false },
-            { node_id: 'slow', query: 'SELECT 2', matches_defaults: false },
+            { node_id: slowId, query: 'SELECT 2', matches_defaults: false },
         ])
         const slow = promiseResolveReject<HogQLQueryResponse>()
         const query = jest
@@ -275,15 +275,60 @@ describe('published viewer refreshes', () => {
             expect(viewer.values.resultsLoading).toBe(true)
             slow.reject(new Error('Source unavailable'))
             await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
-            expect(viewer.values.queryStates.slow).toEqual({ loading: false, error: 'Source unavailable' })
+            expect(viewer.values.queryStates[slowId]).toEqual({ loading: false, error: 'Source unavailable' })
             expect(viewer.values.refreshFailed).toBe(true)
             expect(viewer.values.results?.outputs.fast.result.results).toEqual([[1]])
             query.mockResolvedValue({ columns: ['value'], results: [[2]] })
             viewer.actions.refresh()
-            await waitFor(() => expect(viewer.values.results?.outputs.slow.result.results).toEqual([[2]]))
+            await waitFor(() => expect(viewer.values.results?.outputs[slowId].result.results).toEqual([[2]]))
             expect(viewer.values.results?.outputs.fast.result.results).toEqual([[1]])
             expect(viewer.values.refreshFailed).toBe(false)
         } finally {
+            unmount()
+        }
+    })
+
+    it('reruns a cached failed source when a retry is superseded', async () => {
+        const viewer = notebookAppViewerLogic({
+            project: '1',
+            shortId: 'retry',
+            sessionId: 'retry',
+            draft: {
+                revision: 1,
+                title: 'Retry',
+                markdown: '',
+                layout: emptyAppLayout(),
+                variables: [],
+                has_previous: false,
+                results_as_of: null,
+                published_at: null,
+            },
+        })
+        jest.spyOn(notebookApi, 'notebooksAppDraftQueriesCreate').mockResolvedValue([
+            { node_id: 'total', query: 'SELECT 1', matches_defaults: false },
+        ])
+        const result = (value: number): HogQLQueryResponse => ({ columns: ['value'], results: [[value]] })
+        const query = jest.spyOn(queryRunner, 'performQuery').mockResolvedValue(result(1))
+        const held = promiseResolveReject<HogQLQueryResponse>()
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.release).toBeTruthy())
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs.total.result.results).toEqual([[1]]))
+            await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
+            query.mockRejectedValueOnce(new Error('Source unavailable'))
+            viewer.actions.refresh(true)
+            await waitFor(() => expect(viewer.values.refreshFailed).toBe(true))
+            await waitFor(() => expect(viewer.values.resultsLoading).toBe(false))
+            query.mockImplementationOnce(() => held.promise)
+            viewer.actions.refresh()
+            await waitFor(() => expect(query).toHaveBeenCalledTimes(3))
+            query.mockResolvedValue(result(2))
+            viewer.actions.refresh()
+            await waitFor(() => expect(viewer.values.results?.outputs.total.result.results).toEqual([[2]]))
+            expect(viewer.values.refreshFailed).toBe(false)
+        } finally {
+            held.resolve(result(3))
             unmount()
         }
     })
