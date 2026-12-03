@@ -33,6 +33,14 @@ paths-filter lets any exclude veto any include, while PostMono's globs let the l
 
 `tools/postmono-replay/model_diff.py` lists every file whose class differs between a hand-written policy and the model, which is how a change to a reader is reviewed.
 
+## In CI
+
+The plan job in `.depot/workflows/ci-backend.yml` (job id `turbo-discover`, shown as "Plan backend tests") runs, in order:
+the facts producer (`backend-full-run-state.js --facts`), the evidence producers into a fresh `$RUNNER_TEMP/postmono/evidence`, `model`, `postmono pick --require-stamps`, a stage guard, and `turbo-discover.js --plan`, which places the plan's work.
+When any of that fails, `turbo-discover.js --full` plans every product with tests and every Django variant from the tree alone; a failure there fails the job.
+The `DISABLE_BACKEND_TEST_SELECTION` repo variable skips `pick`, so every run takes the full fallback: it is the lever for a bug in the plan.
+`repo-checks` builds the model and runs `postmono check`, so a policy or source the readers refuse turns its own pull request red.
+
 ## Evidence envelope
 
 `StampedEvidenceWriter` (`evidence_file.py`) is how a Python producer writes its evidence file: it stamps `base` and `head` with full commit ids and writes through a temporary file, so a producer that fails leaves no file.
