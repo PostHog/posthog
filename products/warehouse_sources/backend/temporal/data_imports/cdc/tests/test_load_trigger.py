@@ -216,13 +216,19 @@ class TestLoadTrigger(BaseTest):
     def test_slowdowns_that_fail_still_count_against_the_cap(self) -> None:
         for name in ("a", "b", "c"):
             self._schema(name)
+        attempted: list[str] = []
+
+        def fail(schema: ExternalDataSchema, **_: bool) -> bool:
+            attempted.append(schema.name)
+            raise RuntimeError("temporal down")
+
         with (
             patch(f"{_TRIGGER}.MAX_SCHEDULE_SLOWDOWNS_PER_RUN", 2),
-            patch(f"{_TRIGGER}.reconcile_schedule", side_effect=RuntimeError("temporal down")) as reconcile,
+            patch(f"{_TRIGGER}.reconcile_schedule", side_effect=fail),
         ):
             self._trigger_loads()
 
-        assert reconcile.call_count == 2
+        assert len(attempted) == 2
 
     def test_restores_are_never_held_back_by_the_cap_on_slowdowns(self) -> None:
         restored = self._schema("a_reset", config={"cdc_mode": "snapshot", **_SLOWED})
