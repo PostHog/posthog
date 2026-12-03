@@ -101,7 +101,6 @@ NO_DOMAINS_MESSAGE = (
     "Mailgun has no domains for this key in the {regions} region. Everything PostHog imports belongs to a domain, so "
     "nothing would come across. Check which region your domains are in on Mailgun's domains page and choose it."
 )
-CONTACTS_FLAG = "workflows-mailgun-contacts-import"
 # Each list becomes its own cohort, and the contacts step saves them all in one transaction.
 MAX_CONTACT_LISTS = 500
 TOO_MANY_LISTS_MESSAGE = (
@@ -172,7 +171,6 @@ class MailgunImportProvider(ImportProvider):
     label = ImportProviderKey.MAILGUN.label
     retains_credentials = False
     resumes_after_failure = True
-    feature_flag = "workflows-mailgun-import"
     api_key_label = "Mailgun API key"
     api_key_help = (
         "Use an account API key. A domain sending key can't read your data. If your plan has key roles, choose "
@@ -329,9 +327,8 @@ class MailgunImportProvider(ImportProvider):
             requires_fresh=True,
             needs=CONTACT_OPT_OUT_STEPS,
             counts_as_events=True,
-            feature_flag=CONTACTS_FLAG,
         ),
-        new_people_step("Mailgun", CONTACTS_FLAG),
+        new_people_step("Mailgun"),
         ImportStepSpec(
             key="templates",
             label="Templates",

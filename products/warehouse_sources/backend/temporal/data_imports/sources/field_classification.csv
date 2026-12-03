@@ -301,7 +301,7 @@ Codescene,api_token base_url,,,,,codescene
 Cody,instance_url access_token,,,,,cody
 Cohere,api_key,,,,,cohere
 CoinApi,api_key,,,exchange_rate_base_asset exchange_rate_quote_asset symbol_id period_id metric_id start_date,,coin-api
-CoinGecko,plan api_key,,,coin_ids start_date,,coin-gecko
+CoinGecko,plan api_key,,,coin_ids exchange_ids start_date,,coin-gecko
 CoinMarketCap,api_key,,,,,coin-market-cap
 Collibra,,,,,,collibra
 Commercetools,region project_key client_id client_secret,,,,,commercetools
