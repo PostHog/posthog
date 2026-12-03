@@ -119,6 +119,18 @@ class TestExportedProperties(BaseTest):
                 "count()",
             ),
             (
+                "bracket_key",
+                f"SELECT properties['email'] FROM {STAR_EVENTS}",
+                f"{EMAIL_MAP} AS properties",
+                "JSONExtractRaw(properties['email'])",
+            ),
+            (
+                "bracket_key_in_an_aggregate_through_two_ctes",
+                f"WITH e AS {STAR_EVENTS}, b AS (SELECT * FROM e) SELECT uniqIf(properties['email'], event = 'x') FROM b",
+                f"WITH e AS (SELECT {EMAIL_MAP} AS properties",
+                "JSONExtractRaw(b.properties['email'])",
+            ),
+            (
                 "eight_chained_ctes",
                 f"WITH c1 AS {STAR_EVENTS}, "
                 + ", ".join(f"c{n} AS (SELECT * FROM c{n - 1})" for n in range(2, 9))

@@ -2963,7 +2963,7 @@ class Resolver(CloningVisitor):
         node.type = ast.StringType(nullable=True)
         return node
 
-    def visit_array_access(self, node: ast.ArrayAccess):
+    def visit_array_access(self, node: ast.ArrayAccess) -> ast.Expr:
         node = super().visit_array_access(node)
 
         if self.dialect == "clickhouse" and isinstance(node.property, ast.Constant) and node.property.value == 0:
@@ -2990,6 +2990,16 @@ class Resolver(CloningVisitor):
         ):
             array.chain.append(node.property.value)
             array.type = array.type.get_child(node.property.value, self.context)
+            # A key read through a subquery column is narrowed only when a hidden alias wraps it, as `visit_field` wraps
+            # `properties.key`. The HogQL pass names result columns, so it keeps the bare field and its column name.
+            if self.dialect != "hogql" and isinstance(array.type, ast.PropertyType):
+                property_alias = "__".join(str(s) for s in array.type.chain)
+                return ast.Alias(
+                    alias=property_alias,
+                    expr=array,
+                    hidden=True,
+                    type=ast.FieldAliasType(alias=property_alias, type=array.type),
+                )
             return array
 
         node.type = infer_array_access_constant_type(
