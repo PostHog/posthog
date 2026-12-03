@@ -121,11 +121,12 @@ def update_native(
     send_resolved: bool | None,
     snooze_until: datetime | None,
     snooze_changed: bool,
-    authorize_stored_filters: Callable[[dict[str, Any]], None] | None = None,
+    authorize_locked: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> PlatformAlertConfigurationView | None:
     """Writes a logs API edit onto the configuration the platform owns, and leaves any logs row as it was.
     `changes` holds the logs API's fields, only the ones the edit names. None when the alert is gone.
-    `authorize_stored_filters` sees the filters stored under the lock, before the edit applies.
+    `authorize_locked` sees the stored values of the edited fields, its filters and whether it is enabled, read
+    under the lock before the edit applies.
 
     Raises `InvalidPlatformAlertEdit` for an edit the platform's logs schema rejects.
     """
@@ -133,8 +134,10 @@ def update_native(
     if view is None:
         return None
     alert = LogsAlertConfiguration.from_platform_view(view, team_id=team_id, now=timezone.now())
-    if authorize_stored_filters is not None:
-        authorize_stored_filters(alert.filters or {})
+    if authorize_locked is not None:
+        authorize_locked(
+            {name: getattr(alert, name) for name in changes} | {"enabled": alert.enabled, "filters": alert.filters}
+        )
     for field, value in changes.items():
         setattr(alert, field, value)
     return update_configuration(

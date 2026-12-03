@@ -243,8 +243,14 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
         assert response.status_code == 200, response.json()
 
-    def test_restricted_member_threshold_edit_rechecks_a_handed_over_alert_moved_onto_pipeline_logs_meanwhile(
-        self,
+    @parameterized.expand(
+        [
+            ("threshold", {"threshold_count": 7}, True),
+            ("enable_what_another_member_turned_off", {"enabled": True}, False),
+        ]
+    )
+    def test_restricted_member_edit_rechecks_a_handed_over_alert_moved_onto_pipeline_logs_meanwhile(
+        self, _name: str, change: dict, still_enabled: bool
     ) -> None:
         with patch("posthoganalytics.feature_enabled", return_value=True):
             alert = LogsAlertConfiguration.objects.create(
@@ -263,14 +269,14 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
 
             def moved_onto_pipeline_logs(**kwargs: Any) -> Any:
                 view = locked_view(**kwargs)
-                if not kwargs.get("lock"):
+                if view is None or not kwargs.get("lock"):
                     return view
                 filters = {**view.source_config["filters"], "serviceNames": [_PIPELINE]}
-                return replace(view, source_config={**view.source_config, "filters": filters})
+                return replace(view, enabled=still_enabled, source_config={**view.source_config, "filters": filters})
 
             with patch.object(native_alerts, "_platform_view", side_effect=moved_onto_pipeline_logs):
                 response = self.client.patch(
-                    f"/api/projects/{self.team.pk}/logs/alerts/{alert.id}/", {"threshold_count": 7}, format="json"
+                    f"/api/projects/{self.team.pk}/logs/alerts/{alert.id}/", change, format="json"
                 )
 
         assert response.status_code == 403, response.json()
@@ -441,7 +447,7 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
         [
             (access, refused, action)
             for access, refused in (("restricted", True), ("granted", False))
-            for action in ("destinations", "destinations/customize", "destinations/reset")
+            for action in ("destinations", "destinations/customize", "destinations/reset", "destinations/delete")
         ]
     )
     def test_destination_on_pipeline_log_alert_follows_property_access(
@@ -468,6 +474,7 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                     "webhook_url": "https://hooks.example.com/alert",
                     "destination_id": str(uuid4()),
                     "hog_function_ids": [str(uuid4())],
+                    "destination_ids": [str(uuid4())],
                 },
                 format="json",
             )
