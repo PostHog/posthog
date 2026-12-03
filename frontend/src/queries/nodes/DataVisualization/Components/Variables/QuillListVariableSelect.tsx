@@ -10,8 +10,10 @@ import {
     ComboboxGroup,
     ComboboxInput,
     ComboboxItem,
+    ComboboxLabel,
     ComboboxList,
     ComboboxSeparator,
+    ComboboxTrigger,
     SelectTriggerIcon,
     Spinner,
 } from '@posthog/quill'
@@ -27,6 +29,8 @@ const SELECT_ALL = { action: 'Select all' } as const
 const RELOAD = { action: 'Reload options' } as const
 type Action = typeof CLEAR | typeof SELECT_ALL | typeof RELOAD
 type Item = string | Action
+
+const MAX_SHOWN_OPTIONS = 100
 
 interface ListGroup {
     value: string
@@ -58,20 +62,22 @@ export function QuillListVariableSelect({ variable, onChange }: QuillListVariabl
     const query = search.trim().toLowerCase()
     const optionItems = options
         .filter((option) => !query || `${option.label} ${option.value}`.toLowerCase().includes(query))
+        .slice(0, MAX_SHOWN_OPTIONS)
         .map((option) => option.value)
     const actions: Action[] = [
         ...(selectedValues.length > 0 ? [CLEAR] : []),
         ...(variable.is_multi && options.some((option) => !selectedValues.includes(option.value)) ? [SELECT_ALL] : []),
         ...(variable.values_query?.trim() ? [RELOAD] : []),
     ]
-    // Without options the list is empty, so the empty state can say whether they are loading or failed.
-    const groups: ListGroup[] =
-        optionItems.length > 0
-            ? [
-                  { value: 'options', items: optionItems },
-                  ...(actions.length > 0 ? [{ value: 'actions', items: actions }] : []),
-              ]
-            : []
+    const groups: ListGroup[] = [
+        ...(optionItems.length > 0 ? [{ value: 'options', items: optionItems }] : []),
+        ...(actions.length > 0 ? [{ value: 'actions', items: actions }] : []),
+    ]
+    const emptyMessage = loading
+        ? 'Loading options...'
+        : error
+          ? "Couldn't load options. Check the query, then try again."
+          : 'No matching options'
 
     const setPickerOpen = (next: boolean): void => {
         setOpen(next)
@@ -133,35 +139,28 @@ export function QuillListVariableSelect({ variable, onChange }: QuillListVariabl
             onInputValueChange={setSearch}
             itemToStringLabel={(item: Item) => (typeof item === 'string' ? labelOf(item) : item.action)}
         >
-            <Button
+            <ComboboxTrigger
                 ref={triggerRef}
-                variant="outline"
-                className="min-w-32 max-w-80 justify-between"
-                onClick={() => setPickerOpen(!open)}
+                showChevron={false}
+                render={<Button variant="outline" className="min-w-32 max-w-80 justify-between" />}
             >
-                <span className={display ? 'min-w-0 truncate' : 'min-w-0 truncate text-muted-foreground'}>
+                <span className={display ? 'ph-no-capture min-w-0 truncate' : 'min-w-0 truncate text-muted-foreground'}>
                     {display ?? (loading ? 'Loading options...' : 'Select a value')}
                 </span>
                 <SelectTriggerIcon />
-            </Button>
+            </ComboboxTrigger>
             <ComboboxContent anchor={triggerRef} className="w-72">
                 <ComboboxInput placeholder="Search options..." showTrigger={false} />
-                <ComboboxEmpty>
-                    {loading ? (
-                        <span className="flex items-center gap-2">
-                            <Spinner />
-                            Loading options...
-                        </span>
-                    ) : error ? (
-                        "Couldn't load options. Check the query, then try again."
-                    ) : (
-                        'No matching options'
-                    )}
-                </ComboboxEmpty>
+                <ComboboxEmpty>{emptyMessage}</ComboboxEmpty>
                 <ComboboxList>
                     {(group: ListGroup) => (
                         <ComboboxGroup key={group.value} items={group.items}>
-                            {group.value === 'actions' && <ComboboxSeparator />}
+                            {group.value === 'actions' &&
+                                (optionItems.length > 0 ? (
+                                    <ComboboxSeparator />
+                                ) : (
+                                    <ComboboxLabel>{emptyMessage}</ComboboxLabel>
+                                ))}
                             <ComboboxCollection>
                                 {(item: Item) =>
                                     typeof item === 'string' ? (

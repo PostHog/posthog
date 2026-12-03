@@ -54,7 +54,7 @@ export function QuillDashboardVariable({
                 <Popover open={open} onOpenChange={setOpen}>
                     <PopoverTrigger render={<Button variant="outline" className="min-w-32 max-w-80 justify-between" />}>
                         {displayValue ? (
-                            <span className="min-w-0 truncate">{displayValue}</span>
+                            <span className="ph-no-capture min-w-0 truncate">{displayValue}</span>
                         ) : (
                             <span className="min-w-0 truncate italic text-muted-foreground">No override set</span>
                         )}
