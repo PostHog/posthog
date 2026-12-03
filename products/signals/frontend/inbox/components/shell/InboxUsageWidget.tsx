@@ -78,7 +78,15 @@ function UpgradeButton({ product }: { product: BillingProductV2Type }): JSX.Elem
 }
 
 function EditLimitModal(): JSX.Element {
-    const { isModalOpen, freePrs, pricePerPrUsd, estimatedPrs, isLimitFormSubmitting } = useValues(inboxUsageLogic)
+    const {
+        isModalOpen,
+        freePrs,
+        pricePerPrUsd,
+        estimatedPrs,
+        usageBasedProduct,
+        usageBasedStartDate,
+        isLimitFormSubmitting,
+    } = useValues(inboxUsageLogic)
     const { closeModal, submitLimitForm } = useActions(inboxUsageLogic)
 
     const billablePrs = estimatedPrs != null ? estimatedPrs - freePrs : 0
@@ -89,8 +97,8 @@ function EditLimitModal(): JSX.Element {
         <LemonModal
             isOpen={isModalOpen}
             onClose={closeModal}
-            title="PR billing limit"
-            description="How much agents can spend on pull requests each month before pausing."
+            title="Billing limit"
+            description="Agents pause new work once spending this month reaches the limit."
             width={460}
             footer={
                 <>
@@ -123,7 +131,7 @@ function EditLimitModal(): JSX.Element {
                     {estimatedPrs != null && (
                         <div className="flex flex-col gap-0.5 rounded bg-surface-secondary px-2 py-1.5">
                             <div className="flex items-center justify-between">
-                                <span className="text-default">PRs each month</span>
+                                <span className="text-default">PRs before agents pause</span>
                                 <span className="font-semibold text-default tabular-nums">
                                     {estimatedPrs.toLocaleString()}
                                 </span>
@@ -136,6 +144,13 @@ function EditLimitModal(): JSX.Element {
                                       : `${billablePrs.toLocaleString()} billable`}
                             </span>
                         </div>
+                    )}
+                    {usageBasedProduct && (
+                        <span className="text-secondary">
+                            {usageBasedStartDate
+                                ? `From ${usageBasedStartDate.format('MMMM D')}, usage-based pricing replaces per-PR pricing and keeps this limit.`
+                                : 'Usage-based pricing keeps this limit when it replaces per-PR pricing.'}
+                        </span>
                     )}
                 </div>
             </Form>
