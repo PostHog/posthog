@@ -24,6 +24,9 @@ SOURCE_LABELS = {
     "trino-go-client": "Trino Go client",
 }
 
+# The principal PostHog uses to list a warehouse's tables for the SQL editor, followed by the project id.
+SCHEMA_DISCOVERY_PRINCIPAL_PREFIX = "posthog:sql-editor-schema-discovery:"
+
 # Longest prefixes first: the first match wins.
 _PRINCIPAL_PREFIX_LABELS = (
     ("posthog:sql-editor-schema-discovery", "SQL editor schema discovery"),
