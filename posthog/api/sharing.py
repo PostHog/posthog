@@ -424,7 +424,7 @@ class SharingConfigurationViewSet(
         "delete_password",
     ]
     pagination_class = None
-    queryset = SharingConfiguration.objects.select_related("dashboard", "insight", "recording", "notebook")
+    queryset = SharingConfiguration.objects.select_related("dashboard", "insight", "notebook")
     serializer_class = SharingConfigurationSerializer
 
     def get_serializer_context(
@@ -942,7 +942,6 @@ class SharingViewerPageViewSet(mixins.RetrieveModelMixin, viewsets.GenericViewSe
                     SharingConfiguration.objects.select_related(
                         "dashboard",
                         "insight",
-                        "recording",
                         "notebook",
                     )
                     .filter(
