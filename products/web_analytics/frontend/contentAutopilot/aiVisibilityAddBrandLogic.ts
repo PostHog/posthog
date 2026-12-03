@@ -21,6 +21,7 @@ import type { BrandKindEnumApi } from 'products/web_analytics/frontend/generated
 
 import { aiVisibilityBrandsLogic } from './aiVisibilityBrandsLogic'
 import { bareDomain, saveBrand } from './brandCatalog'
+import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 
 export type AddableBrandKind = Extract<BrandKindEnumApi, 'own' | 'competitor'>
@@ -124,6 +125,7 @@ export const aiVisibilityAddBrandLogic: LogicWrapper<aiVisibilityAddBrandLogicTy
                 actions.addBrandSuccess()
                 aiVisibilityBrandsLogic.findMounted()?.actions.loadBrands()
                 contentAutopilotSetupLogic.findMounted()?.actions.loadSetupContext()
+                contentAutopilotPromptsLogic.findMounted()?.actions.brandCatalogChanged()
             },
         })),
     ])

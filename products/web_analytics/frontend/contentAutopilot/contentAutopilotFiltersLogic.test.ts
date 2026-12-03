@@ -1,7 +1,10 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
@@ -51,6 +54,26 @@ describe('contentAutopilotFiltersLogic', () => {
             { dateFrom: '-7d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
         ],
         [
+            'a range longer than the API serves',
+            '/web/ai-visibility?date_from=-200d',
+            { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
+            'the days of an old link longer than the API serves',
+            '/web/ai-visibility?days=200',
+            { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
+            'a range that ends before it starts',
+            '/web/ai-visibility?date_from=2026-10-07&date_to=2026-10-01',
+            { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
+            'a range that starts after today',
+            '/web/ai-visibility?date_from=2999-01-01',
+            { dateFrom: '-30d', dateTo: null, engine: null, topic: null, branded: 'non_branded' },
+        ],
+        [
             'a prompt page',
             '/web/ai-visibility/prompts/abc?date_from=-90d&engine=exa-answer',
             { dateFrom: '-90d', dateTo: null, engine: 'exa-answer', topic: null, branded: 'non_branded' },
@@ -66,6 +89,46 @@ describe('contentAutopilotFiltersLogic', () => {
         logic.mount()
 
         await expectLogic(logic).toMatchValues({ filters: expected })
+    })
+
+    it.each([
+        ['keeps a start date that is today in the project timezone', 'Pacific/Kiritimati', '2026-11-29'],
+        ['drops a start date that is tomorrow in the project timezone', 'Pacific/Honolulu', '-30d'],
+    ])('%s', async (_, timezone, expectedDateFrom) => {
+        // 20:00 UTC on Nov 28 is Nov 29 in Kiritimati (UTC+14) and still Nov 28 in Honolulu (UTC-10).
+        jest.useFakeTimers({
+            now: new Date('2026-11-28T20:00:00Z'),
+            doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'queueMicrotask'],
+        })
+        try {
+            teamLogic.mount()
+            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, timezone })
+            router.actions.push('/web/ai-visibility?date_from=2026-11-29')
+            logic = contentAutopilotFiltersLogic()
+            logic.mount()
+
+            await expectLogic(logic).toMatchValues({ dateFrom: expectedDateFrom })
+        } finally {
+            jest.useRealTimers()
+        }
+    })
+
+    it('keeps a URL range whose end date is after today, as the API reads that end as today', async () => {
+        jest.useFakeTimers({
+            now: new Date('2026-12-03T12:00:00Z'),
+            doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'queueMicrotask'],
+        })
+        try {
+            router.actions.push('/web/ai-visibility?date_from=2026-12-01&date_to=2027-12-01')
+            logic = contentAutopilotFiltersLogic()
+            logic.mount()
+
+            await expectLogic(logic).toMatchValues({
+                filters: expect.objectContaining({ dateFrom: '2026-12-01', dateTo: '2027-12-01' }),
+            })
+        } finally {
+            jest.useRealTimers()
+        }
     })
 
     it('writes the filters to the URL and keeps the other params, the open tab included', async () => {

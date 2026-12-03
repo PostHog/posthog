@@ -34,6 +34,7 @@ import {
     EXAMPLE_PROMPT_VERSIONS,
     EXAMPLE_PROMPT_STATS,
     EXAMPLE_TOPIC_BRAND_PROMPTS,
+    examplePromptsWithCoverage,
 } from './contentAutopilotStoryFixtures'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 
@@ -73,15 +74,22 @@ const queryResponse = async ({ request }: { request: Request }): Promise<[number
 
 const workspaceHandlers = ({
     keywords = EXAMPLE_KEYWORDS,
+    competitorsOnly = true,
+    competitors = true,
 }: {
     keywords?: AEOKeywordApi[]
+    // Whether any prompt names only a competitor, and whether any competitor ranks.
+    competitorsOnly?: boolean
+    competitors?: boolean
 } = {}): ReturnType<typeof mswDecorator> =>
     mswDecorator({
         get: {
-            '/api/projects/:team_id/aeo_prompts/': () => [
-                200,
-                { count: EXAMPLE_PROMPTS.length, next: null, previous: null, results: EXAMPLE_PROMPTS },
-            ],
+            '/api/projects/:team_id/aeo_prompts/': ({ request }) => {
+                const coverage = new URL(request.url).searchParams.get('coverage')
+                const results =
+                    !competitorsOnly && coverage === 'competitors_only' ? [] : examplePromptsWithCoverage(coverage)
+                return [200, { count: results.length, next: null, previous: null, results }]
+            },
             '/api/projects/:team_id/aeo_prompts/topics/': () => [200, EXAMPLE_PROMPT_TOPICS],
             '/api/projects/:team_id/aeo_prompts/citations/': () => [
                 200,
@@ -99,7 +107,11 @@ const workspaceHandlers = ({
             ],
             '/api/projects/:team_id/aeo_prompts/rankings/': ({ request }) => [
                 200,
-                { ...EXAMPLE_PROMPT_SET_RANKINGS, ...echoedFilters(request.url) },
+                {
+                    ...EXAMPLE_PROMPT_SET_RANKINGS,
+                    brands: EXAMPLE_PROMPT_SET_RANKINGS.brands.filter((brand) => competitors || brand.is_target),
+                    ...echoedFilters(request.url),
+                },
             ],
             '/api/projects/:team_id/aeo_prompts/topic_brand_prompts/': () => [200, EXAMPLE_TOPIC_BRAND_PROMPTS],
             '/api/projects/:team_id/aeo_prompts/movers/': ({ request }) => [
@@ -192,6 +204,35 @@ Settings.decorators = [workspaceHandlers()]
 
 export const PromptsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="prompts" />
 PromptsTab.decorators = [workspaceHandlers()]
+
+// The prompts whose answers name a tracked competitor and never the own brand.
+const CompetitorsOnlyStory = (): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { setCoverage } = useActions(contentAutopilotPromptsLogic)
+    useEffect(() => {
+        setWorkspaceTab('prompts')
+        setCoverage('competitors_only')
+    }, [setWorkspaceTab, setCoverage])
+    return (
+        <div className="p-6">
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+export const PromptsTabCompetitorsOnly: StoryFn<typeof ContentAutopilot> = () => <CompetitorsOnlyStory />
+PromptsTabCompetitorsOnly.decorators = PromptsTab.decorators
+PromptsTabCompetitorsOnly.parameters = { testOptions: { viewportWidths: ['narrow', 'wide'] } }
+
+export const PromptsTabNoCompetitorsOnly: StoryFn<typeof ContentAutopilot> = () => <CompetitorsOnlyStory />
+PromptsTabNoCompetitorsOnly.decorators = [workspaceHandlers({ competitorsOnly: false })]
+
+export const PromptsTabCompetitorsOnlyWithoutCompetitors: StoryFn<typeof ContentAutopilot> = () => (
+    <CompetitorsOnlyStory />
+)
+PromptsTabCompetitorsOnlyWithoutCompetitors.decorators = [
+    workspaceHandlers({ competitorsOnly: false, competitors: false }),
+]
 
 export const PromptsTabNeedsImprovement: StoryFn<typeof ContentAutopilot> = () => <NeedsImprovementStory />
 PromptsTabNeedsImprovement.decorators = PromptsTab.decorators
