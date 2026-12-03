@@ -71,7 +71,10 @@ export function HogMentionMenu({
         return null
     }
     return (
-        <div data-quill className={`quill-menu__content HogsMentionMenu ${COMPOSER_MENU_CLASS}`}>
+        <div
+            data-quill
+            className={`quill-menu__content absolute bottom-1.5 left-0 w-[min(320px,100%)] ${COMPOSER_MENU_CLASS}`}
+        >
             <div className="quill-menu__scroller" role="listbox" aria-label="Mention a Hog">
                 <MenuLabel>Hogs</MenuLabel>
                 {matches.map((hog, index) => (
