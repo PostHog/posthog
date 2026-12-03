@@ -215,6 +215,8 @@ class TestDraftScenario(SimpleTestCase):
             ("model_call_raised", _crashing, "model_error TimeoutError"),
             ("tag_characters_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + "\U000e0064\U000e006f end", success_criteria=DRAFT.success_criteria)), "invalid"),
             ("a_direction_override_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent, success_criteria="\u202e" + DRAFT.success_criteria)), "invalid"),
+            ("a_variation_selector_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + "\ufe01\U000e0101", success_criteria=DRAFT.success_criteria)), "invalid"),
+            ("a_blank_hangul_filler_a_reviewer_cannot_see", _fixed(TaskDraft(usable=True, intent=DRAFT.intent, success_criteria=DRAFT.success_criteria + "\u3164")), "invalid"),
             ("a_reply_with_a_wrong_type_is_not_trusted", _drafter(_FakeMessages(_reply(json.dumps({"usable": "false", "intent": DRAFT.intent, "success_criteria": DRAFT.success_criteria})))), "invalid"),
             ("surrounding_whitespace_is_trimmed", _fixed(TaskDraft(usable=True, intent=DRAFT.intent + " \x85", success_criteria="\n" + DRAFT.success_criteria)), Scenario(id="example-widget-list-validation-error-7", intent=DRAFT.intent, success_criteria=DRAFT.success_criteria, expected_tools=("example-widget-list",), source="recorded")),
         ]

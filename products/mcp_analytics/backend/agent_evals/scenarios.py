@@ -5,6 +5,11 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+# Invisible characters outside Unicode category C: variation selectors (Mn) and blank Hangul fillers (Lo).
+_INVISIBLE_NON_CONTROL = frozenset(
+    [*map(chr, range(0xFE00, 0xFE10)), *map(chr, range(0xE0100, 0xE01F0)), "\u115f", "\u1160", "\u3164", "\uffa0"]
+)
+
 
 class Scenario(BaseModel):
     """A request an agent should be able to complete against an MCP server."""
@@ -23,7 +28,11 @@ class Scenario(BaseModel):
     def _no_hidden_characters(cls, text: str) -> str:
         # The agent receives every character, so a reviewer must be able to see every character.
         hidden = sorted(
-            {f"U+{ord(char):04X}" for char in text if char not in "\n\t" and unicodedata.category(char)[0] == "C"}
+            {
+                f"U+{ord(char):04X}"
+                for char in text
+                if char not in "\n\t" and (unicodedata.category(char)[0] == "C" or char in _INVISIBLE_NON_CONTROL)
+            }
         )
         if hidden:
             raise ValueError(f"hidden characters: {', '.join(hidden)}")
