@@ -55,7 +55,7 @@ export type highlightFeedGroupLogicType = MakeLogicType<
 >
 
 /** How many of the group's other sessions the card lists before it links to the full list. */
-export const WATCH_GROUP_PREVIEW_SIZE = 5
+export const HIGHLIGHT_GROUP_PREVIEW_SIZE = 5
 
 /** The other sessions in a feed card's feed group, loaded the first time the card's popover opens. */
 export const highlightFeedGroupLogic = kea<highlightFeedGroupLogicType>([
@@ -78,12 +78,12 @@ export const highlightFeedGroupLogic = kea<highlightFeedGroupLogicType>([
                         highlight_group: props.observationId,
                         date_from: props.dateFrom,
                         highlight_category: props.categories,
-                        limit: WATCH_GROUP_PREVIEW_SIZE + 1,
+                        limit: HIGHLIGHT_GROUP_PREVIEW_SIZE + 1,
                     })
                     // The card's own session already sits above the list.
                     const others = page.results.filter((member) => member.id !== props.observationId)
                     return {
-                        shown: others.slice(0, WATCH_GROUP_PREVIEW_SIZE),
+                        shown: others.slice(0, HIGHLIGHT_GROUP_PREVIEW_SIZE),
                         total: page.count - (page.results.length - others.length),
                     }
                 },
