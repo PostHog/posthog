@@ -1,4 +1,4 @@
-# Sourced by .github/workflows/ci-batch-exports-destinations.yml, in each step that talks to Snowflake.
+# Sourced by .github/workflows/ci-warehouse-destinations.yml, in each step that talks to Snowflake.
 #
 # Decodes SNOWFLAKE_PRIVATE_KEY_B64 into SNOWFLAKE_PRIVATE_KEY, the PEM key the tests read.
 # GitHub masks the secret itself but not text derived from it, so every line of the key is masked first.

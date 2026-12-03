@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drop the Snowflake databases that the batch export destination tests leave behind.
+"""Drop the Snowflake databases that the warehouse destination tests leave behind.
 
 Each test creates a database named `test_batch_exports_<uuid>` and drops it at teardown.
 In CI the name is `test_batch_exports_<GITHUB_RUN_ID>_<uuid>`, so `--run-id` drops only what one run created.

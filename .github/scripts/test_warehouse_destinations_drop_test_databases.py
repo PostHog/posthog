@@ -2,7 +2,7 @@ import datetime as dt
 
 import pytest
 
-from drop_snowflake_test_databases import databases_to_drop
+from warehouse_destinations_drop_test_databases import databases_to_drop
 
 NOW = dt.datetime(2026, 12, 3, 12, 0, tzinfo=dt.UTC)
 RECENT = NOW - dt.timedelta(minutes=10)
