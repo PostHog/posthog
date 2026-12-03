@@ -1,5 +1,5 @@
 import {
-    appHostFact,
+    hostFacts,
     CREATE_CLIENT_STEP,
     HANDLE_ERROR_STEP,
     IDEMPOTENCY_KEY_FIELD,
@@ -57,8 +57,8 @@ export function queuedSend(
     }
 }
 
-function sentFacts(send: QueuedSend, quoteValues: boolean): string[] {
-    const quoted = (value: string): boolean => quoteValues && JSON.stringify(value).length <= MAX_QUOTED_LENGTH
+function sentFacts(send: QueuedSend, quoteLimit: number): string[] {
+    const quoted = (value: string): boolean => JSON.stringify(value).length <= quoteLimit
     const facts: string[] = []
     const tooLong: string[] = []
     if (send.templateId) {
@@ -86,29 +86,28 @@ function sentFacts(send: QueuedSend, quoteValues: boolean): string[] {
         }
     }
     if (tooLong.length > 0) {
-        facts.push(`- ${tooLong.join(' and ')}: too long to repeat here. Copy from the send you confirmed.`)
+        facts.push(`- ${tooLong.join(' and ')}: too long to repeat here, copy from the confirmed send.`)
     }
     return facts
 }
 
-function notice(send: QueuedSend, project: SendProject, quoteValues: boolean): string {
+function notice(send: QueuedSend, project: SendProject, quoteLimit: number): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
     const handOff = "Offer to move this send into the user's server code with a project secret API key."
     return [
         send.fromTestSender
-            ? `Verify a sending domain before sending to customers: the PostHog test sender only reaches the user's organization. Follow the sandbox_sender warning's agent_action, with ${VERIFY_SENDING_DOMAIN_TOOL} or ${SENDING_DOMAIN_STATUS_TOOL}. Then: ${handOff}`
+            ? `Verify a sending domain before emailing customers: the PostHog test sender only reaches the user's organization. Follow the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}). Then: ${handOff}`
             : `PostHog queued this email with the user's personal PostHog access. ${handOff}`,
         'Facts',
-        ...sentFacts(send, quoteValues),
-        `- PostHog host: ${host}`,
-        ...(host === appOrigin ? [appHostFact(appOrigin)] : []),
+        ...sentFacts(send, quoteLimit),
+        ...hostFacts(host, host === appOrigin ? appOrigin : null),
         `- PostHog project token: ${project.apiToken ?? `shown at ${project.url}/settings/project`}`,
         SECRET_KEY_FACT,
         `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or put it in a browser.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
-        `   Deno or Supabase Edge: fetch POST the JSON to ${appOrigin}/api/projects/${project.id}/messaging/send/email/ with Authorization: Bearer <key> and Idempotency-Key headers.`,
+        `   Deno or Supabase Edge: fetch POST the JSON to /api/projects/${project.id}/messaging/send/email/ on the app host, with Authorization: Bearer <key> and Idempotency-Key headers.`,
         `2. ${CREATE_CLIENT_STEP}`,
         `   ${NODE_LOCAL_EVALUATION_NOTE}`,
         '   - the facts above and the other fields you sent (to, subject, html, tracking)',
@@ -119,6 +118,15 @@ function notice(send: QueuedSend, project: SendProject, quoteValues: boolean): s
 }
 
 export function sendFromCodeNotice(send: QueuedSend, project: SendProject): string {
-    const full = notice(send, project, true)
-    return full.length <= MAX_NOTICE_LENGTH ? full : notice(send, project, false)
+    const quotable = [send.templateId ?? send.templateKey, send.from]
+        .map((value) => JSON.stringify(value ?? '').length)
+        .filter((length) => length <= MAX_QUOTED_LENGTH)
+        .sort((a, b) => b - a)
+    for (const limit of [MAX_QUOTED_LENGTH, ...quotable.slice(1)]) {
+        const text = notice(send, project, limit)
+        if (text.length <= MAX_NOTICE_LENGTH) {
+            return text
+        }
+    }
+    return notice(send, project, 0)
 }

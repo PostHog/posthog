@@ -1,5 +1,5 @@
 import {
-    appHostFact,
+    hostFacts,
     CREATE_CLIENT_STEP,
     HANDLE_ERROR_STEP,
     IDEMPOTENCY_KEY_FIELD,
@@ -30,8 +30,7 @@ export function sendFromCodePrompt({
         '',
         'Facts',
         `- PostHog project token: ${projectToken}`,
-        `- PostHog host: ${host}`,
-        ...(appHost ? [appHostFact(appHost)] : []),
+        ...hostFacts(host, appHost || null),
         SECRET_KEY_FACT,
         `  If it is not set, ask me to create one at ${secretKeysUrl} and add it to our env file. Never commit it and never send it to the browser.`,
         from ? verifiedFromFact(from) : '- Leave out the from address. No sending domain is verified in PostHog yet.',

@@ -38,6 +38,7 @@ type Result = { isError?: boolean; content: { type: string; text?: string }[] }
 type SendAnswer = { status: number; body: Record<string, unknown> }
 
 const PROJECT_TOKEN = 'phc_example_project_token'
+const OTHER_PROJECT_TOKEN = 'phc_example_other_project_token'
 const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi', html: '<p>Hi</p>' }
 const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
 const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
@@ -105,6 +106,10 @@ describe('the send-from-code notice after an MCP test send', () => {
                 response.setHeader('Content-Type', 'application/json')
                 if (request.method === 'GET' && request.url === '/api/projects/42/') {
                     response.end(JSON.stringify({ id: 42, organization: 'org-1', api_token: PROJECT_TOKEN }))
+                    return
+                }
+                if (request.method === 'GET' && request.url === '/api/projects/43/') {
+                    response.end(JSON.stringify({ id: 43, organization: 'org-1', api_token: OTHER_PROJECT_TOKEN }))
                     return
                 }
                 if (request.method === 'POST' && request.url === '/api/projects/42/messaging/send/email/') {
@@ -255,7 +260,8 @@ describe('the send-from-code notice after an MCP test send', () => {
 
         expect(notice).toContain(`${baseUrl}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
         expect(notice).not.toContain('/project/43/')
-        expect(notice).not.toContain(PROJECT_TOKEN)
+        expect(notice).toContain(`PostHog project token: ${PROJECT_TOKEN}`)
+        expect(notice).not.toContain(OTHER_PROJECT_TOKEN)
     })
 
     it.each(['direct', 'exec'] as const)(
@@ -267,7 +273,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             const { notice } = await send('workflows-send-email', codeSendFrom)
 
             const firstLine = notice?.split('\n')[0] ?? ''
-            expect(firstLine).toContain('Verify a sending domain before sending to customers')
+            expect(firstLine).toContain('Verify a sending domain before emailing customers')
             for (const pointer of ['agent_action', 'integrations-email-create', 'integrations-email-status-retrieve']) {
                 expect(firstLine).toContain(pointer)
             }
@@ -275,15 +281,21 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
-    it('stays under the guidance text cap with the longest template key and sender a send accepts', async () => {
+    it.each([
+        [
+            'the longest template key and sender a send accepts',
+            `${'A'.repeat(1000)} <hello@example.com>`,
+            'from: too long to repeat here',
+        ],
+        ['the longest template key and a short sender', 'hello@example.com', 'from you requested: "hello@example.com"'],
+    ])('stays under the guidance text cap with %s', async (_case, from, kept) => {
         const { send } = session('direct')
         sendAnswers.push(queuedFromSandbox)
-        const longest = { ...codeSend, template_key: 'k'.repeat(256), from: `${'A'.repeat(1000)} <hello@example.com>` }
 
-        const { notice } = await send('workflows-send-email', longest)
+        const { notice } = await send('workflows-send-email', { ...codeSend, template_key: 'k'.repeat(256), from })
 
         expect(notice?.length).toBeLessThanOrEqual(2000)
-        expect(notice).toContain('from: too long to repeat here')
+        expect(notice).toContain(kept)
     })
 
     it.each([

@@ -3,8 +3,15 @@ export const SEND_FROM_CODE_DOCS_URL = 'https://posthog.com/docs/workflows/trans
 export const SECRET_KEY_FACT =
     '- Secret API key: the env var POSTHOG_PROJECT_SECRET_API_KEY, with the transactional_email:write scope.'
 
-export function appHostFact(appHost: string): string {
-    return `- PostHog app host, passed as appHost in Node.js and app_host in Python: ${appHost}`
+export function hostFacts(host: string, appHost: string | null): string[] {
+    const appHostNames = 'passed as appHost in Node.js and app_host in Python'
+    if (appHost === null) {
+        return [`- PostHog host: ${host}`]
+    }
+    if (appHost === host) {
+        return [`- PostHog host and app host, ${appHostNames}: ${host}`]
+    }
+    return [`- PostHog host: ${host}`, `- PostHog app host, ${appHostNames}: ${appHost}`]
 }
 
 export function verifiedFromFact(from: string): string {
@@ -14,7 +21,7 @@ export function verifiedFromFact(from: string): string {
 export const INSTALL_SDK_STEP = `Install posthog-node@6 (Node.js), posthog~=8.0 (Python) or posthog-go (Go). Other languages: ${SEND_FROM_CODE_DOCS_URL}`
 
 export const CREATE_CLIENT_STEP =
-    "Create the client with the project token, the host and the secret key, then call emails.send with these, in the SDK's field names (templateKey in Node.js, template_key in Python):"
+    "Create the client with the project token, the host and the secret key. Send with emails.send (Emails().Send in Go), in the SDK's field names (templateKey, template_key, TemplateKey):"
 
 export const NODE_LOCAL_EVALUATION_NOTE =
     'In Node.js, also pass enableLocalEvaluation: false, since the key cannot read feature flags.'
