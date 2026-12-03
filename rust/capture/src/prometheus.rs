@@ -270,7 +270,7 @@ pub fn setup_metrics_recorder(role: String, capture_mode: &'static str) -> Prome
         2500.0, 5000.0, 10000.0, 30000.0, 60000.0, 120000.0, 300000.0,
     ];
 
-    PrometheusBuilder::new()
+    let builder = PrometheusBuilder::new()
         .add_global_label("role", role)
         .add_global_label("capture_mode", capture_mode)
         .set_buckets_for_metric(
@@ -370,9 +370,8 @@ pub fn setup_metrics_recorder(role: String, capture_mode: &'static str) -> Prome
             Matcher::Full(CAPTURE_EDGE_TO_NOW_SECONDS.to_string()),
             DISPLACEMENT_SECONDS,
         )
-        .unwrap()
-        .install_recorder()
-        .unwrap()
+        .unwrap();
+    common_metrics::install_recorder(builder).unwrap()
 }
 
 #[cfg(test)]
