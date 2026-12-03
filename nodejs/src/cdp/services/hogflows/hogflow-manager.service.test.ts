@@ -1,12 +1,9 @@
 import '~/tests/helpers/mocks/date.mock'
 
-import { register } from 'prom-client'
-
 import { FixtureHogFlowBuilder } from '~/cdp/_tests/builders/hogflow.builder'
 import { HogFlow } from '~/cdp/schema/hogflow'
 import { closeHub, createHub } from '~/common/utils/db/hub'
 import { PostgresUse } from '~/common/utils/db/postgres'
-import { waitForExpect } from '~/tests/helpers/expectations'
 import { forSnapshot } from '~/tests/helpers/snapshots'
 import { createTeam, createTestTeamFixture } from '~/tests/helpers/sql'
 import { INVALID_TEAM_ID_KEYS } from '~/tests/helpers/team'
@@ -73,6 +70,39 @@ describe('HogFlowManager', () => {
         await closeHub(hub)
     })
 
+    function recordRowsFromPostgres(): Record<string, unknown>[] {
+        const rows: Record<string, unknown>[] = []
+        const query = hub.postgres.query.bind(hub.postgres)
+        jest.spyOn(hub.postgres, 'query').mockImplementation(async (...args) => {
+            const result = await query(...args)
+            rows.push(...result.rows)
+            return result
+        })
+        return rows
+    }
+
+    const flowRows = (rows: Record<string, unknown>[], id: string): Record<string, unknown>[] =>
+        rows.filter((row) => row.id === id && 'actions' in row)
+
+    const hasPayload = (row: Record<string, unknown>): boolean => row.actions !== null
+
+    // Polls on performance.now(), because these tests freeze Date.now()
+    async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+        const deadline = performance.now() + 5_000
+        while (!(await condition())) {
+            if (performance.now() > deadline) {
+                throw new Error('Condition not met in time')
+            }
+            await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+    }
+
+    async function publishReload(teamId: number, hogFlowIds: string[]): Promise<void> {
+        const heard = new Promise<void>((resolve) => hub.pubSub.on('reload-hog-flows', () => resolve()))
+        await hub.pubSub.publish('reload-hog-flows', JSON.stringify({ teamId, hogFlowIds }))
+        await heard
+    }
+
     it('returns the hog flow', async () => {
         let items = await manager.getHogFlowsForTeam(teamId1)
         expect(items.map((item) => item.team_id)).toEqual([teamId1, teamId1])
@@ -98,10 +128,9 @@ describe('HogFlowManager', () => {
             'testKey'
         )
 
-        const unchangedFlow = items.find((item) => item.id === hogFlows[1].id)
+        const rows = recordRowsFromPostgres()
 
-        // This is normally dispatched by django
-        manager['onHogFlowsReloaded'](teamId1, [hogFlows[0].id, hogFlows[1].id])
+        await publishReload(teamId1, [hogFlows[0].id, hogFlows[1].id])
 
         items = await manager.getHogFlowsForTeam(teamId1)
 
@@ -109,9 +138,7 @@ describe('HogFlowManager', () => {
             id: hogFlows[0].id,
             name: 'Test Hog Flow team 1 updated',
         })
-        const reloadedFlow = items.find((item) => item.id === hogFlows[1].id)
-        expect(reloadedFlow).toEqual(unchangedFlow)
-        expect(reloadedFlow).not.toBe(unchangedFlow)
+        expect(flowRows(rows, hogFlows[1].id).map(hasPayload)).toEqual([true])
     })
 
     describe('cache staleness bounds', () => {
@@ -121,8 +148,7 @@ describe('HogFlowManager', () => {
             try {
                 let items = await manager.getHogFlowsForTeam(teamId1)
                 expect(items.find((item) => item.id === hogFlows[0].id)?.name).toBe('Test Hog Flow team 1')
-                const unchangedFlow = items.find((item) => item.id === hogFlows[1].id)
-                expect(unchangedFlow).toBeDefined()
+                const rows = recordRowsFromPostgres()
 
                 // Edit WITHOUT dispatching the reload notification - the missed-publish case
                 await hub.postgres.query(
@@ -145,42 +171,34 @@ describe('HogFlowManager', () => {
                 // The background refresh lands and the edit becomes visible - self-healed with no
                 // markForRefresh. Guards against reverting to the LazyLoader defaults (5 min
                 // blocking-only refresh), which would leave this stale until well past 60s.
-                await waitForExpect(async () => {
-                    const refreshed = await manager.getHogFlowsForTeam(teamId1)
-                    expect(refreshed.find((item) => item.id === hogFlows[0].id)?.name).toBe(
+                await until(
+                    async () =>
+                        (await manager.getHogFlowsForTeam(teamId1)).find((item) => item.id === hogFlows[0].id)?.name ===
                         'Renamed without notification'
-                    )
-                }, 1500)
+                )
 
-                const refreshed = await manager.getHogFlowsForTeam(teamId1)
-                expect(refreshed.find((item) => item.id === hogFlows[1].id)).toBe(unchangedFlow)
+                await until(() => flowRows(rows, hogFlows[1].id).length > 0)
+                expect(flowRows(rows, hogFlows[0].id).map(hasPayload)).toEqual([true])
+                expect(flowRows(rows, hogFlows[1].id).map(hasPayload)).toEqual([false])
             } finally {
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow)
             }
         }, 10000)
 
         it('reads a hot flow in full again once its last full read is ten minutes old', async () => {
-            const refreshedRows = async (): Promise<number> =>
-                ((await register.getSingleMetric('cdp_hogflow_manager_refreshes')?.get())?.values ?? []).reduce(
-                    (sum, { value }) => sum + value,
-                    0
-                )
             const baseNow = Date.now()
             const id = hogFlows[0].id
             try {
-                const firstRead = (await manager.getHogFlows([id]))[id]
-                let flow = firstRead
+                const rows = recordRowsFromPostgres()
+                await manager.getHogFlows([id])
                 // A 55 s step passes the background refresh age with its jitter and stays under the hard cap
                 for (let step = 1; step <= 11; step++) {
-                    expect(flow).toBe(firstRead)
                     jest.spyOn(Date, 'now').mockReturnValue(baseNow + step * 55_000)
-                    const before = await refreshedRows()
+                    const answered = flowRows(rows, id).length
                     await manager.getHogFlows([id])
-                    await waitForExpect(async () => expect(await refreshedRows()).toBeGreaterThan(before))
-                    flow = (await manager.getHogFlows([id]))[id]
+                    await until(() => flowRows(rows, id).length > answered)
                 }
-                expect(flow).not.toBe(firstRead)
-                expect(flow).toEqual(firstRead)
+                expect(flowRows(rows, id).map(hasPayload)).toEqual([true, ...Array(10).fill(false), true])
             } finally {
                 jest.spyOn(Date, 'now').mockReturnValue(baseNow)
             }
