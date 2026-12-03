@@ -119,6 +119,58 @@ export function seriesNames(frames: DataFrame[]): { key: string; label: string }
     })
 }
 
+const PREVIOUS_SUFFIX = ' (previous)'
+const PREVIOUS_DASH = [6, 4]
+
+function shiftTime(value: unknown, by: number): unknown {
+    const text = String(value)
+    const ms = timeOf(text)
+    if (!Number.isFinite(ms)) {
+        return value
+    }
+    const shifted = new Date(ms + by).toISOString()
+    return /^\d{4}-\d{2}-\d{2}$/.test(text) ? shifted.slice(0, 10) : shifted
+}
+
+/**
+ * Moves each frame marked `previous` onto its current period's times, so both draw on one x axis, and pairs it with
+ * the current frame it repeats: the same target and name without " (previous)", else the same position. The shift is
+ * the gap between the pair's first points.
+ */
+export function alignPrevious(frames: DataFrame[]): { frames: DataFrame[]; pairs: Map<number, number> } {
+    const pairs = new Map<number, number>()
+    if (!frames.some((frame) => frame.meta?.previous)) {
+        return { frames, pairs }
+    }
+    const current = frames.map((frame, index) => ({ frame, index })).filter(({ frame }) => !frame.meta?.previous)
+    const positions = new Map<string | undefined, number>()
+    const aligned = frames.map((frame, index) => {
+        if (!frame.meta?.previous) {
+            return frame
+        }
+        const sameTarget = current.filter((one) => one.frame.refId === frame.refId)
+        const name = frame.name?.endsWith(PREVIOUS_SUFFIX) ? frame.name.slice(0, -PREVIOUS_SUFFIX.length) : frame.name
+        const position = positions.get(frame.refId) ?? 0
+        positions.set(frame.refId, position + 1)
+        const match = sameTarget.find((one) => one.frame.name === name) ?? sameTarget[position]
+        if (!match) {
+            return frame
+        }
+        const by = timeOf(String(fieldValues(match.frame, 'time')[0])) - timeOf(String(fieldValues(frame, 'time')[0]))
+        if (!Number.isFinite(by)) {
+            return frame
+        }
+        pairs.set(index, match.index)
+        return {
+            ...frame,
+            fields: frame.fields.map((field) =>
+                field.type === 'time' ? { ...field, values: field.values.map((value) => shiftTime(value, by)) } : field
+            ),
+        }
+    })
+    return { frames: aligned, pairs }
+}
+
 /**
  * Turns frames that each hold a `time` field and a number field into one set of x-axis labels and one series per
  * frame, the shape the time-series charts take. Frames are joined on their timestamps, so a frame with no value at a
@@ -127,10 +179,11 @@ export function seriesNames(frames: DataFrame[]): { key: string; label: string }
  * refreshes. Pass the same `assignedSlots` map on every refresh, or to every chart, to keep those colours.
  */
 export function timeSeriesFromFrames(
-    frames: DataFrame[],
+    rawFrames: DataFrame[],
     palette?: string[],
     assignedSlots?: Map<string, number>
 ): TimeSeriesData {
+    const { frames, pairs } = alignPrevious(rawFrames)
     const keyByTime = new Map<string, string>()
     const keyOf = (time: unknown): string => {
         const text = String(time)
@@ -182,15 +235,26 @@ export function timeSeriesFromFrames(
             ...(axis && axis.id !== LEFT_AXIS ? { yAxisId: axis.id } : {}),
         }
     })
+    const currentSeries = series.filter((_, index) => !frames[index].meta?.previous)
     // A lone series keeps the palette's first color, so a plain chart reads as the theme's main color.
-    if (palette && (multiTarget || series.length > 1)) {
+    if (palette && (multiTarget || currentSeries.length > 1)) {
         const colors = stableSeriesColors(
-            series.map((one) => one.key),
+            currentSeries.map((one) => one.key),
             palette,
             assignedSlots
         )
-        series.forEach((one) => (one.color = colors.get(one.key)))
+        currentSeries.forEach((one) => (one.color = colors.get(one.key)))
     }
+    // A previous period draws dashed in the colour of the series it repeats.
+    series.forEach((one, index) => {
+        if (!frames[index].meta?.previous) {
+            return
+        }
+        const paired = pairs.get(index)
+        one.stroke = { pattern: PREVIOUS_DASH }
+        one.legendTag = 'Previous'
+        one.color = paired === undefined ? one.color : (series[paired].color ?? palette?.[0])
+    })
     return { labels, series, axes, multiTarget }
 }
 

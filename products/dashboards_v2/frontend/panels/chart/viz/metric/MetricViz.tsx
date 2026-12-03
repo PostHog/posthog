@@ -9,7 +9,7 @@ import { dayjs } from 'lib/dayjs'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
-import { latestValue } from '../../data/frameShapes'
+import { latestValue, splitPrevious } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
 import { METRIC_FORMATTERS, type MetricOptions, thresholdColor } from './metricSpec'
 
@@ -18,12 +18,15 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
     const { thresholds } = options
-    const first = frames.slice(0, 1)
+    const { current, compared, change } = splitPrevious(frames)
+    const first = current.slice(0, 1)
     const latest = latestValue(first)
     if (latest === null) {
         return <span className="MetricViz__empty">-</span>
     }
     const { labels, series } = timeSeriesFromFrames(first)
+    // A compared query's change is from its previous period; otherwise the card measures it across the sparkline.
+    const comparedChange = change === null ? null : { value: change }
     const data = series[0]?.data.filter(Number.isFinite) ?? []
     const trend = data.length > 1
     return (
@@ -32,6 +35,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             data={trend ? data : undefined}
             labels={trend ? labels.filter((_, index) => Number.isFinite(series[0].data[index])) : undefined}
             formatLabel={(label) => formatTimeLabel(label, first[0]?.meta?.interval, timezone)}
+            {...(compared ? { change: comparedChange } : {})}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
             formatValue={METRIC_FORMATTERS[options.format ?? 'number']}
@@ -43,7 +47,7 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
             <div className="MetricViz__headline">
                 <MetricValue />
-                {trend && <MetricDelta />}
+                {(trend || compared) && <MetricDelta />}
             </div>
             {trend && <MetricSubtitle className="MetricViz__subtitle" />}
             {trend ? (

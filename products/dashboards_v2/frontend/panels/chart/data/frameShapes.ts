@@ -79,6 +79,23 @@ export function latestValue(frames: DataFrame[]): number | null {
     return finite(frames[0] ? fieldValues(frames[0], 'number') : []).at(-1) ?? null
 }
 
+/**
+ * The frames of the current period, and the percent change of the first one's total over the range from its previous
+ * period's, when the query compares. The first frame because that is the one the number cards show. Totals rather than
+ * latest points, so an unfinished last bucket doesn't read as a drop. `change` is null when it can't be computed, such
+ * as from a previous total of 0.
+ */
+export function splitPrevious(frames: DataFrame[]): { current: DataFrame[]; compared: boolean; change: number | null } {
+    const current = frames.filter((frame) => !frame.meta?.previous)
+    const previous = frames.filter((frame) => frame.meta?.previous)
+    if (previous.length === 0) {
+        return { current, compared: false, change: null }
+    }
+    const total = (frame: DataFrame | undefined): number => (frame ? sum(fieldValues(frame, 'number')) : 0)
+    const before = total(previous[0])
+    return { current, compared: true, change: before ? ((total(current[0]) - before) / Math.abs(before)) * 100 : null }
+}
+
 export function heatmapFromFrames(frames: DataFrame[]): { xLabels: string[]; yLabels: string[]; cells: number[][] } {
     const { labels, series } = timeSeriesFromFrames(frames.slice(0, MAX_CATEGORIES))
     return {

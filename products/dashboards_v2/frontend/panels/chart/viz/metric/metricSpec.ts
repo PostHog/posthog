@@ -29,6 +29,7 @@ export const metricSpec: VizSpec<MetricOptions> = {
     size: { w: 6, h: 8, minW: 4, minH: 8 },
     optionsSchema: metricOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
+    drawsPrevious: true,
 }
 
 const THRESHOLD_COLORS = {
