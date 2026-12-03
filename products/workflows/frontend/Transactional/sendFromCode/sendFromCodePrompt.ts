@@ -48,7 +48,7 @@ export function sendFromCodePrompt({
         "   - the recipient's address as to, and their PostHog distinct ID",
         '   - a subject and the html body',
         key
-            ? "   - an idempotency key of 1 to 255 visible ASCII characters with no spaces. Make it new for each email and the same when you send that email again, such as a short name for this email, the id of the request or job that triggers it and the recipient's distinct ID, joined with dashes"
+            ? "   - an idempotency key of 1 to 255 visible ASCII characters with no spaces. Make it new for each email and the same when you send that email again. Use an id our code already stores for this send, or else the SHA-256 hex digest of a JSON array of a short name for this email, the id of the request or job that triggers it and the recipient's distinct ID"
             : '   - an idempotency key that is new for each email, such as the sign-up id plus the template key',
         '4. Do not wrap the send in your own retry loop. Once PostHog accepts a send, it retries delivery itself. When the call gets no answer, or an error that says to retry, send it once more within 7 days with the same idempotency key.',
         '5. Handle the error the send returns. Do not let a failed send break the request that triggered it.',
