@@ -7,6 +7,7 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { TRANSPORT_MAX_BACKOFF_MS, TRANSPORT_MAX_RETRIES } from '~/common/personhog/grpc-retry'
 import {
     DistinctIdKey,
+    MergeSagaResult,
     NOT_APPLIED_METADATA_KEY,
     SEMANTIC_REFUSAL_METADATA_KEY,
     SEMANTIC_REFUSAL_OP_ID_REUSED,
@@ -1023,9 +1024,19 @@ export class PersonhogPersonsStore implements PersonsStore {
         }
         // A caller snapshot, never cached: the next touch re-reads.
         return {
-            survivor: this.snapshot(result.survivor),
+            survivor: this.snapshot(await this.survivorDocument(teamId, result.survivor)),
             results: result.results,
         }
+    }
+
+    /** Null when the leader has no document to give, which sends the event through the normal person lookup. */
+    private async survivorDocument(
+        teamId: number,
+        survivor: MergeSagaResult['survivor']
+    ): Promise<InternalPerson | null> {
+        return survivor === null || 'properties' in survivor
+            ? survivor
+            : await this.fetchSurvivorDocument(teamId, survivor.id)
     }
 
     private rememberNoVerdictMerge(opId: string): void {
@@ -1109,8 +1120,8 @@ export class PersonhogPersonsStore implements PersonsStore {
             return await this.repository.fetchPersonById(teamId, personId, CALLER_TAG)
         } catch (error) {
             // The merge service reads a transport error out of mergePersons as identity's refusal of the merge
-            // and acks the event with a warning. A failed read sends the merge to identity instead.
-            logger.warn('survivor read failed for a same-person merge; the merge goes to identity', {
+            // and acks the event with a warning, so a failed read is answered as no document.
+            logger.warn('survivor read failed for a merge', {
                 team_id: teamId,
                 person_id: personId,
                 error: String(error),
