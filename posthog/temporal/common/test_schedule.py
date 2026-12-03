@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 from temporalio.service import RPCError, RPCStatusCode
 
-from posthog.temporal.common.schedule import SchedulePauseNotAppliedError, a_set_schedule_paused
+from posthog.temporal.common.schedule import a_set_schedule_paused
 
 
 class _FakeScheduleHandle:
@@ -33,32 +33,23 @@ def _client(handle: _FakeScheduleHandle) -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    "paused,reported_paused,expected_patches",
+    "paused,reported_paused",
     [
-        pytest.param(True, [True], ["pause"], id="pause_applied"),
-        pytest.param(False, [False], ["unpause"], id="unpause_applied"),
-        pytest.param(True, [False, True], ["pause", "pause"], id="pause_replaced_once"),
-        pytest.param(False, [True, False], ["unpause", "unpause"], id="unpause_replaced_once"),
+        pytest.param(True, True, id="pause_applied"),
+        pytest.param(False, False, id="unpause_applied"),
+        pytest.param(True, False, id="pause_shows_old_state"),
+        pytest.param(False, True, id="unpause_shows_old_state"),
     ],
 )
 @pytest.mark.asyncio
-async def test_set_schedule_paused_resends_until_the_schedule_reports_it(paused, reported_paused, expected_patches):
-    handle = _FakeScheduleHandle(reported_paused)
+async def test_set_schedule_paused_sends_one_patch_whatever_the_describe_shows(paused, reported_paused):
+    # A describe that shows the old state can mean another client's opposite patch landed after this one.
+    # Sending this patch again would override that newer intent.
+    handle = _FakeScheduleHandle([reported_paused])
 
     await a_set_schedule_paused(_client(handle), "some-schedule-id", paused)
 
-    assert handle.patches == expected_patches
-
-
-@pytest.mark.parametrize("paused", [True, False], ids=["pause", "unpause"])
-@pytest.mark.asyncio
-async def test_set_schedule_paused_raises_when_the_state_never_applies(paused):
-    handle = _FakeScheduleHandle([not paused] * 3)
-
-    with pytest.raises(SchedulePauseNotAppliedError):
-        await a_set_schedule_paused(_client(handle), "some-schedule-id", paused)
-
-    assert len(handle.patches) == 3
+    assert handle.patches == ["pause" if paused else "unpause"]
 
 
 @pytest.mark.parametrize("paused", [True, False], ids=["pause", "unpause"])

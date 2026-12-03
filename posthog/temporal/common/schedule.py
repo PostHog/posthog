@@ -176,40 +176,30 @@ async def a_unpause_schedule(temporal: Client, schedule_id: str, note: str | Non
     await handle.unpause(note=note)
 
 
-class SchedulePauseNotAppliedError(Exception):
-    """The schedule still reports its old paused state after the patch was sent again."""
-
-
-_SET_PAUSED_ATTEMPTS = 3
-
-
 async def a_set_schedule_paused(temporal: Client, schedule_id: str, paused: bool, note: str | None = None) -> None:
-    """Pause or unpause a schedule, and return only after the schedule reports the new state.
+    """Pause or unpause a schedule, and return only after the scheduler applied the patch.
 
     The scheduler workflow keeps one pending patch. When two patch signals arrive before it runs, it applies
     only the second one. A trigger sent right after an unpause can therefore drop the unpause, and the schedule
     stays paused although the trigger starts a run. Temporal answers a describe only after the scheduler
-    applies the patches it has received, so the next patch from this caller cannot replace this one. A patch
-    from another client can still arrive in the same task and replace it, so the patch is sent again when the
-    describe shows the old state.
+    applies the patches it has received, so the next patch from this caller cannot replace this one.
 
-    A describe that fails does not fail the call. Temporal already accepted the patch, and a caller that
-    aborted on the error could leave a schedule paused with nothing recorded to resume it.
+    The patch is not sent again when the describe shows the old state. That state can come from another
+    client's newer opposite patch, and a second send would override it. A describe that fails does not fail
+    the call either, because Temporal already accepted the patch.
     """
     handle = temporal.get_schedule_handle(schedule_id)
-    for _ in range(_SET_PAUSED_ATTEMPTS):
-        if paused:
-            await handle.pause(note=note)
-        else:
-            await handle.unpause(note=note)
-        try:
-            description = await handle.describe()
-        except RPCError:
-            logger.warning("schedule_pause_not_confirmed", schedule_id=schedule_id, paused=paused, exc_info=True)
-            return
-        if description.schedule.state.paused == paused:
-            return
-    raise SchedulePauseNotAppliedError(f"Schedule {schedule_id} is still {'unpaused' if paused else 'paused'}")
+    if paused:
+        await handle.pause(note=note)
+    else:
+        await handle.unpause(note=note)
+    try:
+        description = await handle.describe()
+    except RPCError:
+        logger.warning("schedule_pause_not_confirmed", schedule_id=schedule_id, paused=paused, exc_info=True)
+        return
+    if description.schedule.state.paused != paused:
+        logger.warning("schedule_pause_not_applied", schedule_id=schedule_id, paused=paused)
 
 
 @async_to_sync
