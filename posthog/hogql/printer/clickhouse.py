@@ -229,6 +229,23 @@ MAX_SUBSTITUTED_SQL_BYTES = 2 * MAX_QUERY_SIZE_BYTES
 SUBSTITUTED_SQL_TOO_LARGE_ERROR = "This query is too large to run. Use shorter values, or repeat them less."
 
 
+_VALUE_PICKING_AGGREGATIONS = frozenset(
+    {"any", "anyIf", "anyLast", "anyLastIf", "argMax", "argMaxIf", "argMin", "argMinIf"}
+)
+
+
+@dataclasses.dataclass(frozen=False)
+class _CarriedDocument:
+    """A native events document that a value-picking aggregation carries as a tuple of its stored columns.
+
+    `columns` is set when the printer prints the aggregation argument, so the document can be rebuilt from the tuple.
+    """
+
+    field_type: ast.FieldType
+    field: StringJSONDatabaseField
+    columns: list[str] | None = None
+
+
 def _group_type_index_of_blob(column_name: str) -> int | None:
     group_column_match = re.fullmatch(r"group(\d+)_properties", column_name)
     return int(group_column_match.group(1)) if group_column_match else None
@@ -238,6 +255,7 @@ class ClickHousePrinter(BasePrinter):
     DIALECT_NAME: ClassVar[HogQLDialect] = "clickhouse"
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
+    _carried_document: _CarriedDocument | None = None
 
     def __init__(
         self,
@@ -737,7 +755,7 @@ class ClickHousePrinter(BasePrinter):
 
         return self.visit(node.type)
 
-    def visit_field_type(self, type: ast.FieldType):
+    def visit_field_type(self, type: ast.FieldType) -> str:
         field_sql = super().visit_field_type(type)
         if (
             self.context.uses_new_events_schema()
@@ -762,6 +780,11 @@ class ClickHousePrinter(BasePrinter):
                 field_sql = f"{prefix}properties.{self._print_identifier(path)}"
                 if name == "$session_id_uuid":
                     field_sql = f"toUInt128(toUUIDOrNull({field_sql}))"
+        carried = self._carried_document
+        if carried is not None and carried.field_type is type and carried.columns is None:
+            carried.columns = self._events_json_document_columns(type, carried.field, field_sql)
+            # The leading `true` tells a picked row from the default tuple that an empty group returns.
+            return f"tuple(true, {', '.join(carried.columns)})"
         serialized = self._serialize_events_json_field(type, field_sql)
         return self._maybe_apply_json_drop_keys(type, field_sql if serialized is None else serialized)
 
@@ -784,19 +807,62 @@ class ClickHousePrinter(BasePrinter):
         resolved_field = self._events_json_document_field(type)
         if resolved_field is None:
             return None
+        return self._events_json_document_sql(
+            resolved_field, self._events_json_document_columns(type, resolved_field, field_sql)
+        )
+
+    def _events_json_document_columns(
+        self, type: ast.FieldType, resolved_field: StringJSONDatabaseField, field_sql: str
+    ) -> list[str]:
+        """The stored columns that the document of `resolved_field` is rebuilt from."""
+        if resolved_field.name != "properties":
+            return [field_sql]
         prefix = field_sql.removesuffix(self._print_identifier(resolved_field.name))
+        columns = [field_sql, f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"]
+        feature_flags_sql = self._document_feature_flags_sql(type, field_sql)
+        if feature_flags_sql is not None:
+            columns.append(feature_flags_sql)
+        return columns
+
+    @staticmethod
+    def _events_json_document_sql(resolved_field: StringJSONDatabaseField, columns: list[str]) -> str:
         if resolved_field.name == "properties":
-            temporary_properties_sql = f"{prefix}{self._print_identifier(TEMPORARY_PROPERTIES_COLUMN)}"
-            serialized = event_document_sql(
-                field_sql,
-                temporary_properties_sql,
-                self._document_feature_flags_sql(type, field_sql),
-            )
-        elif resolved_field.name == "person_properties":
-            serialized = person_document_sql(field_sql)
-        else:
-            serialized = json_document_sql(field_sql)
-        return serialized
+            feature_flags_sql = columns[2] if len(columns) == 3 else None
+            return event_document_sql(columns[0], columns[1], feature_flags_sql)
+        if resolved_field.name == "person_properties":
+            return person_document_sql(columns[0])
+        return json_document_sql(columns[0])
+
+    def _value_picked_document(self, node: ast.Call) -> _CarriedDocument | None:
+        """The native events document that `node` picks one value of, or None when it picks no such document."""
+        if node.name not in _VALUE_PICKING_AGGREGATIONS or not node.args:
+            return None
+        value = node.args[0]
+        while isinstance(value, ast.Alias) and value.hidden:
+            value = value.expr
+        if not isinstance(value, ast.Field) or not isinstance(value.type, ast.FieldType):
+            return None
+        resolved_field = self._events_json_document_field(value.type)
+        if resolved_field is None:
+            return None
+        return _CarriedDocument(field_type=value.type, field=resolved_field)
+
+    def _print_value_picking_aggregation(self, node: ast.Call, document: _CarriedDocument) -> str:
+        previous = self._carried_document
+        self._carried_document = document
+        try:
+            aggregate_sql = super().visit_call(node)
+        finally:
+            self._carried_document = previous
+        if document.columns is None:
+            raise ImpossibleASTError(f"The argument of {node.name} was not printed as the document's columns")
+        # ClickHouse computes identical aggregate expressions once, so each tupleElement reads the same state.
+        picked_columns = [
+            f"tupleElement({aggregate_sql}, {position})" for position in range(2, len(document.columns) + 2)
+        ]
+        rebuilt = self._events_json_document_sql(document.field, picked_columns)
+        picked = f"if(tupleElement({aggregate_sql}, 1), {rebuilt}, '')"
+        return self._maybe_apply_json_drop_keys(document.field_type, picked)
 
     def _document_feature_flags_sql(self, type: ast.FieldType, field_sql: str) -> str | None:
         """The `$feature_flags` map without restricted flags, or None when a restricted `$feature_flags` hides them all."""
@@ -1207,7 +1273,7 @@ class ClickHousePrinter(BasePrinter):
                 f"'Array(Int64)'. '{type_arg.value}' is not a data type."
             )
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> str:
         if is_decision_call(node.name):
             raise QueryError(f"{node.name} must run through the HogQL query executor. It cannot be embedded in SQL.")
         # Direct property reads keep their stored strings here even when metadata reports a different type.
@@ -1238,6 +1304,8 @@ class ClickHousePrinter(BasePrinter):
         elif node.name == "defaultValueOfTypeName" and node.args:
             self._check_type_name_arg(node.name, "first", node.args[0])
 
+        if picked_document := self._value_picked_document(node):
+            return self._print_value_picking_aggregation(node, picked_document)
         return super().visit_call(node)
 
     def visit_array_slice(self, node: ast.ArraySlice):

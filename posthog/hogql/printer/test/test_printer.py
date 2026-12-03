@@ -1514,6 +1514,44 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
+            ("argMax(properties, timestamp)", {"step": "last"}),
+            (
+                "argMin(properties, timestamp)",
+                {"step": "first", "$feature/beta": True, "$active_feature_flags": ["beta"]},
+            ),
+            (
+                "argMaxIf(properties, timestamp, event = 'first_step')",
+                {"step": "first", "$feature/beta": True, "$active_feature_flags": ["beta"]},
+            ),
+            ("anyIf(properties, event = 'missing')", None),
+        ]
+    )
+    @override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True)
+    def test_new_events_schema_value_picking_aggregations_rebuild_the_picked_document_once(
+        self, expression: str, expected: dict[str, object] | None
+    ) -> None:
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        printed = self._expr(expression, context)
+        self.assertNotIn("toJSONString(events.properties)", printed)
+        rows = [
+            (json.dumps({"step": "first", "$feature_flags": {"beta": "true"}}), "2026-01-01 00:00:00", "first_step"),
+            (json.dumps({"step": "last"}), "2026-01-02 00:00:00", "last_step"),
+        ]
+        [(document,)] = sync_execute(
+            f"SELECT {printed} FROM (SELECT CAST(row.1, %(json_type)s) AS properties, "
+            "CAST('{}', %(temporary_type)s) AS temporary_properties, toDateTime64(row.2, 6, 'UTC') AS timestamp, "
+            "row.3 AS event FROM (SELECT arrayJoin(%(rows)s) AS row)) AS events",
+            {
+                **context.values,
+                "rows": rows,
+                "json_type": EVENTS_PROPERTIES_JSON_TYPE(),
+                "temporary_type": TEMPORARY_PROPERTIES_JSON_TYPE,
+            },
+        )
+        self.assertEqual(json.loads(document) if expected is not None else document, expected or "")
+
+    @parameterized.expand(
+        [
             ({}, None, 0, 0),
             ({"$groups": {"project": "p"}}, {"project": "p"}, 1, 0),
             ({"$groups": {"organization": "o", "custom": "c"}}, {"organization": "o", "custom": "c"}, 1, 1),
