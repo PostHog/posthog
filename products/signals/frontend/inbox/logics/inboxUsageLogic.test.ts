@@ -352,8 +352,6 @@ describe('inboxUsageLogic', () => {
     })
 
     // A rejected save that closes the modal reads as a saved limit while the agents stay paused.
-    // Billing enforces the usage-based limit from the organization's start date, so the amount must reach it too,
-    // but billing rejects that key for an organization it has not moved onto usage-based pricing.
     it.each([
         [
             'closes the modal and reloads the paused state when the save lands',
@@ -397,9 +395,6 @@ describe('inboxUsageLogic', () => {
         expect(logic.values.limitFormValidationErrors.usd).toBe('Maximum is $50,000')
     })
 
-    // The quota pauses agents only once usage reaches the limit, so the PR that crosses the limit still opens and
-    // counts. A limit that is an exact multiple of the price pauses agents on the PR that reaches it, and float
-    // error in the PR price must not add a PR past that point.
     it.each([
         // [case, price per credit, dollar limit, expected PRs (3 free + billable)]
         ['stops at the PR that reaches a limit that is a multiple of the price', '0.01', 75, 8],

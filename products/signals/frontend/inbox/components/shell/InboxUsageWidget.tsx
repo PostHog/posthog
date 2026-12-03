@@ -77,6 +77,14 @@ function UpgradeButton({ product }: { product: BillingProductV2Type }): JSX.Elem
     )
 }
 
+function prBreakdown(freePrs: number, billablePrs: number): string {
+    if (billablePrs === 0) {
+        return 'Within the free tier'
+    }
+    const billable = `${billablePrs.toLocaleString()} billable`
+    return freePrs > 0 ? `${freePrs} free + ${billable}` : billable
+}
+
 function EditLimitModal(): JSX.Element {
     const {
         isModalOpen,
@@ -136,13 +144,7 @@ function EditLimitModal(): JSX.Element {
                                     {estimatedPrs.toLocaleString()}
                                 </span>
                             </div>
-                            <span className="text-tertiary">
-                                {billablePrs === 0
-                                    ? 'Within the free tier'
-                                    : freePrs > 0
-                                      ? `${freePrs} free + ${billablePrs.toLocaleString()} billable`
-                                      : `${billablePrs.toLocaleString()} billable`}
-                            </span>
+                            <span className="text-tertiary">{prBreakdown(freePrs, billablePrs)}</span>
                         </div>
                     )}
                     {usageBasedProduct && (

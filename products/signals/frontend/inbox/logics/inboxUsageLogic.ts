@@ -44,19 +44,12 @@ export type InboxUsageStatus = 'normal' | 'warning' | 'limit'
 // Above this fraction of the limit we warn the user before they run out.
 const WARNING_THRESHOLD = 0.8
 
-// The usage-based billing product. Billing reports its meter in `usage_summary` only for an organization it has
-// moved onto that product, so a grandfathered organization without the meter has no limit to set there yet.
 const USAGE_BASED_PRODUCT_TYPE = 'inbox_usage'
 
-// Absorbs float error in the PR price, so a limit that is an exact multiple of the price does not count an extra PR.
-// For example, $0.009 a credit gives a PR price of 13.499999999999998, and $27 divided by it is 2.0000000000000004.
+// Absorbs float error: at $0.009 a credit, $27 divided by the PR price is 2.0000000000000004, not 2.
 const PRS_BEFORE_PAUSE_EPSILON = 1e-9
 
-/**
- * PRs agents can open before the quota pauses them, including the free tier. Billing turns the dollar limit into a
- * credit cap, and the quota pauses agents only once usage reaches that cap. So the PR that crosses the cap still
- * opens, and a $40 limit at $15 per PR allows 3 billable PRs.
- */
+// The quota pauses agents only once usage reaches the limit, so the PR that crosses the limit still opens.
 function prsBeforePause(limitUsd: number, pricePerPrUsd: number, freePrs: number): number {
     return freePrs + Math.ceil(limitUsd / pricePerPrUsd - PRS_BEFORE_PAUSE_EPSILON)
 }
@@ -399,9 +392,8 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
                 if (!product || usd == null) {
                     return
                 }
-                // Billing enforces the per-PR limit until the organization's usage-based start date and the
-                // usage-based limit after it, so one amount covers both sides of the move. Billing rejects a key
-                // for a product the organization has no plan for, so the usage-based key goes only once it has one.
+                // Billing enforces the per-PR limit before the usage-based start date and the usage-based limit after
+                // it. Billing rejects the usage-based key for an organization without a usage-based plan.
                 await billingLogic.asyncActions.updateBillingLimits({
                     [product.type]: usd,
                     ...(usageBasedProduct ? { [usageBasedProduct.type]: usd } : {}),
@@ -431,6 +423,7 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
             (refundsFlagEnabled: boolean, quotaEnforcementFlagEnabled: boolean): boolean =>
                 refundsFlagEnabled || quotaEnforcementFlagEnabled,
         ],
+        // Billing reports the `signals_spend_credits` meter only for an organization with a usage-based plan.
         usageBasedProduct: [
             (s) => [s.billing],
             (billing: BillingType | null): BillingProductV2Type | null =>
@@ -629,7 +622,6 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
             (billing: null | import('~/types').BillingType): Dayjs | null =>
                 billing?.billing_period?.current_period_end ?? null,
         ],
-        // PRs before agents pause under the dollar limit currently typed into the modal. Drives the live estimate.
         estimatedPrs: [
             (s) => [s.limitForm, s.pricePerPrUsd, s.freePrs],
             (
@@ -659,7 +651,7 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
         checkBillingDate: sharedListeners.refreshQuotaForMeterChange,
         [billingLogic.actionTypes.loadBillingSuccess]: sharedListeners.refreshQuotaForMeterChange,
         openModal: () => {
-            // Seed the field with the current limit. With no limit set, $0 keeps agents to the free PRs.
+            // With no limit set, $0 keeps agents to the free PRs.
             actions.setLimitFormValue('usd', values.customLimitUsd ?? 0)
         },
         // Refunds broadcast `reportStateChanged` after dismissing server-side; reload the summary so
