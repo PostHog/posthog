@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { HTMLAttributes, useMemo } from 'react'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
@@ -17,6 +16,7 @@ import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { ToolsSetupState } from './components/ToolsSetupState'
 import { toolsTableColumns } from './components/ToolsTableColumns'
@@ -50,8 +50,8 @@ export function ToolsListHost(): JSX.Element {
     const { setPropertyFilters, setSearchDraft, toggleQuickFilter, clearFilters } = useActions(
         listFiltersLogic(TOOLS_LIST_FILTERS)
     )
-    const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { filterTestAccounts } = useValues(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
 
     const maxCalls = counts?.maxCalls ?? 0
@@ -109,7 +109,7 @@ export function ToolsListHost(): JSX.Element {
                         size="small"
                     />
                 }
-                dateRange={<DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />}
+                dateRange={<ShellDateRangeHost />}
                 onReload={reload}
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}

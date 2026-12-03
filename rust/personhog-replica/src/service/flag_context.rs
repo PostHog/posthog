@@ -2,6 +2,8 @@ use personhog_proto::personhog::types::v1::{
     CohortMembership, GetFlagContextRequest, GetFlagContextResponse, Group, HashKeyOverride,
     HashKeyOverrideContext, Person, PersonSource,
 };
+use std::time::Duration;
+
 use tonic::metadata::MetadataMap;
 use tonic::Status;
 
@@ -11,8 +13,14 @@ use super::PersonHogReplicaService;
 use crate::storage;
 use crate::storage::postgres::ConsistencyLevel;
 
-/// The person and where they were read from, when the request named one.
-type PersonRead = Option<(Option<Person>, PersonSource)>;
+/// The person, where they were read from and how fresh a follower was when it read them,
+/// when the request named one.
+type PersonRead = Option<(Option<Person>, PersonSource, Option<Duration>)>;
+
+/// Rounded up, so the age never says the follower was fresher than it was.
+fn millis_rounded_up(age: Duration) -> u64 {
+    u64::try_from(age.as_nanos().div_ceil(1_000_000)).unwrap_or(u64::MAX)
+}
 
 impl PersonHogReplicaService {
     /// Everything flag evaluation reads about one visitor, in one call. The person comes
@@ -28,7 +36,9 @@ impl PersonHogReplicaService {
             let Some(person_id) = req.person_id else {
                 return Ok::<_, Status>(None);
             };
-            let followed = self.followed_person(metadata, team_id, person_id);
+            let (followed, follower_age) = self
+                .followed_person_with_age(metadata, team_id, person_id)
+                .unzip();
             let source = person_source(followed.as_ref());
             let person = followed_or_stored(followed, || async {
                 self.flag_storage
@@ -38,7 +48,8 @@ impl PersonHogReplicaService {
                     .map_err(|e| log_and_convert_error(e, "get_flag_context_person"))
             })
             .await?;
-            Ok(Some((person, source)))
+            let follower_age = follower_age.filter(|_| source == PersonSource::Follower);
+            Ok(Some((person, source, follower_age)))
         };
         let cohort_memberships = async {
             let Some(person_id) = req.person_id.filter(|_| !req.static_cohort_ids.is_empty())
@@ -118,16 +129,11 @@ impl PersonHogReplicaService {
             Vec<Group>,
             Vec<HashKeyOverrideContext>,
         ) = tokio::try_join!(person, cohort_memberships, groups, hash_key_overrides)?;
-        let (person, person_source) = match read {
-            Some((person, source)) => (person, Some(source)),
-            None => (None, None),
+        let (person, person_source, follower_age) = match read {
+            Some((person, source, follower_age)) => (person, Some(source), follower_age),
+            None => (None, None, None),
         };
-        let follower_age_ms = match (person_source, req.person_id) {
-            (Some(PersonSource::Follower), Some(person_id)) => self
-                .follower_age(team_id, person_id)
-                .map(|age| u64::try_from(age.as_millis()).unwrap_or(u64::MAX)),
-            _ => None,
-        };
+        let follower_age_ms = follower_age.map(millis_rounded_up);
         // Memberships are looked up by person id alone. The person read is the one scoped
         // to the team, so memberships are returned only for a person found in it.
         let cohort_memberships = if person.is_some() {
@@ -143,5 +149,25 @@ impl PersonHogReplicaService {
             person_source: person_source.map(Into::into),
             follower_age_ms,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_follower_age_is_never_reported_as_less_than_it_is() {
+        let cases = [
+            (Duration::ZERO, 0),
+            (Duration::from_nanos(1), 1),
+            (Duration::from_micros(1_999), 2),
+            (Duration::from_millis(2), 2),
+            (Duration::from_micros(2_001), 3),
+        ];
+
+        for (age, reported_ms) in cases {
+            assert_eq!(millis_rounded_up(age), reported_ms, "{age:?}");
+        }
     }
 }
