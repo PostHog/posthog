@@ -392,8 +392,7 @@ export const inboxUsageLogic = kea<inboxUsageLogicType>([
                 if (!product || usd == null) {
                     return
                 }
-                // Billing enforces the per-PR limit before the usage-based start date and the usage-based limit after
-                // it. Billing rejects the usage-based key for an organization without a usage-based plan.
+                // Billing rejects the usage-based key for an organization without a usage-based plan.
                 await billingLogic.asyncActions.updateBillingLimits({
                     [product.type]: usd,
                     ...(usageBasedProduct ? { [usageBasedProduct.type]: usd } : {}),
