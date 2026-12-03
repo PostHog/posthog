@@ -75,6 +75,39 @@ export const NEXT_STEP_TAIL =
     ' End your reply with one question for the user about the next step. For the full flow, load the ' +
     '`posthog:creating-feature-flags` skill.'
 
+export const BATCH_SIZE = 5
+export const BATCH_WINDOW_MINUTES = 10
+export const BATCH_WINDOW_MS = BATCH_WINDOW_MINUTES * 60 * 1000
+export const BATCH_CHECK_TIMEOUT_MS = 2000
+
+export const BATCH_NOTE =
+    `The user has created ${BATCH_SIZE} flags in the last ${BATCH_WINDOW_MINUTES} minutes. Before you create more, ` +
+    'confirm the plan with the user: which of these flags the code will check now, and which can wait. To copy ' +
+    'flags into another PostHog project, use `feature-flags-copy-flags-create` instead of creating them one by one. ' +
+    'When the flags come from another flag tool, plan the switch of the code along with the flags, because a ' +
+    'migrated flag launches only when the code moves over.'
+
+async function isNewBatch(context: Context, creatorId: number): Promise<boolean> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), BATCH_CHECK_TIMEOUT_MS)
+    try {
+        const projectId = await context.stateManager.getProjectId()
+        const page = await context.api.request<Schemas.PaginatedFeatureFlagList>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
+            query: { created_by_id: creatorId, order: '-created_at', limit: BATCH_SIZE + 1 },
+            signal: controller.signal,
+        })
+        const now = Date.now()
+        const inWindow = page.results.filter((flag) => now - Date.parse(flag.created_at) <= BATCH_WINDOW_MS)
+        return inWindow.length === BATCH_SIZE
+    } catch {
+        return false
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 function rolloutPercentages(flag: Record<string, unknown>): number[] {
     const filters = isRecord(flag.filters) ? flag.filters : {}
     const groups = Array.isArray(filters.groups) ? filters.groups : []
@@ -136,7 +169,13 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
         withReleaseSuggestions(context, flag, flag.id),
         isLaunchFlagOn(context),
     ])
-    return launchFlagOn ? withAgentNote(withReleases, nextStepNote(flag)) : withReleases
+    if (!launchFlagOn) {
+        return withReleases
+    }
+    const note = nextStepNote(flag)
+    const creatorId = isRecord(flag.created_by) ? flag.created_by.id : undefined
+    const batch = typeof creatorId === 'number' && (await isNewBatch(context, creatorId))
+    return withAgentNote(withReleases, batch ? `${BATCH_NOTE} ${note}` : note)
 }
 
 export default { afterResponse } satisfies ToolHooks<unknown>
