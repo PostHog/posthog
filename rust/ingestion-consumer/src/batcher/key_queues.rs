@@ -129,22 +129,28 @@ pub struct Settled {
 /// Consecutive messages of one class. A claim takes its run off the front.
 struct Segment {
     class: RequestClass,
-    queued_at: Instant,
     bytes: usize,
     messages: VecDeque<SerializedKafkaMessage>,
+    /// When each push or requeue arrived and how many of `messages` it
+    /// brought, in the order of `messages`.
+    arrivals: VecDeque<(Instant, usize)>,
 }
 
 impl Segment {
-    fn new(class: RequestClass, now: Instant) -> Self {
+    fn new(class: RequestClass) -> Self {
         Self {
             class,
-            queued_at: now,
             bytes: 0,
             messages: VecDeque::new(),
+            arrivals: VecDeque::new(),
         }
     }
 
-    fn push(&mut self, messages: Vec<SerializedKafkaMessage>) {
+    fn push(&mut self, messages: Vec<SerializedKafkaMessage>, now: Instant) {
+        if messages.is_empty() {
+            return;
+        }
+        self.arrivals.push_back((now, messages.len()));
         self.bytes += payload_bytes(&messages);
         self.messages.extend(messages);
     }
@@ -185,23 +191,46 @@ impl Segment {
         head
     }
 
-    /// Removes the head that `head` reported.
-    fn take_head(&mut self, head: ReadySize) -> Vec<SerializedKafkaMessage> {
-        let messages = self.messages.drain(..head.messages).collect();
+    /// Removes the head that `head` reported, and returns it with the arrival
+    /// of its oldest message.
+    fn take_head(&mut self, head: ReadySize) -> (Vec<SerializedKafkaMessage>, Instant) {
+        let messages: Vec<_> = self.messages.drain(..head.messages).collect();
         self.bytes -= head.bytes;
-        messages
+        let first_arrival = self.arrivals.front().expect("a run holds messages").0;
+        let mut left = head.messages;
+        while left > 0 {
+            let front = self
+                .arrivals
+                .front_mut()
+                .expect("arrivals cover the messages");
+            if front.1 <= left {
+                left -= front.1;
+                self.arrivals.pop_front();
+            } else {
+                front.1 -= left;
+                left = 0;
+            }
+        }
+        (messages, first_arrival)
     }
 
     fn retain(&mut self, keep: impl Fn(&SerializedKafkaMessage) -> bool) -> ReadySize {
         let before = self.messages.len();
         let mut dropped_bytes = 0;
-        self.messages.retain(|message| {
-            let kept = keep(message);
-            if !kept {
-                dropped_bytes += message.payload_bytes();
+        let mut messages = std::mem::take(&mut self.messages).into_iter();
+        for (_, count) in self.arrivals.iter_mut() {
+            let mut kept = 0;
+            for message in messages.by_ref().take(*count) {
+                if keep(&message) {
+                    self.messages.push_back(message);
+                    kept += 1;
+                } else {
+                    dropped_bytes += message.payload_bytes();
+                }
             }
-            kept
-        });
+            *count = kept;
+        }
+        self.arrivals.retain(|(_, count)| *count > 0);
         self.bytes -= dropped_bytes;
         ReadySize {
             messages: before - self.messages.len(),
@@ -246,22 +275,21 @@ impl KeyState {
 
     fn append(&mut self, class: RequestClass, messages: Vec<SerializedKafkaMessage>, now: Instant) {
         if !self.segments.back().is_some_and(|back| back.class == class) {
-            self.segments.push_back(Segment::new(class, now));
+            self.segments.push_back(Segment::new(class));
         }
         let back = self
             .segments
             .back_mut()
             .expect("a back segment of the class");
-        back.push(messages);
+        back.push(messages, now);
     }
 
     fn claim_front(&mut self, routing_key: Arc<str>, cap: RunCap) -> ReadyRun {
         let max = self.max_run(cap);
         let front = self.segments.front_mut().expect("a ready key has messages");
         let class = front.class;
-        let first_arrival = front.queued_at;
         let head = front.head(max, cap.bytes);
-        let messages = front.take_head(head);
+        let (messages, first_arrival) = front.take_head(head);
         if front.messages.is_empty() {
             self.segments.pop_front();
         }
@@ -535,14 +563,11 @@ impl KeyQueues {
             self.queued_bytes += bytes;
             // Ahead of later arrivals and under the run's epoch, so the replay
             // keeps offset order.
-            let mut segment = Segment::new(
-                RequestClass {
-                    assignment_epoch: claim.assignment_epoch,
-                    replay: true,
-                },
-                now,
-            );
-            segment.push(requeued);
+            let mut segment = Segment::new(RequestClass {
+                assignment_epoch: claim.assignment_epoch,
+                replay: true,
+            });
+            segment.push(requeued, now);
             state.segments.push_front(segment);
             if let Some(at) = retry_at.filter(|at| *at > now) {
                 state.retry_at = Some(at);
@@ -1160,6 +1185,90 @@ mod tests {
                 .expect("claimed");
         }
         let expected: Vec<Vec<i64>> = case.runs.iter().map(|run| run.to_vec()).collect();
+        assert_eq!(runs, expected);
+    }
+
+    struct ArrivalPush {
+        after_claims: usize,
+        arrival_ms: u64,
+        messages: &'static [(i32, i64)],
+    }
+
+    struct ArrivalCase {
+        cap: usize,
+        pushes: &'static [ArrivalPush],
+        revoke: Option<i32>,
+        runs: &'static [(&'static [i64], u64)],
+    }
+
+    #[rstest]
+    #[case::a_standing_backlog(ArrivalCase {
+        cap: 3,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(0, 3), (0, 4)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 20, messages: &[(0, 5)] },
+            ArrivalPush { after_claims: 1, arrival_ms: 30, messages: &[(0, 6)] },
+            ArrivalPush { after_claims: 2, arrival_ms: 50, messages: &[(0, 7)] },
+        ],
+        revoke: None,
+        runs: &[(&[1, 2, 3], 0), (&[4, 5, 6], 10), (&[7], 50)],
+    })]
+    #[case::a_claim_inside_a_push(ArrivalCase {
+        cap: 2,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2), (0, 3)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(0, 4), (0, 5)] },
+        ],
+        revoke: None,
+        runs: &[(&[1, 2], 0), (&[3, 4], 0), (&[5], 10)],
+    })]
+    #[case::a_revoke_of_a_whole_push(ArrivalCase {
+        cap: 10,
+        pushes: &[
+            ArrivalPush { after_claims: 0, arrival_ms: 0, messages: &[(0, 1), (0, 2)] },
+            ArrivalPush { after_claims: 0, arrival_ms: 10, messages: &[(1, 3), (1, 4)] },
+        ],
+        revoke: Some(0),
+        runs: &[(&[3, 4], 10)],
+    })]
+    fn each_run_reports_the_arrival_of_its_oldest_message(#[case] case: ArrivalCase) {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut queues = KeyQueues::new(cap(case.cap, 0));
+        let push_after = |queues: &mut KeyQueues, claims: usize| {
+            for push in case
+                .pushes
+                .iter()
+                .filter(|push| push.after_claims == claims)
+            {
+                let messages = push
+                    .messages
+                    .iter()
+                    .map(|&(partition, offset)| message("a", partition, offset))
+                    .collect();
+                queues.push(key("a"), 0, messages, at(push.arrival_ms));
+            }
+        };
+        push_after(&mut queues, 0);
+        if let Some(partition) = case.revoke {
+            queues.purge(&[("events".to_string(), partition)]);
+        }
+
+        let mut runs = Vec::new();
+        while queues.has_ready() {
+            let run = take_all(&mut queues, at(100)).pop().expect("one run");
+            runs.push((offsets(&run.run.messages), run.first_arrival));
+            push_after(&mut queues, runs.len());
+            queues
+                .settle(&key("a"), Settlement::Done, at(100))
+                .expect("claimed");
+        }
+        let expected: Vec<_> = case
+            .runs
+            .iter()
+            .map(|&(offsets, arrival)| (offsets.to_vec(), at(arrival)))
+            .collect();
         assert_eq!(runs, expected);
     }
 }
