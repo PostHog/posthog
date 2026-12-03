@@ -1,21 +1,25 @@
 import io
 import asyncio
 import logging
+import tempfile
 import dataclasses
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from unittest.mock import patch
 
+from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 
-from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent
+from anthropic.types import ToolParam
+from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
 from parameterized import parameterized
 
 from products.mcp_analytics.backend.agent_evals import runner
-from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, TrialUsage
-from products.mcp_analytics.backend.agent_evals.runner import RunConfig, tool_result_text
+from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial, ToolOutcome, TrialDeps, TrialUsage
+from products.mcp_analytics.backend.agent_evals.runner import RunConfig, UnknownTools, tool_result_text
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 from products.mcp_analytics.backend.management.commands.run_mcp_evals import _headers, _url
 
@@ -197,3 +201,112 @@ class TestTrialFailureBoundary(SimpleTestCase):
 
         assert trial.outcome == "mcp_error"
         assert (seen["timeout"], seen["sse_read_timeout"]) == (runner.TOOL_CALL_TIMEOUT, runner.TOOL_CALL_TIMEOUT)
+
+
+class _Catalog:
+    def __init__(self, names: tuple[str, ...]) -> None:
+        self.names = names
+
+    async def list_tools(self, cursor: str | None = None) -> ListToolsResult:
+        return ListToolsResult(tools=[Tool(name=name, inputSchema={"type": "object"}) for name in self.names])
+
+
+def _task_group_session(names: tuple[str, ...]):
+    @asynccontextmanager
+    async def session(config: RunConfig) -> AsyncIterator[tuple[_Catalog, None]]:
+        try:
+            yield _Catalog(names), None
+        except Exception as error:
+            # The real transport runs in an anyio task group, which wraps whatever its body raises.
+            raise ExceptionGroup("unhandled errors in a TaskGroup", [error]) from None
+
+    return session
+
+
+class TestToolAllowlist(SimpleTestCase):
+    def _run(self, allowlist: tuple[str, ...] | None) -> tuple[tuple[str, ...], list[str]]:
+        offered: list[str] = []
+
+        async def fake_run_scenario(config: RunConfig, client: object, system: object, tools: list, *args: object):
+            offered.extend(tool["name"] for tool in tools)
+            return ANSWERED
+
+        config = dataclasses.replace(CONFIG, tool_allowlist=allowlist)
+        session = _task_group_session(("exec-read", "exec-write", "projects-get"))
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "_run_scenario", fake_run_scenario):
+            report = asyncio.run(runner.run_agent_evals(config, None))  # type: ignore[arg-type]
+        return report.tool_names, offered
+
+    @parameterized.expand(
+        [
+            ("no_allowlist_offers_every_tool", None, ("exec-read", "exec-write", "projects-get")),
+            ("an_allowlist_offers_only_its_tools", ("exec-read",), ("exec-read",)),
+        ]
+    )
+    def test_the_agent_is_offered_and_the_report_records_the_allowed_tools(
+        self, _name: str, allowlist: tuple[str, ...] | None, expected: tuple[str, ...]
+    ) -> None:
+        recorded, offered = self._run(allowlist)
+
+        assert recorded == expected
+        assert tuple(offered) == expected
+
+    def test_every_requested_tool_the_server_does_not_list_is_named(self) -> None:
+        with self.assertRaisesMessage(UnknownTools, "tools the server does not list: exec, nope"):
+            self._run(("exec-read", "nope", "exec"))
+
+    def test_a_call_to_a_tool_the_agent_was_not_offered_never_reaches_the_server(self) -> None:
+        reached: list[str] = []
+
+        class Session(_Catalog):
+            async def call_tool(self, name: str, *args: object, **kwargs: object) -> CallToolResult:
+                reached.append(name)
+                return CallToolResult(content=[TextContent(type="text", text="ok")])
+
+        @asynccontextmanager
+        async def session(config: RunConfig) -> AsyncIterator[tuple[Session, None]]:
+            yield Session(("exec-read", "exec-write")), None
+
+        outcomes: list[ToolOutcome] = []
+
+        async def fake_run_trial(scenario: Scenario, trial: int, max_turns: int, deps: TrialDeps) -> AgentTrial:
+            outcomes.extend([await deps.call_tool("exec-write", {}), await deps.call_tool("exec-read", {})])
+            return ANSWERED
+
+        offered: list[ToolParam] = [{"name": "exec-read", "description": "", "input_schema": {"type": "object"}}]
+        with patch.object(runner, "_mcp_session", session), patch.object(runner, "run_trial", fake_run_trial):
+            asyncio.run(runner._run_scenario(CONFIG, None, [], offered, SCENARIO, 1))  # type: ignore[arg-type]
+
+        assert reached == ["exec-read"]
+        assert [outcome.is_error for outcome in outcomes] == [True, False]
+
+
+class TestRunCommandTools(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("a_tool_the_server_does_not_list", ["nope"], "tools the server does not list: nope"),
+            ("an_empty_name", [""], "--tool must name a tool"),
+        ]
+    )
+    @override_settings(ANTHROPIC_API_KEY="sk-ant-fake")
+    def test_a_bad_tool_fails_the_command_with_its_own_message(
+        self, _name: str, tools: list[str], message: str
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            scenarios = Path(directory) / "scenarios.yaml"
+            scenarios.write_text(
+                "version: 1\nscenarios:\n"
+                "  - {id: a-scenario, intent: List the flags., success_criteria: Returns the flags.}\n"
+            )
+
+            with patch.object(runner, "_mcp_session", _task_group_session(("exec-read",))):
+                with self.assertRaises(CommandError) as raised:
+                    call_command(
+                        "run_mcp_evals",
+                        url="http://localhost:8787/mcp",
+                        scenarios=scenarios,
+                        out=Path(directory) / "run.json",
+                        tool=tools,
+                    )
+
+        assert str(raised.exception) == message
