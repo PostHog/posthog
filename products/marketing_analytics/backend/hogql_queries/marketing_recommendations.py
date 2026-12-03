@@ -131,6 +131,7 @@ ADS_POLICY_ISSUES_URL = "https://ads.google.com/aw/policy/ads/issues"
 ADS_NEGATIVE_KEYWORDS_URL = "https://ads.google.com/aw/keywords/negative"
 ADS_SEARCH_TERMS_URL = "https://ads.google.com/aw/keywords/searchterms"
 ADS_CONVERSIONS_URL = "https://ads.google.com/aw/conversions"
+ADS_AUTO_APPLY_URL = "https://ads.google.com/aw/recommendations/autoapply"
 SEARCH_CONSOLE_PERFORMANCE_URL = "https://search.google.com/search-console/performance/search-analytics"
 SEARCH_CONSOLE_URL = "https://search.google.com/search-console"
 MARKETING_ANALYTICS_DOCS_URL = "https://posthog.com/docs/web-analytics/marketing-analytics"
@@ -173,6 +174,30 @@ RESPONSIVE_SEARCH_ADS_TO_TEST = 2
 MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 BELOW_AVERAGE = "BELOW_AVERAGE"
 QUALITY_KEYWORDS_SHOWN = 3
+AUTO_APPLY_TYPES_SHOWN = 5
+# Only these types move spend, so the auto_apply card warns about spend only when one of them is active.
+AUTO_APPLY_SPEND_LABELS: Mapping[str, str] = {
+    "CAMPAIGN_BUDGET": "raise your budgets",
+    "MOVE_UNUSED_BUDGET": "move unused budget",
+    "FORECASTING_CAMPAIGN_BUDGET": "raise budgets for upcoming traffic",
+    "MARGINAL_ROI_CAMPAIGN_BUDGET": "adjust budgets for better return",
+    "RAISE_BUDGET_PERFORMANCE_TOO_LOW": "raise budgets for low performance",
+    "KEYWORD": "add new keywords",
+    "USE_BROAD_MATCH_KEYWORD": "use broad match keywords",
+    "KEYWORD_MATCH_TYPE": "change keyword match types",
+    "SEARCH_PARTNERS_OPT_IN": "expand reach with Google search partners",
+    "DISPLAY_EXPANSION_OPT_IN": "expand reach with Display Expansion",
+    "TARGET_CPA_OPT_IN": "bid with target CPA",
+    "TARGET_ROAS_OPT_IN": "bid with target ROAS",
+    "MAXIMIZE_CONVERSIONS_OPT_IN": "bid to maximize conversions",
+    "MAXIMIZE_CLICKS_OPT_IN": "bid to maximize clicks",
+    "MAXIMIZE_CONVERSION_VALUE_OPT_IN": "bid to maximize conversion value",
+    "SET_TARGET_CPA": "set a target CPA",
+    "SET_TARGET_ROAS": "set a target ROAS",
+    "RAISE_TARGET_CPA": "raise your target CPA",
+    "LOWER_TARGET_ROAS": "lower your target ROAS",
+    "RAISE_TARGET_CPA_BID_TOO_LOW": "raise a target CPA set too low",
+}
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -332,6 +357,7 @@ class RecommendationInputs:
     ranking_pages: tuple[RankingPage, ...] = ()
     customer_id: str | None = None
     account_name: str = GOOGLE_ADS_ACCOUNT_LABEL
+    auto_applied_types: tuple[str, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
@@ -813,7 +839,46 @@ class _Recommender:
             recommendations.append(self._keyword_tracking(tracking))
         if overcounted := self._overcounted_campaigns():
             recommendations.append(self._conversion_mismatch(overcounted))
+        if self.inputs.auto_applied_types and any(campaign.cost > 0 for campaign in self.campaigns.values()):
+            recommendations.append(self._auto_apply())
         return recommendations
+
+    def _auto_apply(self) -> MarketingAnalyticsRecommendation:
+        types = sorted(self.inputs.auto_applied_types, key=lambda name: name not in AUTO_APPLY_SPEND_LABELS)
+        names = [
+            AUTO_APPLY_SPEND_LABELS.get(name, name.replace("_", " ").lower()) for name in types[:AUTO_APPLY_TYPES_SHOWN]
+        ]
+        rest = len(types) - AUTO_APPLY_TYPES_SHOWN
+        listed = _join([*names, f"{rest} more"] if rest > 0 else names)
+        effect = (
+            "These can add keywords, change bids or raise budgets, so spend can move without anyone checking it first."
+            if any(name in AUTO_APPLY_SPEND_LABELS for name in types)
+            else "These change your ads without anyone checking them first."
+        )
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.AUTO_APPLY,
+            "account",
+            self.inputs.account_name,
+            "Review the recommendations Google Ads applies on its own",
+            f"Google Ads applies {len(types)} recommendation {'type' if len(types) == 1 else 'types'} without "
+            f"review: {listed}. {effect}",
+            None,
+            "gain",
+            "measured",
+            recommendation_identity(MarketingAnalyticsRecommendationRule.AUTO_APPLY, self.inputs.customer_id),
+            steps=(
+                Step(
+                    text="In Google Ads, open Auto-apply settings.",
+                    url=ADS_AUTO_APPLY_URL,
+                    linkText="Auto-apply settings",
+                ),
+                Step(
+                    text="Expand Maintain your ads and Grow your business, clear each type you want to review "
+                    "before it applies, and save."
+                ),
+                Step(text="Open History and undo any applied change that hurt results."),
+            ),
+        )
 
     def _lacks_keyword_tracking(self, tracking: KeywordTracking) -> bool:
         if (

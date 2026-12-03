@@ -9354,6 +9354,8 @@ export interface MarketingAnalyticsRecommendationsSource {
     adGroupStatsTable?: string
     /** Google Ads keyword table, used to tell which searches are already keywords. */
     keywordTable?: string
+    /** Google Ads recommendation types the account auto-applies, used to flag changes made without review. */
+    recommendationSubscriptionTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
     campaignConversionActionTable?: string
     /** Google Ads daily search term conversions split by conversion action. */
@@ -9400,6 +9402,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'conversion_mismatch'
     | 'search_settings'
     | 'ad_copy'
+    | 'auto_apply'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 
