@@ -58,6 +58,10 @@ sync:
                 - 'bin/start.lock'
                 - '.env'
                 - '.env.local'
+                - '.env.tmp-*'
+                - '.env.local.tmp-*'
+                - '.env.bak-tasks-setup-*'
+                - '.env.local.bak-tasks-setup-*'
 
                 # Editor / OS.
                 - '.idea'

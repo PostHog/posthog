@@ -77,6 +77,8 @@ metadata:
           title: Git worktrees and admin
         - key: devbox
           title: Remote development environment (devbox)
+        - key: tasks
+          title: Tasks
         - key: environment
           title: Environment and shell
     services:
@@ -278,6 +280,13 @@ devbox:
     devbox:config:rm:
         click: hogli_commands.devbox.cli:devbox_config_rm
         description: Clear saved devbox configuration items
+tasks:
+    tasks:
+        click: hogli_commands.tasks.help:tasks_help
+        description: List tasks commands
+    tasks:setup:
+        click: hogli_commands.tasks.setup:tasks_setup
+        description: Set up env for local Modal runs
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
