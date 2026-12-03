@@ -25,7 +25,9 @@ DREAM = TaskProfile(
     warm=None,
     runtimes=("acp",),
     sandbox_templates=("default_base",),
-    network=NetworkPolicy(levels=(NetworkAccess.FULL,)),
+    # The dream reads activity anyone can write into, so it reaches only its own API, MCP, gateway and event
+    # stream hosts. The API host still accepts any personal key, which a hostname allowlist cannot stop.
+    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), shared_infrastructure=False),
     inherit_user_defaults=False,
     personal_mcp=False,
     mcp_agent=None,
