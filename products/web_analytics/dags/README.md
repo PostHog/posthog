@@ -2,11 +2,15 @@
 
 Hourly Dagster job (`web_analytics_cache_warming_job`) that keeps web analytics
 precompute buckets and result caches fresh for the fleet's hot query shapes.
-Selection scans `system.query_log` for shapes real users ran, groups them by
+Selection scans `query_log_archive` for shapes real users ran, groups them by
 normalized shape, and replays a representative per shape through the production
 query runners.
 
 ## Architecture
+
+The logic lives in `products/web_analytics/backend/warming/`: `volume_floor.py`,
+`demand_selection.py`, `replay_runner.py` and `warm_pass.py`. `cache_warming.py` here
+only wires those into Dagster ops.
 
 `get_warmable_queries_op` (fleet-wide selection, cached in object storage)
 → `warm_queries_op` (scopes the selection, splits it into team-disjoint
@@ -33,7 +37,7 @@ IO-bound stretches. Don't size shards one-to-one with cores.
 | `WEB_ANALYTICS_WARMING_DAYS`                  | 14      | query_log lookback for demand selection.                                                                                                                           |
 | `WEB_ANALYTICS_WARMING_MIN_QUERY_COUNT`       | 2       | Per-shape demand floor for selection.                                                                                                                              |
 | `WEB_ANALYTICS_WARMING_MAX_SHAPES`            | 400000  | Fleet-wide selection cap.                                                                                                                                          |
-| `WEB_ANALYTICS_WARMING_SELECTION_TTL_SECONDS` | 21600   | Selection cache TTL (the expensive fleet scan re-runs on this cadence).                                                                                            |
+| `WEB_ANALYTICS_WARMING_SELECTION_TTL_SECONDS` | 7200    | Selection cache TTL (the expensive fleet scan re-runs on this cadence).                                                                                            |
 
 Settings are read at run start; changes apply to the next run.
 

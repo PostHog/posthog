@@ -55,7 +55,7 @@ Schema: `posthog/clickhouse/preaggregation/web_*_dimensional_preaggregated_sql.p
 The newer general-purpose framework at `products/analytics_platform/backend/lazy_computation/`. Builds precomputed buckets in the background, caches them in a dedicated CH table per query family, and serves reads from the cache; a user read that misses serves the live path and enqueues a debounced background warm. Gated per-org by the `web-analytics-precompute-toggle` PostHog feature flag (evaluated against the team's organization).
 
 - **Owned by**: web analytics team, riding on the analytics_platform framework
-- **Population**: background-only since #72959 — user reads never build inline; a miss serves live and enqueues a debounced background warm. The hourly demand-driven warmer (`dags/cache_warming.py`) and stale revalidation keep hot shapes fresh
+- **Population**: background-only since #72959 — user reads never build inline; a miss serves live and enqueues a debounced background warm. The hourly demand-driven warmer (`backend/warming/`) and stale revalidation keep hot shapes fresh
 - **Coverage** (today): overview, goals, vitals path breakdown, and three stats-table families — paths (`WebStatsBreakdown.PAGE`/`INITIAL_PAGE` + `includeBounceRate`), frustration metrics, and simple breakdowns. See the `*_lazy_precompute.py` modules in `products/web_analytics/backend/hogql_queries/`
 - **Adoption** (as of 2026-05): freshly enabled, org feature flag gates further rollout
 
@@ -168,7 +168,7 @@ If we later move back to HogQL (after the consistency story is settled), the Hog
 - **Read query**: tagged `query_type="web_overview_lazy_query"` in `system.query_log.log_comment`.
 - **INSERT query**: tagged `query_type="web_overview_lazy_insert"` (via the framework's `query_type` kwarg added in this commit family).
 - **Failures**: `web_overview_lazy_precompute_failed_total{error_type}` Prometheus counter (bounded by Python exception class).
-- **Cache warmer**: the DAG at `products/web_analytics/dags/cache_warming.py` recognizes both `web_overview_query` and `web_overview_lazy_query`.
+- **Cache warmer**: the demand selection in `products/web_analytics/backend/warming/demand_selection.py` recognizes both `web_overview_query` and `web_overview_lazy_query`.
 - **Adoption / latency**: see [`evaluating-web-analytics-performance`](https://github.com/PostHog/posthog/blob/master/.agents/skills/) or query `system.query_log` directly.
 
 ### Known limitations / open issues
@@ -193,7 +193,7 @@ Roughly:
 6. **Read** — `sync_execute` with parameterized SQL, settings = `{"load_balancing": "in_order", "optimize_skip_unused_shards": 1}`. Filter by `team_id` AND `job_id IN (...)` in the WHERE clause.
 7. **Runner integration** — add a `can_use_*` gate and an `execute_*_read` orchestrator; short-circuit in `_calculate` before the live fallthrough.
 8. **Tests** — round-trip (lazy == raw) parameterized over team timezones, gate fallthrough for each disqualifying condition, half-hour-offset fallthrough, cache hit (second call doesn't create new jobs).
-9. **Cache warmer** — add the new `query_type` to the warmer DAG's allowlist in `products/web_analytics/dags/cache_warming.py`.
+9. **Cache warmer** — add the new `query_type` to the warmer's selection in `products/web_analytics/backend/warming/demand_selection.py`.
 
 Rollout order across query families: `web_overview_query` (shipped), `stats_table_path_bounce_query` (shipped — this PR), `stats_table_main_query` (next), then `web_goals_query` deferred for custom-goal-definition complexity.
 
@@ -290,7 +290,7 @@ The runner re-partitions the resulting `(band, path, value)` tuples into the `go
 - **Read query**: tagged `query_type="web_vitals_paths_lazy_query"`.
 - **INSERT query**: tagged `query_type="web_vitals_paths_lazy_insert"`.
 - **Failures**: `web_vitals_paths_lazy_precompute_failed_total{error_type}` Prometheus counter.
-- **Cache warmer**: `web_vitals_paths_lazy_query` is in the warmer DAG allowlist in `products/web_analytics/dags/cache_warming.py`.
+- **Cache warmer**: `web_vitals_paths_lazy_query` is in the warmer selection in `products/web_analytics/backend/warming/demand_selection.py`.
 
 ### Known limitations
 
