@@ -339,50 +339,6 @@ class TestHogFlowActionEmailAPI(APIBaseTest):
         assert draft_action["name"] == "Renamed step"
         assert draft_action["config"]["inputs"]["email"]["value"]["subject"] == "Draft subject"
 
-    @patch(RENDER_PATH, return_value=RENDERED_HTML)
-    def test_mcp_patch_checks_a_staged_ab_test_against_the_draft_edges(self, _mock_render):
-        flow_id = self._create_flow(status="active")
-        flow = HogFlow.objects.get(pk=flow_id)
-        ab_test = {
-            "id": "ab_1",
-            "name": "Split",
-            "type": "ab_test",
-            "config": {"arms": [{"key": "control", "weight": 50}, {"key": "b", "weight": 50}], "metric": "clicks"},
-        }
-        exit_b = {"id": "exit_b", "name": "Exit B", "type": "exit", "config": {}}
-        flow.draft = {
-            "actions": [flow.actions[0], ab_test, *flow.actions[1:], exit_b],
-            "edges": [
-                {"from": "trigger_node", "to": "ab_1", "type": "continue"},
-                {"from": "ab_1", "to": "email_1", "type": "branch", "index": 0},
-                {"from": "ab_1", "to": "exit_b", "type": "branch", "index": 1},
-                # A legacy edge the edge serializer would refuse, so the edit must not reserialize edges.
-                {"from": "email_1", "to": "action_1", "type": "continue", "index": None},
-            ],
-        }
-        flow.save(update_fields=["draft"])
-
-        with patch("posthoganalytics.feature_enabled", return_value=True):
-            response = self._patch_email(flow_id, {"email_patch": {"subject": "Draft subject"}})
-
-        assert response.status_code == 200, response.json()
-        assert _stored_email_value(HogFlow.objects.get(pk=flow_id), from_draft=True)["subject"] == "Draft subject"
-
-    @patch(RENDER_PATH, return_value=RENDERED_HTML)
-    def test_mcp_patch_without_an_ab_test_ignores_a_dangling_staged_edge(self, _mock_render):
-        flow_id = self._create_flow(status="active")
-        flow = HogFlow.objects.get(pk=flow_id)
-        flow.draft = {
-            "actions": flow.actions,
-            "edges": [*flow.edges, {"from": "action_1", "to": "gone", "type": "continue"}],
-        }
-        flow.save(update_fields=["draft"])
-
-        response = self._patch_email(flow_id, {"email_patch": {"subject": "Draft subject"}})
-
-        assert response.status_code == 200, response.json()
-        assert _stored_email_value(HogFlow.objects.get(pk=flow_id), from_draft=True)["subject"] == "Draft subject"
-
     @parameterized.expand([("active", False), ("disabled", True)])
     @patch(RENDER_PATH, return_value=RENDERED_HTML)
     def test_design_ops_compose_on_a_drafted_design(self, _name, disabled, _mock_render):

@@ -2029,7 +2029,8 @@ class HogFlowActionSerializer(serializers.Serializer):
             "published, config is {experiment_id} and that experiment holds the split, metric and goal. "
             "Weights are whole percents that add up to 100. holdout: true makes the challenger an empty arm "
             "that sends nothing. Wire one 'branch' edge per arm: index 0 is control, index 1 the challenger. "
-            "Needs an event, cohort or persons batch trigger. "
+            "Needs an event, cohort or persons batch trigger. Saving doesn't check the arm wiring, the trigger or "
+            "what the goal matches; publishing does. "
             "exit: {reason}."
         ),
     )
@@ -7118,10 +7119,8 @@ class HogFlowViewSet(
             )
             if sender == "sandbox":
                 provision_sandbox_sender(self.team, cast(User, request.user))
-            stages_ab_test = any(action.get("type") == AB_TEST_ACTION_TYPE for action in new_actions)
             return self._validate_locked_content(
-                # A staged A/B step is checked against the draft's own wiring, as the live edges lack its arms.
-                dataclasses.replace(state, edges=base_edges) if stages_ab_test else state,
+                state,
                 {"actions": new_actions},
                 enforce_graph_structure=True,
                 stages_draft=self._stages_surgical_edit(state),
