@@ -15813,6 +15813,7 @@ export namespace Schemas {
         members_can_use_personal_api_keys?: boolean | undefined;
         members_can_see_org_members?: boolean | undefined;
         allow_publicly_shared_resources?: boolean | undefined;
+        allow_impersonation?: boolean | undefined;
         read_only_mcp_access?: (boolean | null) | undefined;
         member_notice?: (OrganizationMemberNotice | null) | undefined;
         member_count: number;
@@ -15878,6 +15879,11 @@ export namespace Schemas {
          * Also used for nested serializers.
          */
         members_can_use_personal_api_keys?: boolean | undefined;
+        /**
+         * Serializer for `Organization` model with minimal attributes to speeed up loading and transfer times.
+         * Also used for nested serializers.
+         */
+        allow_impersonation?: boolean | undefined;
         /**
          * Serializer for `Organization` model with minimal attributes to speeed up loading and transfer times.
          * Also used for nested serializers.
