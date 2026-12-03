@@ -151,6 +151,7 @@ from products.signals.backend.facade.tasks import (
     refresh_signal_scout_background_bands,
     sweep_first_report_notifications,
     sweep_implementation_dispatches,
+    sweep_inactive_reports,
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
     sweep_stuck_research_reports,
@@ -190,6 +191,7 @@ from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
     capture_workflow_first_real_sends,
     check_ses_sender_health,
+    notify_unusable_workflow_email_senders,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
     recheck_pending_email_senders,
@@ -443,6 +445,15 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         sweep_stuck_research_reports.s(),
         name="recover signals reports stuck in research",
         expires_seconds=15 * 60,
+    )
+
+    # Close signals inbox reports with no activity for two weeks, and their pull requests - hourly at minute 35
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(minute="35"),
+        sweep_inactive_reports.s(),
+        name="close inactive signals reports",
+        expires_seconds=60 * 60,
     )
 
     # Recompute the activity bands the background scout lane samples from - daily at 5:50 AM
@@ -1179,6 +1190,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="23"),
         check_ses_sender_health.s(),
         name="workflows ses sender health check",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="9", minute="51"),
+        notify_unusable_workflow_email_senders.s(),
+        name="workflows unusable email sender notices",
     )
 
     add_periodic_task_with_expiry(

@@ -19,9 +19,8 @@ Queries reload when their inputs change or when the user refreshes the dashboard
 
 ## MCP setup recommendations
 
-The `marketing-analytics-setup-plan-mcp` feature flag controls whether the MCP server exposes the read-only `marketing-analytics-setup-plan` tool.
-The same flag also enables the read-only setup plan API independently of the Setup tab, dashboard, and source onboarding rollouts.
-Applying setup operations still requires the Setup or dashboard flag and the existing write permissions.
+The MCP server exposes the read-only `marketing-analytics-setup-plan` tool.
+Applying setup operations still requires the Setup flag and the existing write permissions.
 The tool returns ranked source connection recommendations with evidence and confidence, alongside other setup improvements.
 It supports `refresh=true` for an explicit rescan and does not connect accounts or apply changes.
 Incomplete or truncated scan results must be presented as such.

@@ -283,6 +283,7 @@ If rounding would change whether the displayed score meets the passing rule, the
 For online LLM judges, including decision models, `step` is a suggested score increment in the prompt; results are not rounded or restricted to its multiples.
 Hog evaluations use the numeric value returned by the code and do not apply `step`.
 `$ai_evaluation_result_type` identifies the output type; events without it are legacy boolean results.
+Completed LLM judge calls set `$ai_evaluation_judge_method` to `decision` or `llm`, for the route the judge took at run time, whatever the provider. Skipped runs omit it.
 Categorical evaluations write a list of category keys to `$ai_evaluation_categorical_result`, including for single selection.
 Sentiment evaluations keep their `$ai_sentiment_*` properties.
 N/A and skipped numeric runs omit the score, while zero remains a graded result.

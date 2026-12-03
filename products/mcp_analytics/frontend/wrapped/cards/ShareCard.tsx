@@ -74,7 +74,7 @@ export const ShareCard = forwardRef<HTMLDivElement, { cards: MCPWrappedCardsApi;
         const Hoggie = theme.hoggie
         const tiles = shareTiles(cards)
         return (
-            <WrappedCard ref={ref} cardKey="share" kicker="MCP Wrapped · by PostHog" theme={theme} hideHoggie>
+            <WrappedCard ref={ref} cardKey="share" kicker="MCP analytics recap · by PostHog" theme={theme} hideHoggie>
                 <h2 className="MCPWrapped__rise m-0 text-2xl font-semibold leading-tight [overflow-wrap:anywhere]">
                     {projectName} MCP server in{' '}
                     {year}

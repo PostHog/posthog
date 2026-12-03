@@ -27,6 +27,17 @@ export const OrganizationIntegrationKindEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -70,6 +81,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -252,6 +268,7 @@ export interface PaginatedIntegrationConfigListApi {
  * * `linkedin-ads` - Linkedin Ads
  * * `meta-ads` - Meta Ads
  * * `motherduck` - Motherduck
+ * * `notion` - Notion
  * * `pardot` - Pardot
  * * `pinterest-ads` - Pinterest Ads
  * * `postgresql` - Postgresql
@@ -310,6 +327,7 @@ export const IntegrationKindEnumApi = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',
@@ -373,6 +391,7 @@ export interface IntegrationConfigCreateApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1233,6 +1252,7 @@ export interface IntegrationAccessRequestApi {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1405,6 +1425,7 @@ export type IntegrationsListParams = {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -1474,6 +1495,7 @@ export const IntegrationsListKind = {
     LinkedinAds: 'linkedin-ads',
     MetaAds: 'meta-ads',
     Motherduck: 'motherduck',
+    Notion: 'notion',
     Pardot: 'pardot',
     PinterestAds: 'pinterest-ads',
     Postgresql: 'postgresql',

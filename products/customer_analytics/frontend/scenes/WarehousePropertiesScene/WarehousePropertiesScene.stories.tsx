@@ -24,6 +24,7 @@ const definitions: CustomPropertyDefinitionApi[] = [
     {
         id: '01890000-0000-0000-0000-000000000001',
         name: 'Billing profile',
+        key: null,
         display_type: 'text',
         target_type: 'person',
         is_canonical: false,
@@ -77,6 +78,7 @@ const definitions: CustomPropertyDefinitionApi[] = [
     {
         id: '01890000-0000-0000-0000-000000000002',
         name: 'Support tier',
+        key: null,
         display_type: 'text',
         target_type: 'person',
         is_canonical: false,
@@ -109,6 +111,7 @@ const definitions: CustomPropertyDefinitionApi[] = [
     {
         id: '01890000-0000-0000-0000-000000000003',
         name: 'Account revenue',
+        key: null,
         display_type: 'currency',
         target_type: 'group',
         group_type_index: 0,
@@ -142,6 +145,7 @@ const definitions: CustomPropertyDefinitionApi[] = [
     {
         id: '01890000-0000-0000-0000-000000000004',
         name: 'Lifecycle stage',
+        key: null,
         display_type: 'text',
         target_type: 'person',
         is_canonical: false,

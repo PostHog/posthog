@@ -23,7 +23,7 @@ import {
 import { URL } from 'url'
 
 import { getExternalRequestConfig } from '~/common/config'
-import { buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
+import { buildIntegerMatcher, buildIntegerMatcherWithPercentage } from '~/common/config/matchers'
 
 import { ColdStartGate } from './cold-start-gate'
 import { installedConnectionRateLimiter } from './connection-rate-limiter'
@@ -380,6 +380,8 @@ function natAddress({ address, family }: LookupAddress): string | null {
     return parsed.isIPv4MappedAddress() ? parsed.toIPv4Address().toString() : null
 }
 
+const exemptTeamMatcher = buildIntegerMatcher(requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_EXEMPT_TEAMS, false)
+
 // Only a new connection resolves its hostname, so kept-alive requests never take a token. The socket may dial every
 // address it gets, so each IPv4 address takes one.
 async function admitNewConnection(
@@ -388,7 +390,8 @@ async function admitNewConnection(
     needsEvery = false
 ): Promise<LookupAddress[]> {
     const connectionRateLimiter = installedConnectionRateLimiter()
-    if (!connectionRateLimiter) {
+    const teamId = fetchAttribution.getStore()?.teamId
+    if (!connectionRateLimiter || (typeof teamId === 'number' && exemptTeamMatcher(teamId))) {
         return addresses
     }
     // The socket dials every entry, so a repeated address would open one connection per copy for one token.
@@ -407,7 +410,6 @@ async function admitNewConnection(
         return unique
     }
     // Each team has its own budget per address, so one team cannot use up the connections of another.
-    const teamId = fetchAttribution.getStore()?.teamId
     const keys = limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
     const hasToken = await connectionRateLimiter.tryTake(keys)
     const admitted = new Set(limited.filter((_, index) => hasToken[index] !== false))

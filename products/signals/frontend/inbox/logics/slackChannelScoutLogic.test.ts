@@ -3,7 +3,11 @@ import { expectLogic } from 'kea-test-utils'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
-import type { SignalScoutConfigApi, SlackScoutChannelSourceApi } from 'products/signals/frontend/generated/api.schemas'
+import type {
+    SignalScoutConfigApi,
+    SlackScoutChannelSourceApi,
+    SlackScoutGoalEnumApi,
+} from 'products/signals/frontend/generated/api.schemas'
 
 import { scoutFleetLogic } from './scoutFleetLogic'
 import { slackChannelScoutLogic } from './slackChannelScoutLogic'
@@ -33,9 +37,11 @@ const CREATED_SCOUT = { id: 'config-new', skill_name: 'slack-bugs-scout' } as Si
 describe('slackChannelScoutLogic', () => {
     let logic: ReturnType<typeof slackChannelScoutLogic.build>
     let scoutConfigs: SignalScoutConfigApi[]
+    let chatRequests: unknown[]
 
     beforeEach(async () => {
         scoutConfigs = []
+        chatRequests = []
         useMocks({
             get: {
                 '/api/projects/:team_id/signals/slack_channel_scouts/channels/': { sources: SOURCES },
@@ -45,6 +51,10 @@ describe('slackChannelScoutLogic', () => {
                 '/api/projects/:team_id/signals/slack_channel_scouts/': () => {
                     scoutConfigs = [CREATED_SCOUT]
                     return [201, { created: true, skill_name: CREATED_SCOUT.skill_name }]
+                },
+                '/api/projects/:team_id/signals/scout/chat_tasks/': async ({ request }) => {
+                    chatRequests.push(await request.json())
+                    return [201, { task_id: 'task-1' }]
                 },
             },
         })
@@ -81,5 +91,43 @@ describe('slackChannelScoutLogic', () => {
 
         expect(fleet.values.scoutConfigs?.map((config) => config.skill_name)).toEqual([CREATED_SCOUT.skill_name])
         fleet.unmount()
+    })
+
+    it('starts the authoring chat on the picked channels and closes the form', async () => {
+        logic.actions.openSlackScoutModal()
+        logic.actions.setSlackScoutValues({
+            channel_ids: ['C01', 'C02'],
+            steer: '  Billing questions  ',
+            run_cron_schedule: '0 9 * * 1-5',
+        })
+
+        await expectLogic(logic, () => logic.actions.buildSlackScoutWithAgent()).toDispatchActions([
+            'startScoutChatTaskSuccess',
+        ])
+
+        expect(chatRequests).toEqual([
+            {
+                chat_type: 'author_scout',
+                slack_channels: {
+                    source_id: 'source-a',
+                    channel_ids: ['C01', 'C02'],
+                    steer: 'Billing questions',
+                    run_cron_schedule: '0 9 * * 1-5',
+                },
+            },
+        ])
+        expect(logic.values.isSlackScoutModalOpen).toBe(false)
+    })
+
+    it.each([
+        ['problems', '', undefined],
+        ['highlights', '', undefined],
+        ['custom', '  ', 'Describe what the scout should look for'],
+        ['custom', 'Mentions of a competitor', undefined],
+    ])('with the %s goal and focus %j, the focus error is %s', (goal, steer, error) => {
+        logic.actions.openSlackScoutModal()
+        logic.actions.setSlackScoutValues({ goal: goal as SlackScoutGoalEnumApi, steer })
+
+        expect(logic.values.slackScoutValidationErrors.steer).toEqual(error)
     })
 })

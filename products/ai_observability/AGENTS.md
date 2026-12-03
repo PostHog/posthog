@@ -97,8 +97,8 @@ Layered tests mirror the layers: `backend/tests/logic/<concept>/`, `backend/test
 
 ## Product docs go under `docs/`
 
-Product ADRs and engineering decision records belong in
-`products/ai_observability/docs/`, not at the product root.
+Product ADRs and engineering decision records belong in the product's
+`docs/` directory, not at the product root.
 
 ## Custom `@action` methods need explicit scope action lists
 
