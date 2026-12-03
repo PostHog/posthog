@@ -399,7 +399,7 @@ On the caller thread, the wrapper does in-memory work only, in this order. A ste
 2. Stop when the cached flag value of the team lacks the kind. A cache miss continues.
 3. Stop when the row limiter refuses the read.
 4. Stop when the token bucket of the process is empty.
-5. Copy the Django result into plain data. A result of more than 50 rows is not copied. With a cached flag value it counts `skipped_large` and stops. On a cache miss, it gives the worker a job that only runs the flag gate and the sample, then counts `skipped_large`.
+5. Copy the Django result into plain data. The copy leaves out `refresh_token`, and the `client_secret` of an OAuth row, because `resolve` never returns them. A result of more than 50 rows is not copied. The worker gets a job that only runs the flag gate and the sample, then counts `skipped_large`.
 6. Give the job to the shadow worker of the process. A full queue counts `dropped_queue_full`.
 
 The job runs on the worker thread:
@@ -408,6 +408,8 @@ The job runs on the worker thread:
 2. Apply `sample_percent`. A skipped sample counts nothing.
 3. When a Django row holds a number that JSON cannot carry exactly, count `excluded_lossy_number` and do not call the service.
 4. Do the same read on a `ServiceBackend` with the caller `integrations-shadow`, a 2-second timeout, one attempt and no cache of secrets.
+   The scope of the read holds only the enrolled kinds, and each resolve token names them, so the service decrypts no row of another kind.
+   `get_many` reads only the enrolled rows that Django returned. A `list` that matches more than 50 service rows counts `skipped_large` and resolves nothing.
 5. Compare with `shadow/compare.py`, count the outcome with the kind of the row, and log one warning for an outcome other than `match`. The log holds ids, the kind, the operation, the outcome, the reason and field names, never a value or a digest.
 
 Kinds:
