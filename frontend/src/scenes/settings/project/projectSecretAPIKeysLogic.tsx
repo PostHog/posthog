@@ -20,6 +20,7 @@ import {
     ProjectSecretAPIKeyScopePreset,
     scopeMatchesSearch,
 } from 'lib/scopes'
+import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { isAuthenticatedTeam, teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -55,6 +56,7 @@ export interface projectSecretAPIKeysLogicValues {
     currentTeamId: number | null // teamLogic
     user: UserType | null // userLogic
     availablePresets: ProjectSecretAPIKeyScopePreset[]
+    createKeyDisabledReason: string | undefined
     editingKey: EditingProjectKeyFormValues
     editingKeyAllErrors: Record<string, any>
     editingKeyChanged: boolean
@@ -78,7 +80,6 @@ export interface projectSecretAPIKeysLogicValues {
     keys: ProjectSecretAPIKeyApi[]
     keysLoaded: boolean
     keysLoading: boolean
-    presetFromUrl: string | null
     searchTerm: string
     showEditingKeyErrors: boolean
 }
@@ -179,9 +180,6 @@ export interface projectSecretAPIKeysLogicActions {
     setEditingKeyValues: (values: DeepPartial<EditingProjectKeyFormValues>) => {
         values: DeepPartial<EditingProjectKeyFormValues>
     }
-    setPresetFromUrl: (preset: string | null) => {
-        preset: string | null
-    }
     setScopeRadioValue: (
         key: string,
         action: string
@@ -233,6 +231,7 @@ export interface projectSecretAPIKeysLogicMeta {
             label: string
         }[]
         availablePresets: (user: UserType | null) => ProjectSecretAPIKeyScopePreset[]
+        createKeyDisabledReason: (keys: ProjectSecretAPIKeyApi[]) => string | undefined
     }
 }
 
@@ -261,7 +260,6 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
         setSearchTerm: (searchTerm: string) => ({ searchTerm }),
         showGatewayScopeDialog: true,
         confirmGatewayScope: true,
-        setPresetFromUrl: (preset: string | null) => ({ preset }),
         openPresetFromUrl: true,
     }),
 
@@ -277,12 +275,6 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             {
                 setSearchTerm: (_, { searchTerm }) => searchTerm,
                 setEditingKeyId: () => '',
-            },
-        ],
-        presetFromUrl: [
-            null as string | null,
-            {
-                setPresetFromUrl: (_, { preset }) => preset,
             },
         ],
         keysLoaded: [
@@ -452,30 +444,36 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             (user: UserType | null): ProjectSecretAPIKeyScopePreset[] =>
                 PROJECT_SECRET_API_KEY_SCOPE_PRESETS.filter(({ value }) => value !== 'llm_gateway' || user?.is_staff),
         ],
+        createKeyDisabledReason: [
+            (s) => [s.keys],
+            (keys: ProjectSecretAPIKeyApi[]): string | undefined =>
+                keys.length >= MAX_PROJECT_API_KEYS_PER_PROJECT
+                    ? `Maximum ${MAX_PROJECT_API_KEYS_PER_PROJECT} keys per project`
+                    : undefined,
+        ],
     })),
 
     listeners(({ actions, values }) => ({
-        setPresetFromUrl: () => actions.openPresetFromUrl(),
         loadKeysSuccess: () => actions.openPresetFromUrl(),
         openPresetFromUrl: () => {
-            const preset = values.availablePresets.find(({ value }) => value === values.presetFromUrl)
-            if (!preset || !values.keysLoaded || values.editingKeyId) {
+            const { preset: presetValue, ...searchParams } = router.values.searchParams
+            const onKeysPage =
+                removeProjectIdIfPresent(router.values.location.pathname) === urls.settings('project-secret-api-keys')
+            if (!presetValue || !onKeysPage || !values.keysLoaded) {
                 return
             }
+            router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
+
+            const preset = values.availablePresets.find(({ value }) => value === presetValue)
             const isAdmin =
                 isAuthenticatedTeam(values.currentTeam) &&
                 (values.currentTeam.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin
-            if (!isAdmin || values.keys.length >= MAX_PROJECT_API_KEYS_PER_PROJECT) {
+            if (!preset || !isAdmin || values.createKeyDisabledReason || values.editingKeyId) {
                 return
             }
             actions.setEditingKeyId('new')
-            actions.setEditingKeyValues({
-                preset: preset.value,
-                label: preset.label,
-                scopes: preset.scopes as ProjectSecretAPIKeyAllowedScope[],
-            })
-            const { preset: _, ...searchParams } = router.values.searchParams
-            router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
+            actions.setEditingKeyValue('label', preset.label)
+            actions.setEditingKeyValue('preset', preset.value)
         },
         submitEditingKeyFailure: ({ error }) => {
             showServerFormError(
@@ -611,7 +609,6 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
     }),
 
     urlToAction(({ actions }) => ({
-        [urls.settings('project-secret-api-keys')]: (_, { preset }) =>
-            actions.setPresetFromUrl(typeof preset === 'string' ? preset : null),
+        [urls.settings('project-secret-api-keys')]: () => actions.openPresetFromUrl(),
     })),
 ])
