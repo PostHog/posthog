@@ -18,3 +18,27 @@ reason = "Replay vision renders recordings through the session replay facade, th
 owners = ["team-replay"]
 scope = "prod"
 review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "dashboards", "dst.package" = "session_replay" }
+reason = "The session replay list widget reads saved filters and collections through the session replay facade, the intended direction. The loop back runs through exports' imports of dashboards. Exit: the same exports change that removes the session_replay to exports exception."
+owners = ["team-replay", "team-dashboards-and-charts"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "experiments", "dst.package" = "session_replay" }
+reason = "Experiments checks recording access through the session replay facade, while session replay filters recordings by experiment exposure through the experiments facade. Exit: one side finds the other through a registered declaration, as exports finds the recording renderer."
+owners = ["team-replay", "team-experiments"]
+scope = "prod"
+review_by = 2027-03-01
+
+[[exception]]
+rule = "no-new-package-cycles"
+match = { "src.package" = "surveys", "dst.package" = "session_replay" }
+reason = "Survey site snapshots check recording access through the session replay facade, the intended direction. The loop back runs through session replay's action filters and feature flags' imports of surveys. Exit: either of those imports moves behind a declaration."
+owners = ["team-replay", "conversations"]
+scope = "prod"
+review_by = 2027-03-01
