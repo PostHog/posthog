@@ -195,11 +195,7 @@ type PostHogKafkaConsumer struct {
 	droppedNoToken atomic.Uint64
 }
 
-func NewPostHogKafkaConsumer(
-	consumerConfig configs.ConsumerConfig,
-	geolocator geo.GeoLocator,
-	outgoingChan chan PostHogEvent, statsChan chan CountEvent, parallel int) (*PostHogKafkaConsumer, error) {
-
+func newEventConsumerConfig(consumerConfig configs.ConsumerConfig) *kafka.ConfigMap {
 	config := &kafka.ConfigMap{
 		"bootstrap.servers":          consumerConfig.Brokers,
 		"group.id":                   consumerConfig.GroupID,
@@ -211,8 +207,15 @@ func NewPostHogKafkaConsumer(
 		"queued.max.messages.kbytes": 2_000_000,
 	}
 	applyKafkaConfigOverrides(config, consumerConfig)
+	return config
+}
 
-	consumer, err := kafka.NewConsumer(config)
+func NewPostHogKafkaConsumer(
+	consumerConfig configs.ConsumerConfig,
+	geolocator geo.GeoLocator,
+	outgoingChan chan PostHogEvent, statsChan chan CountEvent, parallel int) (*PostHogKafkaConsumer, error) {
+
+	consumer, err := kafka.NewConsumer(newEventConsumerConfig(consumerConfig))
 	if err != nil {
 		return nil, err
 	}
