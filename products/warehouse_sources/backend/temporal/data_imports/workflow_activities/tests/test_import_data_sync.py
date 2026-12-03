@@ -15,6 +15,7 @@ from unittest import mock
 from django.db import InterfaceError, InternalError, OperationalError
 from django.test import override_settings
 
+import fakeredis
 import redis.exceptions as redis_exceptions
 import deltalake.exceptions
 from jsonpath_ng.exceptions import JsonPathParserError
@@ -83,6 +84,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.res
     RESTClientNonRetryableError,
     RESTClientRetryableError,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
     UNKNOWN_RESOURCE_PREFIX,
     UnknownResourceError,
@@ -436,6 +438,71 @@ class TestJobToContinue(BaseTest):
         jobs_to_continue = cast(Any, module._jobs_to_continue).func(job, schema)
 
         assert [continued.id for continued in jobs_to_continue] == [newer.id, older.id]
+
+    @parameterized.expand(
+        [
+            ("three_stalls_without_new_rows", [500, 500, 500, 500], True),
+            ("two_stalls_without_new_rows", [500, 500, 500], False),
+            ("stalls_that_sync_new_rows", [900, 700, 500, 300], False),
+            ("a_stall_with_new_rows_breaks_the_run", [500, 500, 600, 500, 500], False),
+        ]
+    )
+    def test_a_job_reads_from_the_start_after_stalled_jobs_that_synced_no_new_rows(
+        self, _name: str, rows_newest_first: list[int], reads_from_start: bool
+    ) -> None:
+        source = ExternalDataSource.objects.create(
+            source_id=str(uuid.uuid4()), connection_id=str(uuid.uuid4()), team=self.team, source_type="Zendesk"
+        )
+        schema = ExternalDataSchema.objects.create(
+            name="ticket_comments", team=self.team, source=source, sync_type="incremental"
+        )
+        stalled = [
+            ExternalDataJob.objects.create(
+                team=self.team,
+                pipeline=source,
+                schema=schema,
+                status=ExternalDataJob.Status.FAILED,
+                latest_error=SYNC_RUN_STALLED_MESSAGE,
+                schema_snapshot={"sync_type": "incremental"},
+                rows_synced=rows,
+            )
+            for rows in rows_newest_first
+        ]
+        job = ExternalDataJob.objects.create(
+            team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
+        )
+        for minutes, previous in enumerate(stalled, start=1):
+            ExternalDataJob.objects.filter(id=previous.id).update(
+                created_at=job.created_at - timedelta(minutes=minutes)
+            )
+
+        jobs_to_continue = cast(Any, module._jobs_to_continue).func(job, schema)
+
+        assert [continued.id for continued in jobs_to_continue] == (
+            [] if reads_from_start else [previous.id for previous in stalled]
+        )
+
+    def test_a_job_continues_the_newest_cursor_of_the_chain(self) -> None:
+        @dataclasses.dataclass(frozen=True)
+        class Position:
+            cursor: str
+
+        def manager(job_id: str) -> ResumableSourceManager[Position]:
+            return ResumableSourceManager[Position](mock.MagicMock(team_id=self.team.pk, job_id=job_id), Position)
+
+        stalled_before_import, stopped_with_cursor = (ExternalDataJob(id=uuid.uuid4()) for _ in range(2))
+        with mock.patch.object(ResumableSourceManager, "_get_redis") as get_redis:
+            get_redis.return_value.__enter__.return_value = fakeredis.FakeRedis()
+            interrupted = manager(str(stopped_with_cursor.id))
+            interrupted.save_state(Position(cursor="ticket_40"))
+            interrupted.confirm()
+            interrupted.commit()
+            next_job = manager(str(uuid.uuid4()))
+
+            continued = module._continue_newest_cursor(next_job, [stalled_before_import, stopped_with_cursor])
+
+            assert continued is stopped_with_cursor
+            assert next_job.load_state() == Position(cursor="ticket_40")
 
     def test_the_continuing_job_bills_the_usage_of_the_job_it_continues_once(self) -> None:
         source = ExternalDataSource.objects.create(

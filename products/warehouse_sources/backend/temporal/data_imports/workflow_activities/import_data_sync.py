@@ -254,8 +254,10 @@ CONTINUABLE_SYNC_TYPES = frozenset(
 )
 
 
-# The errors of a job that PostHog's side stopped: hand-offs from workers that shut down, or a worker
-# that died or stopped heartbeating. The loader still drains the queued batches of both
+# The errors of a job that PostHog's side stopped: hand-offs from workers that shut down, or an
+# activity that timed out. The stalled error covers a worker that died or stopped heartbeating, and
+# also a bookkeeping activity that timed out before or after the import, so a job with it may have
+# no cursor or a cursor from a finished walk. The loader still drains the queued batches of both
 # (`loader_drains_failed_job`), so the next job can continue the cursor without losing a row.
 CONTINUABLE_JOB_ERRORS = frozenset({WORKER_RESTART_ERROR_MESSAGE, SYNC_RUN_STALLED_MESSAGE})
 
@@ -263,6 +265,12 @@ CONTINUABLE_JOB_ERRORS = frozenset({WORKER_RESTART_ERROR_MESSAGE, SYNC_RUN_STALL
 # Bounds the walk back over a chain of jobs that each continued the one before. The loader only sees
 # batches of the last 14 days anyway, which is a handful of jobs at the hand-off cap.
 MAX_CONTINUED_JOBS = 20
+
+# A source that kills or freezes the worker at one position would stall every job that continues at
+# that position. Stalled runs are platform failures, so the failure streak and the retry budget never
+# slow that loop down. After this many stalled jobs in a row that synced no new rows, the next job
+# reads the source from the start, as it did before jobs continued stalled jobs.
+MAX_STALLED_JOBS_WITHOUT_PROGRESS = 3
 
 
 def _graceful_shutdown_timeout_seconds() -> float:
@@ -281,8 +289,9 @@ def _import_shutdown_grace_seconds() -> float:
 def _jobs_to_continue(job: ExternalDataJob, schema: ExternalDataSchema) -> list[ExternalDataJob]:
     """The jobs before this one that PostHog's side stopped, newest first, when this job can continue their cursor.
 
-    This job continues the cursor of the first one. Each job of the chain continued the one before
-    it, so the rows before that cursor are in the queued batches of all of them. The job finalizer
+    This job continues the cursor of the newest one that committed a cursor
+    (`_continue_newest_cursor`). Each job of the chain continued the one before it, so the rows
+    before that cursor are in the queued batches of all of them. The job finalizer
     leaves those batches to the loader (see `update_external_job_status`), and the loader does not
     complete this job while one of them is unloaded (`continued_job_ids`).
 
@@ -305,7 +314,38 @@ def _jobs_to_continue(job: ExternalDataJob, schema: ExternalDataSchema) -> list[
         if (previous.schema_snapshot or {}).get("sync_type") != schema.sync_type:
             break
         chain.append(previous)
+    if _stalled_jobs_without_progress(chain) >= MAX_STALLED_JOBS_WITHOUT_PROGRESS:
+        return []
     return chain
+
+
+def _stalled_jobs_without_progress(chain: list[ExternalDataJob]) -> int:
+    """How many stalled jobs at the head of the chain synced no more rows than the job before them.
+
+    A job that continues another carries its `rows_synced` (`_carry_billable_usage`), so a job that
+    stalls at the position it continued from has no more rows than the job it continued.
+    """
+    rows_of_older_job = [older.rows_synced or 0 for older in chain[1:]] + [0]
+    count = 0
+    for newer, older_rows in zip(chain, rows_of_older_job):
+        if newer.latest_error != SYNC_RUN_STALLED_MESSAGE or (newer.rows_synced or 0) > older_rows:
+            break
+        count += 1
+    return count
+
+
+def _continue_newest_cursor(
+    resumable_source_manager: ResumableSourceManager, chain: list[ExternalDataJob]
+) -> ExternalDataJob | None:
+    """Copy the cursor of the newest job in the chain that committed one, and return that job.
+
+    A job that stalled before its import ran committed no cursor, and an older job of the chain can
+    still hold one. None when no job of the chain has a cursor, or when this job has its own state.
+    """
+    for previous in chain:
+        if resumable_source_manager.continue_from_job(str(previous.id)):
+            return previous
+    return None
 
 
 def _publishes_staged_full_refresh(
@@ -947,18 +987,18 @@ async def _import_data_with_reporting(
                             else []
                         )
                         if jobs_to_continue:
-                            job_to_continue = jobs_to_continue[0]
-                            continued_workflow_run_id = job_to_continue.workflow_run_id
-                            continued_job_ids = tuple(str(continued.id) for continued in jobs_to_continue)
                             # The copy runs only while this job has no state of its own, so a later
                             # execution never brings back a namespace this job already cleared.
-                            if await database_sync_to_async_pool(resumable_source_manager.continue_from_job)(
-                                str(job_to_continue.id)
-                            ):
-                                await _carry_billable_usage(model, job_to_continue)
+                            continued = await database_sync_to_async_pool(_continue_newest_cursor)(
+                                resumable_source_manager, jobs_to_continue
+                            )
+                            continued_workflow_run_id = (continued or jobs_to_continue[0]).workflow_run_id
+                            continued_job_ids = tuple(str(previous.id) for previous in jobs_to_continue)
+                            if continued is not None:
+                                await _carry_billable_usage(model, continued)
                                 await logger.ainfo(
                                     "Continuing the resumable cursor of the previous job, which stopped before it finished",
-                                    previous_job_id=str(job_to_continue.id),
+                                    previous_job_id=str(continued.id),
                                     continued_job_count=len(jobs_to_continue),
                                 )
                         source_response = await database_sync_to_async_pool(

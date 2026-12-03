@@ -33,6 +33,10 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     SYNC_RUN_STALLED_MESSAGE,
     request_manual_runs,
 )
+from products.warehouse_sources.backend.temporal.data_imports.retry_limits import (
+    FAILING_SCHEMA_MAX_IMPORT_ATTEMPTS,
+    GIVE_UP_AFTER_FAILED_RUNS,
+)
 from products.warehouse_sources.backend.temporal.data_imports.tests.e2e.queue_replay import (
     ensure_queue_tables_in_test_database,
     patch_producer_to_test_database,
@@ -230,7 +234,12 @@ async def test_a_job_after_a_heartbeat_timeout_continues_the_ticket_comments_wal
         sync_type_config={
             "incremental_field": "created_at",
             "incremental_field_type": "datetime",
-            FAILURE_STREAK_KEY: {FAILURE_STREAK_RUNS_KEY: 9, FAILURE_STREAK_LAST_FAILED_AT_KEY: long_ago},
+            # A streak at the give-up threshold cuts each job to `FAILING_SCHEMA_MAX_IMPORT_ATTEMPTS`, so job 1
+            # fails after that many hung attempts instead of the full import retry budget.
+            FAILURE_STREAK_KEY: {
+                FAILURE_STREAK_RUNS_KEY: GIVE_UP_AFTER_FAILED_RUNS,
+                FAILURE_STREAK_LAST_FAILED_AT_KEY: long_ago,
+            },
         },
     )
 
@@ -270,7 +279,7 @@ async def test_a_job_after_a_heartbeat_timeout_continues_the_ticket_comments_wal
     res = await sync_to_async(execute_hogql_query)("SELECT ticket_id, id FROM zendesk_ticket_comments", team)
     rows = sorted((int(t), int(c)) for t, c in res.results)
 
-    assert fake.hung_count == 2
+    assert fake.hung_count == FAILING_SCHEMA_MAX_IMPORT_ATTEMPTS
     assert job_1.status == ExternalDataJobStatus.FAILED
     assert job_1.latest_error == SYNC_RUN_STALLED_MESSAGE, job_1.latest_error
 
