@@ -142,6 +142,8 @@ export interface TicketPerson {
     is_identified?: boolean
 }
 
+export type TicketLastMessageFrom = 'customer' | 'teammate' | 'ai' | 'workflow'
+
 export interface Ticket {
     id: string
     ticket_number: number
@@ -160,6 +162,10 @@ export interface Ticket {
     message_count: number
     last_message_at: string | null
     last_message_text: string | null
+    /** Who wrote the latest customer-visible message. Only the ticket list returns it. */
+    last_message_from?: TicketLastMessageFrom | null
+    /** The teammate who wrote the latest customer-visible message. */
+    last_message_author_id?: number | null
     unread_team_count: number
     unread_customer_count: number
     session_id?: string
