@@ -4,7 +4,7 @@ import type { HogFlowAction, HogFlowEdge } from '../../types'
 import { isWindowDay } from './stepPresentation'
 import { ActionOf } from './stepValues'
 import { shortLabel } from './tileCanvasLayout'
-import { executionOrder, FlowGraph, joinOf, outgoingEdges } from './tileCanvasModel'
+import { executionOrder, FlowGraph, outgoingEdges } from './tileCanvasModel'
 
 /** How long after the trigger a person reaches a step, over every path that leads there. */
 export interface TimeFromTrigger {
@@ -239,9 +239,8 @@ export interface ABTestJudgingWindow {
     unevenWaits: boolean
 }
 
-/** The longest a person waits on one arm's branch before the arms join, timed as if the test step were the trigger. */
+/** The longest a person waits on one arm's branch, timed as if the test step were the trigger. */
 function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): number | null {
-    const join = joinOf(workflow, stepId)
     const actions = workflow.actions.map((action) =>
         action.id === stepId
             ? ({ ...action, type: 'trigger' } as HogFlowAction)
@@ -250,7 +249,7 @@ function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): 
               : action
     )
     const edges = workflow.edges.filter(
-        (edge) => edge.from !== join && (edge.from !== stepId || (edge.type === 'branch' && edge.index === index))
+        (edge) => edge.from !== stepId || (edge.type === 'branch' && edge.index === index)
     )
     let longest = 0
     for (const time of timeFromTrigger({ actions, edges }).steps.values()) {

@@ -75,36 +75,26 @@ const stepText = (workflow: Pick<HogFlow, 'actions' | 'edges'>, id: string): str
     reachedAfterTriggerText(timeFromTrigger(workflow).steps.get(id))
 
 describe('timeFromTrigger', () => {
-    // trigger -> wait 1d -> A/B test; control waits `control`, the challenger `challenger`, then both join at
-    // `sharedWait` when given, and exit
-    const abTestFlow = (
-        control: HogFlowAction,
-        challenger: HogFlowAction,
-        config: Config,
-        sharedWait?: string
-    ): ReturnType<typeof flow> => {
-        const join = sharedWait ? delay('shared', sharedWait) : step('exit', 'exit')
-        return flow(
+    // trigger -> wait 1d -> A/B test; control waits `control`, the challenger `challenger`, then both exit
+    const abTestFlow = (control: HogFlowAction, challenger: HogFlowAction, config: Config): ReturnType<typeof flow> =>
+        flow(
             [
                 step('trigger', 'trigger'),
                 delay('before', '1d'),
                 step('test', 'ab_test', config),
                 control,
                 challenger,
-                join,
-                ...(sharedWait ? [step('exit', 'exit')] : []),
+                step('exit', 'exit'),
             ],
             [
                 next('trigger', 'before'),
                 next('before', 'test'),
                 branch('test', control.id, 0),
                 branch('test', challenger.id, 1),
-                next(control.id, join.id),
-                next(challenger.id, join.id),
-                ...(sharedWait ? [next(join.id, 'exit')] : []),
+                next(control.id, 'exit'),
+                next(challenger.id, 'exit'),
             ]
         )
-    }
     const arms = [
         { key: 'control', weight: 50 },
         { key: 'challenger', weight: 50 },
@@ -130,11 +120,6 @@ describe('timeFromTrigger', () => {
             'a goal window in hours counts every hour',
             abTestFlow(step('a'), step('b'), { arms, metric: 'conversion', goal: { window: '72h' } }),
             { judgedAfterDays: 3, unevenWaits: false },
-        ],
-        [
-            'waits after the arms join are the same for both, so they are left out',
-            abTestFlow(delay('a', '2d'), step('b'), { arms, metric: 'clicks' }, '30d'),
-            { judgedAfterDays: 3, unevenWaits: true },
         ],
         [
             'a wait with no readable length leaves the window unknown',
