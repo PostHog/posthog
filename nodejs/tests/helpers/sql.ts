@@ -2,12 +2,23 @@ import { DateTime } from 'luxon'
 import { randomInt } from 'node:crypto'
 
 import { defaultConfig } from '~/common/config/config'
-import { PERSON_COLUMNS } from '~/common/persons/repositories/postgres-person-repository'
 import { PostgresRouter, PostgresUse } from '~/common/utils/db/postgres'
 import { UUIDT } from '~/common/utils/utils'
 
 import { CookielessServerHashMode, InternalPerson, ProjectId, RawOrganization, RawPerson, Team } from '../../src/types'
 import { assertRouterTargetsTestDatabase } from './database-guard'
+
+export const PERSON_COLUMNS = [
+    'id',
+    'uuid',
+    'created_at',
+    'team_id',
+    'properties',
+    'is_user_id',
+    'version',
+    'is_identified',
+    'last_seen_at',
+].join(', ')
 
 // Rows outlive their test file, so draw from the whole int4 range. Narrower schemes
 // (per-millisecond, per-file band) collide far more often. Not Math.random: tests mock
