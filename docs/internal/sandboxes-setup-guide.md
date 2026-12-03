@@ -189,7 +189,7 @@ It exits 1 when a check fails; warnings don't fail it. `--json` prints the same 
 | `devbox`           | With `--devbox`: the port forward runs and the box's Funnel URLs point at this laptop. On the box: which host the Funnel URLs name |
 | `org_plan`         | Local orgs and their PostHog Code plan. Under `DEBUG` local dev counts as paid anyway, so a warning here is harmless               |
 | `legacy_keys`      | No leftover legacy gateway keys                                                                                                    |
-| `ngrok`            | No leftover ngrok URLs                                                                                                             |
+| `stale_urls`       | No dead tunnel URLs left in env files                                                                                              |
 
 ```text
 $ hogli tasks:doctor
@@ -203,7 +203,7 @@ Tasks
   ✓ funnel_api        https://<machine>.<tailnet>.ts.net gated (404)
   ✓ funnel_mcp        https://<machine>.<tailnet>.ts.net:10000/mcp gated (401)
   ✓ legacy_keys       none
-  ! ngrok             OBJECT_STORAGE_PUBLIC_ENDPOINT in .env
+  ! stale_urls        OBJECT_STORAGE_PUBLIC_ENDPOINT (.env): dead tunnel URL
   ✓ funnel_public     public on 443, 10000
   ✓ shell             matches env files
   - worker            unreadable on darwin
