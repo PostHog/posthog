@@ -25,7 +25,6 @@ from products.messaging.backend.provider_imports import runs
 from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportProviderUnavailable,
-    ImportStepBlocked,
     ImportStepError,
     ImportTooLarge,
 )
@@ -550,10 +549,7 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
 
     def _import(self, api_key: str | None = "app-key") -> dict[str, Any]:
         run = runs.start_run(self.team.id, "customerio", ["transactional"], api_key, self.user.id)
-        try:
-            runs.run_step(self.team.id, run.id, "transactional", attempt=1)
-        except ImportStepBlocked:
-            pass
+        runs.run_step(self.team.id, run.id, "transactional", attempt=1)
         runs.finish_run(self.team.id, run.id)
         run.refresh_from_db()
         return run.progress["transactional"]
@@ -597,10 +593,13 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert MessageTemplate.objects.get(id=reset.id).name == "Edited by the team"
         assert progress["counts"] == {"already_present": 2, "empty": 1, "failed": 1}
 
-    def test_no_verified_sender_fails_the_step_and_creates_nothing(self) -> None:
+    def test_no_verified_sender_skips_the_step_with_a_warning_and_the_run_completes(self) -> None:
         progress = self._import()
 
-        assert progress["status"] == "failed"
+        run = ProviderImportRun.objects.for_team(self.team.id).get()
+        assert run.status == "completed"
+        assert progress["status"] == "completed" and progress["skipped"] is True
+        assert "Add and verify a sending domain" in progress["warnings"][0]
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
     def test_restricted_property_access_refuses_the_step(self) -> None:

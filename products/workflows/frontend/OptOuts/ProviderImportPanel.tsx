@@ -17,6 +17,7 @@ import {
 } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { LemonField } from 'lib/lemon-ui/LemonField'
 
 import type { ImportProviderOptionApi, ProviderImportRunApi } from 'products/messaging/frontend/generated/api.schemas'
@@ -37,6 +38,11 @@ function splitDescription(description: string): { summary: string; detail: strin
 function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): JSX.Element {
     const { selectedImportSteps, unmetStepNeeds } = useValues(providerImportLogic)
     const { toggleImportStep } = useActions(providerImportLogic)
+    const { integrations } = useValues(integrationsLogic)
+    // Unknown until the integrations load, so the warning doesn't flash for a project that has a sender.
+    const hasVerifiedSender =
+        integrations === null ||
+        integrations.some((integration) => integration.kind === 'email' && integration.config?.verified === true)
 
     return (
         <div className="space-y-2">
@@ -84,6 +90,15 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 data-attr={`${provider.key}-import-step-${step.key}-needs`}
                             >
                                 Also select {joinWithAnd(unmet)}, or this step can't run.
+                            </div>
+                        )}
+                        {step.key === 'transactional' && !hasVerifiedSender && (
+                            <div
+                                className="text-xs text-warning ml-6"
+                                data-attr={`${provider.key}-import-step-${step.key}-no-sender`}
+                            >
+                                PostHog has no verified email sender, so this step will be skipped. Add and verify a
+                                sending domain first.
                             </div>
                         )}
                     </div>
