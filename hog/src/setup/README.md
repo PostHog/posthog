@@ -104,8 +104,11 @@ sequenceDiagram
         Agent->>hog: hog setup --region eu
         hog-->>Agent: wait, with a new link and code
     end
-    loop Until approved or expired
-        Agent->>hog: hog setup (waits up to 90 seconds for the approval)
+    loop Until approved, at most 7 runs (about 10 minutes)
+        Agent->>hog: hog setup, right away (waits up to 90 seconds for the approval)
+    end
+    opt Still not approved after 7 runs
+        Agent->>You: At the end of its turn, ask you to say once you've approved
     end
     You->>PH: Log in or sign up, then approve
     PH-->>hog: Token for one project

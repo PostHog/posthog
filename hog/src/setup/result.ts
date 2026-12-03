@@ -28,6 +28,10 @@ export type NextAction =
           url: string
           code: string | null
           expiresAt: string
+          waitSeconds: number
+          maxRunSeconds: number
+          pollAfterSeconds: number
+          maxRuns: number
           message: string
           instructions: string
       }
