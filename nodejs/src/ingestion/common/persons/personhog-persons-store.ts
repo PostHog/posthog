@@ -1154,9 +1154,8 @@ export class PersonhogPersonsStore implements PersonsStore {
      * answer identity's own row, which has no properties. The event and the
      * projection its ops fold into build on the survivor, so a survivor
      * without properties stores an empty snapshot on every event until the
-     * next purge. The leader read gets the real document. A read error
-     * propagates to the merge service's retries, and the re-sent op id
-     * settles the same way.
+     * next purge. A leader read error propagates to the merge service's
+     * retries, and the re-sent op id settles the same way.
      */
     private async survivorWithProperties(teamId: number, result: MergeSagaResult): Promise<InternalPerson | null> {
         const { survivor } = result
