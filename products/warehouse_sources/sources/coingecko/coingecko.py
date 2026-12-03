@@ -1,6 +1,6 @@
 import dataclasses
 from collections.abc import Callable, Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Optional
 
 from requests import Response
@@ -11,13 +11,18 @@ from products.warehouse_sources.sources.coingecko.settings import (
     COINGECKO_ENDPOINTS,
     DEFAULT_HISTORY_DAYS,
     EXCHANGE_RATES_ENDPOINT,
+    EXCHANGE_TICKERS_ENDPOINT,
+    EXCHANGE_VOLUME_CHART_ENDPOINT,
     FEAR_AND_GREED_CHART_ENDPOINT,
     GLOBAL_CHART_DAYS_OPTIONS,
     GLOBAL_MARKET_CAP_CHART_ENDPOINT,
     MARKET_CHART_ENDPOINT,
     MAX_COINS,
+    MAX_EXCHANGES,
     MINIMUM_START_DATE,
     OHLC_ENDPOINT,
+    SUPPORTED_VS_CURRENCIES_ENDPOINT,
+    TICKERS_ENDPOINT,
     CoinGeckoEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
@@ -53,6 +58,7 @@ MAX_RETRY_ATTEMPTS = 6
 REQUEST_TIMEOUT_SECONDS = 60
 
 NO_COINS_ERROR = "No coin IDs configured"
+NO_EXCHANGES_ERROR = "No exchange IDs configured"
 
 # CoinGecko signals rate limiting via a 429 status (retried by the client on status alone) and, on the
 # keyless/demo tier, via a 200/4xx body carrying ``{"status":{"error_code":429}}``. The client only
@@ -78,8 +84,8 @@ _OHLC_COLUMNS = ("open", "high", "low", "close")
 class CoinGeckoResumeConfig:
     # Next page to fetch for paginated endpoints. Unused for single-response reference endpoints.
     page: int = 1
-    # Index into the configured coin list of the coin the fan-out resumes at. Only the paginated
-    # per-coin endpoints checkpoint mid-list; the timeseries endpoints resume whole windows.
+    # Index into the configured coin or exchange list of the item the fan-out resumes at. Only the
+    # paginated ticker endpoints checkpoint mid-list; the timeseries endpoints resume whole windows.
     coin_index: int = 0
     # ISO date (YYYY-MM-DD) of the first day the next window should fetch, for the timeseries
     # endpoints. None for the endpoints that fetch no date range.
@@ -151,29 +157,50 @@ class CoinGeckoPagePaginator(PageNumberPaginator):
             self._has_next_page = False
 
 
-def _parse_coin_ids(coin_ids: Optional[str]) -> list[str]:
-    if not coin_ids:
+def _parse_ids(ids: Optional[str], max_count: int) -> list[str]:
+    if not ids:
         return []
-    # Split one part further than the cap so the MAX_COINS check downstream can still see that the
-    # list overflowed, while a pathological string can never materialize more than that many parts.
-    coins: list[str] = []
+    # Split one part further than the cap so the cap check downstream can still see that the list
+    # overflowed, while a pathological string can never materialize more than that many parts.
+    parsed: list[str] = []
     seen: set[str] = set()
-    for raw in coin_ids.split(",", MAX_COINS + 1)[: MAX_COINS + 1]:
-        coin = raw.strip().lower()
-        if coin and coin not in seen:
-            seen.add(coin)
-            coins.append(coin)
-    return coins
+    for raw in ids.split(",", max_count + 1)[: max_count + 1]:
+        item = raw.strip().lower()
+        if item and item not in seen:
+            seen.add(item)
+            parsed.append(item)
+    return parsed
 
 
-def _coins_for_fanout(coin_ids: Optional[str], logger: FilteringBoundLogger) -> list[str]:
-    coins = _parse_coin_ids(coin_ids)
-    if not coins:
-        raise ValueError(NO_COINS_ERROR)
-    if len(coins) > MAX_COINS:
-        logger.warning(f"CoinGecko: more than {MAX_COINS} coin IDs configured, syncing only the first {MAX_COINS}")
-        coins = coins[:MAX_COINS]
-    return coins
+def _parse_coin_ids(coin_ids: Optional[str]) -> list[str]:
+    return _parse_ids(coin_ids, MAX_COINS)
+
+
+def _parse_exchange_ids(exchange_ids: Optional[str]) -> list[str]:
+    return _parse_ids(exchange_ids, MAX_EXCHANGES)
+
+
+def _ids_for_fanout(
+    config: CoinGeckoEndpointConfig,
+    coin_ids: Optional[str],
+    exchange_ids: Optional[str],
+    logger: FilteringBoundLogger,
+) -> list[str]:
+    if config.per_exchange:
+        ids, max_count, empty_error, label = (
+            _parse_exchange_ids(exchange_ids),
+            MAX_EXCHANGES,
+            NO_EXCHANGES_ERROR,
+            "exchange",
+        )
+    else:
+        ids, max_count, empty_error, label = _parse_coin_ids(coin_ids), MAX_COINS, NO_COINS_ERROR, "coin"
+    if not ids:
+        raise ValueError(empty_error)
+    if len(ids) > max_count:
+        logger.warning(f"CoinGecko: more than {max_count} {label} IDs configured, syncing only the first {max_count}")
+        ids = ids[:max_count]
+    return ids
 
 
 def _coerce_date(value: Any) -> Optional[date]:
@@ -228,6 +255,12 @@ def _ticker_row(row: dict[str, Any], coin_id: str) -> dict[str, Any]:
     market = ticker.get("market")
     ticker["market_identifier"] = market.get("identifier") if isinstance(market, dict) else None
     return ticker
+
+
+def _exchange_ticker_row(row: dict[str, Any], exchange_id: str) -> dict[str, Any]:
+    """Pin the queried exchange onto the row, so the primary key never depends on the nested
+    ``market`` object. The row already carries the ``coin_id`` of its base coin."""
+    return {**row, "exchange_id": exchange_id}
 
 
 def _single_object_body(page: list[Any], expected: str) -> dict[str, Any]:
@@ -304,6 +337,35 @@ def _global_chart_days(should_use_incremental_field: bool, db_incremental_field_
     return "max"
 
 
+def _exchange_volume_rows(page: list[Any], exchange_id: str) -> list[dict[str, Any]]:
+    """Map each ``[timestamp, volume_in_btc]`` point onto a row.
+
+    CoinGecko sends the volume as a decimal string, and documents a number too, so it is
+    normalised to a float to keep one column type."""
+    rows: list[dict[str, Any]] = []
+    for point in page:
+        if not isinstance(point, list):
+            raise ValueError("Required a volume chart array of points. The API response shape may have changed.")
+        if len(point) < 2:
+            continue
+        timestamp = _from_millis(point[0])
+        if timestamp is None:
+            continue
+        try:
+            volume = float(point[1])
+        except (TypeError, ValueError):
+            continue
+        rows.append({"exchange_id": exchange_id, "timestamp": timestamp, "volume_btc": volume})
+    return rows
+
+
+def _supported_currency_rows(page: list[Any]) -> list[dict[str, Any]]:
+    """Map the bare array of currency codes onto a row per code."""
+    if not all(isinstance(code, str) for code in page):
+        raise ValueError("Required an array of currency codes. The API response shape may have changed.")
+    return [{"id": code} for code in page]
+
+
 def _ohlc_rows(page: list[Any], coin_id: str) -> list[dict[str, Any]]:
     """Map each ``[timestamp, open, high, low, close]`` candle onto a row.
 
@@ -322,6 +384,12 @@ def _ohlc_rows(page: list[Any], coin_id: str) -> list[dict[str, Any]]:
 _CHART_ROW_BUILDERS: dict[str, Callable[[list[Any], str], list[dict[str, Any]]]] = {
     MARKET_CHART_ENDPOINT: _market_chart_rows,
     OHLC_ENDPOINT: _ohlc_rows,
+    EXCHANGE_VOLUME_CHART_ENDPOINT: _exchange_volume_rows,
+}
+
+_TICKER_ROW_BUILDERS: dict[str, Callable[[dict[str, Any], str], dict[str, Any]]] = {
+    TICKERS_ENDPOINT: _ticker_row,
+    EXCHANGE_TICKERS_ENDPOINT: _exchange_ticker_row,
 }
 
 # Top-level endpoints whose body is a single object rather than a row list, keyed to the builder
@@ -330,27 +398,29 @@ _TOP_LEVEL_ROW_BUILDERS: dict[str, Callable[[list[Any]], list[dict[str, Any]]]] 
     GLOBAL_MARKET_CAP_CHART_ENDPOINT: _global_market_cap_chart_rows,
     FEAR_AND_GREED_CHART_ENDPOINT: _fear_and_greed_rows,
     EXCHANGE_RATES_ENDPOINT: _exchange_rate_rows,
+    SUPPORTED_VS_CURRENCIES_ENDPOINT: _supported_currency_rows,
 }
 
 
 def _ticker_pages(
     client: RESTClient,
     config: CoinGeckoEndpointConfig,
-    coins: list[str],
+    parent_ids: list[str],
     resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     hooks = create_response_hooks(_RATE_LIMIT_RESPONSE_ACTIONS, resource_name=config.name)
+    build_row = _TICKER_ROW_BUILDERS[config.name]
     page_size = config.page_size or PAGE_SIZE
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     start_index = resume.coin_index if resume is not None else 0
 
-    for index in range(start_index, len(coins)):
-        coin_id = coins[index]
+    for index in range(start_index, len(parent_ids)):
+        parent_id = parent_ids[index]
         initial_paginator_state = {"page": resume.page} if resume is not None and index == start_index else None
 
         def save_checkpoint(state: Optional[dict[str, Any]], coin_index: int = index) -> None:
             # Persist AFTER a page is yielded so a crash re-yields the last page rather than
-            # skipping it. No next page means this coin is done, so the checkpoint moves on.
+            # skipping it. No next page means this coin or exchange is done, so the checkpoint moves on.
             if state and state.get("page") is not None:
                 resumable_source_manager.save_state(
                     CoinGeckoResumeConfig(page=int(state["page"]), coin_index=coin_index)
@@ -359,9 +429,9 @@ def _ticker_pages(
                 resumable_source_manager.save_state(CoinGeckoResumeConfig(coin_index=coin_index + 1))
 
         for page in client.paginate(
-            path=config.path.format(coin_id=coin_id),
-            # The endpoint takes no per_page parameter, because its page size is fixed at 100,
-            # which only feeds the paginator's short-page check.
+            path=config.path.format(id=parent_id),
+            # The ticker endpoints take no per_page parameter, because their page size is fixed at
+            # 100, which only feeds the paginator's short-page check.
             params=dict(config.extra_params),
             paginator=CoinGeckoPagePaginator(page_size, config.max_pages),
             data_selector=config.data_selector,
@@ -370,7 +440,7 @@ def _ticker_pages(
             resume_hook=save_checkpoint,
             initial_paginator_state=initial_paginator_state,
         ):
-            yield [_ticker_row(row, coin_id) for row in page]
+            yield [build_row(row, parent_id) for row in page]
 
 
 def _fetch_single_page(
@@ -395,10 +465,19 @@ def _fetch_single_page(
     return []
 
 
+def _window_params(config: CoinGeckoEndpointConfig, start: date, end: date) -> dict[str, Any]:
+    if config.epoch_range:
+        # UNIX seconds from the start of the first day to the last second of the last day.
+        start_at = datetime.combine(start, time.min, tzinfo=UTC)
+        end_at = datetime.combine(end + timedelta(days=1), time.min, tzinfo=UTC) - timedelta(seconds=1)
+        return {**config.extra_params, "from": int(start_at.timestamp()), "to": int(end_at.timestamp())}
+    return {**config.extra_params, "from": start.isoformat(), "to": end.isoformat()}
+
+
 def _chart_pages(
     client: RESTClient,
     config: CoinGeckoEndpointConfig,
-    coins: list[str],
+    parent_ids: list[str],
     start_date: Optional[str],
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
@@ -417,7 +496,8 @@ def _chart_pages(
         if last_value is not None:
             # Start at the last synced day rather than the day after: that day was still moving
             # when it first landed, so re-reading it restates it and merge dedupes the overlap.
-            base_start = max(base_start, last_value)
+            # Endpoints that revise older days re-read those too.
+            base_start = max(base_start, last_value - timedelta(days=config.revision_days))
 
     end_boundary = datetime.now(UTC).date()
 
@@ -431,18 +511,18 @@ def _chart_pages(
 
     while cursor <= end_boundary:
         window_end = min(cursor + timedelta(days=window_days - 1), end_boundary)
-        params: dict[str, Any] = {**config.extra_params, "from": cursor.isoformat(), "to": window_end.isoformat()}
+        params = _window_params(config, cursor, window_end)
 
-        # One batch per window, holding every coin's rows for it. The pipeline commits the
-        # incremental watermark to the highest timestamp it has seen after each batch, so a batch
+        # One batch per window, holding every coin's (or exchange's) rows for it. The pipeline
+        # commits the incremental watermark to the highest timestamp it has seen after each batch, so a batch
         # must never carry one coin past a window another coin has not been fetched for: the next
         # job starts from that watermark and would skip the coin left behind. Whole windows keep
         # the watermark behind every coin, and make `sort_mode="asc"` true batch over batch.
         # A window is one daily point per coin per day, so it stays small enough to hold.
         window_rows: list[dict[str, Any]] = []
-        for coin_id in coins:
-            page = _fetch_single_page(client, config.path.format(coin_id=coin_id), params, config.data_selector, hooks)
-            window_rows.extend(build_rows(page, coin_id))
+        for parent_id in parent_ids:
+            page = _fetch_single_page(client, config.path.format(id=parent_id), params, config.data_selector, hooks)
+            window_rows.extend(build_rows(page, parent_id))
 
         if window_rows:
             yield window_rows
@@ -453,11 +533,12 @@ def _chart_pages(
         resumable_source_manager.save_state(CoinGeckoResumeConfig(next_start=cursor.isoformat()))
 
 
-def _per_coin_source(
+def _fan_out_source(
     plan: str,
     api_key: str,
     config: CoinGeckoEndpointConfig,
     coin_ids: Optional[str],
+    exchange_ids: Optional[str],
     start_date: Optional[str],
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
@@ -472,7 +553,7 @@ def _per_coin_source(
             items=lambda: _ticker_pages(
                 client=client,
                 config=config,
-                coins=_coins_for_fanout(coin_ids, logger),
+                parent_ids=_ids_for_fanout(config, coin_ids, exchange_ids, logger),
                 resumable_source_manager=resumable_source_manager,
             ),
             primary_keys=config.primary_keys,
@@ -486,7 +567,7 @@ def _per_coin_source(
         items=lambda: _chart_pages(
             client=client,
             config=config,
-            coins=_coins_for_fanout(coin_ids, logger),
+            parent_ids=_ids_for_fanout(config, coin_ids, exchange_ids, logger),
             start_date=start_date,
             logger=logger,
             resumable_source_manager=resumable_source_manager,
@@ -632,6 +713,7 @@ def coingecko_source(
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[CoinGeckoResumeConfig],
     coin_ids: Optional[str] = None,
+    exchange_ids: Optional[str] = None,
     start_date: Optional[str] = None,
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
@@ -647,12 +729,13 @@ def coingecko_source(
             db_incremental_field_last_value=db_incremental_field_last_value,
         )
 
-    if config.per_coin:
-        return _per_coin_source(
+    if config.per_coin or config.per_exchange:
+        return _fan_out_source(
             plan=plan,
             api_key=api_key,
             config=config,
             coin_ids=coin_ids,
+            exchange_ids=exchange_ids,
             start_date=start_date,
             logger=logger,
             resumable_source_manager=resumable_source_manager,

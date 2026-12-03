@@ -15,6 +15,7 @@ from products.wizard.backend.facade.config import WIZARD_RUN_DEADLINE
 from products.wizard.backend.facade.contracts import (
     ListWizardRunsInput,
     WizardProgram,
+    WizardRunAppSelectionDTO,
     WizardRunCreationResult,
     WizardRunDTO,
     WizardRunTaskDTO,
@@ -28,6 +29,7 @@ from products.wizard.backend.facade.enums import (
 )
 from products.wizard.backend.facade.errors import WizardRunNotFoundError
 from products.wizard.backend.logic.programs import program_to_mapping
+from products.wizard.backend.logic.runs.app_selection import selection_to_record
 from products.wizard.backend.logic.runs.config import (
     DISPATCH_RETRY_BASE_DELAY,
     DISPATCH_RETRY_MAX_ATTEMPTS,
@@ -163,6 +165,16 @@ def set_run_stage(team_id: int, run_id: UUID, stage: WizardRunStage) -> WizardRu
     run.stage = stage.value
     run.stage_started_at = timezone.now()
     run.save(update_fields=["stage", "stage_started_at", "updated_at"])
+    publish_run_update(team_id, run_id)
+
+    return record_to_run(run)
+
+
+def set_run_app_selection(team_id: int, run_id: UUID, selection: WizardRunAppSelectionDTO | None) -> WizardRunDTO:
+    run = _get_run_record(team_id, run_id)
+
+    run.app_selection = selection_to_record(selection) if selection is not None else None
+    run.save(update_fields=["app_selection", "updated_at"])
     publish_run_update(team_id, run_id)
 
     return record_to_run(run)

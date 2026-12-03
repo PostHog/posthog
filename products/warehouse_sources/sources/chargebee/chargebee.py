@@ -371,6 +371,27 @@ def get_resource(
             },
             "table_format": "delta",
         },
+        "Quotes": {
+            "name": "Quotes",
+            "table_name": "quotes",
+            "write_disposition": {
+                "disposition": "merge",
+                "strategy": "upsert",
+            }
+            if should_use_incremental_field
+            else "replace",
+            "endpoint": {
+                "data_selector": "list[*].quote",
+                "path": "/v2/quotes",
+                "params": {
+                    "updated_at[after]": incremental_param("updated_at") if apply_incremental_filter else None,
+                    "limit": 100,
+                    # by default, API does not return deleted resources
+                    "include_deleted": "true",
+                },
+            },
+            "table_format": "delta",
+        },
         "Subscriptions": {
             "name": "Subscriptions",
             "table_name": "subscriptions",
@@ -411,6 +432,20 @@ def get_resource(
                     "limit": 100,
                     # by default, API does not return deleted resources
                     "include_deleted": "true",
+                },
+            },
+            "table_format": "delta",
+        },
+        # Unbilled charges have no server-side timestamp filter, so they only support full refresh.
+        "UnbilledCharges": {
+            "name": "UnbilledCharges",
+            "table_name": "unbilled_charges",
+            "write_disposition": "replace",
+            "endpoint": {
+                "data_selector": "list[*].unbilled_charge",
+                "path": "/v2/unbilled_charges",
+                "params": {
+                    "limit": 100,
                 },
             },
             "table_format": "delta",

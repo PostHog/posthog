@@ -254,19 +254,22 @@ def test_a_daily_run_hands_the_person_to_the_agent_workflow(org_team_user, link_
 
 
 @pytest.mark.parametrize(
-    "answer, expected",
+    "answer, expected, posthog_context",
     [
-        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent"),
-        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable"),
+        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", True),
+        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable", False),
         (
             DailyFocusAgentOutput(slack_unavailable="not_authorized", intro="👀 Release day.", suggestions=[_offer(1)]),
             "slack_unavailable",
+            False,
         ),
     ],
     ids=["sends once", "quiet day", "slack refused the reads"],
 )
 @pytest.mark.django_db
-def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expected, org_team_user, link_user) -> None:
+def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
+    answer, expected, posthog_context, org_team_user, link_user
+) -> None:
     _, team, user = org_team_user
     integration = _install(team)
     link_user(user, user_scopes="users:read")
@@ -276,6 +279,7 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
     with (
         patch(f"{AGENT}.agent_owner_id", return_value=user.id),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation"),
+        patch(f"{AGENT}.is_slack_app_daily_focus_posthog_context_enabled", return_value=posthog_context),
         patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock(return_value=(session, answer))) as start,
         patch(f"{WORK_FOCUS}.SlackIntegration") as bot,
         patch(f"{AGENT}.SlackIntegration") as workspace,
@@ -302,6 +306,11 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
         "zai-org/glm-5.3-flash",
         GithubAccess.NONE,
         "slack",
+    )
+    # The PostHog reads reach only people the flag is on for, and their token holds only the scopes those reads need.
+    assert ("activity-summary-get" in start.call_args.kwargs["prompt"]) == posthog_context
+    assert context.posthog_mcp_scopes == (
+        ["project:read", "task:read", "feature_flag:read"] if posthog_context else "read_only"
     )
     posts = bot.return_value.client.chat_postMessage.call_args_list
     if expected == "sent":
