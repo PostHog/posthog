@@ -247,10 +247,9 @@ pub fn read_pair(
     })
 }
 
-// posthog-cli has no counterpart. `bun build --compile --sourcemap=external` writes this map next to
-// the executable, and no bundle exists, so the source is a stub that names the debug id. Bun maps
-// the executable's frames to the original files when it runs, so PostHog only reads the map's
-// `sources` and `sourcesContent` for them.
+// Only hog: the map `bun build --compile` writes beside an executable has no bundle, so its source
+// is a stub that names the debug id. Bun maps the executable's frames to the original files when
+// it runs, so PostHog only reads the map's `sources` and `sourcesContent`.
 pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     let map_path = dunce::canonicalize(path).map_err(|error| {
         Unreadable::Skipped(format!(
@@ -278,8 +277,8 @@ pub fn read_map_only(path: &Path) -> Result<SourcePair, Unreadable> {
     })
 }
 
-// A map left behind by an old bundle stays skipped, as in posthog-cli, so only a map next to a
-// compiled executable uploads on its own.
+// Only hog: a map left behind by an old bundle stays skipped, as in posthog-cli, so only a map next
+// to a compiled executable uploads on its own.
 fn is_map_only(path: &Path, debug_id: Option<&str>, composed: bool) -> bool {
     path.extension()
         .is_some_and(|extension| extension == MAP_EXTENSION)
