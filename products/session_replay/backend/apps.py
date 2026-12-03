@@ -13,7 +13,8 @@ async def _start_exported_recording_render(request: AssetRenderRequest) -> None:
 
 
 class ReplayConfig(AppConfig):
-    default_auto_field = "django.db.models.BigAutoField"
+    # The models moved in from the posthog app keep its 32-bit primary keys.
+    default_auto_field = "django.db.models.AutoField"
     name = "products.session_replay.backend"
     label = "replay"
 

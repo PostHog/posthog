@@ -91,9 +91,7 @@ class Migration(migrations.Migration):
                     fields=[
                         (
                             "id",
-                            models.BigAutoField(
-                                auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
-                            ),
+                            models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID"),
                         ),
                         (
                             "short_id",
@@ -148,9 +146,7 @@ class Migration(migrations.Migration):
                     fields=[
                         (
                             "id",
-                            models.BigAutoField(
-                                auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
-                            ),
+                            models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID"),
                         ),
                         ("created_at", models.DateTimeField(auto_now_add=True)),
                         ("deleted", models.BooleanField(blank=True, null=True)),
@@ -184,9 +180,7 @@ class Migration(migrations.Migration):
                     fields=[
                         (
                             "id",
-                            models.BigAutoField(
-                                auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
-                            ),
+                            models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID"),
                         ),
                         ("viewed_at", models.DateTimeField(auto_now_add=True)),
                         (
@@ -210,9 +204,7 @@ class Migration(migrations.Migration):
                     fields=[
                         (
                             "id",
-                            models.BigAutoField(
-                                auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
-                            ),
+                            models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID"),
                         ),
                         ("created_at", models.DateTimeField(auto_now_add=True, null=True)),
                         ("session_id", models.CharField(max_length=200)),
@@ -232,9 +224,7 @@ class Migration(migrations.Migration):
                     fields=[
                         (
                             "id",
-                            models.BigAutoField(
-                                auto_created=True, primary_key=True, serialize=False, verbose_name="ID"
-                            ),
+                            models.AutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID"),
                         ),
                         ("created_at", models.DateTimeField(auto_now_add=True, null=True)),
                         ("timestamp", models.DateTimeField(blank=True, default=django.utils.timezone.now)),
