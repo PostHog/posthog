@@ -17,7 +17,7 @@ from posthog.models.integration import Integration
 from posthog.sync import database_sync_to_async
 
 from products.knowledge_writer.backend.logic.launch import replace_entry_with
-from products.knowledge_writer.backend.logic.pull_requests import OUTCOME_EVENT
+from products.knowledge_writer.backend.logic.pull_requests import OUTCOME_EVENT, REVIEWS_PER_PAGE
 from products.knowledge_writer.backend.logic.records import HEAD_BRANCH_STATE_KEY
 from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.client import signal_pull_request_closed_workflow
@@ -61,6 +61,7 @@ def _pull_request(*, state: str = "open", merged_at: str | None = None, closed_a
 
 MERGED = _pull_request(state="closed", merged_at=MERGED_AT, closed_at=MERGED_AT)
 APPROVAL = {"state": "APPROVED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
+COMMENT = {"state": "COMMENTED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"}
 
 
 class DocsPullRequestGitHub:
@@ -177,10 +178,7 @@ def _start_writer_run_on_branch(team, user_id: int, head_branch: str) -> None:
         ),
         pytest.param(
             _pull_request(),
-            [
-                {"state": "COMMENTED", "submitted_at": APPROVED_AT, "author_association": "MEMBER"},
-                {**APPROVAL, "author_association": "NONE"},
-            ],
+            [COMMENT, {**APPROVAL, "author_association": "NONE"}],
             False,
             204,
             [("PATCH", PULL_REQUEST_PATH), ("DELETE", f"/repos/{DOCS_REPOSITORY}/git/refs/heads/{WRITER_BRANCH}")],
@@ -248,11 +246,14 @@ async def test_a_closed_writer_pull_request_captures_one_outcome(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize(
-    "reviews, is_head_fresh, is_branch_held, expected_hours_to_first_approval",
+    "reviews, is_head_fresh, is_branch_held, expected_is_approved, expected_hours_to_first_approval",
     [
-        pytest.param([APPROVAL], False, False, 6.0, id="approved"),
-        pytest.param([], True, False, None, id="unapproved_with_a_commit_inside_the_window"),
-        pytest.param([], False, True, None, id="unapproved_while_a_writer_run_writes_onto_its_branch"),
+        pytest.param([APPROVAL], False, False, True, 6.0, id="approved"),
+        pytest.param(
+            [COMMENT] * REVIEWS_PER_PAGE, False, False, True, None, id="with_more_reviews_than_the_approval_read_pages"
+        ),
+        pytest.param([], True, False, False, None, id="unapproved_with_a_commit_inside_the_window"),
+        pytest.param([], False, True, False, None, id="unapproved_while_a_writer_run_writes_onto_its_branch"),
     ],
 )
 async def test_a_writer_pull_request_stays_open_past_the_stale_window(
@@ -264,6 +265,7 @@ async def test_a_writer_pull_request_stays_open_past_the_stale_window(
     reviews,
     is_head_fresh,
     is_branch_held,
+    expected_is_approved,
     expected_hours_to_first_approval,
 ) -> None:
     github = DocsPullRequestGitHub(_pull_request(), reviews)
@@ -299,9 +301,10 @@ async def test_a_writer_pull_request_stays_open_past_the_stale_window(
                 await asyncio.wait_for(handle.result(), timeout=60)
 
     assert github.writes == []
-    assert [(outcome["close_reason"], outcome["hours_to_first_approval"]) for outcome in _outcomes(scoped_capture)] == [
-        ("merged", expected_hours_to_first_approval)
-    ]
+    assert [
+        (outcome["close_reason"], outcome["approved"], outcome["hours_to_first_approval"])
+        for outcome in _outcomes(scoped_capture)
+    ] == [("merged", expected_is_approved, expected_hours_to_first_approval)]
 
 
 @pytest.mark.django_db(transaction=True)

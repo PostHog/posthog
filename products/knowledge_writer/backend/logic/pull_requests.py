@@ -126,7 +126,7 @@ query($owner: String!, $name: String!, $first: Int!, $after: String, $files: Int
         author { __typename login }
         headRepository { nameWithOwner }
         files(first: $files) { pageInfo { hasNextPage } nodes { path changeType } }
-        reviews(states: APPROVED, first: $reviews) { nodes { authorAssociation } }
+        reviews(states: APPROVED, first: $reviews) { pageInfo { hasNextPage } nodes { authorAssociation } }
       }
     }
   }
@@ -497,12 +497,17 @@ def is_complete_connection(connection: dict | None) -> bool:
 def is_listed_approved(
     github: GitHubIntegration, docs_repository: str, node: dict, writer_pull_request: WriterPullRequest | None
 ) -> bool:
-    if is_complete_connection(node.get("reviews")):
-        return any(review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in node["reviews"]["nodes"])
+    reviews = node.get("reviews")
+    if is_complete_connection(reviews):
+        is_maintainer_approved = any(
+            review["authorAssociation"] in MAINTAINER_ASSOCIATIONS for review in reviews["nodes"]
+        )
+        if is_maintainer_approved or not reviews["pageInfo"]["hasNextPage"]:
+            return is_maintainer_approved
     if writer_pull_request is None:
         return False
     try:
-        return bool(pull_request_approval_times(github, docs_repository, writer_pull_request.number))
+        return pull_request_approvals(github, docs_repository, writer_pull_request.number).is_approved
     except (WriterPullRequestFailed, *GITHUB_READ_ERRORS) as error:
         logger.warning("knowledge_writer_open_pull_requests_deferred", error_type=type(error).__name__)
         raise OpenPullRequestsUnavailable(type(error).__name__) from error
@@ -1028,7 +1033,7 @@ def publish_joined_commit(
     )
     if not isinstance(listed, dict) or listed.get("state") != "open":
         return "joined_pull_request_closed"
-    if pull_request_approval_times(github, writer.docs_repository, joined.number):
+    if pull_request_approvals(github, writer.docs_repository, joined.number).is_approved:
         return "joined_pull_request_approved"
     pull_request_node_id = str(listed.get("node_id") or "")
     source_link = joined_source_link(str(listed.get("body") or ""), source_urls_of(draft.requests), flags)
@@ -1492,19 +1497,19 @@ def settle_pull_request(
     listed = read_github_json(
         github, f"/repos/{repository}/pulls/{pull_request_number}", endpoint="/repos/{owner}/{repo}/pulls/{pull_number}"
     )
-    approval_times = pull_request_approval_times(github, repository, pull_request_number)
+    approvals = pull_request_approvals(github, repository, pull_request_number)
     closed = closed_pull_request(
         github,
         repository,
         listed,
-        is_approved=bool(approval_times),
+        is_approved=approvals.is_approved,
         timed_out=timed_out,
         held_head_branches=held_head_branches,
     )
     if closed is None:
         return False
     close_reason = pull_request_close_reason(github, team_id, repository, closed)
-    capture_outcome(team_id, repository, closed, close_reason=close_reason, approval_times=approval_times)
+    capture_outcome(team_id, repository, closed, close_reason=close_reason, approvals=approvals)
     if close_reason != "merged":
         delete_writer_branch(github, team_id, repository, closed)
     return True
@@ -1528,17 +1533,22 @@ def read_pull_request(github: GitHubIntegration, repository: str, pull_request_n
     return listed
 
 
-def pull_request_approval_times(github: GitHubIntegration, repository: str, pull_request_number: int) -> list[datetime]:
+@frozen
+class PullRequestApprovals:
+    approval_times: tuple[datetime, ...]
+    is_truncated: bool
+
+    @property
+    def is_approved(self) -> bool:
+        return bool(self.approval_times) or self.is_truncated
+
+
+def pull_request_approvals(
+    github: GitHubIntegration, repository: str, pull_request_number: int
+) -> PullRequestApprovals:
     approval_times: list[datetime] = []
     for page in range(1, MAX_REVIEW_PAGES + 1):
-        reviews = read_github_json(
-            github,
-            f"/repos/{repository}/pulls/{pull_request_number}/reviews",
-            endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/reviews",
-            params={"per_page": REVIEWS_PER_PAGE, "page": page},
-        )
-        if not isinstance(reviews, list):
-            return approval_times
+        reviews = pull_request_review_page(github, repository, pull_request_number, page)
         approval_times.extend(
             github_time(review["submitted_at"])
             for review in reviews
@@ -1547,8 +1557,23 @@ def pull_request_approval_times(github: GitHubIntegration, repository: str, pull
             and review.get("author_association") in MAINTAINER_ASSOCIATIONS
         )
         if len(reviews) < REVIEWS_PER_PAGE:
-            return approval_times
-    return approval_times
+            return PullRequestApprovals(approval_times=tuple(approval_times), is_truncated=False)
+    unread_reviews = pull_request_review_page(github, repository, pull_request_number, MAX_REVIEW_PAGES + 1)
+    return PullRequestApprovals(approval_times=tuple(approval_times), is_truncated=bool(unread_reviews))
+
+
+def pull_request_review_page(
+    github: GitHubIntegration, repository: str, pull_request_number: int, page: int
+) -> list[dict]:
+    reviews = read_github_json(
+        github,
+        f"/repos/{repository}/pulls/{pull_request_number}/reviews",
+        endpoint="/repos/{owner}/{repo}/pulls/{pull_number}/reviews",
+        params={"per_page": REVIEWS_PER_PAGE, "page": page},
+    )
+    if not isinstance(reviews, list):
+        raise WriterPullRequestFailed("knowledge writer read pull request reviews that are not a list")
+    return reviews
 
 
 def closed_pull_request(
@@ -1647,10 +1672,10 @@ def delete_writer_branch(github: GitHubIntegration, team_id: int, repository: st
 
 
 def capture_outcome(
-    team_id: int, repository: str, closed: dict, *, close_reason: CloseReason, approval_times: list[datetime]
+    team_id: int, repository: str, closed: dict, *, close_reason: CloseReason, approvals: PullRequestApprovals
 ) -> None:
     opened_at = github_time(closed["created_at"])
-    first_approval_at = min(approval_times, default=None)
+    first_approval_at = min(approvals.approval_times, default=None)
     send_writer_event(
         OUTCOME_EVENT,
         team_id=team_id,
@@ -1659,7 +1684,7 @@ def capture_outcome(
         properties={
             "pull_request_url": closed.get("html_url"),
             "merged": close_reason == "merged",
-            "approved": first_approval_at is not None,
+            "approved": approvals.is_approved,
             "hours_to_first_approval": hours_between(opened_at, first_approval_at)
             if first_approval_at is not None
             else None,

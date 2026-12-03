@@ -63,6 +63,7 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     LINK_BACK_START,
     OPEN_PULL_REQUEST_FILES,
     OPEN_PULL_REQUESTS_OFF,
+    REVIEWS_PER_PAGE,
     WriterPullRequestFailed,
     link_back_block,
     open_pull_request_for_run,
@@ -573,7 +574,12 @@ class DocsGitHub:
             },
             "reviews": None
             if is_unreadable
-            else {"nodes": [{"authorAssociation": association} for association in self.approving_associations]},
+            else {
+                "pageInfo": {"hasNextPage": len(self.approving_associations) > REVIEWS_PER_PAGE},
+                "nodes": [
+                    {"authorAssociation": association} for association in self.approving_associations[:REVIEWS_PER_PAGE]
+                ],
+            },
         }
 
     def change_type(self, changed_path: str) -> str:
@@ -1897,6 +1903,15 @@ UNLISTED_DOCS_PAGE_PATHS = (
             ("MEMBER",),
             False,
             id="skips_an_approved_writer_pull_request",
+        ),
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            TWO_PAGE_PATHS,
+            {},
+            WRITER_HEAD_BRANCH,
+            (*("NONE",) * REVIEWS_PER_PAGE, "MEMBER"),
+            False,
+            id="skips_a_writer_pull_request_approved_past_the_first_page_of_reviews",
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER, 10),
