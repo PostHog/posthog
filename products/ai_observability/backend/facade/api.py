@@ -216,12 +216,7 @@ from ..logic.traces.tree import TreeNode
 from ..logic.traces.turn import Turn, TurnSide, TurnSides, missing_reason, preview, shown, unread_reason
 from ..logic.traces.turn_queries import load_turn_sources
 from ..logic.traces.turn_sides import page_turn_sides
-from ..logic.traces.turn_timing import (
-    SLOW_TRACE_S as SLOW_TRACE_S,
-    SLOW_WAIT_MS,
-    TurnTiming,
-    turn_verdicts,
-)
+from ..logic.traces.turn_timing import TurnTiming, turn_verdicts
 from ..logic.traces.url_segments import (
     MalformedUrlSegmentError as MalformedUrlSegmentError,
     decode_url_segment as decode_url_segment,
@@ -326,7 +321,6 @@ def load_trace_list(
         items=_list_items(team, user, selection.window, page.positions, loaded),
         counts=_to_list_counts(read.counts) if cursor is None and read.counts is not None else None,
         next_cursor=next_cursor(page),
-        slow_after_ms=SLOW_WAIT_MS,
     )
 
 
@@ -654,7 +648,6 @@ def _to_list_counts(counts: SelectionCounts) -> contracts.TraceListCounts:
         total=counts.total,
         errors=counts.errors,
         feedback=counts.feedback,
-        slow=counts.slow,
         needs_review=counts.needs_review,
     )
 
@@ -937,7 +930,6 @@ def _to_list_item(trace: Trace, review: TraceReviewState) -> contracts.TraceList
         first_error=trace.first_error_text,
         tools_called=list(trace.tools_called),
         is_support_trace=trace.is_support_trace,
-        is_slow=trace.is_slow,
         review=_to_review_status(review) if review.review or review.queue else None,
     )
 

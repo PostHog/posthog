@@ -242,13 +242,13 @@ export const TO_REVIEW_PAGE: TraceListApi = {
             id: 'review-2',
             name: 'plan-weekend-trip',
             createdAt: '2026-11-18T21:05:00Z',
-            isSlow: true,
+            hasError: true,
+            errorCount: 1,
             totals: { ...makeTraceListItem().totals, latencyMs: 24800, costUsd: 0.21 },
         }),
     ],
     counts: null,
     nextCursor: null,
-    slowAfterMs: 10000,
 }
 
 const EVAL_BUCKETS = Array.from({ length: DAYS }, (_, index) => `2026-11-${String(12 + index).padStart(2, '0')}`)

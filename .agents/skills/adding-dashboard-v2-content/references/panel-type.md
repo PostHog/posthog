@@ -1,13 +1,3 @@
----
-name: adding-dashboard-v2-panel-types
-description: >
-  Guides adding or changing a panel type in dashboards v2 (`products/dashboards_v2/frontend/panels/`):
-  the PanelSpec, definePanel, config schema, tile slots (Component, Loading, HeaderExtra, Footer),
-  menuActions, allowedCustomizations and lazy loading, with the markdown type as the worked example.
-  Use when creating a new kind of tile content for a dashboards v2 host, changing a panel type's config,
-  or reviewing a diff under `frontend/panels/`. Not for v1 dashboard widgets (`manage-dashboard-widgets`).
----
-
 # Adding a dashboards v2 panel type
 
 A panel type is the content a tile shows, such as a chart or markdown.
@@ -51,7 +41,7 @@ So the spec file loads its components with `React.lazy` and never imports one di
 - `movable(panel)` returning false stops a person dragging, resizing, moving or removing the tile. Left out, every tile is movable.
 - `duplicable(panel)` returning false takes Duplicate off the tile's menu. Left out, every tile can be duplicated.
 - `keepMounted(panel)` returning true keeps the panel mounted after it scrolls out of view. Use it only for a panel that holds state a person would lose, because the panel then stays in memory.
-- To show a product's own component rather than add a type, use `/adding-dashboard-v2-custom-content`.
+- To show a product's own component rather than add a type, follow `custom-content.md` in this skill.
 - `allowedCustomizations` lists the tile customizations the type allows, such as `['backgroundColor']`. The values a person picks are saved on the tile's `panel.appearance`.
 - `menuActions(actions, context)` returns the tile's menu. Append entries to `actions` with a stable `key`, and change the config with `context.setConfig`, which saves one undo step.
 - Add the type to `DEFAULT_PANELS` only when every host should get it. Otherwise a host passes the type in its own list.
