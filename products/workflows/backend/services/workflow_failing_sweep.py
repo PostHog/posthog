@@ -95,12 +95,13 @@ def sweep_failing_workflows(now: datetime) -> SweepResult:
 
     # Episodes live on the project's main team, while a flow can run in a child environment.
     still_failing_ids = {runs.flow_id for runs in live.values() if is_still_failing(runs)}
-    # One statement, so an episode a newer sweep opens after this one started is never closed here. The close is
-    # dated by this sweep's start, so a newer sweep's failure report still outranks it.
+    # One statement, so an episode a newer sweep opened or notified after this one started is never closed here. The
+    # close is dated by this sweep's start, so a newer sweep's failure report still outranks it.
     recovered = (
         MessagingNoticeEpisode.objects.unscoped()
         .filter(kind=MessagingFailureKind.WORKFLOW_FAILING, closed_at__isnull=True, opened_at__lt=now)
         .exclude(resource_id__in=still_failing_ids)
+        .exclude(last_notified_at__gte=now)
         .update(closed_at=now)
     )
     if unreported:

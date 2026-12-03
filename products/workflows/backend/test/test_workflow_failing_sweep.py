@@ -200,12 +200,17 @@ class TestWorkflowFailingSweep(ClickhouseTestMixin, BaseTest):
         assert result.failing == 1
         assert self.open_episodes() == {str(oldest_hour.id): "send_email"}
 
-    def test_an_episode_opened_after_the_sweep_started_stays_open(self) -> None:
+    @parameterized.expand([("opened", timedelta(0)), ("notified", timedelta(hours=-2))])
+    def test_an_episode_a_newer_sweep_touched_stays_open(self, _touched: str, opened_before: timedelta) -> None:
         started = timezone.now()
-        newer = self.flow("Opened by a newer sweep")
-        MessagingNoticeEpisode.objects.for_team(self.team.id).create(
-            team_id=self.team.id, kind=MessagingFailureKind.WORKFLOW_FAILING, resource_id=str(newer.id)
-        )
+        newer = self.flow("Touched by a newer sweep")
+        with time_machine.travel(started + opened_before, tick=False):
+            MessagingNoticeEpisode.objects.for_team(self.team.id).create(
+                team_id=self.team.id,
+                kind=MessagingFailureKind.WORKFLOW_FAILING,
+                resource_id=str(newer.id),
+                last_notified_at=started if opened_before else None,
+            )
 
         assert sweep_failing_workflows(started).recovered == 0
         assert list(self.open_episodes()) == [str(newer.id)]
