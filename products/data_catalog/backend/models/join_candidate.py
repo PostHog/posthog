@@ -10,8 +10,8 @@ class JoinCandidate(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, U
     """A join that a project's source code states, named the way a warehouse source lists its tables.
 
     An agent sends candidates right after it connects a source, before the first sync, so the tables may not
-    exist yet. A later step probes each pending candidate after its tables sync and turns a passing one into a
-    ``RelationshipProposal``. A candidate is stored once per source: ``fingerprint`` covers every field that
+    exist yet. A background task checks each candidate once against the synced data and turns a matching one into
+    a ``RelationshipProposal``. A candidate is stored once per source: ``fingerprint`` covers every field that
     names the join, so a later send of the same join updates the stored row.
     """
 
@@ -60,12 +60,6 @@ class JoinCandidate(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, U
     )
     drop_reason = models.CharField(
         max_length=32, blank=True, default="", db_default="", help_text="Why the probe dropped the candidate."
-    )
-    probe_count = models.PositiveSmallIntegerField(
-        default=0, db_default=0, help_text="How many times the probe checked the candidate against the synced data."
-    )
-    last_probed_at = models.DateTimeField(
-        null=True, blank=True, help_text="When the probe last checked the candidate. Null until the first check."
     )
     proposal = models.ForeignKey(
         "data_catalog.RelationshipProposal",

@@ -1,4 +1,4 @@
-"""Cron schedules for the data catalog workflows, registered on the weekly digest queue."""
+"""Cron schedule for the weekly pending-review digest, registered on the weekly digest queue."""
 
 from datetime import timedelta
 
@@ -10,7 +10,6 @@ from temporalio.client import (
     Schedule,
     ScheduleActionStartWorkflow,
     ScheduleCalendarSpec,
-    ScheduleIntervalSpec,
     ScheduleRange,
     ScheduleSpec,
 )
@@ -19,7 +18,6 @@ from posthog.temporal.common.schedule import a_create_schedule, a_schedule_exist
 
 from .effectiveness.types import EffectivenessInput
 from .effectiveness.workflows import EFFECTIVENESS_WORKFLOW_NAME
-from .join_probe.workflows import JOIN_PROBE_WORKFLOW_NAME
 from .usage_scan.types import UsageScheduleInput
 from .usage_scan.workflows import SCHEDULE_WORKFLOW_NAME as USAGE_SCHEDULE_WORKFLOW_NAME
 from .weekly_digest.types import DataCatalogWeeklyDigestInput
@@ -28,7 +26,6 @@ from .weekly_digest.workflows import WORKFLOW_NAME
 SCHEDULE_ID = "data-catalog-weekly-digest-schedule"
 USAGE_SCAN_SCHEDULE_ID = "data-catalog-usage-scan-schedule"
 EFFECTIVENESS_SCHEDULE_ID = "data-catalog-effectiveness-schedule"
-JOIN_PROBE_SCHEDULE_ID = "data-catalog-join-probe-schedule"
 
 
 async def create_data_catalog_weekly_digest_schedule(client: Client) -> None:
@@ -124,25 +121,3 @@ async def create_data_catalog_effectiveness_schedule(client: Client) -> None:
         await a_update_schedule(client, EFFECTIVENESS_SCHEDULE_ID, schedule)
     else:
         await a_create_schedule(client, EFFECTIVENESS_SCHEDULE_ID, schedule, trigger_immediately=False)
-
-
-async def create_data_catalog_join_probe_schedule(client: Client) -> None:
-    schedule = Schedule(
-        action=ScheduleActionStartWorkflow(
-            JOIN_PROBE_WORKFLOW_NAME,
-            id=JOIN_PROBE_SCHEDULE_ID,
-            task_queue=settings.WEEKLY_DIGEST_TASK_QUEUE,
-            retry_policy=common.RetryPolicy(maximum_attempts=1),
-            # Overlap defaults to SKIP, so a wedged run would hold back every later sweep.
-            execution_timeout=timedelta(hours=12),
-        ),
-        spec=ScheduleSpec(
-            # Hourly, off the full hour when the other catalog schedules start.
-            intervals=[ScheduleIntervalSpec(every=timedelta(hours=1), offset=timedelta(minutes=35))],
-        ),
-    )
-
-    if await a_schedule_exists(client, JOIN_PROBE_SCHEDULE_ID):
-        await a_update_schedule(client, JOIN_PROBE_SCHEDULE_ID, schedule)
-    else:
-        await a_create_schedule(client, JOIN_PROBE_SCHEDULE_ID, schedule, trigger_immediately=False)

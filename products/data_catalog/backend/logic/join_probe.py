@@ -1,18 +1,15 @@
 """Check the joins that an agent found in a project's code against the synced data, and propose the ones that hold.
 
-A join candidate arrives before its tables exist. Once they sync, a probe samples key values from one side and
-looks them up on the other side. A candidate that matches becomes a relationship proposal, which a person accepts
-or rejects. A candidate that does not match is checked again on later days, because the rows that it needs can
-arrive after the first sync: a new project has few identified people, and a vendor's table can lag behind.
+The check samples key values from one side of a join and looks them up on the other side. A join that matches
+becomes a relationship proposal, which a person accepts or rejects. Each join is checked once, a few minutes after
+an agent sends it. A join whose tables have not synced by then stays pending, and no page shows it.
 """
 
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping
-from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -30,15 +27,13 @@ from posthog.clickhouse.query_tagging import Feature, Product, tag_queries
 from posthog.clickhouse.workload import Workload
 from posthog.dataclasses import frozen
 from posthog.errors import ExposedCHQueryError
+from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Team
+from posthog.ph_client import ph_scoped_capture
 
 from products.warehouse_sources.backend.facade.api import all_queryable_table_keys
-from products.warehouse_sources.backend.facade.catalog_hints import (
-    SyncedSourceTable,
-    synced_source_tables,
-    synced_table_names,
-)
+from products.warehouse_sources.backend.facade.catalog_hints import SyncedSourceTable, synced_source_tables
 
 from ..facade.enums import (
     JoinCandidateDropReason,
@@ -49,18 +44,14 @@ from ..facade.enums import (
 )
 from ..metrics import DatabaseBuildTrigger
 from ..models import JoinCandidate, RelationshipProposal
+from .analytics import RELATIONSHIP_PROPOSED_EVENT, relationship_event_properties
 from .exceptions import CatalogConflict
 from .relationships import create_proposal, relationship_fingerprint
 
 logger = structlog.get_logger(__name__)
 
-MAX_SOURCES_PER_SWEEP = 200
-MAX_PROBES_PER_SOURCE = 25
-# A person reviews each proposal, so a source adds more only as its open ones are decided.
+# A person reviews each proposal, so one source cannot fill the review list.
 MAX_OPEN_PROPOSALS_PER_SOURCE = 20
-
-RETRY_AFTER = timedelta(days=1)
-MAX_PROBES_PER_CANDIDATE = 14
 
 # The probe reads at most this many rows to find keys, so a large table costs the same as a small one.
 SCANNED_ROWS = 100_000
@@ -82,13 +73,6 @@ _ORIGIN_RANK = {
     JoinCandidateOrigin.IDENTIFY: 0,
     JoinCandidateOrigin.VENDOR_ID: 1,
     JoinCandidateOrigin.ORM: 2,
-}
-
-# These depend on rows that can still arrive. Every other reason stays true on a later day.
-_RETRIED = {
-    JoinCandidateDropReason.TOO_FEW_KEYS,
-    JoinCandidateDropReason.LOW_MATCH_RATE,
-    JoinCandidateDropReason.PROBE_FAILED,
 }
 
 _TABLE_SAMPLE_QUERY = """
@@ -121,12 +105,6 @@ FROM (
     GROUP BY probe_key
 )
 """
-
-
-@frozen
-class ProbeSource:
-    team_id: int
-    source_id: UUID
 
 
 @frozen
@@ -198,11 +176,6 @@ def judge(measures: ProbeMeasures, target_kind: JoinCandidateTargetKind) -> Join
     return None
 
 
-def is_final(reason: JoinCandidateDropReason, probe_count: int) -> bool:
-    """Whether a candidate that failed its ``probe_count``-th check is dropped instead of checked again."""
-    return reason not in _RETRIED or probe_count >= MAX_PROBES_PER_CANDIDATE
-
-
 def field_name_for(join: ResolvedJoin, taken: Collection[str]) -> str | None:
     """The field that the join adds to its first table, or None when every choice is taken.
 
@@ -217,47 +190,6 @@ def field_name_for(join: ResolvedJoin, taken: Collection[str]) -> str | None:
     return next((name for name in choices if name not in taken), None)
 
 
-def sources_to_probe(now: datetime | None = None) -> list[ProbeSource]:
-    """The sources with a candidate to check now, the longest waiting first. Drops candidates of deleted sources."""
-    due = list(_due(JoinCandidate.objects.unscoped(), now or timezone.now()).order_by("created_at"))
-    names = synced_table_names({source_id for candidate in due for source_id in _source_ids(candidate)})
-    gone = [candidate.id for candidate in due if not _source_ids(candidate) <= names.keys()]
-    # nosemgrep: idor-lookup-without-team -- the sweep picks its work across teams, and the ids come from its own query
-    JoinCandidate.objects.unscoped().filter(id__in=gone, status=JoinCandidateStatus.PENDING).update(
-        status=JoinCandidateStatus.DROPPED, drop_reason=JoinCandidateDropReason.SOURCE_DELETED
-    )
-
-    ready = [candidate for candidate in due if _tables_synced(candidate, names)]
-    full = {
-        row["source_id"]
-        for row in _with_open_proposal(JoinCandidate.objects.unscoped())
-        .filter(source_id__in={candidate.source_id for candidate in ready})
-        .values("source_id")
-        .annotate(open=Count("id"))
-        if row["open"] >= MAX_OPEN_PROPOSALS_PER_SOURCE
-    }
-    sources = dict.fromkeys(
-        ProbeSource(team_id=candidate.team_id, source_id=candidate.source_id)
-        for candidate in ready
-        if candidate.source_id not in full
-    )
-    return list(sources)[:MAX_SOURCES_PER_SWEEP]
-
-
-def _due(candidates: QuerySet[JoinCandidate], now: datetime) -> QuerySet[JoinCandidate]:
-    return candidates.filter(status=JoinCandidateStatus.PENDING).filter(
-        Q(last_probed_at__isnull=True) | Q(last_probed_at__lte=now - RETRY_AFTER)
-    )
-
-
-def _with_open_proposal(candidates: QuerySet[JoinCandidate]) -> QuerySet[JoinCandidate]:
-    return candidates.filter(status=JoinCandidateStatus.PROPOSED, proposal__status=RelationshipStatus.PROPOSED)
-
-
-def _source_ids(candidate: JoinCandidate) -> set[UUID]:
-    return {candidate.source_id} | ({candidate.target_source_id} if candidate.target_source_id else set())
-
-
 def _tables_synced(candidate: JoinCandidate, names: Mapping[UUID, Collection[str]]) -> bool:
     if candidate.table_name not in names.get(candidate.source_id, ()):
         return False
@@ -266,37 +198,38 @@ def _tables_synced(candidate: JoinCandidate, names: Mapping[UUID, Collection[str
     )
 
 
-def probe_source(team_id: int, source_id: UUID) -> ProbeSummary:
-    """Check the source's due candidates against the synced data and propose the joins that hold."""
-    team = Team.objects.filter(id=team_id).first()
+def probe_candidates(team_id: int, source_id: UUID, candidate_ids: Collection[UUID]) -> ProbeSummary:
+    """Check the given pending candidates of one source, and propose the joins that hold."""
+    team = Team.objects.select_related("organization").filter(id=team_id).first()
     if team is None:
         return ProbeSummary()
     stored = JoinCandidate.objects.for_team(team_id).filter(source_id=source_id)
-    room = MAX_OPEN_PROPOSALS_PER_SOURCE - _with_open_proposal(stored).count()
-    if room <= 0:
-        return ProbeSummary()
-    now = timezone.now()
-    due = list(_due(stored, now))
-    tables = synced_source_tables(team_id, _table_names(due))
-    resolved = [(candidate, _resolve(candidate, tables)) for candidate in due if _tables_synced(candidate, tables)]
-    # A column that the sync left out can sync later. The wait keeps its source from a place in every sweep.
-    stored.filter(id__in=[candidate.id for candidate, join in resolved if join is None]).update(last_probed_at=now)
+    candidates = list(stored.filter(id__in=candidate_ids, status=JoinCandidateStatus.PENDING))
+    tables = synced_source_tables(team_id, _table_names(candidates))
+    resolved = [
+        (candidate, _resolve(candidate, tables)) for candidate in candidates if _tables_synced(candidate, tables)
+    ]
     ready = sorted(
         ((candidate, join) for candidate, join in resolved if join is not None),
         key=lambda pair: (_ORIGIN_RANK[pair[1].origin], pair[0].created_at),
     )
-    if not ready:
-        return ProbeSummary()
+    open_proposals = stored.filter(
+        status=JoinCandidateStatus.PROPOSED, proposal__status=RelationshipStatus.PROPOSED
+    ).count()
+    room = MAX_OPEN_PROPOSALS_PER_SOURCE - open_proposals
+    if not ready or room <= 0:
+        return ProbeSummary(waiting=len(candidates))
 
     prober = _SourceProber(team)
     outcomes: Counter[str] = Counter()
-    for candidate, join in ready[:MAX_PROBES_PER_SOURCE]:
+    for candidate, join in ready:
         if outcomes[JoinCandidateStatus.PROPOSED] >= room:
             break
         outcomes[prober.settle(candidate, join)] += 1
+    prober.report_proposals()
     return ProbeSummary(
         proposed=outcomes[JoinCandidateStatus.PROPOSED],
-        waiting=outcomes[JoinCandidateStatus.PENDING],
+        waiting=len(candidates) - outcomes.total(),
         dropped=outcomes[JoinCandidateStatus.DROPPED],
     )
 
@@ -350,6 +283,7 @@ class _SourceProber:
         for proposal in RelationshipProposal.objects.for_team(team.id).filter(status=RelationshipStatus.PROPOSED):
             name = self._table_names.get(proposal.source_table_name, proposal.source_table_name)
             self._assigned[name].add(proposal.field_name)
+        self._created: list[RelationshipProposal] = []
 
     def settle(self, candidate: JoinCandidate, join: ResolvedJoin) -> JoinCandidateStatus:
         """Check one candidate, store the result, and return the candidate's new status."""
@@ -393,7 +327,20 @@ class _SourceProber:
             return self._store_proposed(candidate, conflict.extra.get("proposal_id"))
         self._proposals[fingerprint] = proposal.id
         self._assigned[join.table].add(field_name)
+        self._created.append(proposal)
         return self._store_proposed(candidate, proposal.id)
+
+    def report_proposals(self) -> None:
+        if not self._created:
+            return
+        with ph_scoped_capture() as capture:
+            for proposal in self._created:
+                capture(
+                    distinct_id=str(self._team.uuid),
+                    event=RELATIONSHIP_PROPOSED_EVENT,
+                    properties={**relationship_event_properties(proposal), "is_system": True},
+                    groups=groups(self._team.organization, self._team),
+                )
 
     def _measure(self, join: ResolvedJoin) -> ProbeMeasures:
         if join.sampled_table is None:
@@ -430,7 +377,7 @@ class _SourceProber:
             query=parse_select(query, placeholders=placeholders),
             team=self._team,
             query_type="data_catalog_join_candidate_probe",
-            workload=Workload.OFFLINE,  # an hourly job runs it, and no person waits for the result
+            workload=Workload.OFFLINE,  # a background task runs it, and no person waits for the result
             context=HogQLContext(database=self._database),
         )
         return list(response.results[0])
@@ -459,29 +406,24 @@ class _SourceProber:
         measures: ProbeMeasures | None,
         error: str | None = None,
     ) -> JoinCandidateStatus:
-        final = is_final(reason, candidate.probe_count + 1)
-        status = JoinCandidateStatus.DROPPED if final else JoinCandidateStatus.PENDING
-        self._store(candidate, status=status, drop_reason=reason if final else "")
+        self._store(candidate, status=JoinCandidateStatus.DROPPED, drop_reason=reason)
         logger.info(
             "data_catalog.join_candidate.not_proposed",
             team_id=self._team.id,
             candidate_id=str(candidate.id),
             origin=join.origin.value,
             reason=reason.value,
-            final=final,
-            probe_count=candidate.probe_count + 1,
             sampled_keys=measures.sampled_keys if measures else None,
             match_rate=measures.match_rate if measures else None,
             max_rows_per_key=measures.max_rows_per_key if measures else None,
             error=error,
         )
-        return status
+        return JoinCandidateStatus.DROPPED
 
     def _store(self, candidate: JoinCandidate, **values: object) -> None:
-        now = timezone.now()
         JoinCandidate.objects.for_team(self._team.id).filter(
             id=candidate.id, status=JoinCandidateStatus.PENDING
-        ).update(probe_count=candidate.probe_count + 1, last_probed_at=now, updated_at=now, **values)
+        ).update(updated_at=timezone.now(), **values)
 
 
 def _already_joined(table: Table, target: Table, join: ResolvedJoin) -> bool:

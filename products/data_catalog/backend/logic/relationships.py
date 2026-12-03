@@ -95,7 +95,7 @@ def propose_relationship(
 ) -> RelationshipProposal:
     # Propose-time existence check so hallucinated/typo'd tables never reach the review queue.
     _validate_tables_exist(team, user, source_table_name, joining_table_name)
-    return create_proposal(
+    proposal = create_proposal(
         team=team,
         user=user,
         source_table_name=source_table_name,
@@ -106,8 +106,9 @@ def propose_relationship(
         configuration=configuration,
         reasoning=reasoning,
         evidence=evidence,
-        request=request,
     )
+    capture_relationship_event(RELATIONSHIP_PROPOSED_EVENT, proposal, team=team, user=user, request=request)
+    return proposal
 
 
 def create_proposal(
@@ -122,9 +123,8 @@ def create_proposal(
     configuration: Optional[dict] = None,
     reasoning: str = "",
     evidence: Optional[dict] = None,
-    request: "Request | None" = None,
 ) -> RelationshipProposal:
-    """Store a proposal between two tables that the caller knows to exist."""
+    """Store a proposal between two tables that the caller knows to exist. The caller reports the event."""
     fingerprint = relationship_fingerprint(source_table_name, source_table_key, joining_table_name, joining_table_key)
     existing = RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).first()
     if existing is not None:
@@ -156,7 +156,6 @@ def create_proposal(
             extra={"proposal_id": str(existing.id) if existing else None},
         )
 
-    capture_relationship_event(RELATIONSHIP_PROPOSED_EVENT, proposal, team=team, user=user, request=request)
     return proposal
 
 

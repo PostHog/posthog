@@ -78,7 +78,6 @@ class JoinCandidateStatus(LabeledStrEnum):
 class JoinCandidateDropReason(LabeledStrEnum):
     """Why a join candidate did not become a relationship proposal."""
 
-    SOURCE_DELETED = "source_deleted", "Source deleted"
     ALREADY_JOINED = "already_joined", "Already joined"
     FIELD_NAME_TAKEN = "field_name_taken", "Field name taken"
     KEY_NOT_UNIQUE = "key_not_unique", "Key not unique"

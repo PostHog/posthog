@@ -1,6 +1,4 @@
-import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
-from datetime import timedelta
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
@@ -9,12 +7,7 @@ from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flus
 from django.test import SimpleTestCase
 from django.utils import timezone
 
-import pytest_asyncio
 from parameterized import parameterized
-from temporalio import activity
-from temporalio.exceptions import ApplicationError
-from temporalio.testing import WorkflowEnvironment
-from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.hogql.query import execute_hogql_query
 
@@ -32,18 +25,14 @@ from products.data_catalog.backend.logic import join_probe
 from products.data_catalog.backend.logic.join_candidates import JoinCandidateSpec, save_join_candidates
 from products.data_catalog.backend.logic.join_probe import (
     ProbeMeasures,
-    ProbeSource,
     ProbeSummary,
     ResolvedJoin,
     field_name_for,
-    is_final,
     judge,
-    probe_source,
-    sources_to_probe,
+    probe_candidates,
 )
 from products.data_catalog.backend.logic.relationships import accept_proposal, propose_relationship, reject_proposal
 from products.data_catalog.backend.models import JoinCandidate, RelationshipProposal
-from products.data_catalog.backend.temporal.join_probe.workflows import DataCatalogJoinProbeWorkflow
 from products.data_tools.backend.facade.models import DataWarehouseJoin
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
@@ -94,16 +83,6 @@ class TestProbeRules(SimpleTestCase):
         reason: JoinCandidateDropReason | None,
     ) -> None:
         assert judge(measures, target_kind) == reason
-
-    @parameterized.expand(
-        [
-            (JoinCandidateDropReason.LOW_MATCH_RATE, 13, False),
-            (JoinCandidateDropReason.LOW_MATCH_RATE, 14, True),
-            (JoinCandidateDropReason.KEY_NOT_UNIQUE, 1, True),
-        ]
-    )
-    def test_is_final(self, reason: JoinCandidateDropReason, probe_count: int, final: bool) -> None:
-        assert is_final(reason, probe_count) is final
 
     @parameterized.expand(
         [
@@ -185,6 +164,7 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             table_name=fields["table_name"],
             column_name=fields["column_name"],
             target_table_name=fields["target_table_name"],
+            target_column_name=fields["target_column_name"],
         )
 
     def _send_persons(self) -> JoinCandidate:
@@ -198,7 +178,8 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
         )
 
     def _probe(self) -> ProbeSummary:
-        return probe_source(self.team.id, self.users.source_id)
+        pending = JoinCandidate.objects.for_team(self.team.id).filter(status=JoinCandidateStatus.PENDING)
+        return probe_candidates(self.team.id, self.users.source_id, list(pending.values_list("id", flat=True)))
 
     def _identify(self, ids: Sequence[int]) -> None:
         for n in ids:
@@ -249,31 +230,26 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             (30, None),
         ]
 
-    def test_a_join_that_does_not_match_yet_is_checked_again_the_next_day(self) -> None:
-        candidate = self._send_persons()
-        assert self._probe() == ProbeSummary(waiting=1)
-        self._identify(range(1, 31))
-        # The same day, the candidate is not due.
-        assert (sources_to_probe(), self._probe()) == ([], ProbeSummary())
+    @parameterized.expand(
+        [
+            ("too few people", {"column_name": "id"}, JoinCandidateDropReason.TOO_FEW_KEYS),
+            ("other values", {"column_name": "org_id"}, JoinCandidateDropReason.LOW_MATCH_RATE),
+        ]
+    )
+    def test_a_join_that_does_not_match_is_dropped_and_a_new_send_checks_it_again(
+        self, _name: str, changes: dict[str, Any], reason: JoinCandidateDropReason
+    ) -> None:
+        def send() -> JoinCandidate:
+            return self._send_persons() if changes["column_name"] == "id" else self._send(**changes)
 
-        source = ProbeSource(team_id=self.team.id, source_id=self.users.source_id)
-        assert sources_to_probe(timezone.now() + timedelta(days=1, minutes=1)) == [source]
-        JoinCandidate.objects.for_team(self.team.id).update(last_probed_at=timezone.now() - timedelta(days=1))
-        assert self._probe() == ProbeSummary(proposed=1)
-        candidate.refresh_from_db()
-        assert candidate.probe_count == 2
-
-    def test_a_join_that_never_matches_is_dropped_and_a_new_send_starts_again(self) -> None:
-        candidate = self._send(column_name="org_id")
-        JoinCandidate.objects.for_team(self.team.id).update(probe_count=join_probe.MAX_PROBES_PER_CANDIDATE - 1)
+        candidate = send()
 
         assert self._probe() == ProbeSummary(dropped=1)
 
         candidate.refresh_from_db()
-        assert candidate.drop_reason == JoinCandidateDropReason.LOW_MATCH_RATE
+        assert (candidate.status, candidate.drop_reason) == (JoinCandidateStatus.DROPPED, reason)
         assert not RelationshipProposal.objects.for_team(self.team.id).exists()
-        candidate = self._send(column_name="org_id")
-        assert (candidate.status, candidate.probe_count, candidate.last_probed_at) == ("pending", 0, None)
+        assert (send().status, self._probe()) == (JoinCandidateStatus.PENDING, ProbeSummary(dropped=1))
 
     def test_a_target_key_with_two_rows_is_dropped(self) -> None:
         invoices = self._synced(
@@ -371,106 +347,55 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
             accept_proposal(proposal, self.user)
 
     def test_a_probe_error_does_not_stop_the_other_candidates(self) -> None:
-        broken = self._send(column_name="org_id")
+        broken = self._send()
+        # ClickHouse cannot read `cus_1` as a number, so the lookup query fails.
         DataWarehouseTable.objects.filter(team=self.team, external_data_source=self.customers.source).update(
-            url_pattern="http://host.docker.internal:19000/posthog/does-not-exist/*.csv"
+            columns={"id": NUMBER, "email": TEXT}
         )
         self._identify(range(1, 31))
         self._send_persons()
 
-        assert self._probe() == ProbeSummary(proposed=1, waiting=1)
+        assert self._probe() == ProbeSummary(proposed=1, dropped=1)
 
         broken.refresh_from_db()
-        assert (broken.status, broken.probe_count) == (JoinCandidateStatus.PENDING, 1)
+        assert broken.drop_reason == JoinCandidateDropReason.PROBE_FAILED
 
-    @parameterized.expand(["first table", "target table"])
-    def test_a_candidate_waits_for_both_tables(self, unsynced: str) -> None:
-        self._send()
-        schema = self.users if unsynced == "first table" else self.customers
-        schema.initial_sync_complete = False
-        schema.save()
-        assert sources_to_probe() == []
-
-        schema.initial_sync_complete = True
-        schema.save()
-        assert sources_to_probe() == [ProbeSource(team_id=self.team.id, source_id=self.users.source_id)]
-
-    def test_a_candidate_waits_a_day_for_its_column_but_not_for_its_table(self) -> None:
-        column_left_out = self._send(column_name="not_synced")
-        table_still_syncing = self._send(target_column_name="email")
-        self.customers.initial_sync_complete = False
-        self.customers.save()
-        self._probe()
-        table_still_syncing.refresh_from_db()
-        assert table_still_syncing.last_probed_at is None
-
-        self.customers.initial_sync_complete = True
-        self.customers.save()
+    @parameterized.expand(["first table", "target table", "target source deleted", "column"])
+    def test_a_candidate_without_synced_data_stays_pending(self, missing: str) -> None:
+        candidate = self._send(column_name="not_synced" if missing == "column" else "stripe_customer_id")
+        if missing == "target source deleted":
+            ExternalDataSource.objects.filter(id=self.customers.source_id).update(deleted=True)
+        elif missing != "column":
+            schema = self.users if missing == "first table" else self.customers
+            schema.initial_sync_complete = False
+            schema.save()
 
         assert self._probe() == ProbeSummary(waiting=1)
-        column_left_out.refresh_from_db()
-        assert (column_left_out.status, column_left_out.probe_count) == ("pending", 0)
-        assert column_left_out.last_probed_at is not None
-
-    def test_a_candidate_of_a_deleted_source_is_dropped(self) -> None:
-        candidate = self._send()
-        ExternalDataSource.objects.filter(id=self.customers.source_id).update(deleted=True)
-
-        assert sources_to_probe() == []
 
         candidate.refresh_from_db()
-        assert (candidate.status, candidate.drop_reason) == ("dropped", JoinCandidateDropReason.SOURCE_DELETED)
+        assert (candidate.status, candidate.drop_reason) == (JoinCandidateStatus.PENDING, "")
+
+    def test_a_send_checks_only_its_own_joins(self) -> None:
+        earlier = self._send()
+        with self.captureOnCommitCallbacks(execute=True):
+            later = self._send(target_column_name="email")
+
+        earlier.refresh_from_db()
+        later.refresh_from_db()
+        assert (earlier.status, later.status) == (JoinCandidateStatus.PENDING, JoinCandidateStatus.DROPPED)
 
     def test_a_source_adds_no_proposal_while_its_review_list_is_full(self) -> None:
         self._identify(range(1, 31))
         customer, person = self._send(), self._send_persons()
         with pytest.MonkeyPatch.context() as patched:
             patched.setattr(join_probe, "MAX_OPEN_PROPOSALS_PER_SOURCE", 1)
-            assert self._probe() == ProbeSummary(proposed=1)
+            assert self._probe() == ProbeSummary(proposed=1, waiting=1)
             # The join to persons goes first, although it was sent last.
             person.refresh_from_db()
             customer.refresh_from_db()
             assert (person.status, customer.status) == ("proposed", "pending")
-            assert (sources_to_probe(), self._probe()) == ([], ProbeSummary())
+            assert self._probe() == ProbeSummary(waiting=1)
 
             assert person.proposal is not None
             accept_proposal(person.proposal, self.user)
-            assert len(sources_to_probe()) == 1
             assert self._probe() == ProbeSummary(proposed=1)
-
-
-@pytest_asyncio.fixture
-async def environment() -> AsyncIterator[WorkflowEnvironment]:
-    async with await WorkflowEnvironment.start_time_skipping() as env:
-        yield env
-
-
-@pytest.mark.asyncio
-async def test_a_failed_source_does_not_stop_the_sweep(environment: WorkflowEnvironment) -> None:
-    broken, healthy = uuid.UUID(int=1), uuid.UUID(int=2)
-
-    @activity.defn(name="data-catalog-join-probe-list-sources")
-    async def list_sources() -> list[ProbeSource]:
-        return [ProbeSource(team_id=1, source_id=broken), ProbeSource(team_id=2, source_id=healthy)]
-
-    @activity.defn(name="data-catalog-join-probe-source")
-    async def probe(input: ProbeSource) -> ProbeSummary:
-        if input.source_id == broken:
-            raise ApplicationError("boom", non_retryable=True)
-        return ProbeSummary(proposed=2, waiting=1)
-
-    async with Worker(
-        environment.client,
-        task_queue="test-data-catalog-join-probe",
-        workflows=[DataCatalogJoinProbeWorkflow],
-        activities=[list_sources, probe],
-        workflow_runner=UnsandboxedWorkflowRunner(),
-    ):
-        result = await environment.client.execute_workflow(
-            DataCatalogJoinProbeWorkflow.run,
-            id=str(uuid.uuid4()),
-            task_queue="test-data-catalog-join-probe",
-            execution_timeout=timedelta(minutes=1),
-        )
-
-    assert result == {"sources": 2, "failed": 1, "proposed": 2, "waiting": 1, "dropped": 0}

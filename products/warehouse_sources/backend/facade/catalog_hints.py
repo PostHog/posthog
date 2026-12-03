@@ -12,7 +12,6 @@ from products.warehouse_sources.backend.logic.catalog_hints import (
     listed_source_tables,
     save_description_hints,
     synced_source_tables,
-    synced_table_names,
 )
 
 __all__ = [
@@ -27,5 +26,4 @@ __all__ = [
     "listed_source_tables",
     "save_description_hints",
     "synced_source_tables",
-    "synced_table_names",
 ]

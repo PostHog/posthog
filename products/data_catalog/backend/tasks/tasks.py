@@ -5,6 +5,8 @@ Async entrypoints that call the logic layer.
 Keep task functions thin - only call logic functions.
 """
 
+from uuid import UUID
+
 from celery import shared_task
 
 from posthog.celery_queues import CeleryQueue
@@ -42,3 +44,17 @@ def refresh_metric_embedding_task(metric_id: str, team_id: int) -> None:
         if metric is None:
             return
         refresh_metric_embedding(metric)
+
+
+@shared_task(
+    name="posthog.tasks.data_catalog.probe_join_candidates",
+    ignore_result=True,
+    queue=CeleryQueue.LONG_RUNNING.value,
+)
+def probe_join_candidates_task(team_id: int, source_id: str, candidate_ids: list[str]) -> None:
+    from ..logic.join_probe import (  # noqa: PLC0415 -- keeps the HogQL query stack off the Celery import path
+        probe_candidates,
+    )
+
+    with team_scope(team_id):
+        probe_candidates(team_id, UUID(source_id), [UUID(candidate_id) for candidate_id in candidate_ids])

@@ -274,19 +274,6 @@ def _listed_schemas(team_id: int, source_ids: Collection[UUID], names: set[str])
     )
 
 
-def synced_table_names(source_ids: Collection[UUID]) -> dict[UUID, set[str]]:
-    """The tables of each live source whose first sync is complete, under the names the source stores them.
-
-    A source that is deleted or does not exist has no entry. This reads across teams, for jobs that choose their work.
-    """
-    # nosemgrep: idor-lookup-without-team -- a background job reads only which sources are live, across teams
-    live = ExternalDataSource.objects.filter(id__in=source_ids).exclude(deleted=True).values_list("id", flat=True)
-    names: dict[UUID, set[str]] = {source_id: set() for source_id in live}
-    for source_id, name in _synced_schemas().filter(source_id__in=list(names)).values_list("source_id", "name"):
-        names[source_id].add(name)
-    return names
-
-
 def synced_source_tables(
     team_id: int, names: Mapping[UUID, Collection[str]]
 ) -> dict[UUID, dict[str, SyncedSourceTable]]:
@@ -296,10 +283,16 @@ def synced_source_tables(
     )
 
     schemas = (
-        _synced_schemas()
-        .filter(
-            team_id=team_id, source_id__in=list(names), name__in={name for listed in names.values() for name in listed}
+        ExternalDataSchema.objects.filter(
+            team_id=team_id,
+            source_id__in=list(names),
+            name__in={name for listed in names.values() for name in listed},
+            deleted=False,
+            initial_sync_complete=True,
+            table__isnull=False,
         )
+        .exclude(table__deleted=True)
+        .exclude(source__deleted=True)
         .select_related("table__external_data_source")
     )
     tables: dict[UUID, dict[str, SyncedSourceTable]] = {source_id: {} for source_id in names}
@@ -313,14 +306,6 @@ def synced_source_tables(
             visible_by_stored=get_hogql_column_name_mapping(table.table_name_without_prefix()),
         )
     return tables
-
-
-def _synced_schemas() -> QuerySet[ExternalDataSchema]:
-    return (
-        ExternalDataSchema.objects.filter(deleted=False, initial_sync_complete=True, table__isnull=False)
-        .exclude(table__deleted=True)
-        .exclude(source__deleted=True)
-    )
 
 
 def _tables_by_name(schemas: Iterable[ExternalDataSchema]) -> dict[str, SourceTable]:
