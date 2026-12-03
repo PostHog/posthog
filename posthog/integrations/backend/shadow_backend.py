@@ -53,9 +53,11 @@ from posthog.integrations.shadow import metrics
 from posthog.integrations.shadow._locks import ForkSafeLock
 from posthog.integrations.shadow.compare import (
     NOT_FOUND,
+    Comparison,
     Expected,
     NotFound,
     Observed,
+    RowsComparison,
     compare_record,
     compare_rows,
     compare_value,
@@ -626,24 +628,13 @@ class ShadowReadBackend:
             _report(sample, kind, comparison.outcome, comparison.reason, comparison.fields, legacy_ids)
 
     def _run_cross_team(self, sample: _CrossTeamSample) -> None:
-        settings = rollout.shadow_read_settings_for_teams(_teams(sample.pairs))
-        flagged = frozenset(pair for pair in sample.pairs if settings[pair.team_id].includes(pair.kind))
-        if not flagged or (sample.every_pair_required and flagged != sample.pairs):
-            return
-        dual_write = rollout.dual_write_kinds_for_teams(_teams(flagged))
-        dual_write_off = frozenset(pair for pair in flagged if not _holds(dual_write[pair.team_id], pair.kind))
-        _count_each(_kinds(dual_write_off), ShadowOutcome.DUAL_WRITE_OFF)
-        enrolled = flagged - dual_write_off
-        if not enrolled or (sample.every_pair_required and dual_write_off):
-            return
-        # One sample decision covers every team of the read, so the lowest percent of its teams applies.
-        if self._rand() * 100 >= min(settings[team_id].sample_percent for team_id in _teams(enrolled)):
+        enrolled = self._enrolled_pairs(sample)
+        if not enrolled:
             return
         enrolled_kinds = _kinds(enrolled)
         if sample.too_large:
             _count_each(enrolled_kinds, ShadowOutcome.SKIPPED_LARGE)
             return
-
         expected = sample.expected
         if isinstance(expected, tuple):
             expected = _enrolled_rows(expected, enrolled)
@@ -651,75 +642,58 @@ class ShadowReadBackend:
         if lossy:
             _count_each(lossy, ShadowOutcome.EXCLUDED_LOSSY_NUMBER)
             return
+        observed = self._read_shadow_across_teams(sample, enrolled)
+        if observed is None:
+            return
+        if isinstance(observed, tuple):
+            observed = _enrolled_rows(observed, enrolled)
+        _compare_across_teams(sample, enrolled, expected, observed)
 
+    def _enrolled_pairs(self, sample: _CrossTeamSample) -> frozenset[_TeamKind]:
+        """The pairs of the sample that both flags hold, after `sample_percent`. Empty stops the job."""
+        settings = rollout.shadow_read_settings_for_teams(_teams(sample.pairs))
+        flagged = frozenset(pair for pair in sample.pairs if settings[pair.team_id].includes(pair.kind))
+        if not flagged or (sample.every_pair_required and flagged != sample.pairs):
+            return frozenset()
+        dual_write = rollout.dual_write_kinds_for_teams(_teams(flagged))
+        dual_write_off = frozenset(pair for pair in flagged if not _holds(dual_write[pair.team_id], pair.kind))
+        _count_each(_kinds(dual_write_off), ShadowOutcome.DUAL_WRITE_OFF)
+        enrolled = flagged - dual_write_off
+        if not enrolled or (sample.every_pair_required and dual_write_off):
+            return frozenset()
+        # One sample decision covers every team of the read, so the lowest percent of its teams applies.
+        if self._rand() * 100 >= min(settings[team_id].sample_percent for team_id in _teams(enrolled)):
+            return frozenset()
+        return enrolled
+
+    def _read_shadow_across_teams(
+        self, sample: _CrossTeamSample, enrolled: frozenset[_TeamKind]
+    ) -> ObservedResult | None:
+        """The same read on the shadow backend, without secrets, or None after a failure that it counted."""
         try:
             with metrics.measure_duration():
                 answer = sample.repeat(self._shadow_secretless())
         except ServiceRowLimitExceeded:
             # The service holds more rows than Django returned, but a cut-off result cannot be compared.
-            _count_each(enrolled_kinds, ShadowOutcome.SKIPPED_LARGE)
-            return
+            _count_each(_kinds(enrolled), ShadowOutcome.SKIPPED_LARGE)
+            return None
         except Exception as error:
             if isinstance(error, IntegrationNotFound) and not isinstance(error, IntegrationKindForbidden):
-                answer = NOT_FOUND
-            else:
-                outcome = _service_error_outcome(error)
-                _count_each(enrolled_kinds, outcome)
-                logger.warning(
-                    "integrations_shadow_read_failed",
-                    team_ids=_teams(enrolled),
-                    kinds=sorted(enrolled_kinds),
-                    operation=sample.operation,
-                    service_op=sample.service_op,
-                    outcome=outcome.value,
-                    error_type=type(error).__name__,
-                    error_code=getattr(error, "code", None),
-                )
-                return
-
-        observed = _metadata_observed_result(answer)
-        if isinstance(observed, tuple):
-            observed = _enrolled_rows(observed, enrolled)
-        if isinstance(expected, tuple):
-            if not isinstance(observed, tuple):
-                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
-            team_of = {row.id: row.team_id for row in observed} | {row.id: row.team_id for row in expected}
-            for kind in sorted(enrolled_kinds):
-                rows_comparison = compare_rows(expected, observed, enrolled_kinds={kind})
-                legacy_ids = [record.id for record in rows_comparison.records if record.outcome != ShadowOutcome.MATCH]
-                _report_cross_team(
-                    sample,
-                    kind,
-                    rows_comparison.outcome,
-                    rows_comparison.reason,
-                    rows_comparison.fields,
-                    legacy_ids,
-                    sorted({team_of[legacy_id] for legacy_id in legacy_ids}),
-                )
-        elif isinstance(expected, Expected):
-            if not isinstance(observed, Observed | NotFound):
-                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
-            comparison = compare_record(expected, observed)
-            rows = [row for row in (expected, observed) if not isinstance(row, NotFound)]
-            _report_cross_team(
-                sample,
-                expected.kind,
-                comparison.outcome,
-                comparison.reason,
-                comparison.fields,
-                [row.id for row in rows],
-                sorted({row.team_id for row in rows}),
+                return NOT_FOUND
+            outcome = _service_error_outcome(error)
+            _count_each(_kinds(enrolled), outcome)
+            logger.warning(
+                "integrations_shadow_read_failed",
+                team_ids=_teams(enrolled),
+                kinds=sorted(_kinds(enrolled)),
+                operation=sample.operation,
+                service_op=sample.service_op,
+                outcome=outcome.value,
+                error_type=type(error).__name__,
+                error_code=getattr(error, "code", None),
             )
-        elif isinstance(expected, bool | int):
-            if not isinstance(observed, bool | int):
-                raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
-            comparison = compare_value(expected, observed)
-            for kind in sorted(enrolled_kinds):
-                _report_cross_team(
-                    sample, kind, comparison.outcome, comparison.reason, comparison.fields, [], _teams(enrolled)
-                )
-        else:
-            raise TypeError(f"{sample.operation} has no shadowed result of type {type(expected).__name__}")
+            return None
+        return _metadata_observed_result(answer)
 
 
 _FAILED: Any = object()
@@ -783,42 +757,17 @@ def _loaded_row_version(record: IntegrationRecord) -> int | None:
 
 
 def _expected(record: IntegrationRecord) -> Expected:
-    config = record.config if isinstance(record.config, Mapping) else {}
     readable, unreadable_keys = split_unreadable(copy.deepcopy(record.sensitive_config))
-    return Expected(
-        id=record.id,
-        team_id=record.team_id,
-        kind=record.kind,
-        external_id=record.integration_id,
-        errors=record.errors or "",
-        created_by_id=record.created_by_id,
-        created_at=record.created_at,
-        auth_type=record.auth_type,
-        display_name=record.display_name,
-        config=copy.deepcopy(dict(config)),
-        secrets=readable,
-        row_version=_loaded_row_version(record),
-        unreadable=bool(unreadable_keys),
-    )
+    return dataclasses.replace(_metadata_expected(record), secrets=readable, unreadable=bool(unreadable_keys))
 
 
 def _observed(record: IntegrationRecord) -> Observed:
     unreturned = ServiceBackend.unreturned_secrets(record)
     if unreturned == UnreturnedSecrets.WITHHELD:
         raise ValueError("The shadow read returned a row without secrets")
-    return Observed(
-        id=record.id,
-        team_id=record.team_id,
-        kind=record.kind,
-        external_id=record.integration_id,
-        errors=record.errors or "",
-        created_by_id=record.created_by_id,
-        created_at=record.created_at,
-        auth_type=record.auth_type,
-        display_name=record.display_name,
-        config=dict(record.config),
+    return dataclasses.replace(
+        _metadata_observed(record),
         secrets={} if unreturned is not None else dict(record.sensitive_config),
-        source_version=record.source_version if isinstance(record, ServiceIntegrationRecord) else None,
         unreadable=unreturned == UnreturnedSecrets.UNREADABLE,
     )
 
@@ -1010,24 +959,52 @@ def _metadata_observed_result(answer: object) -> ObservedResult:
         return answer
     if isinstance(answer, builtins.list):
         return tuple(_metadata_observed(record) for record in answer)
-    return _metadata_observed(answer)  # type: ignore[arg-type]
+    return _metadata_observed(cast(IntegrationRecord, answer))
 
 
 def _enrolled_rows[R: Expected | Observed](rows: tuple[R, ...], enrolled: frozenset[_TeamKind]) -> tuple[R, ...]:
     return tuple(row for row in rows if _TeamKind(team_id=row.team_id, kind=row.kind) in enrolled)
 
 
+def _compare_across_teams(
+    sample: _CrossTeamSample, enrolled: frozenset[_TeamKind], expected: ExpectedResult, observed: ObservedResult
+) -> None:
+    if isinstance(expected, tuple):
+        if not isinstance(observed, tuple):
+            raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
+        team_of = {row.id: row.team_id for row in observed} | {row.id: row.team_id for row in expected}
+        # One compare for each kind, so the outcome of one kind does not hide the outcome of another.
+        for kind in sorted(_kinds(enrolled)):
+            rows_comparison = compare_rows(expected, observed, enrolled_kinds={kind})
+            legacy_ids = [record.id for record in rows_comparison.records if record.outcome != ShadowOutcome.MATCH]
+            team_ids = sorted({team_of[legacy_id] for legacy_id in legacy_ids})
+            _report_cross_team(sample, kind, rows_comparison, legacy_ids, team_ids)
+        return
+    if isinstance(expected, Expected):
+        if not isinstance(observed, Observed | NotFound):
+            raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
+        rows = [row for row in (expected, observed) if not isinstance(row, NotFound)]
+        legacy_ids = [row.id for row in rows]
+        team_ids = sorted({row.team_id for row in rows})
+        _report_cross_team(sample, expected.kind, compare_record(expected, observed), legacy_ids, team_ids)
+        return
+    if isinstance(expected, bool | int) and isinstance(observed, bool | int):
+        comparison = compare_value(expected, observed)
+        for kind in sorted(_kinds(enrolled)):
+            _report_cross_team(sample, kind, comparison, [], _teams(enrolled))
+        return
+    raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
+
+
 def _report_cross_team(
     sample: _CrossTeamSample,
     kind: str,
-    outcome: ShadowOutcome,
-    reason: str,
-    fields: tuple[str, ...],
+    comparison: Comparison | RowsComparison,
     legacy_ids: builtins.list[int],
     team_ids: builtins.list[int],
 ) -> None:
-    metrics.count(kind, outcome)
-    if outcome == ShadowOutcome.MATCH:
+    metrics.count(kind, comparison.outcome)
+    if comparison.outcome == ShadowOutcome.MATCH:
         return
     # Names only. A value or a digest of a value never goes to a log.
     logger.warning(
@@ -1036,7 +1013,7 @@ def _report_cross_team(
         legacy_ids=legacy_ids,
         kind=kind,
         operation=sample.operation,
-        outcome=outcome.value,
-        reason=str(reason),
-        fields=builtins.list(fields),
+        outcome=comparison.outcome.value,
+        reason=str(comparison.reason),
+        fields=builtins.list(comparison.fields),
     )

@@ -572,10 +572,11 @@ class TestCrossTeamShadowReads(_ShadowTestBase):
         self.team_payloads: dict[tuple[str, int], Any] = {}
 
         def evaluate(key: str, *_args: Any, groups: dict[str, str], **_kwargs: Any) -> FeatureFlagResult | None:
+            self.flag_evaluations.append(key)
             team_key = (key, int(groups["project"]))
             return _flag(key, self.team_payloads[team_key] if team_key in self.team_payloads else self.payloads[key])
 
-        self.evaluate.side_effect = evaluate
+        self.enterContext(patch.object(rollout.posthoganalytics, "get_feature_flag_result", evaluate))
 
     @parameterized.expand(
         [
