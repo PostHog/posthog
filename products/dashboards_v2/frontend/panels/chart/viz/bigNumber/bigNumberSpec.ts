@@ -4,8 +4,7 @@ import { BREAKDOWN_FILTER_TYPE } from '../../../../filters/breakdown/breakdownFi
 import type { VizSpec } from '../../vizTypes'
 import { metricOptionsSchema } from '../metric/metricSpec'
 
-// No thresholds: they color the sparkline and value this chart does not draw. `lowerIsBetter` colors the change
-// against the previous period.
+// No thresholds: they color the sparkline and value this chart does not draw.
 const bigNumberOptionsSchema = metricOptionsSchema.pick({ format: true, lowerIsBetter: true })
 
 export type BigNumberOptions = z.infer<typeof bigNumberOptionsSchema>

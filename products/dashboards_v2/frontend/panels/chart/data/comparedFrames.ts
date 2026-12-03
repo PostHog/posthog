@@ -20,7 +20,6 @@ export function previousPeriodOf(frames: DataFrame[], frame: DataFrame): DataFra
     return frames.find((candidate) => isPrevious(candidate) && sameSeries(candidate, frame))
 }
 
-/** The change from `previous` to `current` in percent, so 8 is +8%. Null when no change can be stated, such as from 0. */
 export function percentChange(current: number | null, previous: number | null): number | null {
     if (current === null || previous === null || previous === 0) {
         return null
@@ -35,11 +34,8 @@ export function formatPercentChange(percent: number): string {
 
 export const PREVIOUS_PERIOD_DASH = [6, 4]
 
-/**
- * The series of `current` with one dashed series per frame of the earlier period after them. A previous frame's
- * values are placed by position, so its first bucket lines up with the first bucket of the chart's range, and it takes
- * the colour of its current series. `palette` gives each current series a colour when it has none, so both share it.
- */
+// A previous frame's values go by position, so its first bucket lines up with the first bucket of the chart's range.
+// Each current series gets a palette color, so its previous series can share it.
 export function withPreviousPeriodSeries(
     frames: DataFrame[],
     current: DataFrame[],

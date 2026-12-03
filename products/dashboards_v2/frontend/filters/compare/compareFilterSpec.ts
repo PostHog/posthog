@@ -2,10 +2,6 @@ import { z } from 'zod'
 
 import type { FilterSpec } from '../filterSpec'
 
-/**
- * Compares each chart with an earlier period. A chart gets this filter only when its kind of chart sets
- * `comparesPeriods`, because the runner then returns a second frame for each series, marked `meta.previous`.
- */
 export const COMPARE_FILTER_TYPE = 'compare'
 
 const compareFilterConfigSchema = z.strictObject({})

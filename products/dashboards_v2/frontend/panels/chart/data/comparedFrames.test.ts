@@ -17,7 +17,6 @@ function total(name: string, value: number, labels: Record<string, string>, prev
 }
 
 describe('comparedFrames', () => {
-    // Trends returns every current series before every previous one, and a breakdown repeats the series index.
     const chrome = total('Chrome', 120, { series_index: '0', breakdown_value: 'Chrome' })
     const safari = total('Safari', 40, { series_index: '0', breakdown_value: 'Safari' })
     const chromeBefore = total('Chrome (previous)', 100, { series_index: '0', breakdown_value: 'Chrome' }, true)
