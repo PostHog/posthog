@@ -46,7 +46,7 @@ import {
     IncrementalConfigDraft,
 } from '../editor/IncrementalConfigFields'
 import { DEFAULT_MATERIALIZE_SYNC_FREQUENCY, dataWarehouseViewsLogic } from './dataWarehouseViewsLogic'
-import { latestSuccessfulSyncAt } from './materializationJobUtils'
+import { draftFromSavedQuery, latestSuccessfulSyncAt, refreshModePayload } from './materializationJobUtils'
 import { CadencePin, needsPin, SyncFrequencyValue } from './SyncFrequencySelect'
 
 const ACTIVE_REFRESH_INTERVAL_MS = 5000
@@ -695,10 +695,15 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             (s) => [s.savedQuery, s.incrementalDraft, s.incrementalDraftTouched],
             (savedQuery: DataWarehouseSavedQuery | null, draft: IncrementalConfigDraft, touched: boolean): boolean => {
                 const saved = savedQuery?.incremental
+                const savedSnapshot = savedQuery?.snapshot
                 return (
                     touched &&
                     !!savedQuery &&
-                    (draft.enabled !== !!saved?.enabled ||
+                    (!!draft.snapshot !== !!savedSnapshot ||
+                        (!!draft.snapshot &&
+                            !!savedSnapshot &&
+                            [...draft.uniqueKey].sort().join(',') !== [...savedSnapshot.unique_key].sort().join(',')) ||
+                        draft.enabled !== !!saved?.enabled ||
                         (!!saved?.enabled &&
                             draft.enabled &&
                             (draft.incrementalKey !== saved.incremental_key ||
@@ -957,16 +962,11 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             }
         },
         discardMaterializationChanges: () => {
-            const saved = values.savedQuery?.incremental
             actions.seedIncrementalDraft(
-                saved?.enabled
-                    ? {
-                          enabled: true,
-                          incrementalKey: saved.incremental_key,
-                          uniqueKey: saved.unique_key,
-                          lookbackSeconds: saved.lookback_seconds ?? 0,
-                      }
-                    : { ...EMPTY_INCREMENTAL_DRAFT, incrementalKey: values.incrementalCheck?.key_candidates[0] ?? null }
+                (values.savedQuery && draftFromSavedQuery(values.savedQuery)) ?? {
+                    ...EMPTY_INCREMENTAL_DRAFT,
+                    incrementalKey: values.incrementalCheck?.key_candidates[0] ?? null,
+                }
             )
         },
         saveMaterializationChanges: async () => {
@@ -1022,19 +1022,7 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
                 ...(values.syncFrequencyDraft !== null && !cadenceWritten
                     ? { sync_frequency: values.syncFrequencyDraft }
                     : {}),
-                ...(values.refreshModeChanged
-                    ? {
-                          incremental:
-                              draft.enabled && draft.incrementalKey
-                                  ? {
-                                        enabled: true,
-                                        incremental_key: draft.incrementalKey,
-                                        unique_key: draft.uniqueKey,
-                                        lookback_seconds: draft.lookbackSeconds,
-                                    }
-                                  : null,
-                      }
-                    : {}),
+                ...(values.refreshModeChanged ? refreshModePayload(draft) : {}),
                 types: [[]],
                 lifecycle: 'update',
             })
@@ -1070,13 +1058,9 @@ export const materializationJobsLogic = kea<materializationJobsLogicType>([
             }
             // Reflect the saved config so a materialized view's editor starts from what is
             // actually configured, not from the empty draft.
-            if (!values.incrementalDraftTouched && savedQuery.incremental?.enabled) {
-                actions.seedIncrementalDraft({
-                    enabled: true,
-                    incrementalKey: savedQuery.incremental.incremental_key,
-                    uniqueKey: savedQuery.incremental.unique_key,
-                    lookbackSeconds: savedQuery.incremental.lookback_seconds ?? 0,
-                })
+            const savedDraft = draftFromSavedQuery(savedQuery)
+            if (!values.incrementalDraftTouched && savedDraft) {
+                actions.seedIncrementalDraft(savedDraft)
             }
             // One eligibility check per mount: savedQuery reloads on every jobs poll, and the
             // query text can't change while this panel is open.

@@ -1033,6 +1033,10 @@ def _drop_watermark_and_say_why(saved_query: DataWarehouseSavedQuery, job: DataM
         job.save()
 
 
+def _rebuild_run_mode(snapshot: "_SnapshotRunContext | None") -> str:
+    return DataModelingJob.RunMode.SNAPSHOT if snapshot is not None else DataModelingJob.RunMode.FULL_REFRESH
+
+
 def _reason_to_record(job: DataModelingJob, plan: WritePlan) -> str | None:
     """The reason this run rebuilt, keeping the one a failed attempt of the same job wrote."""
     if plan.incremental:
@@ -2284,11 +2288,9 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
 
     # Recorded on the job so the runs UI can tell a rebuild's row count (the whole table) apart
     # from an incremental run's (only the rows synced in its window).
-    objects.job.run_mode = (
-        DataModelingJob.RunMode.INCREMENTAL if plan.incremental else DataModelingJob.RunMode.FULL_REFRESH
-    )
+    objects.job.run_mode = DataModelingJob.RunMode.INCREMENTAL if plan.incremental else _rebuild_run_mode(snapshot)
     activity_span.set_attribute("incremental", plan.incremental)
-    objects.job.full_refresh_reason = _reason_to_record(objects.job, plan)
+    objects.job.full_refresh_reason = None if snapshot is not None else _reason_to_record(objects.job, plan)
     await database_sync_to_async_pool(objects.job.save)()
 
     person_property_sink = await _build_person_property_sink(
@@ -2354,7 +2356,7 @@ async def materialize_view_activity(inputs: MaterializeViewInputs) -> Materializ
                             objects.job.full_refresh_reason = FIRST_BUILD_UNFINISHED_REASON
                             await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None and windows.resumed_first_build:
-                        objects.job.run_mode = DataModelingJob.RunMode.FULL_REFRESH
+                        objects.job.run_mode = _rebuild_run_mode(snapshot)
                         objects.job.full_refresh_reason = FIRST_BUILD_RESUMED_REASON
                         await database_sync_to_async_pool(objects.job.save)()
                     if windows is not None:

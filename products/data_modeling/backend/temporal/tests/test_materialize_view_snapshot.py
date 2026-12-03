@@ -123,6 +123,8 @@ class TestSnapshotMaterialization:
             (2, "free", False),
             (3, "free", True),
         ]
+        await database_sync_to_async(second_job.refresh_from_db)()
+        assert (second_job.run_mode, second_job.full_refresh_reason) == (DataModelingJob.RunMode.SNAPSHOT, None)
         messages = [entry["event"] for entry in logs]
         assert "Snapshot run 2: 1 added, 1 changed, 1 removed, 0 unchanged, in 1 key bucket(s)" in messages
 

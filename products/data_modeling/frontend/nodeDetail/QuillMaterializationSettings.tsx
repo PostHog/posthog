@@ -2,6 +2,7 @@ import { useActions, useValues } from 'kea'
 
 import { Button, FieldLegend, FieldSet, Skeleton, Text } from '@posthog/quill'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { QuillIncrementalConfigOptions } from 'scenes/data-warehouse/editor/QuillIncrementalConfigOptions'
@@ -29,6 +30,7 @@ function RefreshModeSettings({
     const jobsLogic = materializationJobsLogic({ viewId: savedQuery.id, kind: 'view' })
     const { incrementalCheck, incrementalDraft } = useValues(jobsLogic)
     const { setIncrementalDraft } = useActions(jobsLogic)
+    const snapshotAvailable = useFeatureFlag('DATA_MODELING_SNAPSHOT_MATERIALIZATION')
     const { structuralChange, refreshModeChanged } = refreshModeChange(savedQuery.incremental, incrementalDraft)
 
     if (savedQuery.managed_viewset_kind || !incrementalCheck) {
@@ -41,6 +43,7 @@ function RefreshModeSettings({
                 check={incrementalCheck}
                 draft={incrementalDraft}
                 onChange={setIncrementalDraft}
+                snapshotAvailable={snapshotAvailable}
             />
             {refreshModeChanged && incrementalDraft.enabled && (
                 <Text size="xs" variant="muted" className="m-0">

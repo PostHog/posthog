@@ -37,12 +37,22 @@ export const REFRESH_MODE_OPTIONS: LemonRadioOption<RefreshMode>[] = [
     },
 ]
 
+export const SNAPSHOT_REFRESH_MODE_OPTION = {
+    value: 'snapshot',
+    label: 'Keep a history of changes',
+    term: 'snapshot · check',
+    description:
+        'Each run compares every row with the last run. The table keeps the current rows, and a history table records every version.',
+} as const
+
 export const INCREMENTAL_KEY_LABEL = 'Incremental column'
 export const INCREMENTAL_KEY_HELP =
     "The column that tracks which rows are new: its value grows as rows arrive, like a timestamp or a sequential ID. Each run reads only rows at or after the last run's highest value."
 export const UNIQUE_KEY_LABEL = 'Unique key'
 export const UNIQUE_KEY_HELP =
     'The columns that together identify a row, like a primary key. Rows that match on them are updated in place. Include every column the query groups by. Values here can never be empty.'
+export const SNAPSHOT_UNIQUE_KEY_HELP =
+    'The columns that together identify a row, like a primary key. Each run compares rows with the same key to find what changed. Each key can appear only once, and values here can never be empty.'
 export const LOOKBACK_HELP =
     'Include this much previously processed data in each run to catch late arrivals and updates.'
 
@@ -75,6 +85,8 @@ export interface IncrementalConfigDraft {
     incrementalKey: string | null
     uniqueKey: string[]
     lookbackSeconds: number
+    /** Keep a history of the rows instead, identified by `uniqueKey`. Never set together with `enabled`. */
+    snapshot?: boolean
 }
 
 export const EMPTY_INCREMENTAL_DRAFT: IncrementalConfigDraft = {

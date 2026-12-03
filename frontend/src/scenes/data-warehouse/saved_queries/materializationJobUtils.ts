@@ -2,9 +2,9 @@ import { dayjs, dayjsUtcToTimezone } from 'lib/dayjs'
 import { humanFriendlyDetailedTime } from 'lib/utils/datetime'
 import { humanFriendlyDuration } from 'lib/utils/durations'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import type { IncrementalConfigDraft } from 'scenes/data-warehouse/editor/IncrementalConfigFields'
+import { EMPTY_INCREMENTAL_DRAFT, IncrementalConfigDraft } from 'scenes/data-warehouse/editor/IncrementalConfigFields'
 
-import { DataModelingJob, DataWarehouseSavedQueryIncremental, LogEntryLevel } from '~/types'
+import { DataModelingJob, DataWarehouseSavedQuery, DataWarehouseSavedQueryIncremental, LogEntryLevel } from '~/types'
 
 const LOGS_FILTER_FORMAT = 'YYYY-MM-DD HH:mm:ss'
 
@@ -142,6 +142,44 @@ export function getMaterializationStatusMessage(
             return `Almost there — ${humanFriendlyNumber(
                 rowsMaterialized
             )} rows processed... ${percentComplete}% complete.`
+    }
+}
+
+/** The draft that reflects what a saved query has configured, or null when it rebuilds in full. */
+export function draftFromSavedQuery(savedQuery: DataWarehouseSavedQuery): IncrementalConfigDraft | null {
+    if (savedQuery.snapshot) {
+        return { ...EMPTY_INCREMENTAL_DRAFT, snapshot: true, uniqueKey: savedQuery.snapshot.unique_key }
+    }
+    const saved = savedQuery.incremental
+    if (!saved?.enabled) {
+        return null
+    }
+    return {
+        enabled: true,
+        incrementalKey: saved.incremental_key,
+        uniqueKey: saved.unique_key,
+        lookbackSeconds: saved.lookback_seconds ?? 0,
+    }
+}
+
+/** The refresh-mode fields of a saved-query update. Both blocks go together, so one request switches modes. */
+export function refreshModePayload(
+    draft: IncrementalConfigDraft
+): Required<Pick<DataWarehouseSavedQuery, 'incremental' | 'snapshot'>> {
+    if (draft.snapshot) {
+        return { incremental: null, snapshot: { strategy: 'check', unique_key: draft.uniqueKey } }
+    }
+    return {
+        incremental:
+            draft.enabled && draft.incrementalKey
+                ? {
+                      enabled: true,
+                      incremental_key: draft.incrementalKey,
+                      unique_key: draft.uniqueKey,
+                      lookback_seconds: draft.lookbackSeconds,
+                  }
+                : null,
+        snapshot: null,
     }
 }
 

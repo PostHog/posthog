@@ -104,6 +104,7 @@ describe('materializationJobsLogic', () => {
         ['shows a first run with incremental settings', 'full_refresh', 'first run', true],
         ['shows a completed incremental run', 'incremental', null, true],
         ['hides full-refresh-only history', 'full_refresh', 'not configured for incremental materialization', false],
+        ['shows a history-keeping run', 'snapshot', null, true],
     ])('%s', async (_name, runMode, fullRefreshReason, showsRefreshMode) => {
         const mocks = apiMocks({
             isMaterialized: true,
@@ -112,7 +113,11 @@ describe('materializationJobsLogic', () => {
                 unique_key: ['day'],
                 incremental_key: 'day',
             },
-            savedQueryExtras: { has_incremental_history: showsRefreshMode },
+            // A history-keeping model has no incremental history, and still shows the column.
+            savedQueryExtras:
+                runMode === 'snapshot'
+                    ? { has_incremental_history: false, snapshot: { strategy: 'check', unique_key: ['day'] } }
+                    : { has_incremental_history: showsRefreshMode },
         })
         mocks.get!['/api/projects/:team_id/data_modeling_jobs/'] = [
             200,
@@ -152,6 +157,9 @@ describe('materializationJobsLogic', () => {
         }
         if (runMode === 'incremental') {
             expect(screen.getByText('Incremental')).toBeTruthy()
+        }
+        if (runMode === 'snapshot') {
+            expect(screen.getByText('Snapshot')).toBeTruthy()
         }
     })
 
@@ -633,6 +641,53 @@ describe('materializationJobsLogic', () => {
         await expectLogic(logic).toDispatchActions(['loadSavedQuerySuccess']).toFinishAllListeners()
         expect(logic.values.incrementalDraft.lookbackSeconds).toBe(0)
     })
+    it('seeds a history-keeping model as such, and discarding returns to it', async () => {
+        useMocks(
+            apiMocks({
+                isMaterialized: true,
+                savedQueryExtras: { snapshot: { strategy: 'check', unique_key: ['id'] } },
+            })
+        )
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSavedQuerySuccess', 'loadIncrementalCheckSuccess'])
+        expect(logic.values.incrementalDraft).toMatchObject({ enabled: false, snapshot: true, uniqueKey: ['id'] })
+        expect(logic.values.hasMaterializationChanges).toBe(false)
+
+        logic.actions.setIncrementalDraft({ snapshot: false })
+        expect(logic.values.hasMaterializationChanges).toBe(true)
+        logic.actions.discardMaterializationChanges()
+        expect(logic.values.incrementalDraft).toMatchObject({ snapshot: true, uniqueKey: ['id'] })
+    })
+
+    it('switches an incremental model to keeping history in one request', async () => {
+        const submitted: any[] = []
+        useMocks({
+            ...apiMocks({
+                isMaterialized: true,
+                incremental: { enabled: true, incremental_key: 'id', unique_key: ['id'], lookback_seconds: 0 },
+            }),
+            patch: {
+                '/api/environments/:team_id/warehouse_saved_queries/:id/': async ({ request }) => {
+                    submitted.push(await request.json())
+                    return [200, { id: 'view-1' }]
+                },
+            },
+        })
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadIncrementalCheckSuccess'])
+        logic.actions.setIncrementalDraft({ enabled: false, snapshot: true, uniqueKey: ['id'] })
+        await expectLogic(logic, () => logic.actions.saveMaterializationChanges()).toDispatchActions([
+            'finishSavingMaterialization',
+        ])
+        expect(submitted).toHaveLength(1)
+        expect(submitted[0]).toMatchObject({
+            incremental: null,
+            snapshot: { strategy: 'check', unique_key: ['id'] },
+        })
+    })
+
     it('keeps cadence and mode edits through polling and discards both together', async () => {
         useMocks(apiMocks({ isMaterialized: true }))
         logic = materializationJobsLogic({ viewId: 'view-1' })

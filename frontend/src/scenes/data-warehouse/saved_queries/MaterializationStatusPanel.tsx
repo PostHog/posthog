@@ -456,15 +456,17 @@ export function MaterializationStatusPanel({
                         {
                             title: 'Refresh mode',
                             dataIndex: 'run_mode',
-                            isHidden: !supportsIncremental || !savedQuery.has_incremental_history,
+                            isHidden:
+                                !supportsIncremental || !(savedQuery.has_incremental_history || savedQuery.snapshot),
                             render: (_, { run_mode, full_refresh_reason }: DataModelingJobApi) => {
                                 if (run_mode === 'incremental') {
                                     return 'Incremental'
                                 }
-                                if (run_mode === 'full_refresh') {
+                                if (run_mode === 'full_refresh' || run_mode === 'snapshot') {
+                                    const label = run_mode === 'snapshot' ? 'Snapshot' : 'Full refresh'
                                     return full_refresh_reason ? (
                                         <div className="max-w-28 @min-[48rem]/materialization:max-w-60">
-                                            <div>Full refresh</div>
+                                            <div>{label}</div>
                                             <Tooltip title={capitalizeFirstLetter(full_refresh_reason)}>
                                                 <span
                                                     className="block truncate text-xs text-secondary"
@@ -475,7 +477,7 @@ export function MaterializationStatusPanel({
                                             </Tooltip>
                                         </div>
                                     ) : (
-                                        'Full refresh'
+                                        label
                                     )
                                 }
                                 return '-'
