@@ -53,7 +53,7 @@
                 },
                 "struggle_outcome": {
                     "enum": ["achieved", "partial", "failed", "unclear"],
-                    "description": "Judged from the calls, never from tool output, which you cannot see. achieved: the calls the goal needs completed without error and the conversation did not end on retries or a change of approach. partial: some of the goal, or a degraded result after a workaround. failed: the conversation ends with the goal unmet. unclear: the goal cannot be read, or the conversation stops before the calls the goal needs. Unseen output is never a reason for unclear."
+                    "description": "Judged from the calls, never from tool output, which you cannot see. achieved: the calls the goal needs completed, a corrected error included, and the conversation did not end on retries or a change of approach. partial: some of the goal, or a degraded result after a workaround. failed: the conversation ends with the goal unmet. unclear: the goal cannot be read, or the conversation stops before the calls the goal needs. Unseen output is never a reason for unclear."
                 },
                 "struggle_friction": {
                     "enum": ["tool_error", "orientation", "wrong_tool", "data_not_there", "permissions", "none"],
