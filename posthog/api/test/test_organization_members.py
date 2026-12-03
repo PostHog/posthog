@@ -11,6 +11,7 @@ from parameterized import parameterized
 from rest_framework import status
 from social_django.models import UserSocialAuth
 
+from posthog.constants import AvailableFeature
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.user import User, UserType
@@ -505,6 +506,32 @@ class TestOrganizationMembersAPI(APIBaseTest, QueryMatchingTest):
         self.assertEqual(updated_membership.level, OrganizationMembership.Level.ADMIN)
 
         mock_sync_delay.assert_called_once_with(str(self.organization.id))
+
+    @parameterized.expand(
+        [
+            ("admin", OrganizationMembership.Level.ADMIN, True, status.HTTP_200_OK),
+            ("member", OrganizationMembership.Level.MEMBER, True, status.HTTP_403_FORBIDDEN),
+            ("admin_without_entitlement", OrganizationMembership.Level.ADMIN, False, status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    def test_list_members_in_other_organizations(self, _name, level, entitled, expected_status):
+        self.organization_membership.level = level
+        self.organization_membership.save()
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        self.organization.save()
+        other_organization = Organization.objects.create(name="Other org")
+        in_both = User.objects.create_and_join(self.organization, "both@posthog.com", None)
+        in_both.join(organization=other_organization)
+        User.objects.create_and_join(self.organization, "only@posthog.com", None)
+
+        response = self.client.get("/api/organizations/@current/members/in_other_organizations/")
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_200_OK:
+            self.assertEqual([user["email"] for user in response.json()], ["both@posthog.com"])
+            self.assertNotIn("Other org", response.content.decode())
 
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("posthog.tasks.sync_billing.sync_members_to_billing.delay")

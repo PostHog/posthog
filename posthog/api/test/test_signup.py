@@ -1328,6 +1328,27 @@ class TestSignupAPI(APIBaseTest):
             self.assertEqual(existing_user.organization_memberships.count(), 1)
             self.assertEqual(existing_user.organization, new_org)
 
+    @mock.patch("social_core.backends.base.BaseAuth.request")
+    @mock.patch("posthog.api.authentication.get_instance_available_sso_providers")
+    @pytest.mark.ee
+    def test_jit_skips_the_join_for_a_member_of_an_exclusive_organization(self, mock_sso_providers, mock_request):
+        with self.is_cloud(True):
+            email = "bob@posthog.net"
+            exclusive_org = Organization.objects.create(name="Exclusive org", enforce_exclusive_membership=True)
+            exclusive_org.available_product_features = [
+                {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+            ]
+            exclusive_org.save()
+            existing_user = User.objects.create_and_join(exclusive_org, email, None)
+            jit_org = self._setup_jit_domain_for_email(email)
+
+            response = self._complete_sso_for_email(mock_request, mock_sso_providers, email)
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertRedirects(response, "/")
+            self.assertFalse(existing_user.organizations.filter(pk=jit_org.pk).exists())
+            self.assertEqual(int(self.client.session["_auth_user_id"]), existing_user.pk)
+
     def _setup_jit_domain_for_email(self, email: str) -> Organization:
         org = Organization.objects.create(name="Test org")
         OrganizationDomain.objects.create(
@@ -2758,6 +2779,36 @@ class TestInviteSignupAPI(APIBaseTest):
             },
         )
 
+    @parameterized.expand(
+        [
+            ("inviting_organization_is_exclusive", "inviting", False, "exclusive_membership"),
+            ("current_organization_is_exclusive", "current", False, "exclusive_membership"),
+            ("already_a_member_of_the_exclusive_organization", "inviting", True, "user_already_member"),
+        ]
+    )
+    def test_api_invite_sign_up_prevalidate_with_exclusive_membership(
+        self, _name, exclusive, already_member, expected_code
+    ):
+        user = self._create_user("test+30@posthog.com", VALID_TEST_PASSWORD)
+        inviting_org = Organization.objects.create(name="Test, Inc")
+        if already_member:
+            user.join(organization=inviting_org)
+        exclusive_org = inviting_org if exclusive == "inviting" else self.organization
+        exclusive_org.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_org.enforce_exclusive_membership = True
+        exclusive_org.save()
+        invite = OrganizationInvite.objects.create(target_email="test+30@posthog.com", organization=inviting_org)
+
+        self.client.force_login(user)
+        response = self.client.get(f"/api/signup/{invite.id}/")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], expected_code)
+        if expected_code == "exclusive_membership":
+            self.assertIn(exclusive_org.name, response.json()["detail"])
+
     def test_api_invite_sign_up_prevalidate_invalid_invite(self):
         for invalid_invite in [uuid.uuid4(), "abc", "1234"]:
             response = self.client.get(f"/api/signup/{invalid_invite}/")
@@ -3681,6 +3732,25 @@ class TestInviteSignupAPI(APIBaseTest):
         )
         self.assertIsNone(result)
 
+    def test_process_social_invite_signup_skips_a_join_that_exclusive_membership_refuses(self):
+        # The login goes on without the join, the same as a refused domain auto-join.
+        other_organization = Organization.objects.create(name="Other org")
+        other_organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        other_organization.enforce_exclusive_membership = True
+        other_organization.save()
+        user = User.objects.create_and_join(organization=other_organization, email="joiner@example.com", password=None)
+        invite = OrganizationInvite.objects.create(target_email=user.email, organization=self.organization)
+
+        result = process_social_invite_signup(
+            mock.MagicMock(), str(invite.id), user.email, "Joiner", user, backend=mock.MagicMock()
+        )
+
+        self.assertEqual(result, user)
+        self.assertFalse(user.organizations.filter(pk=self.organization.pk).exists())
+        self.assertTrue(OrganizationInvite.objects.filter(pk=invite.pk).exists())
+
     def test_process_social_invite_signup_raises_auth_failed_when_account_creation_fails(self):
         # SocialAuthExceptionMiddleware redirects only AuthException and DRF errors to the login page, anything else is a 500
         invite = OrganizationInvite.objects.create(target_email="collision@example.com", organization=self.organization)
@@ -4128,3 +4198,21 @@ class TestSAMLInviteLookup(APIBaseTest):
             invite.save(update_fields=["created_at"])
 
         assert lookup_invite_for_saml(member.email, identifier) is None
+
+    @parameterized.expand([("inviting_organization_exclusive", True), ("current_organization_exclusive", False)])
+    def test_reports_no_invite_when_exclusive_membership_refuses_the_join(self, _name, inviting_is_exclusive):
+        # A refused invite would fail the SSO login, and the person could not log in to leave their other organization.
+        identifier = self._saml_identifier_for("exclusive.example.com")
+        other_organization = Organization.objects.create(name="Other org")
+        user = User.objects.create_and_join(
+            organization=other_organization, email="joiner@exclusive.example.com", password=None
+        )
+        exclusive_organization = self.organization if inviting_is_exclusive else other_organization
+        exclusive_organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        exclusive_organization.enforce_exclusive_membership = True
+        exclusive_organization.save()
+        OrganizationInvite.objects.create(organization=self.organization, target_email=user.email)
+
+        assert lookup_invite_for_saml(user.email, identifier) is None

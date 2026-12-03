@@ -371,6 +371,65 @@ class TestSCIMUsersAPI(APILicensedTest):
         assert User.objects.filter(email__in=["iuser@example.com", "İuser@example.com"]).count() == 1
         assert User.objects.get(pk=existing.pk).email == "iuser@example.com"
 
+    @parameterized.expand(
+        [
+            ("post_scim_organization_is_exclusive", "post", "scim"),
+            ("post_other_organization_is_exclusive", "post", "other"),
+            ("put_reactivation", "put", "other"),
+            ("patch_reactivation", "patch", "other"),
+        ]
+    )
+    def test_existing_user_in_another_organization_is_refused_with_exclusive_membership(
+        self, _name: str, method: str, exclusive: str
+    ) -> None:
+        other_org = Organization.objects.create(name="Other Org")
+        existing_user = User.objects.create_user(
+            email="existing@example.com", password=None, first_name="Existing", is_email_verified=True
+        )
+        OrganizationMembership.objects.create(user=existing_user, organization=other_org)
+        exclusive_org = self.organization if exclusive == "scim" else other_org
+        exclusive_org.available_product_features = [
+            *(exclusive_org.available_product_features or []),
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"},
+        ]
+        exclusive_org.enforce_exclusive_membership = True
+        exclusive_org.save()
+        user_data = {
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "existing@example.com",
+            "name": {"givenName": "Existing", "familyName": "User"},
+            "emails": [{"value": "existing@example.com", "primary": True}],
+            "active": True,
+        }
+
+        url = f"/scim/v2/{self.config.scim_slug}/Users"
+        if method == "post":
+            response = self.client.post(url, data=user_data, content_type="application/scim+json")
+        else:
+            SCIMProvisionedUser.objects.create(
+                user=existing_user,
+                identity_provider_config=self.config,
+                username=existing_user.email,
+                identity_provider=SCIMProvisionedUser.IdentityProvider.OTHER,
+                active=False,
+            )
+            url += f"/{existing_user.id}"
+            if method == "put":
+                response = self.client.put(url, data=user_data, content_type="application/scim+json")
+            else:
+                response = self.client.patch(
+                    url,
+                    data={
+                        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+                        "Operations": [{"op": "replace", "path": "active", "value": True}],
+                    },
+                    content_type="application/scim+json",
+                )
+
+        assert response.status_code == status.HTTP_409_CONFLICT, response.json()
+        assert "Other Org" not in response.json()["detail"]
+        assert not OrganizationMembership.objects.filter(user=existing_user, organization=self.organization).exists()
+
     def test_existing_user_is_added_to_org(self):
         role = self.organization.roles.create(name="Default role")
         self.organization.default_role = role

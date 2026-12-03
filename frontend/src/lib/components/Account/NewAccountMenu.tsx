@@ -272,7 +272,7 @@ export function NewAccountMenu({
 
                                 <Label intent="menu" className="px-2 mt-2 relative">
                                     Organization
-                                    {preflight?.can_create_org && (
+                                    {preflight?.can_create_org && user?.can_create_organization !== false && (
                                         <ButtonPrimitive
                                             iconOnly
                                             tooltip="Create a new organization"

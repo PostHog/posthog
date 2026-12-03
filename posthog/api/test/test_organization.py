@@ -1154,6 +1154,62 @@ class TestOrganizationAPI(APIBaseTest):
         self.organization.refresh_from_db()
         self.assertEqual(self.organization.members_can_use_personal_api_keys, current_value)
 
+    @parameterized.expand(
+        [
+            ("enable_with_entitlement", True, False, True, status.HTTP_200_OK, True),
+            ("enable_without_entitlement", False, False, True, status.HTTP_400_BAD_REQUEST, False),
+            ("disable_without_entitlement", False, True, False, status.HTTP_200_OK, False),
+        ]
+    )
+    def test_update_enforce_exclusive_membership(
+        self, _name, entitled, initial_value, new_value, expected_status, expected_value
+    ):
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}] if entitled else []
+        )
+        self.organization.enforce_exclusive_membership = initial_value
+        self.organization.save()
+
+        with patch("posthoganalytics.capture") as mock_capture:
+            response = self.client.patch(
+                f"/api/organizations/{self.organization.id}/", {"enforce_exclusive_membership": new_value}
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == status.HTTP_400_BAD_REQUEST:
+            self.assertEqual(response.json()["code"], "payment_required")
+        else:
+            mock_capture.assert_any_call(
+                "organization exclusive membership toggled",
+                distinct_id=self.user.distinct_id,
+                properties={
+                    "enabled": new_value,
+                    "organization_id": str(self.organization.id),
+                    "organization_name": self.organization.name,
+                    "user_role": OrganizationMembership.Level.ADMIN,
+                },
+                groups={"instance": ANY, "organization": str(self.organization.id)},
+            )
+        self.organization.refresh_from_db()
+        self.assertEqual(self.organization.enforce_exclusive_membership, expected_value)
+
+    def test_member_of_exclusive_organization_cannot_create_organization(self):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.MEMBER_GOVERNANCE, "name": "Member governance"}
+        ]
+        self.organization.enforce_exclusive_membership = True
+        self.organization.save()
+
+        with self.is_cloud(True):
+            response = self.client.post("/api/organizations/", {"name": "Escape hatch"})
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, response.json())
+        self.assertEqual(response.json()["code"], "permission_denied")
+        self.assertIn(self.organization.name, response.json()["detail"])
+        self.assertEqual(Organization.objects.count(), 1)
+
     def test_projects_outside_personal_api_key_scoped_organizations_not_listed(self):
         other_org, _, _ = Organization.objects.bootstrap(self.user)
         personal_api_key = generate_random_token_personal()

@@ -28,7 +28,7 @@ from rest_framework.views import APIView
 from posthog.ip_restrictions import enforce_ip_restrictions
 from posthog.middleware import organization_block_page
 from posthog.models.oauth import OAuthApplication
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import ExclusiveMembershipError, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -105,10 +105,17 @@ def _reachable_teams_or_new_project(user: User, memberships: list[OrganizationMe
 
 
 def _partner_team_refused_response(
-    partner: OAuthApplication | None, refused: PartnerOrganizationChanged | ProjectCreationRefusedError
+    partner: OAuthApplication | None,
+    refused: PartnerOrganizationChanged | ProjectCreationRefusedError | ExclusiveMembershipError,
 ) -> Response:
     if isinstance(refused, PartnerOrganizationChanged):
         return _consent_changed_response(partner)
+
+    if isinstance(refused, ExclusiveMembershipError):
+        capture_provisioning_event(
+            "authorize_confirm", "organization_creation_refused", partner=partner, error_code="exclusive_membership"
+        )
+        return Response({"error": "exclusive_membership"}, status=403)
 
     capture_provisioning_event(
         "authorize_confirm", "project_creation_refused", partner=partner, error_code=refused.code
@@ -310,7 +317,7 @@ class AuthorizeConfirmView(APIView):
                         request, user, request.successful_authenticator, organization_id=str(organization.id)
                     ),
                 )
-            except (PartnerOrganizationChanged, ProjectCreationRefusedError) as refused:
+            except (PartnerOrganizationChanged, ProjectCreationRefusedError, ExclusiveMembershipError) as refused:
                 return _partner_team_refused_response(confirm_partner, refused)
             success_properties["partner_organization"] = "created" if created else "reused"
 

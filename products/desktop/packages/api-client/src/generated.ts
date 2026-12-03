@@ -15802,6 +15802,7 @@ export namespace Schemas {
         customer_id: string | null;
         enforce_2fa?: (boolean | null) | undefined;
         enforce_verified_domains?: (boolean | null) | undefined;
+        enforce_exclusive_membership?: boolean | undefined;
         members_can_invite?: (boolean | null) | undefined;
         members_can_create_projects?: (boolean | null) | undefined;
         members_can_use_personal_api_keys?: boolean | undefined;
@@ -16939,6 +16940,10 @@ export namespace Schemas {
         onboarding_delegation_accepted_at: string | null;
         is_organization_first_user: boolean | null;
         /**
+         * Whether this user can create a new organization. Null unless the user is the requesting user.
+         */
+        can_create_organization: boolean | null;
+        /**
          * Real-time notification types that currently have a live dispatch site. Drives the in-app notifications settings UI. Read-only.
          */
         active_realtime_notification_types: Array<string>;
@@ -17783,6 +17788,7 @@ export namespace Schemas {
         onboarding_delegated_to_organization_id: string | null;
         onboarding_delegation_accepted_at: string | null;
         is_organization_first_user: boolean | null;
+        can_create_organization: boolean | null;
         active_realtime_notification_types: Array<string>;
         pending_invites: Array<PendingInvite>;
         requires_credential_review: boolean;
