@@ -294,12 +294,14 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -308,10 +310,11 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -534,12 +537,14 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -548,10 +553,11 @@ export const NotebooksCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -991,12 +997,14 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -1005,10 +1013,11 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -1231,12 +1240,14 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksUpdateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -1245,10 +1256,11 @@ export const NotebooksUpdateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -1688,12 +1700,14 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -1702,10 +1716,11 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -1936,12 +1951,14 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -1950,10 +1967,11 @@ export const NotebooksPartialUpdateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -2342,12 +2360,14 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                     title: zod
                         .string()
                         .max(notebooksAppDraftComputeCreateBodyLayoutChartSettingsItemTitleMax)
+                        .optional()
                         .describe('Title displayed above the chart or metric.'),
                     color: zod
                         .enum(['blue', 'purple', 'green', 'orange', 'red'])
                         .describe(
                             '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                         )
+                        .optional()
                         .describe(
                             'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                         ),
@@ -2356,10 +2376,11 @@ export const NotebooksAppDraftComputeCreateBody = /* @__PURE__ */ zod.object({
                         .describe(
                             '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                         )
+                        .optional()
                         .describe(
                             'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                         ),
-                    show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                    show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                 })
             )
             .optional()
@@ -2680,12 +2701,14 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                     title: zod
                         .string()
                         .max(notebooksAppDraftQueriesCreateBodyLayoutChartSettingsItemTitleMax)
+                        .optional()
                         .describe('Title displayed above the chart or metric.'),
                     color: zod
                         .enum(['blue', 'purple', 'green', 'orange', 'red'])
                         .describe(
                             '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                         )
+                        .optional()
                         .describe(
                             'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                         ),
@@ -2694,10 +2717,11 @@ export const NotebooksAppDraftQueriesCreateBody = /* @__PURE__ */ zod.object({
                         .describe(
                             '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                         )
+                        .optional()
                         .describe(
                             'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                         ),
-                    show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                    show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                 })
             )
             .optional()
@@ -2991,12 +3015,14 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                 title: zod
                     .string()
                     .max(notebooksAppPreviewCreateBodyChartSettingsItemTitleMax)
+                    .optional()
                     .describe('Title displayed above the chart or metric.'),
                 color: zod
                     .enum(['blue', 'purple', 'green', 'orange', 'red'])
                     .describe(
                         '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                     )
+                    .optional()
                     .describe(
                         'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                     ),
@@ -3005,10 +3031,11 @@ export const NotebooksAppPreviewCreateBody = /* @__PURE__ */ zod.object({
                     .describe(
                         '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                     )
+                    .optional()
                     .describe(
                         'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                     ),
-                show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
             })
         )
         .optional()
@@ -3613,12 +3640,14 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -3627,10 +3656,11 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -3873,12 +3903,14 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelExecuteCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -3887,10 +3919,11 @@ export const NotebooksKernelExecuteCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -4376,12 +4409,14 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -4390,10 +4425,11 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -4636,12 +4672,14 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelRestartCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -4650,10 +4688,11 @@ export const NotebooksKernelRestartCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -5111,12 +5150,14 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -5125,10 +5166,11 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -5369,12 +5411,14 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelStartCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -5383,10 +5427,11 @@ export const NotebooksKernelStartCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -5842,12 +5887,14 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -5856,10 +5903,11 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -6098,12 +6146,14 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksKernelStopCreateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -6112,10 +6162,11 @@ export const NotebooksKernelStopCreateBody = /* @__PURE__ */ zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()

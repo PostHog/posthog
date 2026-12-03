@@ -62,6 +62,7 @@ export function PublishedNotebookCanvas({
                 data-attr="notebook-app-builder"
                 data-legacy-controls={legacyControls || undefined}
             >
+                {appearance?.editor}
                 {!cell && block.kind !== 'widget' ? (
                     <LemonBanner type="warning">Choose a generated React widget for this canvas.</LemonBanner>
                 ) : waitingForFrames ? (

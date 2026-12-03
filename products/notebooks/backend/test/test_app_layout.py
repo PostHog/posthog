@@ -376,10 +376,7 @@ class TestNotebookAppLayout(APIBaseTest):
         url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
         appearance = {
             "id": "weekly",
-            "title": "Weekly activity",
             "color": "blue",
-            "number_format": "compact",
-            "show_legend": True,
         }
         layout = {**LAYOUT, "chart_settings": [appearance]}
         response = self.client.patch(

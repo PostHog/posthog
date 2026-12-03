@@ -6,10 +6,12 @@ import type { NotebookChartAppearanceApi } from '../generated/api.schemas'
 
 export function NotebookChartAppearanceEditor({
     setting,
+    overrides,
     onSave,
     onClose,
 }: {
     setting: NotebookChartAppearanceApi
+    overrides?: NotebookChartAppearanceApi
     onSave: (setting: NotebookChartAppearanceApi) => void
     onClose: () => void
 }): JSX.Element {
@@ -21,7 +23,7 @@ export function NotebookChartAppearanceEditor({
                     <LemonLabel>Title</LemonLabel>
                     <LemonInput
                         aria-label="Title"
-                        value={draft.title}
+                        value={draft.title ?? ''}
                         maxLength={256}
                         onChange={(title) => setDraft({ ...draft, title })}
                     />
@@ -31,7 +33,7 @@ export function NotebookChartAppearanceEditor({
                     <LemonSelect
                         aria-label="Color"
                         fullWidth
-                        value={draft.color}
+                        value={draft.color ?? 'blue'}
                         onChange={(color) => setDraft({ ...draft, color })}
                         options={[
                             { value: 'blue', label: 'Blue' },
@@ -47,7 +49,7 @@ export function NotebookChartAppearanceEditor({
                     <LemonSelect
                         aria-label="Number format"
                         fullWidth
-                        value={draft.number_format}
+                        value={draft.number_format ?? 'number'}
                         onChange={(number_format) => setDraft({ ...draft, number_format })}
                         options={[
                             { value: 'number', label: 'Number' },
@@ -59,17 +61,28 @@ export function NotebookChartAppearanceEditor({
                 </div>
                 <LemonCheckbox
                     label="Show legend"
-                    checked={draft.show_legend}
+                    checked={draft.show_legend ?? true}
                     onChange={(show_legend) => setDraft({ ...draft, show_legend })}
                 />
                 <div className="flex justify-end gap-2">
+                    <LemonButton onClick={() => onSave({ id: setting.id })}>Reset to generated values</LemonButton>
                     <LemonButton onClick={onClose}>Cancel</LemonButton>
                     <LemonButton
                         type="primary"
                         disabledReason={
-                            draft.title.includes('\0') ? 'Remove the invalid character from the title.' : undefined
+                            draft.title?.includes('\0') ? 'Remove the invalid character from the title.' : undefined
                         }
-                        onClick={() => onSave(draft)}
+                        onClick={() =>
+                            onSave({
+                                ...overrides,
+                                ...Object.fromEntries(
+                                    Object.entries(draft).filter(
+                                        ([key, value]) => value !== setting[key as keyof NotebookChartAppearanceApi]
+                                    )
+                                ),
+                                id: setting.id,
+                            })
+                        }
                     >
                         Apply
                     </LemonButton>

@@ -209,14 +209,6 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
     return (
         <div className="NotebookAppBuilder mt-4" data-attr="notebook-app-builder">
             <NotebookAppEditorAgentContext shortId={shortId} canvasNodeId={canvas?.node_id} />
-            {editing && !savedNotebookLoading && editingChartAppearance && (
-                <NotebookChartAppearanceEditor
-                    key={editingChartAppearance.id}
-                    setting={editingChartAppearance}
-                    onSave={updateChartAppearance}
-                    onClose={() => editChartAppearance(null)}
-                />
-            )}
             {editing && (templateModalOpen || choosingInitialTemplate) && (
                 <NotebookAppTemplateModal
                     shortId={shortId}
@@ -467,6 +459,15 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     value={{
                         settings: layout.chart_settings ?? [],
                         change: canEditNotebook && !preview && !savedNotebookLoading ? editChartAppearance : undefined,
+                        editor: editing && !savedNotebookLoading && editingChartAppearance && (
+                            <NotebookChartAppearanceEditor
+                                key={editingChartAppearance.id}
+                                setting={editingChartAppearance}
+                                overrides={layout.chart_settings?.find(({ id }) => id === editingChartAppearance.id)}
+                                onSave={updateChartAppearance}
+                                onClose={() => editChartAppearance(null)}
+                            />
+                        ),
                     }}
                 >
                     <PublishedNotebookApp

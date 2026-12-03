@@ -93,7 +93,7 @@ describe('app builder AI updates', () => {
         fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Activated people' } })
         expect(logic.values.layout).toEqual(before)
         fireEvent.click(screen.getByText('Apply'))
-        expect(logic.values.layout.chart_settings).toEqual([{ ...setting, title: 'Activated people' }])
+        expect(logic.values.layout.chart_settings).toEqual([{ id: setting.id, title: 'Activated people' }])
         expect(logic.values.editingChartAppearance).toBeNull()
         act(() =>
             logic.actions.changeLayout({
@@ -103,7 +103,9 @@ describe('app builder AI updates', () => {
         )
         expect(logic.values.layout.chart_settings).toEqual([])
         act(() => logic.actions.undo())
-        expect(logic.values.layout.chart_settings).toEqual([{ ...setting, title: 'Activated people' }])
+        expect(logic.values.layout.chart_settings).toEqual([{ id: setting.id, title: 'Activated people' }])
+        fireEvent.click(screen.getByText('Reset to generated values'))
+        expect(logic.values.layout.chart_settings).toEqual([])
     })
 
     it('opens the winning draft if an agent creates it while the builder is opening', async () => {

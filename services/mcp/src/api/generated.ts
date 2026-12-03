@@ -81360,7 +81360,7 @@ export namespace Schemas {
          * Title displayed above the chart or metric.
          * @maxLength 256
          */
-      title: string;
+      title?: string;
       /** Chart palette accent.
        *
        * * `blue` - Blue
@@ -81368,16 +81368,16 @@ export namespace Schemas {
        * * `green` - Green
        * * `orange` - Orange
        * * `red` - Red */
-      color: NotebookChartColorEnum;
+      color?: NotebookChartColorEnum;
       /** Number formatting; percent expects a fraction between zero and one.
        *
        * * `number` - Number
        * * `integer` - Whole number
        * * `compact` - Compact
        * * `percent` - Percent */
-      number_format: NotebookChartNumberFormatEnum;
+      number_format?: NotebookChartNumberFormatEnum;
       /** Whether to display the chart legend. */
-      show_legend: boolean;
+      show_legend?: boolean;
     }
 
     /**

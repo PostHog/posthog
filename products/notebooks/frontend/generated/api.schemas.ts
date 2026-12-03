@@ -759,7 +759,7 @@ export interface NotebookChartAppearanceApi {
      * Title displayed above the chart or metric.
      * @maxLength 256
      */
-    title: string
+    title?: string
     /** Chart palette accent.
      *
      * * `blue` - Blue
@@ -767,16 +767,16 @@ export interface NotebookChartAppearanceApi {
      * * `green` - Green
      * * `orange` - Orange
      * * `red` - Red */
-    color: NotebookChartColorEnumApi
+    color?: NotebookChartColorEnumApi
     /** Number formatting; percent expects a fraction between zero and one.
      *
      * * `number` - Number
      * * `integer` - Whole number
      * * `compact` - Compact
      * * `percent` - Percent */
-    number_format: NotebookChartNumberFormatEnumApi
+    number_format?: NotebookChartNumberFormatEnumApi
     /** Whether to display the chart legend. */
-    show_legend: boolean
+    show_legend?: boolean
 }
 
 /**

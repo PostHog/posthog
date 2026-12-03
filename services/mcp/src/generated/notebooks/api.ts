@@ -306,12 +306,14 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppDraftOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -320,10 +322,11 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()
@@ -554,12 +557,14 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                             title: zod
                                 .string()
                                 .max(notebooksPartialUpdateBodyAppPublishedOneChartSettingsItemTitleMax)
+                                .optional()
                                 .describe('Title displayed above the chart or metric.'),
                             color: zod
                                 .enum(['blue', 'purple', 'green', 'orange', 'red'])
                                 .describe(
                                     '\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 )
+                                .optional()
                                 .describe(
                                     'Chart palette accent.\n\n\* `blue` - Blue\n\* `purple` - Purple\n\* `green` - Green\n\* `orange` - Orange\n\* `red` - Red'
                                 ),
@@ -568,10 +573,11 @@ export const NotebooksPartialUpdateBody = () => zod.object({
                                 .describe(
                                     '\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 )
+                                .optional()
                                 .describe(
                                     'Number formatting; percent expects a fraction between zero and one.\n\n\* `number` - Number\n\* `integer` - Whole number\n\* `compact` - Compact\n\* `percent` - Percent'
                                 ),
-                            show_legend: zod.boolean().describe('Whether to display the chart legend.'),
+                            show_legend: zod.boolean().optional().describe('Whether to display the chart legend.'),
                         })
                     )
                     .optional()

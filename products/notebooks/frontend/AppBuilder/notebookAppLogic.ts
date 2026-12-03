@@ -678,7 +678,10 @@ export const notebookAppLogic: LogicWrapper<notebookAppLogicType> = kea<notebook
             }
             actions.changeLayout({
                 ...values.layout,
-                chart_settings: [...settings.filter((item) => item.id !== setting.id), setting],
+                chart_settings: [
+                    ...settings.filter((item) => item.id !== setting.id),
+                    ...(Object.keys(setting).some((key) => key !== 'id') ? [setting] : []),
+                ],
             })
             posthog.capture('notebook app chart appearance changed', { short_id: props.shortId })
         },

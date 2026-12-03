@@ -238,14 +238,17 @@ class NotebookChartAppearanceSerializer(serializers.Serializer):
         r"^[a-zA-Z0-9_-]+$", max_length=80, help_text="Stable ID of a generated chart or metric wrapper."
     )
     title = serializers.CharField(
-        max_length=256, allow_blank=True, help_text="Title displayed above the chart or metric."
+        max_length=256, allow_blank=True, required=False, help_text="Title displayed above the chart or metric."
     )
-    color = serializers.ChoiceField(choices=NotebookChartColor.choices, help_text="Chart palette accent.")
+    color = serializers.ChoiceField(
+        choices=NotebookChartColor.choices, required=False, help_text="Chart palette accent."
+    )
     number_format = serializers.ChoiceField(
         choices=NotebookChartNumberFormat.choices,
+        required=False,
         help_text="Number formatting; percent expects a fraction between zero and one.",
     )
-    show_legend = serializers.BooleanField(help_text="Whether to display the chart legend.")
+    show_legend = serializers.BooleanField(required=False, help_text="Whether to display the chart legend.")
 
 
 class NotebookAppLayoutSerializer(serializers.Serializer):

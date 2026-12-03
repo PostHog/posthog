@@ -1,10 +1,11 @@
-import { createContext } from 'react'
+import { createContext, type ReactNode } from 'react'
 
 import type { NotebookAppLayoutApi, NotebookChartAppearanceApi } from '../generated/api.schemas'
 
 export const NotebookChartAppearanceContext = createContext<{
     settings: NotebookChartAppearanceApi[]
     change?: (setting: NotebookChartAppearanceApi) => void
+    editor?: ReactNode
 } | null>(null)
 
 export function parseChartAppearance(value: unknown, id: string): NotebookChartAppearanceApi {
@@ -14,21 +15,21 @@ export function parseChartAppearance(value: unknown, id: string): NotebookChartA
     const setting = value as NotebookChartAppearanceApi
     if (
         setting.id !== id ||
-        typeof setting.title !== 'string' ||
-        setting.title.length > 256 ||
-        setting.title.includes('\0') ||
-        !['blue', 'purple', 'green', 'orange', 'red'].includes(setting.color) ||
-        !['number', 'integer', 'compact', 'percent'].includes(setting.number_format) ||
-        typeof setting.show_legend !== 'boolean'
+        (setting.title !== undefined &&
+            (typeof setting.title !== 'string' || setting.title.length > 256 || setting.title.includes('\0'))) ||
+        (setting.color !== undefined && !['blue', 'purple', 'green', 'orange', 'red'].includes(setting.color)) ||
+        (setting.number_format !== undefined &&
+            !['number', 'integer', 'compact', 'percent'].includes(setting.number_format)) ||
+        (setting.show_legend !== undefined && typeof setting.show_legend !== 'boolean')
     ) {
         throw new Error('Invalid chart appearance.')
     }
     return {
         id,
-        title: setting.title,
-        color: setting.color,
-        number_format: setting.number_format,
-        show_legend: setting.show_legend,
+        ...(setting.title !== undefined && { title: setting.title }),
+        ...(setting.color !== undefined && { color: setting.color }),
+        ...(setting.number_format !== undefined && { number_format: setting.number_format }),
+        ...(setting.show_legend !== undefined && { show_legend: setting.show_legend }),
     }
 }
 
