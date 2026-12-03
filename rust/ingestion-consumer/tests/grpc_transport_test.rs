@@ -582,10 +582,11 @@ async fn an_ack_resolves_its_send_while_an_earlier_send_is_still_open(
         soft_budget: Some(BUDGET),
     };
 
-    let _first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
+    let first = transport.begin_send(&url, "batch-1", vec![msg("d1", 1)], false);
     let second =
         transport.begin_send_with(&url, "batch-2", vec![msg("d2", 2), msg("d2", 3)], budgeted);
-    wait_for_received(&mock, 2).await;
+    let third = transport.begin_send(&url, "batch-3", vec![msg("d3", 4)], false);
+    wait_for_received(&mock, 3).await;
 
     ack_tx.send(second_ack).unwrap();
     let outcome = tokio::time::timeout(Duration::from_secs(5), second.wait())
@@ -603,6 +604,20 @@ async fn an_ack_resolves_its_send_while_an_earlier_send_is_still_open(
         ),
     };
     assert_eq!(resolved, expected);
+
+    for seq in [3, 1] {
+        ack_tx.send(ManualAck::Ok { seq, accepted: 1 }).unwrap();
+    }
+    for pending in [third, first] {
+        assert!(matches!(
+            pending
+                .wait()
+                .await
+                .expect("the sends around the gap resolve on their own acks"),
+            SendOutcome::Accepted(1)
+        ));
+    }
+    assert_eq!(mock.hellos.lock().await.len(), 1, "no fence, no reconnect");
 }
 
 #[tokio::test]

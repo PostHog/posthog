@@ -8,11 +8,12 @@
 //! [`PendingWorkerStreamSend`] the caller awaits like an HTTP response.
 //!
 //! **Acks resolve as they arrive.** The worker acks sub-batches as they
-//! complete, out of order, and each ack resolves its send at once. The order
-//! across sends does not matter, because the batcher keeps one request in
-//! flight per key, so two sends on a stream never share a key. The chunks of
-//! one split send can share a key, so they resolve together in
-//! [`PendingWorkerStreamSend::wait`].
+//! complete, out of order, and each ack resolves its sub-batch at once. The
+//! order across sends does not matter, because the batcher keeps one request
+//! in flight per key, so two sends in flight never share a key. The chunks of
+//! one split send can share a key, so [`PendingWorkerStreamSend::wait`]
+//! returns only after every chunk resolves, and fails the whole send if one
+//! chunk failed.
 //!
 //! **A partial ack is not a failure.** It resolves like an OK and hands back
 //! the messages the worker's time budget cut off. An ack that
@@ -23,11 +24,10 @@
 //! [`SendError`] carrying the messages back. The batcher then requeues them
 //! at the front of their keys' queues, and holds all newer work for those
 //! keys until the failed messages are retried (oldest first) and acked.
-//! Nothing for a fenced key can leapfrog the failure. The batcher keeps one
-//! request in flight per key and requeues a failed request before it releases
-//! the request's keys, so a newer send for a fenced key does not exist. A
-//! send split into chunks is one queue entry, so all of its chunks ride the
-//! same stream.
+//! Nothing for a fenced key can leapfrog the failure, because the batcher
+//! requeues a failed request before it releases the request's keys. A send
+//! split into chunks is one queue entry, so all of its chunks ride the same
+//! stream.
 //!
 //! The queue is unbounded, so enqueue stays synchronous and ordered. The
 //! batcher bounds its depth: it keeps at most `INGESTION_WORKER_CONCURRENT_BATCHES`
