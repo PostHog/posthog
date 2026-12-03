@@ -114,12 +114,21 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             _create_event(team=self.team, event="signed_up", distinct_id="p1", timestamp=timestamp)
         flush_persons_and_events()
 
-    def _alert(self, *, detector: dict[str, Any] | None, interval: str = "day") -> AlertConfiguration:
+    def _alert(
+        self,
+        *,
+        detector: dict[str, Any] | None,
+        interval: str = "day",
+        condition: str = "absolute_value",
+        bounds: dict[str, float] | None = None,
+    ) -> AlertConfiguration:
         return self._alert_on(
             _trends_query(interval),
             {"type": "TrendsAlertConfig", "series_index": 0},
             detector=detector,
             calculation_interval="daily" if interval == "day" else "hourly",
+            condition=condition,
+            bounds=bounds,
         )
 
     def _sql_alert(self, *, detector: dict[str, Any] | None) -> AlertConfiguration:
@@ -137,6 +146,8 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         *,
         detector: dict[str, Any] | None,
         calculation_interval: str,
+        condition: str = "absolute_value",
+        bounds: dict[str, float] | None = None,
     ) -> AlertConfiguration:
         insight = Insight.objects.create(team=self.team, query=query)
         return AlertConfiguration.objects.create(
@@ -144,14 +155,17 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             insight=insight,
             created_by=self.user,
             name="signups",
-            condition={"type": "absolute_value"},
+            condition={"type": condition},
             config=config,
             calculation_interval=calculation_interval,
             detector_config=detector,
             threshold=None
             if detector
             else Threshold.objects.create(
-                team=self.team, insight=insight, name="t", configuration={"type": "absolute", "bounds": {"upper": 100}}
+                team=self.team,
+                insight=insight,
+                name="t",
+                configuration={"type": "absolute", "bounds": bounds or {"upper": 100}},
             ),
         )
 
@@ -262,20 +276,24 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("threshold_with_stored_values_inside_the_limit", None, 1, False, False),
-            ("threshold_with_stored_values_past_the_limit", None, 200, True, False),
-            ("detector", _THRESHOLD_DETECTOR, 1, None, None),
+            ("stored_values_inside_the_limit", None, "absolute_value", {"upper": 100}, 1, False, False),
+            ("stored_values_past_the_upper_limit", None, "absolute_value", {"upper": 100}, 200, True, False),
+            ("stored_values_back_above_the_lower_limit", None, "absolute_value", {"lower": 4}, 1, True, True),
+            ("stored_values_make_a_rise_larger", None, "relative_increase", {"upper": 2}, 1, True, False),
+            ("detector", _THRESHOLD_DETECTOR, "absolute_value", {"upper": 100}, 1, None, None),
         ]
     )
     def test_a_mismatch_never_changes_the_check_and_records_whether_stored_values_would(
         self,
         _name: str,
         detector: dict[str, Any] | None,
+        condition: str,
+        bounds: dict[str, float],
         added_to_stored_day: int,
         decision_changed: bool | None,
         live_breached: bool | None,
     ) -> None:
-        alert = self._alert(detector=detector)
+        alert = self._alert(detector=detector, condition=condition, bounds=bounds)
         live = check_alert_for_insight(alert)
         self._shadowed_check(alert)
         self._add_to_stored_day(added_to_stored_day)
@@ -285,6 +303,24 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert shadowed == live
         assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", float(added_to_stored_day))
         assert (properties["decision_changed"], properties["live_breached"]) == (decision_changed, live_breached)
+
+    def test_a_failing_decision_replay_still_records_the_comparison(self) -> None:
+        alert = self._alert(detector=None)
+        self._shadowed_check(alert)
+        self._add_to_stored_day(1)
+
+        with (
+            patch("products.alerts.backend.evaluation.trends.threshold_breached", side_effect=RuntimeError("replay")),
+            patch(f"{_SHADOW}.capture_exception") as captured,
+        ):
+            _, properties = self._shadowed_check(alert)
+
+        assert (properties["outcome"], properties["decision_changed"], properties["live_breached"]) == (
+            "mismatch",
+            None,
+            None,
+        )
+        assert captured.call_count == 1
 
     @parameterized.expand(
         [

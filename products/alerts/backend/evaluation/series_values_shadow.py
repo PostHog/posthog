@@ -25,6 +25,7 @@ from posthog.models.user import User
 
 from products.alerts.backend.evaluation.attempt_budget import attempt_outlasts
 from products.alerts.backend.evaluation.contract import AlertExtractionError
+from products.alerts.backend.evaluation.delay import DelayedEvaluationUnavailable
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.alerts.backend.platform_series_values_shadow_detail import (
@@ -277,9 +278,10 @@ def _with_decision(
     from products.alerts.backend.evaluation.trends import threshold_breached  # noqa: PLC0415
 
     try:
-        alert = AlertConfiguration.objects.select_related("threshold", "insight", "team").get(
+        alert = AlertConfiguration.objects.select_related("threshold", "insight").get(
             pk=request.alert_id, team_id=team.pk
         )
+        alert.team = team
         query = TrendsQuery.model_validate(request.query)
         stored_values = [
             precomputed.values.get(datetime.fromisoformat(day), value)
@@ -289,7 +291,7 @@ def _with_decision(
         stored_breached = threshold_breached(alert, query, request.live_days, stored_values)
     except _CANCELLATION:
         raise
-    except (AlertConfiguration.DoesNotExist, AlertExtractionError):
+    except (AlertConfiguration.DoesNotExist, AlertExtractionError, DelayedEvaluationUnavailable):
         return comparison
     except Exception as err:
         _capture(err, team.pk, request.alert_id)
