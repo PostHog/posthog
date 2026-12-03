@@ -1533,6 +1533,10 @@ class ClickHousePrinter(BasePrinter):
 
         return prepared_columns
 
+    def select_column_aliases(self, columns: Iterable[ast.Expr]) -> list[str | None]:
+        """The alias each select column prints under, or None for a column that prints without one"""
+        return [alias for _, alias in self._prepare_select_columns(columns)]
+
     def _print_select_columns(self, columns: Iterable[ast.Expr]) -> list[str]:
         return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
 

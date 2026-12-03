@@ -381,6 +381,15 @@ class TestExportedPropertiesExecution(ClickhouseTestMixin, APIBaseTest):
                 "(SELECT upper(properties.email) AS `lower(properties.email)`, properties FROM events)) ORDER BY 1",
             ),
             (
+                "function_columns_that_share_a_generated_name",
+                "SELECT * FROM (SELECT countIf(properties.email LIKE '%example.com'), "
+                f"countIf(properties.email LIKE 'example.com') FROM {STAR_EVENTS})",
+            ),
+            (
+                "function_column_around_a_subquery_export",
+                "SELECT * FROM (SELECT toString((SELECT count() FROM (SELECT properties FROM events))))",
+            ),
+            (
                 "union_branches",
                 "SELECT properties.email FROM (SELECT properties FROM events UNION ALL SELECT properties FROM events) ORDER BY 1",
             ),
