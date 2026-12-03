@@ -6,7 +6,6 @@ from uuid import UUID
 
 import structlog
 
-from posthog.exceptions_capture import capture_exception
 from posthog.kafka_client.routing import get_producer
 from posthog.kafka_client.topics import KAFKA_EMAIL_STATUS
 from posthog.uuidt import UUIDT
@@ -23,10 +22,11 @@ def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[s
         producer = get_producer(topic=KAFKA_EMAIL_STATUS)
         for recipient in recipients:
             for row in _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000)):
-                producer.produce(topic=KAFKA_EMAIL_STATUS, data=row)
+                producer.produce(topic=KAFKA_EMAIL_STATUS, data=row, key=row["message_id"])
     except Exception as e:
-        logger.warning("transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason)
-        capture_exception(e)
+        logger.warning(
+            "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
+        )
 
 
 def _refused_send_rows(
@@ -47,7 +47,7 @@ def _refused_send_rows(
             "function_id": str(workflow_id),
             "sending_domain": "",
         }
-        for status, rank, row_reason in (("queued", _QUEUED_RANK, ""), ("failed", _FAILED_RANK, reason))
+        for status, rank, row_reason in (("failed", _FAILED_RANK, reason), ("queued", _QUEUED_RANK, ""))
     ]
 
 
