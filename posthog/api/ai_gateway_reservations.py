@@ -77,6 +77,9 @@ class _AIGatewayReservationCallView(APIView):
     # The view checks the gateway's token itself, so DRF authenticates nobody.
     authentication_classes = []
     permission_classes = []
+    # The API's rate limits count a call with no user by its address. The gateway calls for every organization from
+    # a few addresses, so those limits would refuse its calls.
+    throttle_classes = []
     # A form body has no single string for each field, so PostHog couldn't send it on unchanged.
     parser_classes = [JSONParser]
 
