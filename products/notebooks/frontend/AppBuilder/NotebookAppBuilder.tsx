@@ -30,6 +30,7 @@ import { urls } from 'scenes/urls'
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 
+import type { NotebookAppLayoutApi } from '../generated/api.schemas'
 import { improveNotebookCanvas } from './improveNotebookCanvas'
 import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
 import { hiddenResultSources } from './notebookAppChoices'
@@ -53,7 +54,7 @@ function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { vi
 export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Element {
     const logic = notebookAppLogic({ shortId })
     const [templateModalOpen, setTemplateModalOpen] = useState(false)
-    const [settingsOpen, setSettingsOpen] = useState(false)
+    const [settingsLayout, setSettingsLayout] = useState<NotebookAppLayoutApi | null>(null)
     const { searchParams } = useValues(router)
     const choosingInitialTemplate = searchParams.template === 'choose'
     const closeTemplateModal = (): void => {
@@ -228,23 +229,31 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                     onClose={closeTemplateModal}
                 />
             )}
-            {editable && settingsOpen && (
-                <LemonModal title="App settings" onClose={() => setSettingsOpen(false)} width={640}>
+            {editable && settingsLayout && (
+                <LemonModal title="App settings" onClose={() => setSettingsLayout(null)} width={640}>
                     <div className="flex flex-col gap-3">
-                        <NotebookAppSettings layout={layout} onChange={changeLayout} />
+                        <NotebookAppSettings layout={settingsLayout} onChange={setSettingsLayout} />
                         {!canvasNeedsSave && (
                             <NotebookCanvasSettings
-                                layout={layout}
+                                layout={settingsLayout}
                                 markdown={markdownEditorValue}
                                 cells={cells}
                                 variables={variables}
-                                onChange={changeLayout}
+                                onChange={setSettingsLayout}
                                 onSource={openSource}
                             />
                         )}
                     </div>
                     <LemonModal.Footer>
-                        <LemonButton type="primary" onClick={() => setSettingsOpen(false)}>
+                        <LemonButton
+                            type="primary"
+                            onClick={() => {
+                                if (settingsLayout !== layout) {
+                                    changeLayout(settingsLayout)
+                                }
+                                setSettingsLayout(null)
+                            }}
+                        >
                             Done
                         </LemonButton>
                     </LemonModal.Footer>
@@ -363,7 +372,7 @@ export function NotebookAppBuilder({ shortId }: { shortId: string }): JSX.Elemen
                                           label: 'App settings',
                                           'data-attr': 'notebook-app-settings',
                                           onClick: () => {
-                                              setSettingsOpen(true)
+                                              setSettingsLayout(layout)
                                               posthog.capture('notebook app settings opened', { short_id: shortId })
                                           },
                                       },

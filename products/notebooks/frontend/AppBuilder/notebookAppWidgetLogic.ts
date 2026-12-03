@@ -56,6 +56,9 @@ export interface notebookAppWidgetLogicActions {
         status: WidgetStatusApi
         payload?: any
     }
+    retryStatus: () => {
+        value: true
+    }
     setError: (error: string | null) => {
         error: string | null
     }
@@ -81,6 +84,7 @@ export const notebookAppWidgetLogic = kea<notebookAppWidgetLogicType>([
     key(({ project, shortId, nodeId, versionId }) => `${project}-${shortId}-${nodeId}-${versionId ?? 'draft'}`),
     path((key) => ['products', 'notebooks', 'notebookAppWidgetLogic', key]),
     actions({
+        retryStatus: true,
         setSourceOpen: (open: boolean) => ({ open }),
         setError: (error: string | null) => ({ error }),
     }),
@@ -108,16 +112,21 @@ export const notebookAppWidgetLogic = kea<notebookAppWidgetLogicType>([
     })),
     reducers({
         sourceOpen: [false, { setSourceOpen: (_, { open }) => open }],
-        error: [null as string | null, { setError: (_, { error }) => error, loadStatus: () => null }],
+        error: [null as string | null, { setError: (_, { error }) => error, retryStatus: () => null }],
         sourceError: [null as string | null, { loadSource: () => null, loadSourceFailure: (_, { error }) => error }],
     }),
     listeners(({ actions, cache, props, values }) => ({
+        retryStatus: () => actions.loadStatus(),
         setSourceOpen: ({ open }) => {
             if (open) {
                 actions.loadSource()
             }
         },
         loadStatusSuccess: ({ status }) => {
+            if (cache.versionId !== undefined && cache.versionId !== status?.current_version_id) {
+                actions.setError(null)
+            }
+            cache.versionId = status?.current_version_id
             cache.statusFailures = 0
             cache.disposables.dispose('poll')
             if (!status || props.versionId) {

@@ -19,6 +19,7 @@ import { AccessControlLevel } from '~/types'
 import {
     notebooksWidgetCancel,
     notebooksWidgetFrame,
+    notebooksWidgetGenerate,
     notebooksWidgetPin,
     notebooksWidgetSource,
     notebooksWidgetStatus,
@@ -231,6 +232,38 @@ describe('NotebookNodeGeneratedWidget', () => {
 
         expect(await screen.findByText('Updating widget…')).toBeTruthy()
     })
+
+    it.each(['claude-haiku-4-5', 'claude-sonnet-4-6'])(
+        'generates with the default model when settings contain %s',
+        async (model) => {
+            const status = await jest.mocked(notebooksWidgetStatus)('1', SHORT_ID, 'globe')
+            jest.mocked(notebooksWidgetStatus).mockResolvedValue({
+                ...status,
+                lifecycle_status: 'awaiting_generation',
+                current_version_id: null,
+                has_versions: false,
+                active_job: null,
+            })
+            jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status)
+            logic.actions.setLocalContent(buildMarkdownNotebookContent(MARKDOWN.replace('claude-sonnet-5-5', model)))
+            render(
+                <BindLogic logic={notebookLogic} props={logicProps}>
+                    <MarkdownNotebookV2 />
+                </BindLogic>
+            )
+            const settings = (await screen.findByLabelText('Instructions')).parentElement!.parentElement!.parentElement!
+            fireEvent.click(within(settings).getByRole('button', { name: 'Generate widget' }))
+            await waitFor(() =>
+                expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
+                    String(MOCK_TEAM_ID),
+                    SHORT_ID,
+                    'globe',
+                    expect.objectContaining({ model: 'claude-sonnet-5-5' }),
+                    expect.anything()
+                )
+            )
+        }
+    )
 
     it('does not offer initial generation in the settings panel while status is still loading', async () => {
         // The status request never resolves, so `status` stays null through the render.

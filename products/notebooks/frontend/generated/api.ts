@@ -44,6 +44,7 @@ import type {
     NotebooksListParams,
     NotebooksSqlV2RunsPageRetrieveParams,
     NotebooksSqlV2RunsRetrieveParams,
+    NotebooksWidgetDraftFrameParams,
     NotebooksWidgetFrameParams,
     NotebooksWidgetSnapshotFrameParams,
     NotebooksWidgetSourceParams,
@@ -1191,6 +1192,45 @@ export const notebooksWidgetCancel = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(widgetCancelRequestApi),
+    })
+}
+
+export const getNotebooksWidgetDraftFrameUrl = (
+    projectId: string,
+    shortId: string,
+    nodeId: string,
+    frameName: string,
+    params?: NotebooksWidgetDraftFrameParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/notebooks/${shortId}/widgets/${nodeId}/draft_frames/${frameName}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/notebooks/${shortId}/widgets/${nodeId}/draft_frames/${frameName}/`
+}
+
+/**
+ * The API for interacting with Notebooks. This feature is in early access and the API can have breaking changes without announcement.
+ */
+export const notebooksWidgetDraftFrame = async (
+    projectId: string,
+    shortId: string,
+    nodeId: string,
+    frameName: string,
+    params?: NotebooksWidgetDraftFrameParams,
+    options?: RequestInit
+): Promise<WidgetFrameApi> => {
+    return apiMutator<WidgetFrameApi>(getNotebooksWidgetDraftFrameUrl(projectId, shortId, nodeId, frameName, params), {
+        ...options,
+        method: 'GET',
     })
 }
 

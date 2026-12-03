@@ -132,6 +132,7 @@ def _widget_dependencies_for_review(
     if canvas:
         from products.notebooks.backend.widgets import get_widget_status
 
+        contract_slots: set[str] = set()
         if canvas.node_id in app_widgets or (
             canvas.node_id in sources and sources[canvas.node_id].tag_name == "Widget"
         ):
@@ -143,9 +144,14 @@ def _widget_dependencies_for_review(
             if status.lifecycle_status != "ready":
                 problems.append("Finish generating the canvas before publishing.")
             problems.extend(canvas_contract_problems(notebook.team_id, notebook.id, markdown, exports or {}, status))
+            contract_slots = {slot for item in status.input_contract if isinstance(slot := item.get("slot"), str)}
         resolved = {slot.slot for slots in widget_sources.values() for slot in slots}
         for missing in sorted((exports or {}).keys() - resolved):
-            problems.append(f'Connect canvas slot "{missing}" to its native SQL source.')
+            problems.append(
+                f'Connect canvas slot "{missing}" to its native SQL source.'
+                if missing in contract_slots
+                else f'Generate a new app version to use "{missing}".'
+            )
     return [
         AppBlockSource(id=node_id, node_id=node_id, kind="cell") for node_id in widget_sources.keys() - displayed
     ], problems

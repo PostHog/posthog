@@ -37,7 +37,7 @@ export function PublishedNotebookCanvas({
         resultsLoading: busy,
         refreshFailed: failed,
     } = useValues(logic)
-    const { changeInput, refresh, setAuto } = useActions(logic)
+    const { changeInput, refresh, refreshFromCanvas, setAuto } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
     const cell = cells.find(
         (item) => item.id === block.node_id && item.type === 'component' && item.tagName === 'Widget'
@@ -81,11 +81,7 @@ export function PublishedNotebookCanvas({
                                 inputs,
                                 changeInput,
                                 refreshState: { auto, busy, dirty, failed },
-                                apply: () => {
-                                    if (!logic.values.resultsLoading) {
-                                        refresh(!logic.values.dirty)
-                                    }
-                                },
+                                apply: refreshFromCanvas,
                                 setAuto,
                                 setLegacyControls,
                             }),

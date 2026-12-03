@@ -28,6 +28,7 @@ import {
     appBuilderDemoVariables,
 } from './notebookAppBuilderFixtures'
 import { newCanvasAppLayout } from './notebookAppLayout'
+import { notebookAppLogic } from './notebookAppLogic'
 
 const SHORT_ID = 'app-builder-demo'
 const savedChartRun = '00000000-0000-4000-8000-000000000061'
@@ -334,9 +335,15 @@ export const NewAppSettings: Story = {
         await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
         await userEvent.click(await body.findByText('App settings', { exact: true }))
         const settings = within(await body.findByRole('dialog'))
+        const appLogic = notebookAppLogic({ shortId: SHORT_ID })
+        const originalLayout = appLogic.values.layout
+        const historyLength = appLogic.values.history.past.length
         await userEvent.clear(settings.getByRole('textbox', { name: 'App title' }))
         await userEvent.type(settings.getByRole('textbox', { name: 'App title' }), 'My first app')
+        expect(appLogic.values.layout).toBe(originalLayout)
+        expect(appLogic.values.history.past).toHaveLength(historyLength)
         await userEvent.click(settings.getByRole('button', { name: 'Done' }))
+        expect(appLogic.values.history.past).toHaveLength(historyLength + 1)
         await userEvent.click(canvas.getByRole('button', { name: 'Save draft' }))
         await waitFor(() => expect(launchNotebook?.app_draft?.title).toBe('My first app'))
         expect(canvas.getByRole('textbox', { name: 'Build an app with AI' })).toHaveValue('Build an example app')
@@ -346,6 +353,12 @@ export const NewAppSettings: Story = {
         expect(within(await body.findByRole('dialog')).getByRole('textbox', { name: 'App title' })).toHaveValue(
             'My first app'
         )
+        await userEvent.type(within(body.getByRole('dialog')).getByRole('textbox', { name: 'App title' }), ' canceled')
+        await userEvent.keyboard('{Escape}')
+        await waitFor(() => expect(body.queryByRole('dialog')).not.toBeInTheDocument())
+        expect(appLogic.values.layout.title).toBe('My first app')
+        await userEvent.click(canvas.getByRole('button', { name: 'More app actions' }))
+        await userEvent.click(await body.findByText('App settings', { exact: true }))
     },
 }
 

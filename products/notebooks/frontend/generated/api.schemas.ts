@@ -2191,6 +2191,28 @@ export type NotebooksWidgetSnapshotFrameParams = {
     version_id?: string
 }
 
+export type NotebooksWidgetDraftFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
+    limit?: number
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
+    offset?: number
+    /**
+     * Completed run selected by the first page request.
+     */
+    run_id?: string
+    /**
+     * Version requesting the data.
+     */
+    version_id?: string
+}
+
 export type NotebooksWidgetFrameParams = {
     /**
      * Maximum rows to return. Use zero to check the binding and schema only.

@@ -41,13 +41,18 @@ def pin_app_widget_versions(notebook: Notebook, layout: dict[str, Any]) -> dict[
 
 
 def published_app_frame_source(
-    notebook: Notebook, node_id: str, version_id: UUID, slot: str, run_id: UUID
-) -> str | None:
-    releases = NotebookAppRelease.objects.for_team(notebook.team_id).filter(
-        notebook=notebook,
-        layout__blocks__contains=[{"node_id": node_id, "widget_version_id": str(version_id)}],
+    notebook: Notebook, node_id: str, version_id: UUID, slot: str, run_id: UUID | None
+) -> tuple[str, UUID] | None:
+    if not notebook.app_published:
+        return None
+    release = (
+        NotebookAppRelease.objects.for_team(notebook.team_id)
+        .filter(notebook=notebook)
+        .only("layout", "markdown")
+        .order_by("-revision")
+        .first()
     )
-    for release in releases.only("layout", "markdown"):
+    if release:
         for root in release.layout["blocks"]:
             if root.get("node_id") != node_id or root.get("widget_version_id") != str(version_id):
                 continue
@@ -55,6 +60,10 @@ def published_app_frame_source(
             for block in iter_markdown_blocks(release.markdown, max_prose_blocks=0):
                 if block.tag_name == "SQLV2" and block.node_id in sources:
                     props = _parse_markdown_component_props(block.source)
-                    if props.get("runId") == str(run_id):
-                        return block.node_id
+                    try:
+                        published_run_id = UUID(str(props.get("runId")))
+                    except ValueError:
+                        continue
+                    if run_id is None or published_run_id == run_id:
+                        return block.node_id, published_run_id
     return None

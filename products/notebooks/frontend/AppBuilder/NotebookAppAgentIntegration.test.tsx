@@ -229,11 +229,19 @@ describe('app builder AI updates', () => {
         widget.mount()
         try {
             await expectLogic(widget).toDispatchActions(['loadStatusSuccess'])
+            widget.actions.setError('The app crashed')
+            await expectLogic(widget, () => widget.actions.loadStatus())
+                .toDispatchActions(['loadStatusSuccess'])
+                .toMatchValues({ error: 'The app crashed' })
+            await expectLogic(widget, () => widget.actions.retryStatus())
+                .toDispatchActions(['loadStatusSuccess'])
+                .toMatchValues({ error: null })
             fail = true
             await expectLogic(widget, () => widget.actions.loadStatus())
                 .toDispatchActions(['loadStatusFailure'])
                 .toMatchValues({ error: null, status: response })
             fail = false
+            widget.actions.setError('The app crashed again')
             response = { ...response, current_version_id: 'second', artifact_url: 'https://example.com/second.html' }
             await waitFor(() => expect(widget.values.status?.current_version_id).toBe('second'), { timeout: 6000 })
             expect(widget.values.error).toBeNull()

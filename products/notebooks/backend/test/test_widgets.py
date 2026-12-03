@@ -22,6 +22,8 @@ from posthog.clickhouse.client.execute_async import QueryNotFoundError
 from posthog.constants import AvailableFeature
 from posthog.models import Team
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.canvas.backend.facade.notebooks import (
@@ -40,6 +42,7 @@ from products.notebooks.backend.models import (
     GeneratedWidgetGenerationJob,
     GeneratedWidgetVersion,
     Notebook,
+    NotebookAppRelease,
     NotebookNodeRun,
     NotebookRun,
     NotebookWidgetInstance,
@@ -1048,9 +1051,29 @@ class TestWidgetData(APIBaseTest):
         self.notebook.refresh_from_db()
         assert self.notebook.app_published is None and self.notebook.variables[0]["value"] == "All"
 
-    def test_frame_is_whitelisted_and_bounded(self) -> None:
-        self._run()
-        self._mapping()
+    @parameterized.expand([(False,), (True,)])
+    def test_frame_is_whitelisted_and_bounded(self, used_as_canvas: bool) -> None:
+        previous_run = self._run()
+        latest_run = self._run()
+        version = self._pinned_version(self._mapping())
+        if used_as_canvas:
+            self.notebook.app_published = {
+                "blocks": [
+                    {
+                        "kind": "cell",
+                        "node_id": self.NODE_ID,
+                        "widget_version_id": str(version.id),
+                        "canvas_exports": [{"slot": self.INPUT_NAME, "source_node_id": "source"}],
+                    }
+                ]
+            }
+            NotebookAppRelease.objects.for_team(self.team.id).create(
+                team=self.team,
+                notebook=self.notebook,
+                revision=1,
+                layout=self.notebook.app_published,
+                markdown=f'<SQLV2 nodeId="source" runId="{previous_run.id}" />',
+            )
 
         result = read_widget_frame(
             notebook=self.notebook,
@@ -1061,6 +1084,7 @@ class TestWidgetData(APIBaseTest):
         )
 
         assert result.frame["sourceNodeId"] == "source"
+        assert result.frame["runId"] == latest_run.id
         assert result.frame["includedRowCount"] == 100
         assert result.frame["truncated"] is True
         assert len(str(result.frame).encode()) < MAX_FRAME_BYTES
@@ -1738,6 +1762,13 @@ class TestWidgetData(APIBaseTest):
             assert "Move it into the SQL source" in str(rejected.json())
             instance.input_bindings = {}
             instance.save(update_fields=["input_bindings"])
+            layout["blocks"][0]["canvas_exports"].append({"slot": "new_slot", "source_node_id": "source"})
+            rejected = self.client.patch(
+                url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
+            )
+            assert rejected.status_code == 400, rejected.json()
+            assert 'Generate a new app version to use "new_slot".' in str(rejected.json())
+            layout["blocks"][0]["canvas_exports"].pop()
             response = self.client.patch(
                 url, {"app_revision": 0, "app_draft": layout, "app_published": layout}, format="json"
             )
@@ -1791,6 +1822,82 @@ class TestWidgetData(APIBaseTest):
         assert response.json()["artifact_url"] == "https://example.com/published.html"
         assert response.json()["active_job"] is None
         assert self.client.get(f"{url}widgets/{self.NODE_ID}/status/", {"version_id": str(uuid4())}).status_code == 400
+
+    def test_canvas_frame_grants_and_draft_write_access(self) -> None:
+        self.NODE_ID = "app-widget-design"
+        version = self._pinned_version(self._mapping())
+        published_run = self._run()
+        latest_run = self._run(value=99)
+        markdown = f'<SQLV2 nodeId="source" returnVariable="{self.INPUT_NAME}" runId="{published_run.id}" />'
+        root = {
+            "id": "canvas",
+            "kind": "widget",
+            "node_id": self.NODE_ID,
+            "widget_version_id": str(version.id),
+            "canvas_exports": [{"slot": self.INPUT_NAME, "source_node_id": "source"}],
+        }
+        self.notebook.content = markdown_content(markdown)
+        self.notebook.app_draft = {"blocks": [root]}
+        self.notebook.app_published = {"blocks": [root]}
+        self.notebook.save()
+        release = NotebookAppRelease.objects.for_team(self.team.id).create(
+            team=self.team, notebook=self.notebook, revision=1, layout={"blocks": [root]}, markdown=markdown
+        )
+        url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/widgets/{self.NODE_ID}"
+        frame_url = f"{url}/frames/{self.INPUT_NAME}/"
+        params = {"version_id": str(version.id), "limit": 0}
+        for requested_run in ({}, {"run_id": str(published_run.id)}):
+            response = self.client.get(frame_url, {**params, **requested_run})
+            assert response.status_code == 200, response.json()
+            assert response.json()["runId"] == str(published_run.id)
+        assert self.client.get(frame_url, {**params, "run_id": str(latest_run.id)}).status_code == 403
+
+        released_version = root["widget_version_id"]
+        root["widget_version_id"] = str(uuid4())
+        release.layout = {"blocks": [root]}
+        release.save(update_fields=["layout"])
+        assert self.client.get(frame_url, params).status_code == 403
+        root["widget_version_id"] = released_version
+        release.save(update_fields=["layout"])
+        revoked_root = {**root, "canvas_exports": []}
+        NotebookAppRelease.objects.for_team(self.team.id).create(
+            team=self.team, notebook=self.notebook, revision=2, layout={"blocks": [revoked_root]}, markdown=markdown
+        )
+        self.notebook.app_published = {"blocks": [revoked_root]}
+        self.notebook.save(update_fields=["app_published"])
+        for requested_run in ({}, {"run_id": str(published_run.id)}):
+            response = self.client.get(frame_url, {**params, **requested_run})
+            assert response.status_code == 403, response.json()
+            assert response.json()["code"] == "frame_not_allowed"
+
+        draft_url = f"{url}/draft_frames/{self.INPUT_NAME}/"
+        response = self.client.get(draft_url, params)
+        assert response.status_code == 200, response.json()
+        assert response.json()["runId"] == str(latest_run.id)
+        self.client.logout()
+        token = generate_random_token_personal()
+        key = PersonalAPIKey.objects.create(
+            user=self.user,
+            label="read frames",
+            secure_value=hash_key_value(token),
+            scopes=["notebook:read", "query:read"],
+        )
+        headers = {"Authorization": f"Bearer {token}"}
+        assert self.client.get(draft_url, params, headers=headers).status_code == 403
+        key.scopes = ["notebook:write", "query:read"]
+        key.save(update_fields=["scopes"])
+        assert self.client.get(draft_url, params, headers=headers).status_code == 200
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        viewer = self._create_user("viewer@example.com", level=OrganizationMembership.Level.MEMBER)
+        AccessControl.objects.create(
+            resource="notebook", resource_id=str(self.notebook.id), team=self.team, access_level="viewer"
+        )
+        self.client.force_login(viewer)
+        assert self.client.get(draft_url, params).status_code == 403
 
     def test_ambiguous_dispatch_failure_leaves_the_job_retryable(self) -> None:
         generation_id = uuid4()

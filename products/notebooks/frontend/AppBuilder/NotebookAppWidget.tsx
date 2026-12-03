@@ -20,7 +20,7 @@ import { NotebookAppWidgetSource } from './NotebookAppWidgetSource'
 
 export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Element {
     const { status, statusLoading, error } = useValues(notebookAppWidgetLogic(props))
-    const { loadStatus, setError, setSourceOpen } = useActions(notebookAppWidgetLogic(props))
+    const { retryStatus, setError, setSourceOpen } = useActions(notebookAppWidgetLogic(props))
     const { user } = useValues(userLogic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const { trustByUser, sessionBuildHashes } = useValues(notebookWidgetTrustLogic)
@@ -29,11 +29,11 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
     const session = useContext(WidgetFrameSessionContext)(props.nodeId, versionId)
     const previousVersion = useRef(versionId)
     useEffect(() => {
-        if (versionId && previousVersion.current !== versionId) {
+        if (!props.versionId && versionId && previousVersion.current !== versionId) {
             session.refreshVersionBindings?.()
         }
         previousVersion.current = versionId
-    }, [versionId, session.refreshVersionBindings])
+    }, [versionId, props.versionId, session.refreshVersionBindings])
     const inputNames = session.canvas?.inputs.map(({ name }) => name).sort() ?? []
     const frames = status?.frame_names ?? []
     const inputScope = JSON.stringify([
@@ -59,7 +59,7 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
     }
     if (error) {
         return (
-            <LemonBanner type="error" action={{ children: 'Retry', onClick: loadStatus }}>
+            <LemonBanner type="error" action={{ children: 'Retry', onClick: retryStatus }}>
                 {error}
             </LemonBanner>
         )
@@ -114,7 +114,8 @@ export function NotebookAppWidget(props: NotebookAppWidgetLogicProps): JSX.Eleme
                                     pageOffset,
                                     pageLimit,
                                     runId,
-                                    signal
+                                    signal,
+                                    !props.versionId
                                 )
                             )
                         }}

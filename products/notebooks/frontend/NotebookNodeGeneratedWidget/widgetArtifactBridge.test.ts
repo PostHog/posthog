@@ -233,9 +233,11 @@ describe('widgetArtifactBridge', () => {
                 }
                 jest.advanceTimersByTime(1_000)
             }
-            expect(onSetInput).toHaveBeenCalledTimes(240)
+            expect(onSetInput).toHaveBeenCalledTimes(60)
             expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ ok: false }))
             jest.advanceTimersByTime(60_000)
+            await request('stateSet', '__posthog_notebook_input__:limit')
+            expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true }))
             await request('stateGet', NOTEBOOK_FRAME_KEY_PREFIX + 'pandas_df')
             expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ ok: true, result: frame }))
         } finally {

@@ -1856,6 +1856,7 @@ def read_widget_frame(
     frame_name: str,
     authorize_run: Callable[[NotebookNodeRun], None],
     user: User | None,
+    draft: bool = False,
     version_id: UUID | None = None,
     run_id: UUID | None = None,
     offset: int = 0,
@@ -1871,9 +1872,17 @@ def read_widget_frame(
     source_name = widget_source_name(instance, contract_item)
     bindings = instance.input_bindings if isinstance(instance.input_bindings, dict) else {}
     binding = bindings.get(frame_name)
-    released_source = (
-        published_app_frame_source(notebook, node_id, version.id, frame_name, run_id) if run_id is not None else None
+    app_owned = node_id in notebook_app_widget_ids(notebook)
+    grant = (
+        published_app_frame_source(notebook, node_id, version.id, frame_name, run_id)
+        if not draft and (app_owned or run_id is not None)
+        else None
     )
+    if not draft and app_owned and grant is None:
+        raise WidgetError("This dataframe is not available in the published app.", "frame_not_allowed")
+    released_source = None
+    if grant is not None:
+        released_source, run_id = grant
     node_id_for_frame = released_source or _dataframe_owners(notebook).get(source_name)
     if node_id_for_frame is None:
         raise WidgetConflictError(f'Dataframe "{source_name}" is no longer in this notebook.', "frame_missing")

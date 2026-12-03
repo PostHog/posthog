@@ -1220,80 +1220,84 @@ describe('notebookNodeGeneratedWidgetLogic', () => {
         expect(logic.values.dataRefreshInFlight).toBe(false)
     })
 
-    it('loads the selected version source and queues an improvement from it', async () => {
-        const versionId = '00000000-0000-0000-0000-000000000009'
-        const prepareInsightDataframes = jest.fn().mockResolvedValue(undefined)
-        jest.mocked(notebooksWidgetStatus).mockResolvedValue(
-            status({
-                lifecycle_status: 'ready',
-                current_version_id: versionId,
-                has_versions: true,
-                frame_names: ['points'],
-                input_bindings: { points: { source: 'insight_df' } },
+    it.each(['claude-sonnet-5-5', 'claude-haiku-4-5', 'claude-sonnet-4-6'])(
+        'improves a source generated with %s using an available model',
+        async (model) => {
+            const versionId = '00000000-0000-0000-0000-000000000009'
+            const prepareInsightDataframes = jest.fn().mockResolvedValue(undefined)
+            jest.mocked(notebooksWidgetStatus).mockResolvedValue(
+                status({
+                    lifecycle_status: 'ready',
+                    current_version_id: versionId,
+                    has_versions: true,
+                    frame_names: ['points'],
+                    input_bindings: { points: { source: 'insight_df' } },
+                })
+            )
+            jest.mocked(notebooksWidgetVersions).mockResolvedValue({
+                results: [
+                    {
+                        id: versionId,
+                        parent_version_id: null,
+                        version: 1,
+                        version_operation: 'initial',
+                        prompt_delta: 'Render a globe',
+                        effective_prompt: 'Render a globe',
+                        model,
+                        created_at: '2026-08-26T12:00:00Z',
+                        build_status: 'ready',
+                        artifact_url: null,
+                        frame_names: [],
+                        is_current: true,
+                        security_review: null,
+                        build_hash: null,
+                    },
+                ],
+                count: 1,
+                next: null,
+                previous: null,
+                next_offset: null,
             })
-        )
-        jest.mocked(notebooksWidgetVersions).mockResolvedValue({
-            results: [
-                {
-                    id: versionId,
-                    parent_version_id: null,
-                    version: 1,
-                    version_operation: 'initial',
-                    prompt_delta: 'Render a globe',
-                    effective_prompt: 'Render a globe',
+            jest.mocked(notebooksWidgetSource).mockResolvedValue({ source: 'export default function Widget() {}' })
+            jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status({ lifecycle_status: 'generating' }))
+            logic = notebookNodeGeneratedWidgetLogic({ ...props, prepareInsightDataframes })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.openSourceModal()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(notebooksWidgetStatus).toHaveBeenCalledTimes(2)
+            expect(notebooksWidgetSource).toHaveBeenCalledWith(
+                String(MOCK_TEAM_ID),
+                'notebook-1',
+                'globe',
+                { version_id: versionId },
+                expect.objectContaining({ signal: expect.anything() })
+            )
+            expect(logic.values.source).toBe('export default function Widget() {}')
+            expect(logic.values.sourceModalOpen).toBe(true)
+
+            logic.actions.setSourceChangePrompt('Use a darker background')
+            logic.actions.improveSource()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
+                String(MOCK_TEAM_ID),
+                'notebook-1',
+                'globe',
+                expect.objectContaining({
+                    prompt: 'Use a darker background',
+                    generation_operation: 'improve',
                     model: 'claude-sonnet-5-5',
-                    created_at: '2026-08-26T12:00:00Z',
-                    build_status: 'ready',
-                    artifact_url: null,
-                    frame_names: [],
-                    is_current: true,
-                    security_review: null,
-                    build_hash: null,
-                },
-            ],
-            count: 1,
-            next: null,
-            previous: null,
-            next_offset: null,
-        })
-        jest.mocked(notebooksWidgetSource).mockResolvedValue({ source: 'export default function Widget() {}' })
-        jest.mocked(notebooksWidgetGenerate).mockResolvedValue(status({ lifecycle_status: 'generating' }))
-        logic = notebookNodeGeneratedWidgetLogic({ ...props, prepareInsightDataframes })
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        logic.actions.openSourceModal()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(notebooksWidgetStatus).toHaveBeenCalledTimes(2)
-        expect(notebooksWidgetSource).toHaveBeenCalledWith(
-            String(MOCK_TEAM_ID),
-            'notebook-1',
-            'globe',
-            { version_id: versionId },
-            expect.objectContaining({ signal: expect.anything() })
-        )
-        expect(logic.values.source).toBe('export default function Widget() {}')
-        expect(logic.values.sourceModalOpen).toBe(true)
-
-        logic.actions.setSourceChangePrompt('Use a darker background')
-        logic.actions.improveSource()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(notebooksWidgetGenerate).toHaveBeenCalledWith(
-            String(MOCK_TEAM_ID),
-            'notebook-1',
-            'globe',
-            expect.objectContaining({
-                prompt: 'Use a darker background',
-                generation_operation: 'improve',
-                expected_current_version_id: versionId,
-            }),
-            expect.objectContaining({ signal: expect.anything() })
-        )
-        expect(logic.values.sourceModalOpen).toBe(false)
-        expect(prepareInsightDataframes.mock.calls).toEqual([[['insight_df']], []])
-    })
+                    expected_current_version_id: versionId,
+                }),
+                expect.objectContaining({ signal: expect.anything() })
+            )
+            expect(logic.values.sourceModalOpen).toBe(false)
+            expect(prepareInsightDataframes.mock.calls).toEqual([[['insight_df']], []])
+        }
+    )
 
     it('stops an improvement when a required insight cannot be prepared', async () => {
         const versionId = '00000000-0000-0000-0000-000000000009'

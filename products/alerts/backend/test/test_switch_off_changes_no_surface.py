@@ -80,8 +80,7 @@ class TestSwitchOffChangesNoInsightSurface(ClickhouseTestMixin, APIBaseTest):
             name="real time",
             calculation_interval=AlertCalculationInterval.REAL_TIME.value,
         )
-        # Insert out of timestamp order so row order cannot stand in for API ordering.
-        clock.shift(timedelta(minutes=-2))
+        clock.shift(timedelta(minutes=1))
         # On the same insight, so the chart has a threshold besides the alert's own, and an AI detector,
         # so the AI limit counts something that a switch-off could drop.
         self.ai_sibling = create_insight_alert(

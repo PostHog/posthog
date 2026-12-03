@@ -41,6 +41,7 @@ import { urls } from 'scenes/urls'
 import {
     notebooksWidgetAttach,
     notebooksWidgetCancel,
+    notebooksWidgetDraftFrame,
     notebooksWidgetFrame,
     notebooksWidgetFork,
     notebooksWidgetGenerate,
@@ -452,12 +453,13 @@ export async function loadWidgetFrame(
     offset: number,
     limit: number,
     runId: string | undefined,
-    signal: AbortSignal
+    signal: AbortSignal,
+    draft: boolean = false
 ): Promise<WidgetFrameApi> {
     if (!isSafeWidgetNodeId(nodeId)) {
         throw new Error('This widget has an invalid identifier.')
     }
-    return await notebooksWidgetFrame(
+    return await (draft ? notebooksWidgetDraftFrame : notebooksWidgetFrame)(
         projectId,
         notebookShortId,
         nodeId,
@@ -906,9 +908,6 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     if (!selectedVersion || selectedVersion.id !== selectedVersionId) {
                         return 'Loading the widget version.'
                     }
-                    if (!isWidgetModel(selectedVersion.model)) {
-                        return 'This widget version uses an unavailable model.'
-                    }
                     if (sourceError) {
                         return 'Reload the widget source first.'
                     }
@@ -1344,10 +1343,12 @@ export const notebookNodeGeneratedWidgetLogic: LogicWrapper<notebookNodeGenerate
                     if (values.sourceImprovementDisabledReason) {
                         return
                     }
-                    if (values.selectedVersion && isWidgetModel(values.selectedVersion.model)) {
+                    if (values.selectedVersion) {
                         actions.generateWidget(
                             values.sourceChangePrompt,
-                            values.selectedVersion.model,
+                            isWidgetModel(values.selectedVersion.model)
+                                ? values.selectedVersion.model
+                                : DEFAULT_WIDGET_MODEL,
                             'improve',
                             values.sourceVersionId ?? undefined
                         )

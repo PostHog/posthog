@@ -1739,12 +1739,34 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
                 user=self._current_user(),
                 version_id=query.validated_data.get("version_id"),
                 run_id=query.validated_data.get("run_id"),
+                draft=self.action == "widget_draft_frame",
                 offset=query.validated_data["offset"],
                 limit=query.validated_data["limit"],
             )
         except WidgetError as error:
             return self._widget_error_response(error)
         return Response(WidgetFrameSerializer(result.frame).data)
+
+    @extend_schema(
+        operation_id="notebooks_widget_draft_frame",
+        responses={200: WidgetFrameSerializer, 403: WidgetErrorSerializer, 409: WidgetErrorSerializer},
+        parameters=[
+            OpenApiParameter("node_id", type=OpenApiTypes.STR, location=OpenApiParameter.PATH),
+            OpenApiParameter("frame_name", type=OpenApiTypes.STR, location=OpenApiParameter.PATH),
+            LiveWidgetFrameQuerySerializer,
+        ],
+    )
+    @action(
+        methods=["GET"],
+        url_path="widgets/(?P<node_id>[^/.]+)/draft_frames/(?P<frame_name>[^/.]+)",
+        detail=True,
+        required_scopes=["notebook:write", "query:read"],
+        throttle_classes=[WidgetFrameBurstThrottle, WidgetFrameSustainedThrottle],
+    )
+    def widget_draft_frame(
+        self, request: Request, node_id: str | None = None, frame_name: str | None = None, **kwargs
+    ) -> Response:
+        return self.widget_frame(request, node_id=node_id, frame_name=frame_name, **kwargs)
 
     def safely_get_queryset(self, queryset) -> QuerySet:
         if not self.action.endswith("update"):

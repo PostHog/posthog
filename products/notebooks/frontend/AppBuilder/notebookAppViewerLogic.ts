@@ -141,8 +141,7 @@ async function resolveViewerOutputs(
                     outputs[plan.node_id] = {
                         query: plan.query,
                         result,
-                        generation:
-                            canvas && !force ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
+                        generation: canvas ? frameGeneration(previous, result) : (previous?.generation ?? 0) + 1,
                         widgetSlots: plan.widget_slots ?? [],
                     }
                 },
@@ -180,7 +179,9 @@ export interface notebookAppViewerLogicActions {
         name: string
         value: NotebookVariableValue
     }
-    changeInputs: (changes: Record<string, NotebookVariableValue>) => { changes: Record<string, NotebookVariableValue> }
+    changeInputs: (changes: Record<string, NotebookVariableValue>) => {
+        changes: Record<string, NotebookVariableValue>
+    }
     loadRelease: () => any
     loadReleaseFailure: (
         error: string,
@@ -203,6 +204,9 @@ export interface notebookAppViewerLogicActions {
     ) => {
         error: string
         errorObject?: any
+    }
+    refreshFromCanvas: () => {
+        value: true
     }
     refreshSuccess: (
         results: ViewerResults,
@@ -276,6 +280,7 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
     key((props) => props.sessionId),
     path((key) => ['products', 'notebooks', 'appBuilder', 'notebookAppViewerLogic', key]),
     actions({
+        refreshFromCanvas: true,
         setNativeOutputIds: (ids: string[]) => ({ ids }),
         runPrivateCell: (nodeId: string, cellType: string) => ({ nodeId, cellType }),
         setPrivateCell: (nodeId: string, state: PrivateCellState) => ({ nodeId, state }),
@@ -432,6 +437,14 @@ export const notebookAppViewerLogic = kea<notebookAppViewerLogicType>([
         ],
     }),
     listeners(({ actions, props, values, cache }) => ({
+        refreshFromCanvas: () => {
+            const now = performance.now()
+            if (values.resultsLoading || now - (cache.lastCanvasRefresh ?? -Infinity) < 10_000) {
+                return
+            }
+            cache.lastCanvasRefresh = now
+            actions.refresh(!values.dirty)
+        },
         runPrivateCell: async ({ nodeId, cellType }) => {
             const { release, variables, privateCells } = values
             if (!release) {

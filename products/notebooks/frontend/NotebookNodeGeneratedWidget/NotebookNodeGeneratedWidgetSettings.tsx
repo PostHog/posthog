@@ -29,7 +29,7 @@ import { NotebookWidgetBetaNotice } from './NotebookWidgetBetaNotice'
 import { NotebookWidgetGenerationCost } from './NotebookWidgetGenerationCost'
 import { NotebookWidgetGenerationModal } from './NotebookWidgetGenerationModal'
 import { NotebookWidgetSourceModal } from './NotebookWidgetSourceModal'
-import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, useWidgetModelOptions } from './widgetModels'
+import { DEFAULT_WIDGET_MODEL, DEFAULT_WIDGET_PROMPT, isWidgetModel, useWidgetModelOptions } from './widgetModels'
 import { useWidgetControlVariables, widgetControlNames } from './widgetNotebookControls'
 
 export function NotebookNodeGeneratedWidgetSettings({
@@ -42,7 +42,8 @@ export function NotebookNodeGeneratedWidgetSettings({
     const { currentTeamId } = useValues(teamLogic)
     const variables = useWidgetControlVariables(notebookLogic, isEditable)
     const controlNames = widgetControlNames(attributes.variableControls)
-    const modelOptions = useWidgetModelOptions(attributes.model)
+    const model = isWidgetModel(attributes.model) ? attributes.model : DEFAULT_WIDGET_MODEL
+    const modelOptions = useWidgetModelOptions(model)
     const logicProps: NotebookNodeGeneratedWidgetLogicProps = {
         projectId: currentTeamId,
         notebookShortId: notebookLogic.props.shortId,
@@ -51,7 +52,7 @@ export function NotebookNodeGeneratedWidgetSettings({
         reusableVersionId: typeof attributes.version === 'string' ? attributes.version : undefined,
         inputBindings: attributes.inputs,
         prompt: attributes.prompt ?? '',
-        model: attributes.model ?? DEFAULT_WIDGET_MODEL,
+        model,
         isEditable,
         prepareInsightDataframes: (names) => prepareNotebookInsightDataframes(notebookLogic, names),
         persistNotebook: async (): Promise<void> => {
@@ -224,7 +225,7 @@ export function NotebookNodeGeneratedWidgetSettings({
                         <LemonLabel htmlFor={modelId}>Model</LemonLabel>
                         <LemonSelect
                             id={modelId}
-                            value={attributes.model ?? DEFAULT_WIDGET_MODEL}
+                            value={model}
                             options={modelOptions}
                             onChange={(model) => updateAttributes({ model })}
                             fullWidth
@@ -391,9 +392,7 @@ export function NotebookNodeGeneratedWidgetSettings({
                     <>
                         <LemonButton
                             type="primary"
-                            onClick={() =>
-                                generateWidget(initialPrompt, attributes.model ?? DEFAULT_WIDGET_MODEL, 'initial')
-                            }
+                            onClick={() => generateWidget(initialPrompt, model, 'initial')}
                             loading={generationRequestLoading}
                             disabledReason={!isEditable ? 'You need edit access to generate a widget.' : undefined}
                         >

@@ -10,6 +10,7 @@ export const NOTEBOOK_FRAME_KEY_PREFIX = '__posthog_notebook_frame__:'
 const CANVAS_INPUT_KEY_PREFIX = '__posthog_notebook_input__:'
 const MAX_CONCURRENT_REQUESTS = 8
 const MAX_TOTAL_REQUESTS = 200
+const MAX_TOTAL_COMMANDS = 60
 const MAX_TOTAL_MESSAGES = MAX_TOTAL_REQUESTS + 16
 const MAX_TOTAL_RESPONSE_BYTES = 32 * 1024 * 1024
 const MAX_REQUEST_KEY_LENGTH = 8 * 1024
@@ -111,6 +112,7 @@ export function createWidgetHostMessageRouter(
 ): WidgetHostMessageRouter {
     let activeRequests = 0
     let totalRequests = 0
+    let totalCommands = 0
     let totalMessages = 0
     let totalResponseBytes = 0
     let readWindowStart = performance.now()
@@ -160,6 +162,7 @@ export function createWidgetHostMessageRouter(
             }
             if (now - readWindowStart >= 60_000) {
                 totalRequests = 0
+                totalCommands = 0
                 totalResponseBytes = 0
                 readWindowStart = now
             }
@@ -223,7 +226,11 @@ export function createWidgetHostMessageRouter(
             typeof (message.payload as { key?: unknown }).key === 'string'
                 ? (message.payload as { key: string }).key
                 : null
+        if (message.method === 'stateSet') {
+            totalCommands += 1
+        }
         if (
+            (message.method === 'stateSet' && totalCommands > MAX_TOTAL_COMMANDS) ||
             (message.method === 'stateGet' &&
                 (totalRequests > MAX_TOTAL_REQUESTS || totalResponseBytes >= MAX_TOTAL_RESPONSE_BYTES)) ||
             activeRequests >= MAX_CONCURRENT_REQUESTS ||

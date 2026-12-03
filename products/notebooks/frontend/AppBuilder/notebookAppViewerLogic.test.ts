@@ -2,6 +2,7 @@ jest.unmock('lib/utils/concurrencyController')
 
 import { waitFor } from '@testing-library/react'
 import { decodeParams } from 'kea-router'
+import { expectLogic } from 'kea-test-utils'
 
 import api from 'lib/api'
 import { promiseResolveReject } from 'lib/utils/async'
@@ -190,7 +191,7 @@ describe('published viewer refreshes', () => {
         }
     })
 
-    it('keeps identical canvas results stable on input changes but renews them on explicit refresh', async () => {
+    it('keeps unchanged canvas frames stable and bounds canvas refresh commands', async () => {
         const weeks = { name: 'weeks', type: 'number', value: 1 }
         jest.spyOn(notebookApi, 'notebooksAppReleaseRetrieve').mockResolvedValue({
             revision: 1,
@@ -223,7 +224,13 @@ describe('published viewer refreshes', () => {
                 matches_defaults: request.variables[0].value === 1,
             },
         ])
-        jest.spyOn(queryRunner, 'performQuery').mockResolvedValue({ columns: ['count'], results: [[7]] })
+        let count = 7
+        jest.spyOn(queryRunner, 'performQuery').mockImplementation(async () => ({
+            columns: ['count'],
+            results: [[count]],
+        }))
+        let now = 0
+        jest.spyOn(performance, 'now').mockImplementation(() => now)
         const viewer = notebookAppViewerLogic({ project: '1', shortId: 'totals', sessionId: 'canvas-refresh' })
         const unmount = viewer.mount()
         try {
@@ -232,8 +239,15 @@ describe('published viewer refreshes', () => {
             await waitFor(() => expect(viewer.values.results?.variables).toEqual([{ ...weeks, value: 2 }]))
             expect(viewer.values.results?.outputs.totals.generation).toBe(1)
 
-            viewer.actions.refresh(true)
+            await expectLogic(viewer, () => viewer.actions.refreshFromCanvas()).toFinishAllListeners()
+            expect(viewer.values.results?.outputs.totals.generation).toBe(1)
+            count = 8
+            await expectLogic(viewer, () => viewer.actions.refreshFromCanvas()).toFinishAllListeners()
+            expect(viewer.values.results?.outputs.totals.result?.results).toEqual([[7]])
+            now = 10_000
+            viewer.actions.refreshFromCanvas()
             await waitFor(() => expect(viewer.values.results?.outputs.totals.generation).toBe(2))
+            expect(viewer.values.results?.outputs.totals.result?.results).toEqual([[8]])
         } finally {
             unmount()
         }

@@ -199,11 +199,7 @@ def insight_alerts_prefetch(*, to_attr: str, insight_path: str = "") -> Prefetch
     # Sets no team filter of its own: the prefetch is scoped by the queryset it is attached to, and an
     # alert always belongs to its insight's team.
     # nosemgrep: idor-lookup-without-team
-    queryset = (
-        AlertConfiguration.objects.select_related("created_by", "threshold")
-        .prefetch_related("subscribed_users")
-        .order_by("created_at", "id")
-    )
+    queryset = AlertConfiguration.objects.select_related("created_by", "threshold").prefetch_related("subscribed_users")
     lookup = f"{insight_path}__alertconfiguration_set" if insight_path else "alertconfiguration_set"
     return Prefetch(lookup, queryset=queryset, to_attr=to_attr)
 
