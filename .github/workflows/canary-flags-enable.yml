@@ -82,7 +82,7 @@ jobs:
             - name: Get app token for team membership check
               id: app-token
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_PRIVATE_KEY }}
@@ -316,7 +316,7 @@ jobs:
               id: charts_token
               if: github.event_name == 'pull_request' && github.event.action == 'synchronize'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
@@ -500,7 +500,7 @@ jobs:
               id: app-token
               if: (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch') && steps.pr_info.outputs.should_proceed == 'true'
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_APP_ID }}
                   private-key: ${{ secrets.GH_APP_POSTHOG_ASSIGN_REVIEWERS_PRIVATE_KEY }}
@@ -718,7 +718,7 @@ jobs:
         steps:
             - name: Check Out Repo
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/checkout@v6.0.2
+              uses: actions/checkout@v6.1.0
               with:
                   ref: ${{ needs.preflight.outputs.pr_head_sha }}
                   sparse-checkout: |
@@ -740,11 +740,11 @@ jobs:
 
             - name: Set up Depot CLI
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: depot/setup-action@v1.7.1
+              uses: depot/setup-action@v1.7.2
 
             - name: Login to ghcr.io
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/login-action@v4.1.0
+              uses: docker/login-action@v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -755,7 +755,7 @@ jobs:
             # The charts canary pulls it from there. ECR replication copies it to eu-central-1.
             - name: Configure AWS credentials for the shared-services ECR
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/configure-aws-credentials@v6.1.0
+              uses: aws-actions/configure-aws-credentials@v6.3.0
               with:
                   role-to-assume: ${{ secrets.AWS_ECR_SHARED_SERVICES_POSTHOG_PRS_PUBLISH_IAM_ROLE }}
                   aws-region: us-east-1
@@ -763,11 +763,11 @@ jobs:
             - name: Login to the shared-services ECR
               id: ecr
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: aws-actions/amazon-ecr-login@v2.1.2
+              uses: aws-actions/amazon-ecr-login@v2.2.0
 
             - name: Set up Docker Buildx
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: docker/setup-buildx-action@v4.0.0
+              uses: docker/setup-buildx-action@v4.4.1
 
             - name: Retrieve sccache configuration
               id: sccache
@@ -779,7 +779,7 @@ jobs:
             - name: Build and push feature-flags image
               id: docker_build
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: depot/build-push-action@v1.17.0
+              uses: depot/build-push-action@v1.19.0
               with:
                   project: vglf58qgzw
                   context: ./rust/
@@ -802,7 +802,7 @@ jobs:
             - name: Get deployer token
               id: deployer
               # nosemgrep: yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag
-              uses: actions/create-github-app-token@v3.1.1
+              uses: actions/create-github-app-token@v3.4.0
               with:
                   client-id: ${{ secrets.GH_APP_CHARTS_DEPLOYER_APP_ID }}
                   private-key: ${{ secrets.GH_APP_CHARTS_DEPLOYER_PRIVATE_KEY }}
