@@ -17,6 +17,7 @@ from products.ai_observability.backend.logic.traces.trace_metrics import (
     TileStatus,
     bucket_size_for,
     bucket_starts,
+    last_bucket_partial,
     previous_window,
     tiles_of,
 )
@@ -242,6 +243,80 @@ def test_bucket_starts_cover_the_window() -> None:
         datetime(2026, 9, 1, 12, tzinfo=UTC),
         datetime(2026, 9, 1, 13, tzinfo=UTC),
     ]
+
+
+@parameterized.expand(
+    [
+        (
+            "relative_daily_range_ending_mid_day",
+            datetime(2026, 9, 1, 14, 30, tzinfo=UTC) - timedelta(days=7),
+            datetime(2026, 9, 1, 14, 30, tzinfo=UTC),
+            True,
+        ),
+        (
+            "absolute_range_ending_on_the_last_microsecond_of_a_local_day",
+            datetime(2026, 8, 26, tzinfo=ZoneInfo("America/Los_Angeles")),
+            datetime(2026, 9, 1, 23, 59, 59, 999999, tzinfo=ZoneInfo("America/Los_Angeles")),
+            False,
+        ),
+        (
+            "hourly_range_ending_mid_hour",
+            datetime(2026, 9, 1, 13, 30, tzinfo=UTC),
+            datetime(2026, 9, 1, 14, 30, tzinfo=UTC),
+            True,
+        ),
+        (
+            "hourly_range_ending_on_the_last_microsecond_of_an_hour",
+            datetime(2026, 9, 1, 13, 0, tzinfo=UTC),
+            datetime(2026, 9, 1, 14, 59, 59, 999999, tzinfo=UTC),
+            False,
+        ),
+        (
+            "hourly_range_ending_in_the_repeated_hour_on_its_first_pass",
+            datetime(2026, 10, 24, 22, 30, tzinfo=UTC).astimezone(ZoneInfo("Europe/Madrid")),
+            datetime(2026, 10, 25, 0, 30, tzinfo=UTC).astimezone(ZoneInfo("Europe/Madrid")),
+            True,
+        ),
+        (
+            "daily_range_ending_on_the_last_microsecond_of_a_25_hour_day",
+            datetime(2026, 10, 23, tzinfo=ZoneInfo("Europe/Madrid")),
+            datetime(2026, 10, 25, 23, 59, 59, 999999, tzinfo=ZoneInfo("Europe/Madrid")),
+            False,
+        ),
+        (
+            "daily_range_ending_mid_day_after_spring_forward",
+            datetime(2026, 3, 25, tzinfo=ZoneInfo("Europe/Madrid")),
+            datetime(2026, 3, 29, 12, 0, tzinfo=ZoneInfo("Europe/Madrid")),
+            True,
+        ),
+        (
+            "empty_window_on_a_bucket_boundary",
+            datetime(2026, 9, 1, 10, tzinfo=UTC),
+            datetime(2026, 9, 1, 10, tzinfo=UTC),
+            False,
+        ),
+    ]
+)
+def test_last_bucket_partial(_name: str, start: datetime, end: datetime, expected: bool) -> None:
+    window = TraceWindow(start=start, end=end)
+    size = bucket_size_for(window)
+    assert (
+        last_bucket_partial(window, size, bucket_starts(window, size), now=datetime(2030, 1, 1, tzinfo=UTC)) is expected
+    )
+
+
+@parameterized.expand(
+    [
+        ("range_ending_today_while_today_is_filling", datetime(2026, 9, 1, 12, tzinfo=UTC), True),
+        ("range_ending_today_read_after_today_ended", datetime(2026, 9, 2, tzinfo=UTC), False),
+    ]
+)
+def test_last_bucket_partial_holds_data_only_up_to_now(_name: str, now: datetime, expected: bool) -> None:
+    window = TraceWindow(
+        start=datetime(2026, 8, 26, tzinfo=UTC), end=datetime(2026, 9, 1, 23, 59, 59, 999999, tzinfo=UTC)
+    )
+    size = bucket_size_for(window)
+    assert last_bucket_partial(window, size, bucket_starts(window, size), now=now) is expected
 
 
 def test_day_buckets_start_at_midnight_in_the_window_zone_across_dst() -> None:
