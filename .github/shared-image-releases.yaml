@@ -698,7 +698,6 @@ filters:
         - posthog/taxonomy/dynamic_properties.py
         - posthog/session_recordings/__init__.py
         - products/session_replay/backend/utils.py
-        - products/session_replay/backend/constants.py
         - 'products/session_replay/backend/queries/**'
         - 'products/session_replay/backend/models/**'
         - products/session_replay/backend/__init__.py
