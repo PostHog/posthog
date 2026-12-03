@@ -2,12 +2,12 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { router } from 'kea-router'
 
 import { LemonDialog } from '@posthog/lemon-ui'
 
-import api, { ApiConfig } from 'lib/api'
+import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -46,35 +46,19 @@ const createKeys = (count: number): ProjectSecretAPIKeyApi[] =>
         ai_credential: null,
     }))
 
-// An HTTP fake of the key endpoint per team ID. It accepts only the fields the API takes.
-const useKeyEndpoint = (
-    keysByTeam: Record<number, ProjectSecretAPIKeyApi[]>
-): Record<number, ProjectSecretAPIKeyApi[]> => {
+// An HTTP fake of the key endpoint. Like the serializer, it keeps only the label and scopes of a new key.
+const useKeyEndpoint = (keys: ProjectSecretAPIKeyApi[]): void => {
     useMocks({
-        get: {
-            '/api/projects/:team_id/project_secret_api_keys': ({ params }) => ({
-                results: keysByTeam[Number(params.team_id)] ?? [],
-            }),
-        },
+        get: { '/api/projects/:team_id/project_secret_api_keys': () => ({ results: keys }) },
         post: {
-            '/api/projects/:team_id/project_secret_api_keys': async ({ params, request }) => {
-                const body = (await request.json()) as Record<string, unknown>
-                if (Object.keys(body).sort().join() !== 'label,scopes') {
-                    return [400, { attr: null, detail: `Unexpected fields: ${Object.keys(body).join(', ')}` }]
-                }
-                const key = {
-                    ...createKeys(1)[0],
-                    id: 'created',
-                    label: body.label as string,
-                    scopes: body.scopes as ProjectSecretAPIKeyApi['scopes'],
-                }
-                const teamId = Number(params.team_id)
-                keysByTeam[teamId] = [...(keysByTeam[teamId] ?? []), key]
+            '/api/projects/:team_id/project_secret_api_keys': async ({ request }) => {
+                const { label, scopes } = (await request.json()) as Pick<ProjectSecretAPIKeyApi, 'label' | 'scopes'>
+                const key = { ...createKeys(1)[0], id: 'created', label, scopes }
+                keys.push(key)
                 return [201, key]
             },
         },
     })
-    return keysByTeam
 }
 
 describe('<ProjectSecretAPIKeys />', () => {
@@ -219,29 +203,6 @@ describe('<ProjectSecretAPIKeys />', () => {
         }
     })
 
-    it('lists and creates keys in the active environment when its project ID differs', async () => {
-        const environmentId = MOCK_DEFAULT_TEAM.id
-        const projectId = ApiConfig.getCurrentProjectId()
-        ApiConfig.setCurrentProjectId(environmentId + 1)
-        const keysByTeam = useKeyEndpoint({
-            [environmentId]: [{ ...createKeys(1)[0], label: 'Environment key' }],
-            [environmentId + 1]: [{ ...createKeys(1)[0], label: 'Parent project key' }],
-        })
-        try {
-            logic.unmount()
-            router.actions.push(urls.settings('project-secret-api-keys'), { preset: 'transactional_email' })
-            logic.mount()
-            render(<ProjectSecretAPIKeys />)
-
-            await waitFor(() => expect(screen.getByText('Environment key')).toBeInTheDocument())
-            fireEvent.click(screen.getByText('Create key'))
-            await waitFor(() => expect(keysByTeam[environmentId]).toHaveLength(2))
-            expect(keysByTeam[environmentId + 1].map(({ label }) => label)).toEqual(['Parent project key'])
-        } finally {
-            ApiConfig.setCurrentProjectId(projectId)
-        }
-    })
-
     const keysUrl = urls.settings('project-secret-api-keys')
 
     it.each([
@@ -252,6 +213,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
             expectsDialog: true,
         },
         {
@@ -261,6 +223,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
             expectsDialog: false,
         },
         {
@@ -270,6 +233,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Member,
             keyCount: 0,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
             expectsDialog: false,
         },
         {
@@ -279,6 +243,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: MAX_PROJECT_API_KEYS_PER_PROJECT,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
             expectsDialog: false,
         },
         {
@@ -288,6 +253,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: urls.settings('project'),
+            inChildEnvironment: false,
             expectsDialog: false,
         },
         {
@@ -297,6 +263,7 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
             expectsDialog: true,
         },
         {
@@ -306,14 +273,29 @@ describe('<ProjectSecretAPIKeys />', () => {
             level: OrganizationMembershipLevel.Admin,
             keyCount: 0,
             visitBeforeKeysLoad: null,
+            inChildEnvironment: false,
+            expectsDialog: false,
+        },
+        {
+            description: 'leaves the page as it is in a legacy child environment',
+            path: keysUrl,
+            preset: 'transactional_email',
+            level: OrganizationMembershipLevel.Admin,
+            keyCount: 0,
+            visitBeforeKeysLoad: null,
+            inChildEnvironment: true,
             expectsDialog: false,
         },
     ])(
         '$description from a ?preset= link',
-        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, expectsDialog }) => {
+        async ({ path, preset, level, keyCount, visitBeforeKeysLoad, inChildEnvironment, expectsDialog }) => {
             logic.unmount()
-            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, effective_membership_level: level })
-            useKeyEndpoint({ [MOCK_DEFAULT_TEAM.id]: createKeys(keyCount) })
+            teamLogic.actions.loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                project_id: MOCK_DEFAULT_TEAM.id + (inChildEnvironment ? 1 : 0),
+                effective_membership_level: level,
+            })
+            useKeyEndpoint(createKeys(keyCount))
             router.actions.push(path, { preset })
             logic.mount()
             if (visitBeforeKeysLoad) {

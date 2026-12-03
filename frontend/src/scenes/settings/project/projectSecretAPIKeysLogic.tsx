@@ -466,10 +466,13 @@ export const projectSecretAPIKeysLogic = kea<projectSecretAPIKeysLogicType>([
             router.actions.replace(router.values.location.pathname, searchParams, router.values.hashParams)
 
             const preset = values.availablePresets.find(({ value }) => value === presetValue)
-            const isAdmin =
-                isAuthenticatedTeam(values.currentTeam) &&
-                (values.currentTeam.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin
-            if (!preset || !isAdmin || values.createKeyDisabledReason || values.editingKeyId) {
+            const team = values.currentTeam
+            const canCreateHere =
+                isAuthenticatedTeam(team) &&
+                (team.effective_membership_level ?? 0) >= TeamMembershipLevel.Admin &&
+                // Key requests go to the project's ID, so a legacy child environment would get its parent's key.
+                team.id === team.project_id
+            if (!preset || !canCreateHere || values.createKeyDisabledReason || values.editingKeyId) {
                 return
             }
             actions.setEditingKeyId('new')
