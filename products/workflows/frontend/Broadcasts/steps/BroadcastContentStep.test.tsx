@@ -33,7 +33,12 @@ const ADOPTABLE: WorkflowEmailSandboxStatusApi = {
 } as WorkflowEmailSandboxStatusApi
 const VERIFIED_SENDER = { id: 3, kind: 'email', display_name: 'team@example.com', config: { verified: true } }
 const TEST_EVENTS = ['workflows sandbox test sent', 'workflows test email sent']
-const SAVED_DRAFT = { id: 'broadcast-1', status: 'draft', actions: [] }
+const SAVED_DRAFT = {
+    id: 'broadcast-1',
+    status: 'draft',
+    actions: [],
+    variables: [{ key: 'coupon', type: 'string', label: 'Coupon', default: 'WELCOME10' }],
+}
 const NEW_SENDER_ID = 42
 const SENDER_EMAIL = 'hello@mail.acme.com'
 
@@ -142,6 +147,12 @@ describe('BroadcastContentStep', () => {
                         email_sending_suspension_reason: '',
                     },
                 },
+                patch: {
+                    '/api/projects/:team_id/hog_flows/broadcast-1/': async ({ request }) => [
+                        200,
+                        { ...SAVED_DRAFT, ...((await request.json()) as object) },
+                    ],
+                },
                 post: {
                     '/api/projects/:team_id/workflow_email_sandbox/provision/': async () => {
                         provisioned++
@@ -164,8 +175,12 @@ describe('BroadcastContentStep', () => {
             cc: 'boss@example.com',
         }
 
-        const openDraftFrom = async (source: string, draft: 'new' | 'saved' = 'new'): Promise<void> => {
-            userLogic.actions.loadUserSuccess(MOCK_DEFAULT_USER)
+        const openDraftFrom = async (
+            source: string,
+            draft: 'new' | 'saved' = 'new',
+            user = MOCK_DEFAULT_USER
+        ): Promise<void> => {
+            userLogic.actions.loadUserSuccess(user)
             if (draft === 'new') {
                 const wizard = broadcastWizardLogic({ id: 'new' })
                 wizard.mount()
@@ -190,6 +205,7 @@ describe('BroadcastContentStep', () => {
                 outcome: 'accepted',
                 draft: 'new' as const,
                 execResult: { status: 'accepted' },
+                variables: {},
                 shown: /Sent from the PostHog test sender/,
                 domainPrompt: true,
                 events: [
@@ -212,6 +228,7 @@ describe('BroadcastContentStep', () => {
                 outcome: 'skipped',
                 draft: 'new' as const,
                 execResult: { status: 'skipped', reason: 'not_member' },
+                variables: {},
                 shown: /only delivers to verified members of your organization/,
                 domainPrompt: false,
                 events: [
@@ -225,6 +242,7 @@ describe('BroadcastContentStep', () => {
                 outcome: 'accepted from a saved draft',
                 draft: 'saved' as const,
                 execResult: { status: 'accepted' },
+                variables: { coupon: 'WELCOME10' },
                 shown: /Sent from the PostHog test sender/,
                 domainPrompt: true,
                 events: [
@@ -245,7 +263,7 @@ describe('BroadcastContentStep', () => {
             },
         ])(
             'sends the signed-in person a test and reports it when $outcome',
-            async ({ draft, execResult, shown, domainPrompt, events }) => {
+            async ({ draft, execResult, variables, shown, domainPrompt, events }) => {
                 useMocks(boundary({ execResult }))
                 jest.mocked(posthog.capture).mockClear()
                 await openDraftFrom('survey_respondents', draft)
@@ -258,7 +276,8 @@ describe('BroadcastContentStep', () => {
                 )
                 expect(provisioned).toBe(1)
                 expect(submitted).toHaveLength(1)
-                const [{ configuration, current_action_id }] = submitted
+                const [{ configuration, current_action_id, globals }] = submitted
+                expect(globals.variables).toEqual(variables)
                 expect(configuration.origin_product).toBeUndefined()
                 expect(configuration.actions.find((action: any) => action.id === current_action_id)).toMatchObject({
                     type: 'email_sandbox',
@@ -339,6 +358,21 @@ describe('BroadcastContentStep', () => {
                 subject: EMAIL.subject,
                 html: EMAIL.html,
             })
+        })
+
+        it('offers no test to an account address the template engine would rewrite', async () => {
+            useMocks(boundary())
+            await openDraftFrom('survey_respondents', 'new', {
+                ...MOCK_DEFAULT_USER,
+                email: "{{'teammate'|downcase}}@example.com",
+            })
+
+            const button = (await screen.findByText('Send me a test')).closest('button') as HTMLElement
+            expect(button).toHaveAttribute('aria-disabled', 'true')
+            await userEvent.click(button)
+
+            expect(provisioned).toBe(0)
+            expect(submitted).toHaveLength(0)
         })
 
         it('reads no test sender status with a verified sender', async () => {

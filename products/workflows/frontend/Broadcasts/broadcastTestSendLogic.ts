@@ -356,7 +356,11 @@ export const broadcastTestSendLogic = kea<broadcastTestSendLogicType>([
                 if (!email.html && !email.text) {
                     return 'Add email content first'
                 }
-                return user?.email ? undefined : 'Your account has no email address'
+                if (!user?.email) {
+                    return 'Your account has no email address'
+                }
+                // The test step renders the recipient as Liquid, so an address with {{ or {% could render as a different address.
+                return /\{[{%]/.test(user.email) ? "A test can't go to an email address with {{ or {% in it" : undefined
             },
         ],
         // Only vouches for the email as it was tested. Any later change, typed or from another editor, clears it.
