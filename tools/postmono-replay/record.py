@@ -471,8 +471,6 @@ class EvidenceBuilder:
 
     def links(self, changed: list[str]) -> dict[str, Any]:
         """The links evidence of the checkout, trimmed to the pairs whose target a changed path touches."""
-        if not LINKS_READER.exists():
-            raise RecordError(f"{LINKS_READER.relative_to(REPO_ROOT)} is missing, so no links evidence can be written")
         out = self.checkout.path.parent / "links.json"
         command = ["uv", "run", "--no-project", str(LINKS_READER), "--root", str(self.checkout.path), "--out", str(out)]
         run([*command, *(f"--under={directory}" for directory in LINKED_DIRECTORIES)], cwd=self.checkout.path)
