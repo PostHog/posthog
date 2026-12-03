@@ -15,6 +15,8 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
     // The email leaves out a thumbnail it can't link to, so the canvas does too.
     const thumbnail = safeImage(videoThumbnail(attrs))
     const [failed, setFailed] = useState<string | null>(null)
+    // A Liquid thumbnail only becomes an address when the email is sent, so the canvas can't load it.
+    const onError = (): void => setFailed(/^\s*\{[{%]/.test(thumbnail) ? null : thumbnail)
     const padding = style.padding ?? { top: 8, right: 0, bottom: 8, left: 0 }
     const align = style.textAlign ?? 'center'
     const blockSelected = selected && editor.state.selection instanceof NodeSelection
@@ -43,9 +45,11 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         <span>
                             {failed && failed === thumbnail
                                 ? "This thumbnail couldn't be loaded. Recipients may not see it either."
-                                : attrs.url
-                                  ? 'Choose a thumbnail in the block’s settings. Only YouTube links get one automatically.'
-                                  : 'Add a video link in the block’s settings'}
+                                : attrs.thumbnail.trim()
+                                  ? 'Enter a full image link for the thumbnail in the block’s settings.'
+                                  : attrs.url
+                                    ? 'Choose a thumbnail in the block’s settings. Only YouTube links get one automatically.'
+                                    : 'Add a video link in the block’s settings'}
                         </span>
                     </div>
                 ) : attrs.playButton ? (
@@ -58,7 +62,7 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         }}
                     >
                         {/* A background image has no error event, so a hidden copy reports a thumbnail that won't load. */}
-                        <img src={thumbnail} alt="" hidden onError={() => setFailed(thumbnail)} />
+                        <img src={thumbnail} alt="" hidden onError={onError} />
                         <img
                             src={playButtonUrl()}
                             alt=""
@@ -68,13 +72,7 @@ export function EmailVideoBlockView({ node, selected, editor }: NodeViewProps): 
                         />
                     </div>
                 ) : (
-                    <img
-                        src={thumbnail}
-                        alt={attrs.alt}
-                        draggable={false}
-                        style={frameStyle}
-                        onError={() => setFailed(thumbnail)}
-                    />
+                    <img src={thumbnail} alt={attrs.alt} draggable={false} style={frameStyle} onError={onError} />
                 )}
             </div>
         </NodeViewWrapper>
