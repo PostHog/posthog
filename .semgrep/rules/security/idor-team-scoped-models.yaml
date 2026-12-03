@@ -203,8 +203,6 @@ rules:
                               |EvaluationContext
                               |Edge
                               |Endpoint
-                              |EnterpriseEventDefinition
-                              |EnterprisePropertyDefinition
                               |EventDefinitionMetadata
                               |EventFilterConfig
                               |EventFilterPipelineOverride
@@ -781,8 +779,6 @@ rules:
                         |EvaluationContext
                         |Edge
                         |Endpoint
-                        |EnterpriseEventDefinition
-                        |EnterprisePropertyDefinition
                         |EventDefinitionMetadata
                         |EventFilterConfig
                         |EventFilterPipelineOverride
