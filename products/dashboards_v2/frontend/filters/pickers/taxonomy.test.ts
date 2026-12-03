@@ -1,4 +1,4 @@
-import { type TaxonomyItem, formatCount, formatShare, rankKind } from './taxonomy'
+import { type TaxonomyItem, countUnitFor, formatCount, formatShare, rankKind } from './taxonomy'
 
 const item = (key: string, extra: Partial<TaxonomyItem> = {}): TaxonomyItem => ({ key, label: key, ...extra })
 
@@ -55,4 +55,14 @@ describe('formatCount', () => {
         [34_000, '34k'],
         [1_200_000, '1.2M'],
     ])('%s reads %s', (count, text) => expect(formatCount(count)).toBe(text))
+})
+
+describe('countUnitFor', () => {
+    const people = { one: 'person', other: 'people' }
+
+    it.each([
+        [0, 'people'],
+        [1, 'person'],
+        [2, 'people'],
+    ])('%s reads %s', (count, unit) => expect(countUnitFor(people, count)).toBe(unit))
 })

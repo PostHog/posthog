@@ -27,6 +27,7 @@ import {
     type TaxonomyValue,
     type TaxonomyValueType,
     type TaxonomyValuesLoader,
+    countUnitFor,
     formatCount,
     formatShare,
     rankKind,
@@ -221,7 +222,7 @@ export function TaxonomyPicker({
                 {item.count !== undefined && (
                     <span className="TaxonomyPicker__rowCount">
                         {formatCount(item.count)}
-                        {kind.countUnit && !compact ? ` ${kind.countUnit}` : ''}
+                        {kind.countUnit && !compact ? ` ${countUnitFor(kind.countUnit, item.count)}` : ''}
                     </span>
                 )}
             </button>
@@ -472,7 +473,7 @@ function Details({
             )}
             {item.count !== undefined && (
                 <div className="TaxonomyPicker__detailsMeta">
-                    {item.count.toLocaleString()} {kind?.countUnit ?? ''}
+                    {item.count.toLocaleString()} {kind?.countUnit ? countUnitFor(kind.countUnit, item.count) : ''}
                 </div>
             )}
             {loadValues && (

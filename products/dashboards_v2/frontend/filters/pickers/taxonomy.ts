@@ -17,7 +17,7 @@ export type TaxonomyKind = {
     /** With no search, the items to suggest, most useful first. With a search, every item whose name matches. */
     load: (search: string, signal: AbortSignal) => Promise<TaxonomyItem[]>
     shareOf?: string
-    countUnit?: string
+    countUnit?: { one: string; other: string }
 }
 
 export type TaxonomyPick = { kind: string; item: TaxonomyItem }
@@ -78,6 +78,10 @@ export function formatShare(share: number): string {
         return '<1%'
     }
     return `${Math.round(share * 100)}%`
+}
+
+export function countUnitFor(unit: { one: string; other: string }, count: number): string {
+    return count === 1 ? unit.one : unit.other
 }
 
 export function formatCount(count: number): string {

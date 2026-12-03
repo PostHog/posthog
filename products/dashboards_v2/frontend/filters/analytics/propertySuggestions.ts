@@ -150,7 +150,7 @@ const COHORT_KIND: TaxonomyKind = {
     label: 'Cohorts',
     shortLabel: 'Cohorts',
     icon: 'cohort',
-    countUnit: 'people',
+    countUnit: { one: 'person', other: 'people' },
     load: cohorts,
 }
 

@@ -84,7 +84,13 @@ export function storyKinds({ delayMs = 0, cohorts = true } = {}): TaxonomyKind[]
         ...(cohorts
             ? [
                   kind(
-                      { id: 'cohort', label: 'Cohorts', shortLabel: 'Cohorts', icon: 'cohort', countUnit: 'people' },
+                      {
+                          id: 'cohort',
+                          label: 'Cohorts',
+                          shortLabel: 'Cohorts',
+                          icon: 'cohort',
+                          countUnit: { one: 'person', other: 'people' },
+                      },
                       COHORTS,
                       delayMs
                   ),
