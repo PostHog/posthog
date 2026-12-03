@@ -865,6 +865,9 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     const verb = next ? 'enable' : 'disable'
                     lemonToast.error(`Failed to ${verb} scanner${error.detail ? `: ${error.detail}` : ''}`)
                     actions.toggleEnabledFailure()
+                } finally {
+                    // A status read that began while the write ran is older than it, so it must lose too.
+                    cache.statusWrites = (cache.statusWrites ?? 0) + 1
                 }
             },
 
@@ -885,9 +888,10 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                     ) {
                         const sweptBefore = values.scanner?.last_swept_at
                         actions.scannerStatusRefreshed(scannerFromApi(response))
-                        // The stats poll stops while nothing is in flight, so a new sweep's results need this nudge.
+                        // The observations poll stops while nothing is in flight, so a new sweep's rows and totals need
+                        // this nudge.
                         if (response.last_swept_at !== sweptBefore) {
-                            scannerObservationStatsLogic.findMounted({ id: props.id })?.actions.loadObservationStats()
+                            scannerObservationStatsLogic.findMounted({ id: props.id })?.actions.pollObservations()
                         }
                     }
                 } catch {

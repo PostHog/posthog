@@ -4,6 +4,7 @@ import type { LemonBannerAction, LemonBannerProps } from 'lib/lemon-ui/LemonBann
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { urls } from 'scenes/urls'
 
+import type { ReplayScannerApi } from '../../generated/api.schemas'
 import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { formatCreditCount } from '../../utils/credits'
 import { scannerEditUrl } from '../scannerEditorSceneLogic'
@@ -37,9 +38,9 @@ export function ScannerStatusNote({
 }: {
     scanner: Pick<ReplayScanner, 'id' | 'user_access_level' | 'credit_limit'>
     status: ScannerStatus
-    onSaved: () => void
+    onSaved: (saved: ReplayScannerApi) => void
 }): JSX.Element | null {
-    const { turnOn, turnOffFreeOnly, saving } = useScannerSave(scanner.id, onSaved)
+    const { turnOn, turnOffFreeOnly, turnOnPaid, saving } = useScannerSave(scanner.id, onSaved)
 
     if (!NOTE_KINDS.has(status.kind) && !isOffForAReason(status)) {
         return null
@@ -60,9 +61,9 @@ export function ScannerStatusNote({
         })
     }
     // Turning on runs the paid-scanning, consent or take-over step the off reason needs first.
-    const turnOnAction = (children: string): LemonBannerAction => ({
+    const turnOnAction = (children: string, save: () => Promise<void> = turnOn): LemonBannerAction => ({
         children,
-        onClick: () => void turnOn(),
+        onClick: () => void save(),
         loading: saving,
         disabledReason: editDisabledReason,
         'data-attr': 'vision-scanner-status-turn-on',
@@ -79,7 +80,7 @@ export function ScannerStatusNote({
             case 'off':
                 switch (status.reason) {
                     case 'free_credits_used':
-                        return turnOnAction('Turn off free credits only')
+                        return turnOnAction('Turn off free credits only', turnOnPaid)
                     case 'no_ai_consent':
                         return turnOnAction('Allow AI analysis')
                     case 'creator_lost_access':

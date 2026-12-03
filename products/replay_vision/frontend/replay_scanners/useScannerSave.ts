@@ -6,28 +6,31 @@ import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { visionScannersPartialUpdate } from '../generated/api'
+import type { ReplayScannerApi } from '../generated/api.schemas'
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { saveScannerEnabled } from './saveScannerEnabled'
 
 export interface ScannerSave {
     turnOn: () => Promise<void>
     turnOffFreeOnly: () => Promise<void>
+    turnOnPaid: () => Promise<void>
     saving: boolean
 }
 
-export function useScannerSave(scannerId: string, onSaved: () => void): ScannerSave {
+export function useScannerSave(scannerId: string, onSaved: (saved: ReplayScannerApi) => void): ScannerSave {
     const { currentTeamId } = useValues(teamLogic)
     const [saving, setSaving] = useState(false)
 
-    const run = async (save: (teamId: string) => Promise<unknown>, failure: string): Promise<void> => {
+    const run = async (save: (teamId: string) => Promise<ReplayScannerApi | null>, failure: string): Promise<void> => {
         if (!currentTeamId) {
             return
         }
         setSaving(true)
         try {
-            if (await save(String(currentTeamId))) {
+            const saved = await save(String(currentTeamId))
+            if (saved) {
                 refreshVisionQuota()
-                onSaved()
+                onSaved(saved)
             }
         } catch (error) {
             const detail = readableErrorMessage(error)
@@ -44,6 +47,12 @@ export function useScannerSave(scannerId: string, onSaved: () => void): ScannerS
                 (teamId) => visionScannersPartialUpdate(teamId, scannerId, { free_only: false }),
                 "Couldn't turn off free credits only"
             ),
+        // Turning back on after free credits ran out means paying past them, so free-only mode goes first.
+        turnOnPaid: () =>
+            run(async (teamId) => {
+                await visionScannersPartialUpdate(teamId, scannerId, { free_only: false })
+                return saveScannerEnabled(teamId, scannerId, true)
+            }, "Couldn't turn on the scanner"),
         saving,
     }
 }

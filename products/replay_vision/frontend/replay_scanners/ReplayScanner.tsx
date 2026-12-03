@@ -32,7 +32,7 @@ import { scannerEditUrl } from './scannerEditorSceneLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
 import { scannerStatusDetail } from './scannerStatusDetail'
-import type { ReplayScanner } from './types'
+import { type ReplayScanner, scannerFromApi } from './types'
 
 const ScannerAlertsTab = lazyWithRetry(() =>
     import('./components/ScannerAlertsTab').then((module) => ({ default: module.ScannerAlertsTab }))
@@ -63,7 +63,7 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
     const { scanner, scannerLoading, togglingEnabled } = useValues(scannerLogic)
-    const { toggleEnabled, setStatusPolling, refreshScannerStatus } = useActions(scannerLogic)
+    const { toggleEnabled, setStatusPolling, refreshScannerStatus, scannerStatusRefreshed } = useActions(scannerLogic)
     const { quota } = useValues(visionQuotaLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
@@ -165,7 +165,15 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             <IngestionLimitBanner />
             <RecordingsBlockBanner />
             <QuotaBanner />
-            <ScannerStatusNote scanner={scanner as ReplayScanner} status={status} onSaved={refreshScannerStatus} />
+            <ScannerStatusNote
+                scanner={scanner as ReplayScanner}
+                status={status}
+                onSaved={(saved) => {
+                    // Applied first, so the page is right even when the follow-up read fails.
+                    scannerStatusRefreshed(scannerFromApi(saved))
+                    refreshScannerStatus()
+                }}
+            />
 
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.

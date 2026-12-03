@@ -25,7 +25,7 @@ export const visionHomeSceneLogic = kea<visionHomeSceneLogicType>([
         [urls.replayVision()]: (_, searchParams) => {
             const { tab, ...rest } = searchParams
             if (typeof tab === 'string') {
-                const target = LEGACY_TAB_URLS[tab]
+                const target = Object.hasOwn(LEGACY_TAB_URLS, tab) ? LEGACY_TAB_URLS[tab] : undefined
                 // The old scanner list's filters mean nothing on the home, so only a tab with its own page keeps them.
                 router.actions.replace(
                     target ? target() : urls.replayVision(),
