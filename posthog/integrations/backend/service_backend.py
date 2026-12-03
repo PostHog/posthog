@@ -321,8 +321,8 @@ class ServiceBackend:
         # A `list` that matches more rows raises before it resolves any secret.
         self._max_rows = max_rows
         self._return_secrets = True
-        # Set only by `without_secrets`: every read that lists rows stops at the first row past it.
         self._row_limit: int | None = None
+        self._team_selector: tuple[int, ...] | None = None
 
     def without_secrets(self, *, max_rows: int | None = None) -> "ServiceBackend":
         """A backend on the same transport whose `find`, `list` and `get_by_external_id` return rows without secrets.
@@ -338,6 +338,23 @@ class ServiceBackend:
         backend._row_limit = max_rows
         backend._max_rows = max_rows
         return backend
+
+    def for_teams(self, team_ids: Sequence[int]) -> "ServiceBackend":
+        """A backend on the same transport whose reads across teams name only these teams.
+
+        `list_across_teams` keeps only these teams of its filter, and a read by external id sends them
+        as `team_id`. A read that names its teams in a `RowFilter` already names them per request.
+        """
+        backend = copy.copy(self)
+        backend._team_selector = tuple(team_ids)
+        return backend
+
+    def _selected_teams(self, team_ids: Iterable[int] | None) -> builtins.list[int] | None:
+        if self._team_selector is None:
+            return None if team_ids is None else builtins.list(team_ids)
+        if team_ids is None:
+            return builtins.list(self._team_selector)
+        return [team_id for team_id in team_ids if team_id in self._team_selector]
 
     def _page_size(self) -> int:
         return PAGE_SIZE if self._row_limit is None else min(PAGE_SIZE, self._row_limit + 1)
@@ -521,6 +538,7 @@ class ServiceBackend:
                 raise IntegrationServiceError("validation", "A read across teams needs an accessor with a kind")
             page_body: dict[str, Any] = {
                 **body,
+                "team_ids": self._selected_teams(body.get("team_ids")),
                 "kinds": group.kinds,
                 "auth_types": group.auth_types,
                 "source_rows": scope.source_rows.value,
@@ -547,6 +565,9 @@ class ServiceBackend:
         def every_row() -> Iterator[Mapping[str, Any]]:
             for kind in kinds:
                 params: dict[str, Any] = {"source_rows": scope.source_rows.value, "limit": self._page_size()}
+                team_ids = self._selected_teams(None)
+                if team_ids is not None:
+                    params["team_id"] = team_ids
                 while True:
                     token = self._token("read_by_external_id", team_id=None, kinds=[kind])
                     page = self._json("GET", self._external_id_path(kind, external_id), token, params=params)

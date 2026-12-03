@@ -80,8 +80,8 @@ logger = structlog.get_logger(__name__)
 
 MAX_TEAM_ROWS = 50
 MAX_CROSS_TEAM_ROWS = 200
-# A read that names its teams costs one service request for each team, so one job names at most this many.
-MAX_CROSS_TEAM_REQUESTS = 20
+# One job evaluates the flags of at most this many teams, and sends at most this many per-team requests.
+MAX_CROSS_TEAM_TEAMS = 20
 OFF_EVERYWHERE_REFRESH_SECONDS = 10.0
 SHADOW_TIMEOUT_SECONDS = 2.0
 SHADOW_ATTEMPTS = 1
@@ -147,10 +147,8 @@ class _CrossTeamSample:
     # The service op of the read, for the log of a refused read. A missing policy entry names this op.
     service_op: str
     pairs: frozenset[_TeamKind]
-    # True when the result cannot be split by row (one row, or a value), so every pair must be enrolled.
     every_pair_required: bool
     expected: ExpectedResult = field(repr=False)
-    # The scope of the read. The job narrows it to the enrolled kinds.
     scope: RowScope
     repeat: Repeat = field(repr=False)
     too_large: bool = False
@@ -331,11 +329,7 @@ class ShadowReadBackend:
             return records
 
         def limiter_key() -> Hashable:
-            return (
-                "list_across_teams",
-                scope,
-                json.dumps(dataclasses.asdict(cross_team_filter), sort_keys=True, default=str),
-            )
+            return ("list_across_teams", hash((scope, _canonical_filter(cross_team_filter))))
 
         self._offer_cross_team(
             "list_across_teams",
@@ -441,11 +435,11 @@ class ShadowReadBackend:
     ) -> None:
         def limiter_key() -> Hashable:
             where = json.dumps(dict(row_filter.where), sort_keys=True, default=str)
-            return (operation, scope, row_filter.team_ids, row_filter.external_id, where, newest_first)
+            teams = _id_set(row_filter.team_ids)
+            return (operation, hash((scope, teams, row_filter.external_id, where, newest_first)))
 
         team_ids = row_filter.team_ids
         if team_ids is not None:
-            # The read names its teams, so the replay can name only the enrolled ones on the same route.
             repeat = partial(_with_enrolled_teams, operation, row_filter, newest_first)
         self._offer_cross_team(
             operation,
@@ -455,7 +449,6 @@ class ShadowReadBackend:
             result,
             repeat,
             named_team_ids=team_ids,
-            too_many_requests=team_ids is not None and len(team_ids) > MAX_CROSS_TEAM_REQUESTS,
         )
 
     def _offer_cross_team(
@@ -468,7 +461,6 @@ class ShadowReadBackend:
         repeat: Repeat,
         *,
         named_team_ids: tuple[int, ...] | None = None,
-        too_many_requests: bool = False,
     ) -> None:
         """`_offer` for a read of the rows of many teams. The flags gate each (team, kind) pair of the result.
 
@@ -480,7 +472,7 @@ class ShadowReadBackend:
         candidate = _guarded("pairs", lambda: _cross_team_pairs(scope, result, named_team_ids))
         if not isinstance(candidate, _CrossTeamPairs) or not candidate.pairs:
             return
-        found: _CrossTeamPairs = dataclasses.replace(candidate, too_large=True) if too_many_requests else candidate
+        found: _CrossTeamPairs = candidate
         cached = _guarded("cached_flag", lambda: _cached_settings(found.pairs), default=_FAILED)
         if cached is _FAILED or _failed_or_false(
             "cached_flag", lambda: _possibly_enrolled(cached, found.pairs, found.every_pair_required)
@@ -594,6 +586,10 @@ class ShadowReadBackend:
                 shadow.without_secrets(max_rows=MAX_CROSS_TEAM_ROWS) if isinstance(shadow, ServiceBackend) else shadow
             )
         return self._shadow_without_secrets
+
+    def _shadow_for_teams(self, team_ids: tuple[int, ...]) -> StorageBackend:
+        shadow = self._shadow_secretless()
+        return shadow.for_teams(team_ids) if isinstance(shadow, ServiceBackend) else shadow
 
     def _run(self, sample: _Sample) -> None:
         enrolled = self._enrolled_kinds(sample)
@@ -733,7 +729,7 @@ class ShadowReadBackend:
         try:
             with metrics.measure_duration():
                 answers = [
-                    sample.repeat(self._shadow_secretless(), _narrowed_scope(sample.scope, kinds), team_ids)
+                    sample.repeat(self._shadow_for_teams(team_ids), _narrowed_scope(sample.scope, kinds), team_ids)
                     for kinds, team_ids in _team_groups(enrolled)
                 ]
         except Exception as error:
@@ -754,7 +750,6 @@ class ShadowReadBackend:
             return None
         if len(answers) == 1:
             return _metadata_observed_result(answers[0])
-        # Only a list read can need more than one group, and its kinds are compared one by one.
         return _metadata_observed_result([row for answer in answers for row in cast(builtins.list, answer)])
 
 
@@ -954,6 +949,25 @@ def _with_enrolled_teams(
     return backend.count(shadow_scope, narrowed)
 
 
+def _id_set(ids: tuple[int, ...] | None) -> tuple[int, ...] | None:
+    # Membership filters ignore order and repeats, so equal filters share one limiter entry.
+    return None if ids is None else tuple(sorted(set(ids)))
+
+
+def _canonical_filter(cross_team_filter: CrossTeamFilter) -> str:
+    canonical = dataclasses.replace(
+        cross_team_filter,
+        team_ids=_id_set(cross_team_filter.team_ids),
+        exclude_team_ids=_id_set(cross_team_filter.exclude_team_ids) or (),
+        created_by_ids=_id_set(cross_team_filter.created_by_ids),
+        where_in={
+            key: tuple(sorted(set(values), key=lambda value: json.dumps(value)))
+            for key, values in cross_team_filter.where_in.items()
+        },
+    )
+    return json.dumps(dataclasses.asdict(canonical), sort_keys=True, default=str)
+
+
 def _holds(kinds: frozenset[str], kind: str) -> bool:
     return rollout.ALL_KINDS in kinds or kind in kinds
 
@@ -1003,6 +1017,9 @@ def _cross_team_pairs(scope: RowScope, result: object, named_team_ids: tuple[int
         return _CrossTeamPairs(
             pairs=frozenset({_TeamKind(team_id=record.team_id, kind=record.kind)}), every_pair_required=True
         )
+    if len(teams) > MAX_CROSS_TEAM_TEAMS:
+        too_large = True
+        teams = teams[:MAX_CROSS_TEAM_TEAMS]
     pairs = [_TeamKind(team_id=team_id, kind=kind) for team_id in teams for kind in kinds]
     if len(pairs) > MAX_CROSS_TEAM_ROWS:
         too_large = True
@@ -1088,7 +1105,6 @@ def _compare_across_teams(
         if not isinstance(observed, tuple):
             raise TypeError(f"{sample.operation} on the shadow answered {type(observed).__name__}")
         team_of = {row.id: row.team_id for row in observed} | {row.id: row.team_id for row in expected}
-        # One compare for each kind, so the outcome of one kind does not hide the outcome of another.
         for kind in sorted(_kinds(enrolled)):
             rows_comparison = compare_rows(expected, observed, enrolled_kinds={kind})
             legacy_ids = [record.id for record in rows_comparison.records if record.outcome != ShadowOutcome.MATCH]

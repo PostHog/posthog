@@ -133,6 +133,8 @@ class CredentialsServiceStub:
         self.purge_answers: list[Any] = []
         # Ops that the policy of the calling deployment lacks. A valid token for one of them gets `forbidden_op`.
         self.refused_ops: set[str] = set()
+        # (method, path, query, body) of each request, before the token check.
+        self.requests: list[tuple[str, str, dict[str, list[str]], Any]] = []
 
     def request(
         self,
@@ -150,6 +152,7 @@ class CredentialsServiceStub:
         parts = urlsplit(prepared.url or "")
         query = parse_qs(parts.query, keep_blank_values=True)
         path = parts.path.removeprefix("/v1/integrations")
+        self.requests.append((method, path, query, json))
         try:
             return self._route(method, path, query, json, dict(headers or {}))
         except StubError as error:
