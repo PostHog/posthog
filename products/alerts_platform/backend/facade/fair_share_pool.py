@@ -5,6 +5,13 @@ token goes to the waiting team with the fewest. Teams that keep asking settle at
 the pool, and a team that asks for less keeps all it asks for. A team alone in the pool can take
 every token, and no team can keep the others out, whatever its alert count. A held token cannot be
 taken back, so the shares settle as tokens free, within the longest hold.
+
+A refused caller waits on its team's wake list, and a release pushes to the list of the waiting team
+that holds the fewest tokens, which is the team the take admits next. A blocking pop on that list
+reaches waiters on every worker, unlike a local condition, and wakes one waiter of the one team that
+can win, unlike a pub/sub broadcast that would send every waiter to retry. Each waiter holds one
+Redis connection for at most its retry pause, as it would for the take. A woken caller still has to
+win the take, and a wake that never comes costs the timed retry it replaces.
 """
 
 import time
@@ -66,18 +73,29 @@ return expires_at
 """
 
 # Only the holder whose expiry is still on the member may remove it, because a lapsed token may
-# already have been dropped and counted down by a later take.
+# already have been dropped and counted down by a later take. Returns the waiting team that holds
+# the fewest tokens, the one the take script admits next, or nil when nothing was released or no
+# team waits. Ties go to the team whose want lapses first, the one that has waited longest.
 _RELEASE_SCRIPT = """
-local inflight, counts = KEYS[1], KEYS[2]
+local inflight, counts, wanting = KEYS[1], KEYS[2], KEYS[3]
 local current = redis.call('ZSCORE', inflight, ARGV[1])
-if current and tonumber(current) == tonumber(ARGV[2]) then
-    redis.call('ZREM', inflight, ARGV[1])
-    if redis.call('HINCRBY', counts, ARGV[3], -1) <= 0 then
-        redis.call('HDEL', counts, ARGV[3])
-    end
-    return 1
+if not current or tonumber(current) ~= tonumber(ARGV[2]) then
+    return false
 end
-return 0
+redis.call('ZREM', inflight, ARGV[1])
+if redis.call('HINCRBY', counts, ARGV[3], -1) <= 0 then
+    redis.call('HDEL', counts, ARGV[3])
+end
+local clock = redis.call('TIME')
+local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
+local next_team, fewest = false, nil
+for _, team in ipairs(redis.call('ZRANGEBYSCORE', wanting, '(' .. now, '+inf')) do
+    local held = tonumber(redis.call('HGET', counts, team) or '0')
+    if fewest == nil or held < fewest then
+        next_team, fewest = team, held
+    end
+end
+return next_team
 """
 
 
@@ -102,6 +120,9 @@ class FairSharePool:
     @property
     def wanting_key(self) -> str:
         return f"{self.key}:wanting"
+
+    def wake_key(self, team_id: int) -> str:
+        return f"{self.key}:wake:{team_id}"
 
 
 @frozen
@@ -135,17 +156,28 @@ def take_token(pool: FairSharePool, team_id: int) -> PoolToken | None:
 def release_token(pool: FairSharePool, token: PoolToken) -> None:
     """Best effort, because the work already ran. A token that is not released lapses with its lease."""
     try:
-        _client().eval(
-            _RELEASE_SCRIPT, 2, pool.inflight_key, pool.teams_key, token.member, token.held_until, token.team_id
+        next_team = _client().eval(
+            _RELEASE_SCRIPT,
+            3,
+            pool.inflight_key,
+            pool.teams_key,
+            pool.wanting_key,
+            token.member,
+            token.held_until,
+            token.team_id,
         )
     except Exception:
         logger.exception("alerts_platform.pool_token_release_failed", team_id=token.team_id)
+        return
+    if next_team is not None:
+        _wake(pool, int(next_team))
 
 
 def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolToken | None:
-    """Retries until a token comes or the `time.monotonic()` instant `until` passes. No attempt
-    starts after `until`, and each one is bounded by the Redis timeout. None when Redis fails,
-    because without the pool nothing bounds the work."""
+    """Retries until a token comes or the `time.monotonic()` instant `until` passes, trying again as
+    soon as a release wakes this team, or after a random pause. No attempt starts after `until`, and
+    each one is bounded by the Redis timeout. None when Redis fails, because without the pool nothing
+    bounds the work."""
     while True:
         try:
             token = take_token(pool, team_id)
@@ -157,7 +189,29 @@ def wait_for_token(pool: FairSharePool, team_id: int, *, until: float) -> PoolTo
         pause = random.uniform(*_RETRY_SECONDS)
         if time.monotonic() + pause > until:
             return None
-        time.sleep(pause)
+        _wait_for_wake(pool, team_id, pause)
+
+
+def _wake(pool: FairSharePool, team_id: int) -> None:
+    # The cap bounds the extra takes that stale wakes cost a later wait, and the expiry drops wakes
+    # for a team that stopped waiting.
+    key = pool.wake_key(team_id)
+    try:
+        _client().pipeline(transaction=False).lpush(key, 1).ltrim(key, 0, pool.limit - 1).pexpire(
+            key, int(pool.wanting_seconds * 1000)
+        ).execute()
+    except Exception:
+        logger.exception("alerts_platform.pool_token_wake_failed", team_id=team_id)
+
+
+def _wait_for_wake(pool: FairSharePool, team_id: int, seconds: float) -> None:
+    """Returns when a release wakes this team, or after `seconds`."""
+    started = time.monotonic()
+    try:
+        _client().blpop([pool.wake_key(team_id)], timeout=seconds)
+    except Exception:
+        logger.exception("alerts_platform.pool_token_wake_wait_failed", team_id=team_id)
+        time.sleep(max(0.0, started + seconds - time.monotonic()))
 
 
 def _client() -> Redis:

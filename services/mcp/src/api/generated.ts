@@ -11255,6 +11255,7 @@ export namespace Schemas {
       S3Compatible: 's3-compatible',
       Snowflake: 'snowflake',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       YoutubeAnalytics: 'youtube-analytics',
       TwitterAds: 'twitter-ads',
     } as const;
@@ -15366,6 +15367,11 @@ export namespace Schemas {
       last_notice_at: string | null;
     }
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type AlertManagedVia = {[key: string]: string};
+
     export interface InsightsThresholdBounds {
       /** Alert fires when the value drops below this number. */
       lower?: number | null;
@@ -16069,6 +16075,8 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type: SearchMatchTypeEnum | null;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: AlertManagedVia;
     }
 
     /**
@@ -30163,6 +30171,43 @@ export namespace Schemas {
       available: boolean;
     }
 
+    /**
+     * * `customerio` - Customer.io
+     * * `resend` - Resend
+     * * `postmark` - Postmark
+     * * `sendgrid` - SendGrid
+     * * `mailgun` - Mailgun
+     * * `mailchimp` - Mailchimp
+     */
+    export type ImportProviderKeyEnum = typeof ImportProviderKeyEnum[keyof typeof ImportProviderKeyEnum];
+
+
+    export const ImportProviderKeyEnum = {
+      Customerio: 'customerio',
+      Resend: 'resend',
+      Postmark: 'postmark',
+      Sendgrid: 'sendgrid',
+      Mailgun: 'mailgun',
+      Mailchimp: 'mailchimp',
+    } as const;
+
+    export interface CheckDomainSetup {
+      /** The provider to import from.
+       *
+       * * `customerio` - Customer.io
+       * * `resend` - Resend
+       * * `postmark` - Postmark
+       * * `sendgrid` - SendGrid
+       * * `mailgun` - Mailgun
+       * * `mailchimp` - Mailchimp */
+      provider: ImportProviderKeyEnum;
+      /**
+         * The provider's API key, the same one you'd start the import with. It isn't stored.
+         * @maxLength 512
+         */
+      api_key: string;
+    }
+
     export interface CheckFailedSignalExtra {
       check_id: string;
       report_id: string;
@@ -30779,6 +30824,36 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface TopCluster {
+      /** The cluster's id within its run. */
+      id: number;
+      /** The cluster's title, written when the run labelled its clusters. */
+      title: string;
+      /** How many items the run placed in the cluster. */
+      size: number;
+      /** The cluster's size over the items the run analysed, from 0 to 1. Outliers count among the items analysed, so the shares of a run's clusters can add up to less than 1. Zero when the run analysed no items. */
+      share: number;
+    }
+
+    export interface ClusterRunSummary {
+      /** The run's id, as the clusters page reads it. */
+      id: string;
+      /** The name of the clustering job the run belongs to. */
+      jobName: string;
+      /** When the run finished and recorded its clusters. */
+      ranAt: string;
+      /** The start of the time window the run analysed. */
+      windowStart: string;
+      /** The end of the time window the run analysed. */
+      windowEnd: string;
+      /** The length of the time window the run analysed, in whole days, at least 1. */
+      windowDays: number;
+      /** How many items the run analysed, outliers included. */
+      itemsAnalysed: number;
+      /** The run's 4 largest clusters, largest first, without outliers. Fewer when the run found fewer. */
+      clusters: TopCluster[];
+    }
+
     export interface DiffCluster {
       x: number;
       y: number;
@@ -30963,7 +31038,7 @@ export namespace Schemas {
          */
       kmeans_max_k?: number;
       /**
-         * Optional label/tag for the clustering run (used as suffix in run_id for tracking experiments)
+         * Optional label/tag for the clustering run, used as the suffix of its run_id. Defaults to `manual`.
          * @maxLength 50
          */
       run_label?: string;
@@ -32249,6 +32324,7 @@ export namespace Schemas {
      * * `members_over_limit` - Members over limit
      * * `test_account_filter` - Test account filter
      * * `unsupported_time_range` - Unsupported time range
+     * * `negated_criteria` - Negated criteria
      */
     export type CohortRealtimeUnavailableReasonEnum = typeof CohortRealtimeUnavailableReasonEnum[keyof typeof CohortRealtimeUnavailableReasonEnum];
 
@@ -32262,10 +32338,11 @@ export namespace Schemas {
       MembersOverLimit: 'members_over_limit',
       TestAccountFilter: 'test_account_filter',
       UnsupportedTimeRange: 'unsupported_time_range',
+      NegatedCriteria: 'negated_criteria',
     } as const;
 
     export interface CohortRealtimeReadiness {
-      /** Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and realtime is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be realtime, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
+      /** Whether feature flags can target this cohort now. `ready`: they can, and they see membership changes within about a minute. `building` / `rebuilding`: PostHog is preparing the cohort from past events, and flags cannot target it yet. `needs_attention`: the cohort qualifies but nothing is preparing it. `off`: the cohort qualifies and real-time is off for it, so feature flags cannot target it until it is turned on. When `reason` is set, it can't be turned on, and `reason` says why. `daily`: the cohort can't be real-time, so its membership only comes from the once-a-day calculation. See `reason`. `person_properties`: it matches on person properties, which flags read directly, so they can always target it. `static`: it is a fixed list of people.
        *
        * * `static` - Static
        * * `person_properties` - Person properties
@@ -32283,7 +32360,7 @@ export namespace Schemas {
       ready_at: string | null;
       /** The build preparing the cohort. Null unless the state is `building` or `rebuilding`. */
       build: CohortHistoryBuild | null;
-      /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off realtime: `unsupported_criteria`, one of its criteria can't be matched in realtime, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not realtime when it was last saved. `history_over_limit`, its criteria look back further than realtime cohorts can. `members_over_limit`, it matches more people than a realtime cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range realtime cohorts don't support, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
+      /** Why feature flags can't target the cohort. On a `daily` cohort, the first of these that keeps it off real-time: `unsupported_criteria`, one of its criteria can't be matched in real time, such as a sequence of events or a lifecycle criterion. `action_criteria`, one of its criteria matches on an action. `includes_non_realtime_cohort`, it includes a cohort that was not real-time when it was last saved. `history_over_limit`, its criteria look back further than real-time cohorts can. `members_over_limit`, it matches more people than a real-time cohort can hold. `test_account_filter`, it filters out internal and test users. On an `off` cohort, the first of these that keeps it from being turned on: `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support. `negated_criteria`, some people match it only through negated criteria, such as did not complete an event. `history_over_limit`, its criteria look back further than the project's plan allows. On a `needs_attention` cohort, why nothing can prepare it: `too_large_to_build`, the events in its criteria happen too often for PostHog to prepare it automatically. `unsupported_time_range`, one of its event criteria uses a time range real-time cohorts don't support, so PostHog can't prepare it. `negated_criteria`, some people match it only through negated criteria, so PostHog can't prepare it. Null in every other case, including a `daily` cohort whose stored criteria don't show why.
        *
        * * `history_over_limit` - History over limit
        * * `too_large_to_build` - Too large to build
@@ -32292,10 +32369,11 @@ export namespace Schemas {
        * * `includes_non_realtime_cohort` - Includes a cohort that is not realtime
        * * `members_over_limit` - Members over limit
        * * `test_account_filter` - Test account filter
-       * * `unsupported_time_range` - Unsupported time range */
+       * * `unsupported_time_range` - Unsupported time range
+       * * `negated_criteria` - Negated criteria */
       reason: CohortRealtimeUnavailableReasonEnum | null;
       /**
-         * The most days realtime cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
+         * The most days real-time cohort criteria can look back on the project's plan. Null unless the reason is `history_over_limit`.
          * @nullable
          */
       history_limit_days: number | null;
@@ -32352,9 +32430,9 @@ export namespace Schemas {
       cohort_type?: CohortTypeEnum | BlankEnum | null;
       /** Flags describing which kinds of conditions the cohort's filters contain. Null when the cohort has no filters to classify. */
       readonly condition_type: CohortConditionTypeFlags | null;
-      /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
+      /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
       readonly realtime: CohortRealtimeReadiness | null;
-      /** Whether realtime is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn realtime on for it. It stays false when the project has no realtime cohorts or the cohort's criteria can't be realtime. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
+      /** Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
       realtime_enabled?: boolean;
       readonly experiment_set: readonly number[];
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
@@ -32553,7 +32631,7 @@ export namespace Schemas {
     }
 
     export interface CohortRealtimeRequest {
-      /** True turns realtime on for the cohort and for every realtime cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with realtime on, or when the criteria look back further than the plan allows. True for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again. False turns realtime off. PostHog refuses that while a feature flag, an active workflow, or another cohort with realtime on reads the cohort. */
+      /** True turns real-time on for the cohort and for every real-time cohort it includes as criteria, and starts preparing them from past events. PostHog refuses that when the project's plan allows no more cohorts with real-time on, or when the criteria look back further than the plan allows. True for a cohort that is already on, and that nothing is preparing, asks PostHog to prepare it again. False turns real-time off. PostHog refuses that while a feature flag, an active workflow, or another cohort with real-time on reads the cohort. */
       enabled: boolean;
     }
 
@@ -33509,6 +33587,11 @@ export namespace Schemas {
       Medium: 'medium',
       Low: 'low',
     } as const;
+
+    export interface ConfigId {
+      /** Email channel ID. */
+      config_id: string;
+    }
 
     /**
      * * `boolean` - boolean
@@ -35117,6 +35200,7 @@ export namespace Schemas {
      * * `sitemap` - Sitemap
      * * `same_origin` - Same origin crawl
      * * `github_repo` - GitHub repository
+     * * `notion` - Notion workspace
      */
     export type CrawlModeEnum = typeof CrawlModeEnum[keyof typeof CrawlModeEnum];
 
@@ -35126,6 +35210,7 @@ export namespace Schemas {
       Sitemap: 'sitemap',
       SameOrigin: 'same_origin',
       GithubRepo: 'github_repo',
+      Notion: 'notion',
     } as const;
 
     export interface CreateAppInput {
@@ -37135,7 +37220,7 @@ export namespace Schemas {
       name: string;
       /** The segment's type: `dynamic`, or `static` for a hand-made list. */
       type: string;
-      /** The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a realtime cohort when every rule has an exact cohort condition, and uses that cohort. */
+      /** The segment's rules: the `conditions` object from `GET /v1/environments/{environment_id}/segments/{segment_id}`. Never its members. With rules, a real import turns a dynamic segment the automations check into a real-time cohort when every rule has an exact cohort condition, and uses that cohort. */
       conditions?: unknown;
     }
 
@@ -43498,6 +43583,19 @@ export namespace Schemas {
       Selected: 'selected',
     } as const;
 
+    export interface DomainSetupCheck {
+      /** Domains the Add sending domains step would add, in the order it adds them. */
+      fits: string[];
+      /** Domains the step would leave out, because the organization reached its limit of domains waiting for verification. Add them once a domain verifies. */
+      wont_fit: string[];
+      /** How many more domains the organization can add before its domains waiting for verification reach the limit. */
+      unverified_slots_left: number;
+      /** How many domains an organization can have waiting for verification at a time. */
+      unverified_limit: number;
+      /** False when the check ran out of time before it read every domain from the provider, so the lists may be missing some. The import still checks each one. */
+      checked_all: boolean;
+    }
+
     export interface LeadTimeBucket {
       /** Bucket start as a UTC timestamp, aligned to series_granularity in the project's timezone (top of hour, midnight, or Monday). Keyed on deploy time: a PR lands in the bucket its first post-merge deploy succeeded in. */
       bucket_start: string;
@@ -44854,6 +44952,141 @@ export namespace Schemas {
     }
 
     /**
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     */
+    export type EmailChannelKindEnum = typeof EmailChannelKindEnum[keyof typeof EmailChannelKindEnum];
+
+
+    export const EmailChannelKindEnum = {
+      Support: 'support',
+      CustomerCommunication: 'customer_communication',
+    } as const;
+
+    export interface EmailDnsRecord {
+      /** DNS record type. */
+      record_type?: string;
+      /** DNS record hostname. */
+      name?: string;
+      /** DNS record value. */
+      value?: string;
+      /** Mailgun verification status. */
+      valid?: string;
+    }
+
+    export interface EmailDnsRecords {
+      /** DNS records required for outbound sending. */
+      sending_dns_records?: EmailDnsRecord[];
+    }
+
+    /**
+     * * `pending_confirmation` - Pending confirmation
+     * * `active` - Active
+     * * `confirmation_expired` - Confirmation expired
+     */
+    export type EmailChannelConnectionStatusEnum = typeof EmailChannelConnectionStatusEnum[keyof typeof EmailChannelConnectionStatusEnum];
+
+
+    export const EmailChannelConnectionStatusEnum = {
+      PendingConfirmation: 'pending_confirmation',
+      Active: 'active',
+      ConfirmationExpired: 'confirmation_expired',
+    } as const;
+
+    export interface EmailChannelConfig {
+      /** Email channel ID. */
+      readonly id: string;
+      /** Whether the channel handles support or customer communication.
+       *
+       * * `support` - Support
+       * * `customer_communication` - Customer communication */
+      readonly kind: EmailChannelKindEnum;
+      /**
+         * User who owns a customer communication channel, or null for support.
+         * @nullable
+         */
+      readonly owner_id: number | null;
+      /** Sender and forwarding source email address. */
+      readonly from_email: string;
+      /** Outbound sender display name. */
+      readonly from_name: string;
+      /** Sender name for replies a person writes, with `{author_first_name}`. Blank uses the display name. */
+      readonly sender_name_template: string;
+      /**
+         * PostHog address to configure as a forwarding destination.
+         * @nullable
+         */
+      readonly forwarding_address: string | null;
+      /** Sending domain registered with Mailgun. */
+      readonly domain: string;
+      /** Whether Mailgun verified the domain. */
+      readonly domain_verified: boolean;
+      /** DNS records required to verify the sending domain. */
+      readonly dns_records: EmailDnsRecords | null;
+      /** Exact sender address trusted to supply the customer in X-PostHog-Requester or Reply-To. */
+      readonly trusted_relay_sender: string;
+      /** Whether this support channel is the team's fallback sender. */
+      readonly is_default: boolean;
+      /** Whether forwarding setup is pending, active, or expired.
+       *
+       * * `pending_confirmation` - Pending confirmation
+       * * `active` - Active
+       * * `confirmation_expired` - Confirmation expired */
+      readonly connection_status: EmailChannelConnectionStatusEnum;
+      /**
+         * When the pending forwarding setup expires.
+         * @nullable
+         */
+      readonly setup_expires_at: string | null;
+      /** Whether an authenticated forwarding confirmation is ready for the owner. */
+      readonly confirmation_available: boolean;
+    }
+
+    export interface EmailChannelError {
+      /** Reason the request failed. */
+      readonly error: string;
+    }
+
+    export interface EmailChannelOperationResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+    }
+
+    export interface EmailConfirmForwardingResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+      /** Authenticated Google forwarding confirmation URL. Opening it does not verify forwarding to PostHog. */
+      readonly confirmation_url: string;
+    }
+
+    export interface EmailConnect {
+      /** Email address that receives forwarded mail and sends replies. */
+      from_email: string;
+      /**
+         * Display name used for outbound email.
+         * @maxLength 255
+         */
+      from_name: string;
+      /** Whether the address handles support or customer communication.
+       *
+       * * `support` - Support
+       * * `customer_communication` - Customer communication */
+      kind?: EmailChannelKindEnum;
+      /**
+         * Organization member who owns a customer communication channel. Must be omitted for support.
+         * @nullable
+         */
+      owner_id?: number | null;
+    }
+
+    export interface EmailConnectResponse {
+      /** Whether the channel was connected. */
+      readonly ok: boolean;
+      /** Connected email channel. */
+      readonly config: EmailChannelConfig;
+    }
+
+    /**
      * * `queued` - Queued
      * * `failed` - Failed
      * * `sent` - Sent
@@ -45271,6 +45504,13 @@ export namespace Schemas {
       Complained: 'complained',
     } as const;
 
+    export interface EmailSendTestResponse {
+      /** Whether the operation succeeded. */
+      readonly ok: boolean;
+      /** Address that received the test email. */
+      readonly sent_to: string;
+    }
+
     /**
      * What the project needs to do for the daily tier check to raise its allowance one step.
      */
@@ -45378,6 +45618,33 @@ export namespace Schemas {
       readonly email_sending_suspension_reason: string;
     }
 
+    export interface EmailSetDisplayName {
+      /** Email channel ID. */
+      config_id: string;
+      /**
+         * Display name used for outbound email.
+         * @maxLength 255
+         */
+      from_name: string;
+    }
+
+    export interface EmailSetSenderNameTemplate {
+      /** Email channel ID. */
+      config_id: string;
+      /**
+         * Sender name for replies a person writes. Must contain `{author_first_name}`, which becomes the first name of the person who replied, for example `{author_first_name} at Acme`. Replies no person wrote use the channel display name. Leave blank to use the channel display name for every reply.
+         * @maxLength 255
+         */
+      sender_name_template: string;
+    }
+
+    export interface EmailSetTrustedRelay {
+      /** Email channel ID. */
+      config_id: string;
+      /** Exact sender address of a trusted email relay. Leave blank to disable relay requester recovery. */
+      trusted_relay_sender: string;
+    }
+
     /**
      * * `minute` - Minute
      * * `hour` - Hour
@@ -45414,6 +45681,11 @@ export namespace Schemas {
          * @nullable
          */
       reason: string | null;
+    }
+
+    export interface EmailStatusResponse {
+      /** Connected email channels. */
+      readonly configs: readonly EmailChannelConfig[];
     }
 
     /**
@@ -45532,6 +45804,13 @@ export namespace Schemas {
          * @maxLength 500
          */
       utm_content?: string;
+    }
+
+    export interface EmailVerifyDomainResponse {
+      /** Whether Mailgun verified the domain. */
+      readonly domain_verified: boolean;
+      /** DNS records required to verify the domain. */
+      readonly dns_records: EmailDnsRecords;
     }
 
     export type EmbeddingStatusEnum = typeof EmbeddingStatusEnum[keyof typeof EmbeddingStatusEnum];
@@ -46819,6 +47098,8 @@ export namespace Schemas {
       item: ErrorListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -46858,6 +47139,8 @@ export namespace Schemas {
       counts: ErrorListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -47611,6 +47894,78 @@ export namespace Schemas {
       in_app?: boolean;
     }
 
+    /**
+     * * `chunk_not_uploaded` - Source map not uploaded
+     * * `no_source_map_linked` - Script links no source map
+     * * `file_not_reachable` - Script or source map not reachable
+     * * `invalid_source_map` - Source map URL returns something else
+     * * `too_large_to_fetch` - Too large to fetch
+     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+     * * `mapping_not_uploaded` - Mapping file not uploaded
+     * * `dsym_not_uploaded` - dSYM not uploaded
+     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
+     */
+    export type MissingSymbolsReasonEnum = typeof MissingSymbolsReasonEnum[keyof typeof MissingSymbolsReasonEnum];
+
+
+    export const MissingSymbolsReasonEnum = {
+      ChunkNotUploaded: 'chunk_not_uploaded',
+      NoSourceMapLinked: 'no_source_map_linked',
+      FileNotReachable: 'file_not_reachable',
+      InvalidSourceMap: 'invalid_source_map',
+      TooLargeToFetch: 'too_large_to_fetch',
+      BundleNotInjected: 'bundle_not_injected',
+      MappingNotUploaded: 'mapping_not_uploaded',
+      DsymNotUploaded: 'dsym_not_uploaded',
+      DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
+    } as const;
+
+    /**
+     * * `javascript` - JavaScript
+     * * `java` - Android
+     * * `native` - iOS and native
+     */
+    export type SymbolsPlatformEnum = typeof SymbolsPlatformEnum[keyof typeof SymbolsPlatformEnum];
+
+
+    export const SymbolsPlatformEnum = {
+      Javascript: 'javascript',
+      Java: 'java',
+      Native: 'native',
+    } as const;
+
+    export interface ErrorTrackingMissingSymbolsReason {
+      /** Why the frames miss symbols, as a code. Each code maps to one kind of setup gap.
+       *
+       * * `chunk_not_uploaded` - Source map not uploaded
+       * * `no_source_map_linked` - Script links no source map
+       * * `file_not_reachable` - Script or source map not reachable
+       * * `invalid_source_map` - Source map URL returns something else
+       * * `too_large_to_fetch` - Too large to fetch
+       * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
+       * * `mapping_not_uploaded` - Mapping file not uploaded
+       * * `dsym_not_uploaded` - dSYM not uploaded
+       * * `debug_symbols_not_uploaded` - Debug symbols not uploaded */
+      reason: MissingSymbolsReasonEnum;
+      /** The platform of the frames. 'javascript' frames need source maps, 'java' (Android) frames need mapping files, and 'native' (iOS and native) frames need debug symbols.
+       *
+       * * `javascript` - JavaScript
+       * * `java` - Android
+       * * `native` - iOS and native */
+      platform: SymbolsPlatformEnum;
+      /** How many in-app frames miss symbols for this reason. */
+      frames: number;
+    }
+
+    export interface ErrorTrackingIssueMissingSymbols {
+      /** How many in-app frames stay minified or unsymbolicated until the symbols are uploaded. */
+      frames: number;
+      /** How many in-app frames the stack traces of the event have. */
+      in_app_frames: number;
+      /** Why the frames miss symbols, most frames first. */
+      reasons: ErrorTrackingMissingSymbolsReason[];
+    }
+
     export interface ErrorTrackingLatestRelease {
       /** Release version. */
       version?: string;
@@ -47755,6 +48110,8 @@ export namespace Schemas {
       function?: string | null;
       /** Top in_app application frame. */
       top_in_app_frame?: ErrorTrackingTopFrame;
+      /** In-app frames of the latest event in dateRange that stay minified or unsymbolicated until the project uploads source maps, mapping files or debug symbols. Absent when no in-app frame misses symbols. */
+      missing_symbols?: ErrorTrackingIssueMissingSymbols;
       /** Latest release metadata. */
       latest_release?: ErrorTrackingLatestRelease;
       /** Release metadata from the issue's first event, found near first_seen and not limited by dateRange. Compare it with latest_release to see which release introduced the issue. Absent when the first event has no release metadata. */
@@ -48802,6 +49159,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: ErrorTrackingPlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -48865,6 +49224,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: ErrorTrackingPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -50981,6 +51342,8 @@ export namespace Schemas {
       bucketStatus: BucketStatusEnum[];
       /** Key of the category a categorical evaluation's trend follows. */
       trackedCategory: string | null;
+      /** Position in the default urgency order: errored, then worse by how much worse, then silent, then running evaluations by graded volume, then disabled ones and ones without results. 0 is the most urgent. */
+      urgencyRank: number;
     }
 
     /**
@@ -52788,6 +53151,7 @@ export namespace Schemas {
      * * `end_experiment` - End Experiment
      * * `freeze_exposure` - Freeze Exposure
      * * `move_start_date` - Move Start Date
+     * * `show_setup_code` - Show Setup Code
      */
     export type ExperimentHealthFindingActionKindEnum = typeof ExperimentHealthFindingActionKindEnum[keyof typeof ExperimentHealthFindingActionKindEnum];
 
@@ -52804,6 +53168,7 @@ export namespace Schemas {
       EndExperiment: 'end_experiment',
       FreezeExposure: 'freeze_exposure',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     /**
@@ -53934,6 +54299,7 @@ export namespace Schemas {
       AdjustDistribution: 'adjust_distribution',
       UseFirstSeenVariant: 'use_first_seen_variant',
       MoveStartDate: 'move_start_date',
+      ShowSetupCode: 'show_setup_code',
     } as const;
 
     export type ExperimentExposureHealthFindingCode = typeof ExperimentExposureHealthFindingCode[keyof typeof ExperimentExposureHealthFindingCode];
@@ -58727,7 +59093,7 @@ export namespace Schemas {
       /** The reason for the evaluation result */
       reason: string;
       /**
-         * Human-readable explanation of the evaluation result. Set when the reason code is coarse, for example a non-match decided by a behavioral or realtime cohort whose membership is not fully evaluated here, which can disagree with the cohort's member list.
+         * Human-readable explanation of the evaluation result. Set when the reason code is coarse, for example a non-match decided by a behavioral or real-time cohort whose membership is not fully evaluated here, which can disagree with the cohort's member list.
          * @nullable
          */
       reason_description?: string | null;
@@ -62418,6 +62784,15 @@ export namespace Schemas {
        * * `failure` - Failure
        * * `struggle` - Struggle
        * * `revenue` - Revenue */
+      highlight_category?: HighlightFeedCategoryEnum;
+      /**
+         * Deprecated: use `highlight_category`, which carries the same value.
+       *
+       * * `failure` - Failure
+       * * `struggle` - Struggle
+       * * `revenue` - Revenue
+         * @deprecated
+         */
       watch_category?: HighlightFeedCategoryEnum;
       /**
          * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
@@ -64168,6 +64543,7 @@ export namespace Schemas {
      * * `task_model` - task_model
      * * `task_repository` - task_repository
      * * `task_mcp_installations` - task_mcp_installations
+     * * `task_sandbox_environment` - task_sandbox_environment
      * * `signals_scout` - signals_scout
      * * `posthog_survey` - posthog_survey
      * * `task_skills` - task_skills
@@ -64197,6 +64573,7 @@ export namespace Schemas {
       TaskModel: 'task_model',
       TaskRepository: 'task_repository',
       TaskMcpInstallations: 'task_mcp_installations',
+      TaskSandboxEnvironment: 'task_sandbox_environment',
       SignalsScout: 'signals_scout',
       PosthogSurvey: 'posthog_survey',
       TaskSkills: 'task_skills',
@@ -68807,26 +69184,6 @@ export namespace Schemas {
       Listed: 'listed',
     } as const;
 
-    /**
-     * * `customerio` - Customer.io
-     * * `resend` - Resend
-     * * `postmark` - Postmark
-     * * `sendgrid` - SendGrid
-     * * `mailgun` - Mailgun
-     * * `mailchimp` - Mailchimp
-     */
-    export type ImportProviderKeyEnum = typeof ImportProviderKeyEnum[keyof typeof ImportProviderKeyEnum];
-
-
-    export const ImportProviderKeyEnum = {
-      Customerio: 'customerio',
-      Resend: 'resend',
-      Postmark: 'postmark',
-      Sendgrid: 'sendgrid',
-      Mailgun: 'mailgun',
-      Mailchimp: 'mailchimp',
-    } as const;
-
     export interface ImportStepOption {
       /** Step key to send in `steps` when starting an import, for example `suppressions`. */
       key: string;
@@ -68834,6 +69191,8 @@ export namespace Schemas {
       label: string;
       /** What the step imports and where it lands in PostHog. */
       description: string;
+      /** Whether the step changes more than imported data, such as adding sending domains. Leave it out unless the person asks for it. */
+      opt_in: boolean;
       /** Keys of the steps that must be selected too for this one to run, such as `contacts`. Often empty. */
       needs: string[];
       /** Whether the step creates or updates people. Each of those counts as one event on the bill. */
@@ -70545,6 +70904,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: InsightPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -70845,6 +71206,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -70904,6 +71266,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -70963,6 +71326,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -71133,6 +71497,7 @@ export namespace Schemas {
        * * `linkedin-ads` - Linkedin Ads
        * * `meta-ads` - Meta Ads
        * * `motherduck` - Motherduck
+       * * `notion` - Notion
        * * `pardot` - Pardot
        * * `pinterest-ads` - Pinterest Ads
        * * `postgresql` - Postgresql
@@ -73215,6 +73580,32 @@ export namespace Schemas {
       Never: 'never',
     } as const;
 
+    export type LastMessageFromEnum = typeof LastMessageFromEnum[keyof typeof LastMessageFromEnum];
+
+
+    export const LastMessageFromEnum = {
+      Customer: 'customer',
+      Teammate: 'teammate',
+      Ai: 'ai',
+      Workflow: 'workflow',
+    } as const;
+
+    export type LatestClusterRunStatus = typeof LatestClusterRunStatus[keyof typeof LatestClusterRunStatus];
+
+
+    export const LatestClusterRunStatus = {
+      NotSetUp: 'not_set_up',
+      NoRun: 'no_run',
+      Ok: 'ok',
+    } as const;
+
+    export interface LatestClusterRun {
+      /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+      status: LatestClusterRunStatus;
+      /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+      run: ClusterRunSummary | null;
+    }
+
     /**
      * * `preserve` - preserve
      * * `two_column` - two_column
@@ -74106,6 +74497,11 @@ export namespace Schemas {
      */
     export type LogsAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type LogsAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface LogsAlertFilters {
       filterGroup?: PropertyGroupFilter | null;
       serviceNames?: string[] | null;
@@ -74292,6 +74688,10 @@ export namespace Schemas {
       labels?: LogsAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: LogsAlertConfigurationAnnotations;
+      /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+      send_resolved?: boolean;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: LogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
       /**
@@ -74318,6 +74718,11 @@ export namespace Schemas {
      * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
      */
     export type LogsAlertConfigurationDetailAnnotations = {[key: string]: string};
+
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type LogsAlertConfigurationDetailManagedVia = {[key: string]: string};
 
     export interface LogsAlertDestinationConfig {
       /** The HogFunction IDs that delete this destination as a group. A destination moved off HogFunctions keeps the IDs it had, though those HogFunctions are deleted. */
@@ -74455,6 +74860,10 @@ export namespace Schemas {
       labels?: LogsAlertConfigurationDetailLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: LogsAlertConfigurationDetailAnnotations;
+      /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+      send_resolved?: boolean;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via: LogsAlertConfigurationDetailManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned: boolean;
       /**
@@ -75595,6 +76004,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: LogsPlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -75658,6 +76069,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: LogsPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -79615,6 +80028,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: MetricsPlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -79683,6 +80098,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: MetricsPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -79838,32 +80255,6 @@ export namespace Schemas {
       created_at: string | null;
     }
 
-    /**
-     * * `chunk_not_uploaded` - Source map not uploaded
-     * * `no_source_map_linked` - Script links no source map
-     * * `file_not_reachable` - Script or source map not reachable
-     * * `invalid_source_map` - Source map URL returns something else
-     * * `too_large_to_fetch` - Too large to fetch
-     * * `bundle_not_injected` - Bundle not processed by the PostHog CLI
-     * * `mapping_not_uploaded` - Mapping file not uploaded
-     * * `dsym_not_uploaded` - dSYM not uploaded
-     * * `debug_symbols_not_uploaded` - Debug symbols not uploaded
-     */
-    export type MissingSymbolsReasonEnum = typeof MissingSymbolsReasonEnum[keyof typeof MissingSymbolsReasonEnum];
-
-
-    export const MissingSymbolsReasonEnum = {
-      ChunkNotUploaded: 'chunk_not_uploaded',
-      NoSourceMapLinked: 'no_source_map_linked',
-      FileNotReachable: 'file_not_reachable',
-      InvalidSourceMap: 'invalid_source_map',
-      TooLargeToFetch: 'too_large_to_fetch',
-      BundleNotInjected: 'bundle_not_injected',
-      MappingNotUploaded: 'mapping_not_uploaded',
-      DsymNotUploaded: 'dsym_not_uploaded',
-      DebugSymbolsNotUploaded: 'debug_symbols_not_uploaded',
-    } as const;
-
     export interface MissingSymbolsIssue {
       /** The issue ID. */
       id: string;
@@ -79971,20 +80362,6 @@ export namespace Schemas {
       /** A recent exception whose stack trace contains these frames, or null when none was found. */
       example_exception: MissingSymbolsExampleException | null;
     }
-
-    /**
-     * * `javascript` - JavaScript
-     * * `java` - Android
-     * * `native` - iOS and native
-     */
-    export type SymbolsPlatformEnum = typeof SymbolsPlatformEnum[keyof typeof SymbolsPlatformEnum];
-
-
-    export const SymbolsPlatformEnum = {
-      Javascript: 'javascript',
-      Java: 'java',
-      Native: 'native',
-    } as const;
 
     export interface MissingSymbolsExamples {
       /** The platform the examples are for.
@@ -86496,6 +86873,18 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `threshold` - Threshold
+     * * `appearance` - Appearance
+     */
+    export type PlatformAlertKindEnum = typeof PlatformAlertKindEnum[keyof typeof PlatformAlertKindEnum];
+
+
+    export const PlatformAlertKindEnum = {
+      Threshold: 'threshold',
+      Appearance: 'appearance',
+    } as const;
+
+    /**
      * * `ok` - OK
      * * `errored` - Errored
      * * `broken` - Broken
@@ -86607,6 +86996,11 @@ export namespace Schemas {
        * * `traces` - Traces
        * * `error_tracking` - Error tracking */
       readonly source_kind: PlatformAlertConfigurationSourceKindEnum;
+      /** How the alert's checks decide. threshold compares a value with a bound. appearance announces each new, or returning, identity once, such as a new log pattern.
+       *
+       * * `threshold` - Threshold
+       * * `appearance` - Appearance */
+      readonly alert_kind: PlatformAlertKindEnum;
       /** Source-specific settings. The shape depends on source_kind. The bound the alert is evaluated against is under the condition key. */
       readonly source_config: PlatformAlertConfigurationSourceConfig;
       /** Minutes between scheduled checks. Applies when recurrence_unit is null. */
@@ -86628,6 +87022,8 @@ export namespace Schemas {
       readonly datapoints_to_alarm: number;
       /** Minimum minutes between notifications for the same alert. */
       readonly cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      readonly send_resolved: boolean;
       /** Blocked local time windows (HH:MM in the project timezone) when the alert does not run. Null means no quiet hours. */
       readonly schedule_restriction: AlertScheduleRestriction | null;
       /**
@@ -91525,6 +91921,13 @@ export namespace Schemas {
       readonly last_message_at: string | null;
       /** @nullable */
       readonly last_message_text: string | null;
+      /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+      readonly last_message_from: LastMessageFromEnum | null;
+      /**
+         * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+         * @nullable
+         */
+      readonly last_message_author_id: number | null;
       readonly unread_team_count: number;
       readonly unread_customer_count: number;
       /** @nullable */
@@ -93588,6 +93991,7 @@ export namespace Schemas {
      * * `dispatching` - dispatching
      * * `provisioning` - provisioning
      * * `preparing_workspace` - preparing_workspace
+     * * `selecting_app` - selecting_app
      * * `executing_wizard` - executing_wizard
      * * `creating_artifacts` - creating_artifacts
      */
@@ -93598,9 +94002,95 @@ export namespace Schemas {
       Dispatching: 'dispatching',
       Provisioning: 'provisioning',
       PreparingWorkspace: 'preparing_workspace',
+      SelectingApp: 'selecting_app',
       ExecutingWizard: 'executing_wizard',
       CreatingArtifacts: 'creating_artifacts',
     } as const;
+
+    export interface WizardRunAppOption {
+      /** Path of the app from the repository root, such as `apps/web`. `.` is that root. */
+      readonly path: string;
+      /**
+         * Framework the setup agent detected, or null.
+         * @nullable
+         */
+      readonly framework: string | null;
+      /**
+         * Display name of that framework, or null.
+         * @nullable
+         */
+      readonly framework_name: string | null;
+      /** Whether the program can run in this app. */
+      readonly eligible: boolean;
+      /** Whether a person can pick this app although the program is not known to run in it. */
+      readonly pickable: boolean;
+      /**
+         * Why the app is not eligible, as a code. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_reason: string | null;
+      /**
+         * Why the app is not eligible, in words. Null when eligible.
+         * @nullable
+         */
+      readonly exclusion_label: string | null;
+      /** Whether the setup agent ranked this app as the main app. */
+      readonly is_main_app: boolean;
+      /** Whether the run started in this app. For a cloud run it is the repository root. */
+      readonly is_run_app: boolean;
+    }
+
+    /**
+     * * `person` - person
+     * * `caller` - caller
+     * * `default` - default
+     */
+    export type WizardAppPickedByEnum = typeof WizardAppPickedByEnum[keyof typeof WizardAppPickedByEnum];
+
+
+    export const WizardAppPickedByEnum = {
+      Person: 'person',
+      Caller: 'caller',
+      Default: 'default',
+    } as const;
+
+    export interface WizardRunAppSelection {
+      /** Program the options were worked out for. */
+      readonly program_id: string;
+      /** The options: each app the setup agent found, as this program sees it. At most 25. */
+      readonly apps: readonly WizardRunAppOption[];
+      /**
+         * App the run takes when nobody picks one.
+         * @nullable
+         */
+      readonly default_app: string | null;
+      /**
+         * App the run works in. Null until that is settled.
+         * @nullable
+         */
+      readonly selected_app: string | null;
+      /** Who picked the app: `person` in PostHog, or `default` when nobody picked. A cloud run never records `caller`.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      readonly picked_by: WizardAppPickedByEnum | null;
+      /**
+         * When the run stops waiting for a pick. Null when the run is not waiting.
+         * @nullable
+         */
+      readonly expires_at: string | null;
+      /**
+         * Why the run has nothing to set up, as a code. Null when the run has an app.
+         * @nullable
+         */
+      readonly nothing_to_set_up_reason: string | null;
+      /**
+         * Why the run has nothing to set up, in words. Null when the run has an app.
+         * @nullable
+         */
+      readonly nothing_to_set_up_message: string | null;
+    }
 
     export interface WizardRun {
       /** Unique ID of the Wizard run. */
@@ -93646,6 +94136,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -93671,6 +94162,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly deadline_at: string | null;
+      /** The selection: the options the run's creator can pick from, the default, and the app picked. Null when the run asks nothing. */
+      readonly app_selection: WizardRunAppSelection | null;
     }
 
     export interface PaginatedWizardRunList {
@@ -94512,6 +95005,11 @@ export namespace Schemas {
       person_ids?: string[];
     }
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type PatchedAlertManagedVia = {[key: string]: string};
+
     export interface PatchedAlert {
       readonly id?: string;
       readonly created_by?: UserBasic;
@@ -94610,6 +95108,8 @@ export namespace Schemas {
       investigation_inconclusive_action?: AlertInvestigationInconclusiveActionEnum;
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
       readonly search_match_type?: SearchMatchTypeEnum | null;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via?: PatchedAlertManagedVia;
     }
 
     export interface PatchedAlertReceiverWrite {
@@ -95374,9 +95874,9 @@ export namespace Schemas {
       cohort_type?: CohortTypeEnum | BlankEnum | null;
       /** Flags describing which kinds of conditions the cohort's filters contain. Null when the cohort has no filters to classify. */
       readonly condition_type?: CohortConditionTypeFlags | null;
-      /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the realtime cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
+      /** Whether feature flags can target this cohort, and the progress of the build that gets it there. Null outside the real-time cohort flag targeting rollout, on projects the realtime pipeline does not cover, and for cohorts that match on neither events nor person properties, which nothing in the flag API decides on. */
       readonly realtime?: CohortRealtimeReadiness | null;
-      /** Whether realtime is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn realtime on for it. It stays false when the project has no realtime cohorts or the cohort's criteria can't be realtime. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
+      /** Whether real-time is on for this cohort, so PostHog keeps its membership current for feature flags and workflows. Send true when you create a cohort to turn real-time on for it. It stays false when the project has no real-time cohorts or the cohort's criteria can't be real-time. For an existing cohort, use the `realtime` endpoint to turn it on or off. */
       realtime_enabled?: boolean;
       readonly experiment_set?: readonly number[];
       /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
@@ -96853,6 +97353,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedErrorTrackingPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -98992,6 +99494,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedInsightPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -99211,6 +99715,11 @@ export namespace Schemas {
      */
     export type PatchedLogsAlertConfigurationAnnotations = {[key: string]: string};
 
+    /**
+     * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+     */
+    export type PatchedLogsAlertConfigurationManagedVia = {[key: string]: string};
+
     export interface PatchedLogsAlertConfiguration {
       /** Unique identifier for this alert. */
       readonly id?: string;
@@ -99302,6 +99811,10 @@ export namespace Schemas {
       labels?: PatchedLogsAlertConfigurationLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
       annotations?: PatchedLogsAlertConfigurationAnnotations;
+      /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+      send_resolved?: boolean;
+      /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+      readonly managed_via?: PatchedLogsAlertConfigurationManagedVia;
       /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
       readonly platform_owned?: boolean;
       /**
@@ -99417,6 +99930,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedLogsPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -99786,6 +100301,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedMetricsPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -100500,6 +101017,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedTracesPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -100573,6 +101092,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedWarehouseDestinationPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -100658,6 +101179,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: PatchedWarehouseSourcePlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -100782,18 +101305,18 @@ export namespace Schemas {
     } as const;
 
     export interface TeamRealtimeCohorts {
-      /** `serving` when the request's user sees realtime cohorts in this project: whether feature flags can target each cohort, and the control to turn realtime on and off for it. `off` otherwise.
+      /** `serving` when the request's user sees real-time cohorts in this project: whether feature flags can target each cohort, and the control to turn real-time on and off for it. `off` otherwise.
        *
        * * `off` - Off
        * * `serving` - Serving */
       access: RealtimeCohortsAccessEnum;
       /**
-         * How many cohorts in this project have realtime on. Null when `access` is `off`.
+         * How many cohorts in this project have real-time on. Null when `access` is `off`.
          * @nullable
          */
       cohorts_used: number | null;
       /**
-         * How many cohorts in this project the plan allows to have realtime on. Null when `access` is `off`, or when the plan sets no limit.
+         * How many cohorts in this project the plan allows to have real-time on. Null when `access` is `off`, or when the plan sets no limit.
          * @nullable
          */
       max_cohorts: number | null;
@@ -101802,7 +102325,7 @@ export namespace Schemas {
          */
       readonly user_access_level?: string | null;
       readonly managed_viewsets?: PatchedProjectBackwardCompatManagedViewsets;
-      /** Realtime cohorts as the request's user sees them in this project. */
+      /** Real-time cohorts as the request's user sees them in this project. */
       readonly realtime_cohorts?: TeamRealtimeCohorts;
       /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
       readonly available_error_tracking_ai_features?: readonly ErrorTrackingAIFeatureEnum[];
@@ -103064,6 +103587,19 @@ export namespace Schemas {
          * @nullable
          */
       max_messages_per_day?: number | null;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      spend_limit_usd?: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      spend_limit_window?: CalendarUnitEnum | null;
       /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
@@ -106949,6 +107485,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: TracesPlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -107012,6 +107550,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseDestinationPlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -107075,6 +107615,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes?: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseSourcePlatformAlertConfigurationCreateLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -107140,6 +107682,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: TracesPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -107203,6 +107747,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseDestinationPlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -107266,6 +107812,8 @@ export namespace Schemas {
          * @maximum 2147483647
          */
       cooldown_minutes: number;
+      /** False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. */
+      send_resolved?: boolean;
       /** Labels that say who owns the alert and how urgent it is, such as {"team": "checkout", "severity": "critical"}. Names use letters, digits and underscores. alertname and names that start with posthog_ are reserved. Values cannot use templates. */
       labels?: WarehouseSourcePlatformAlertConfigurationEditLabels;
       /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. */
@@ -108900,7 +109448,7 @@ export namespace Schemas {
          */
       readonly user_access_level: string | null;
       readonly managed_viewsets: ProjectBackwardCompatManagedViewsets;
-      /** Realtime cohorts as the request's user sees them in this project. */
+      /** Real-time cohorts as the request's user sees them in this project. */
       readonly realtime_cohorts: TeamRealtimeCohorts;
       /** Error tracking AI features available to this project. Its error tracking settings show a switch for each one. Empty when the project has none. */
       readonly available_error_tracking_ai_features: readonly ErrorTrackingAIFeatureEnum[];
@@ -110743,44 +111291,6 @@ export namespace Schemas {
       tags?: QueryLogTags | null;
       /** version of the node, used for schema migrations */
       version?: number | null;
-    }
-
-    export interface SurfaceSource {
-      /** The web app area that ran the query. Empty when it is unknown. */
-      product: string;
-      /** Distinct people who ran the query there. */
-      people: number;
-      /** Query runs from that area. */
-      runs: number;
-    }
-
-    export interface ProposedMetric {
-      /** Proposed metric name. */
-      name: string;
-      /** What the proposed metric counts. */
-      description: string;
-      /** Proposed HogQL definition. */
-      definition: string;
-      /** Recurring measures that this proposal merges. */
-      measures: number;
-      /** Distinct people across the measures, without scouts. */
-      people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the most-built measure in the proposal, as on a measure. */
-      built: number;
-      /** The saved charts with the most people. */
-      charts: ChartSource[];
-      /** Saved charts that are not listed in charts. */
-      other_charts: number;
-      /** Web app areas that ran it outside a saved chart. */
-      surfaces: SurfaceSource[];
-      /** Agent use, or null when no agent ran it. */
-      agents: AgentSource | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity, the people who built or viewed the measures, and how many measures the proposal merges. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
     }
 
     /**
@@ -115733,7 +116243,7 @@ export namespace Schemas {
     } as const;
 
     export interface RealtimeCohortsJoinState {
-      /** Where this project stands in joining the realtime cohorts beta. `serving`: the project has realtime cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. `not_open`: this region takes no new projects. `refused`: the project cannot join by itself, and support can turn realtime cohorts on for it. `failed`: the last join did not finish, and a join an hour later tries again.
+      /** Where this project stands in joining the real-time cohorts beta. `serving`: the project has real-time cohorts. `setting_up`: a join is in progress. `available`: a POST to `join` starts one. `not_open`: this region takes no new projects. `refused`: the project cannot join by itself, and support can turn real-time cohorts on for it. `failed`: the last join did not finish, and a join an hour later tries again.
        *
        * * `serving` - Serving
        * * `setting_up` - Setting up
@@ -116183,6 +116693,177 @@ export namespace Schemas {
          * @maxItems 50
          */
       signals: WizardScanSignal[];
+      /**
+         * Path of the app that uses the tool, from the workspace root. `.` is that root.
+         * @maxLength 512
+         * @nullable
+         */
+      app?: string | null;
+    }
+
+    /**
+     * * `monorepo` - monorepo
+     * * `single` - single
+     */
+    export type WizardRepoTypeEnum = typeof WizardRepoTypeEnum[keyof typeof WizardRepoTypeEnum];
+
+
+    export const WizardRepoTypeEnum = {
+      Monorepo: 'monorepo',
+      Single: 'single',
+    } as const;
+
+    /**
+     * * `static` - static
+     * * `decisions` - decisions
+     * * `agentic` - agentic
+     * * `person` - person
+     */
+    export type WizardAppTraitSourceEnum = typeof WizardAppTraitSourceEnum[keyof typeof WizardAppTraitSourceEnum];
+
+
+    export const WizardAppTraitSourceEnum = {
+      Static: 'static',
+      Decisions: 'decisions',
+      Agentic: 'agentic',
+      Person: 'person',
+    } as const;
+
+    export interface WizardAppTraitSourceAnswer {
+      /** The trait source: static rules, the Decisions model, an agent, or a person.
+       *
+       * * `static` - static
+       * * `decisions` - decisions
+       * * `agentic` - agentic
+       * * `person` - person */
+      source: WizardAppTraitSourceEnum;
+      /** The value this source gave the trait. */
+      value: unknown;
+      /**
+         * How sure a model source is of its answer, from 0 to 1. Null for the other sources.
+         * @minimum 0
+         * @maximum 1
+         * @nullable
+         */
+      confidence?: number | null;
+    }
+
+    /**
+     * The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name.
+     */
+    export type WizardDiscoveredAppTraits = {[key: string]: unknown};
+
+    /**
+     * The value each trait source gave, keyed by trait name.
+     */
+    export type WizardDiscoveredAppSources = {[key: string]: WizardAppTraitSourceAnswer[]};
+
+    export interface WizardDiscoveredApp {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /** The settled value of each trait, an attribute of the app such as `framework`, keyed by trait name. */
+      traits: WizardDiscoveredAppTraits;
+      /** The value each trait source gave, keyed by trait name. */
+      sources: WizardDiscoveredAppSources;
+      /**
+         * Names of the traits whose sources disagree.
+         * @maxItems 64
+         * @items.maxLength 64
+         */
+      unsettled: string[];
+    }
+
+    export interface WizardAppOption {
+      /**
+         * Path of the app from the repository root, such as `apps/web`. `.` is that root.
+         * @maxLength 512
+         */
+      path: string;
+      /**
+         * The framework the setup agent detected in the app, such as `nextjs`. Null when it found none.
+         * @maxLength 64
+         * @nullable
+         */
+      framework?: string | null;
+      /**
+         * Display name of the framework, such as `Next.js`.
+         * @maxLength 128
+         * @nullable
+         */
+      framework_name?: string | null;
+      /** Whether the program can run in this app. */
+      eligible: boolean;
+      /**
+         * Why the program cannot run in this app, such as `has-posthog` or `library`. Null for an eligible app.
+         * @maxLength 50
+         * @nullable
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      exclusion_reason?: string | null;
+      /** Whether a source named this app the repository's main app. */
+      is_main_app: boolean;
+    }
+
+    export interface WizardAppDiscoverySelection {
+      /**
+         * The program whose app selection this is, such as `posthog-integration`.
+         * @maxLength 50
+         * @pattern ^[a-z0-9]+(?:-[a-z0-9]+)*$
+         */
+      program_id: string;
+      /**
+         * The options: each app as this program sees it, eligible or not.
+         * @maxItems 25
+         */
+      apps: WizardAppOption[];
+      /**
+         * Path of the app the run takes when nobody picks another.
+         * @maxLength 512
+         */
+      default_app: string;
+      /**
+         * Path of the app the run works in.
+         * @maxLength 512
+         */
+      selected_app: string;
+      /** Who picked the app: `person` in the terminal, `caller` with a flag, or `default` when nobody picked.
+       *
+       * * `person` - person
+       * * `caller` - caller
+       * * `default` - default */
+      picked_by: WizardAppPickedByEnum;
+    }
+
+    export interface WizardAppDiscovery {
+      /** Whether the repository holds several apps or one.
+       *
+       * * `monorepo` - monorepo
+       * * `single` - single */
+      repo_type: WizardRepoTypeEnum;
+      /**
+         * The workspace tool of a monorepo, such as `turbo` or `pnpm`. Null when there is none.
+         * @maxLength 64
+         * @nullable
+         */
+      workspace_tool?: string | null;
+      /** False when the setup agent could not look at the whole repository, so apps can be missing. */
+      complete: boolean;
+      /**
+         * How many apps the setup agent found. This can be more than the number of apps listed.
+         * @minimum 0
+         * @maximum 100000
+         */
+      app_count: number;
+      /**
+         * The apps the setup agent found, with their traits.
+         * @maxItems 25
+         */
+      apps: WizardDiscoveredApp[];
+      /** The selection: the options, the default and the app picked. Null for a program that picks no app. */
+      selection?: WizardAppDiscoverySelection | null;
     }
 
     export interface RecordWizardScanRequest {
@@ -116216,6 +116897,8 @@ export namespace Schemas {
       tools: WizardScanTool[];
       /** False when the scan could not read the whole workspace. Tools it did not find are then kept. */
       complete?: boolean;
+      /** The apps the scan found, their traits, and the app the run works in. */
+      discovery?: WizardAppDiscovery | null;
     }
 
     /**
@@ -121758,6 +122441,26 @@ export namespace Schemas {
       readonly message_cap_default: number;
       /** The highest `max_messages_per_day` this project allows. */
       readonly message_cap_ceiling: number;
+      /**
+         * The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.
+         * @minimum 0.01
+         * @exclusiveMaximum 100000000
+         * @nullable
+         */
+      readonly spend_limit_usd: number | null;
+      /** The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.
+       *
+       * * `day` - Day
+       * * `week` - Week
+       * * `month` - Month */
+      readonly spend_limit_window: CalendarUnitEnum | null;
+      /**
+         * What this scout spent in its current spend limit window, in USD. Null when no limit is set, or when spend limits are not available on this project.
+         * @nullable
+         */
+      readonly spend_in_window_usd: number | null;
+      /** Whether this scout is at or over its spend limit. While it is, no new run starts, whether scheduled, from Run now, or from a workflow. The scout stays enabled and runs again when earlier spend leaves the window, or when the limit is raised or removed. */
+      readonly spend_limit_reached: boolean;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -125809,6 +126512,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
       /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -126445,6 +127150,11 @@ export namespace Schemas {
       status: SignalReportDeletionStatusStatusEnum;
       /** Report being deleted. */
       report_id: string;
+    }
+
+    export interface SignalReportErrorTrackingIssueResponse {
+      /** Ids of the inbox reports that reference the issue, most recently updated first, at most 10. A report references the issue when its signals came from the issue, when a scout cited the issue as evidence, or when its evidence or summary links the issue. Read one with inbox-reports-retrieve. An empty list means no report references the issue. */
+      report_ids: string[];
     }
 
     /**
@@ -129389,7 +130099,7 @@ export namespace Schemas {
     }
 
     export interface StaffFlagEvaluationsModeMutation {
-      /** Target flag_evaluations mode. 0 reads events. 1 reads flag_evaluations for the flag Usage tab, the per-project counts on a flag's Projects tab, events lists filtered to only $feature_flag_called, such as the Activity page, and the flag call and experiment enrollment counts on the home page. On 1, a HogQL query, such as an insight, also reads flag_evaluations when it pins $feature_flag_called and $feature_flag to string keys, and its date range starts within the table's coverage. Other queries, including default experiment exposures, read events. 1 also hides $feature_flag_called from event pickers, and refuses a new action step on it and a new cohort criterion on it that the batch calculation would read from events. 2 also stops ingestion writing $feature_flag_called to events for the teams it copies to flag_evaluations, which on PostHog Cloud is every team outside INGESTION_FLAG_EVALUATIONS_EXCLUDED_TEAMS, unless the organization keeps writing flag calls to events. With that kept, every reader behaves as described here, and FLAG_EVALUATIONS_READS_FORCE_EVENTS moves the organization back to events. The events copy starts when that takes effect and holds no earlier calls, so a read that moves back to events misses the calls only flag_evaluations holds. On 2, a HogQL query reads flag_evaluations for any date range and fails when it can't, a query that mixes flag calls with other events reads both tables, realtime cohorts refuse new flag-call criteria, and flags keep no last called time unless it syncs from flag_evaluations. On PostHog Cloud the table is available in SQL on every mode. Self-hosted, it is available on 1 and 2.
+      /** Target flag_evaluations mode. 0 reads events. 1 reads flag_evaluations for the flag Usage tab, the per-project counts on a flag's Projects tab, events lists filtered to only $feature_flag_called, such as the Activity page, and the flag call and experiment enrollment counts on the home page. On 1, a HogQL query, such as an insight, also reads flag_evaluations when it pins $feature_flag_called and $feature_flag to string keys, and its date range starts within the table's coverage. Other queries, including default experiment exposures, read events. 1 also hides $feature_flag_called from event pickers, and refuses a new action step on it and a new cohort criterion on it that the batch calculation would read from events. 2 also stops ingestion writing $feature_flag_called to events for the teams it copies to flag_evaluations, which on PostHog Cloud is every team outside INGESTION_FLAG_EVALUATIONS_EXCLUDED_TEAMS, unless the organization keeps writing flag calls to events. With that kept, every reader behaves as described here, and FLAG_EVALUATIONS_READS_FORCE_EVENTS moves the organization back to events. The events copy starts when that takes effect and holds no earlier calls, so a read that moves back to events misses the calls only flag_evaluations holds. On 2, a HogQL query reads flag_evaluations for any date range and fails when it can't, a query that mixes flag calls with other events reads both tables, real-time cohorts refuse new flag-call criteria, and flags keep no last called time unless it syncs from flag_evaluations. On PostHog Cloud the table is available in SQL on every mode. Self-hosted, it is available on 1 and 2.
        *
        * * `0` - Events
        * * `1` - Read flag evaluations
@@ -129479,7 +130189,7 @@ export namespace Schemas {
       max_feature_flags_override: number | null;
       /** The flag-count limit actually enforced for this team: the override when one is set, otherwise the global MAX_FEATURE_FLAGS_PER_TEAM setting. */
       effective_max_feature_flags: number;
-      /** Which table the $feature_flag_called data of this team's organization is read from. Every team of an organization shares one mode. 0 reads events. 1 reads flag_evaluations for the flag Usage tab, the per-project counts on a flag's Projects tab, events lists filtered to only $feature_flag_called, such as the Activity page, and the flag call and experiment enrollment counts on the home page. On 1, a HogQL query, such as an insight, also reads flag_evaluations when it pins $feature_flag_called and $feature_flag to string keys, and its date range starts within the table's coverage. Other queries, including default experiment exposures, read events. 1 also hides $feature_flag_called from event pickers, and refuses a new action step on it and a new cohort criterion on it that the batch calculation would read from events. 2 also stops ingestion writing $feature_flag_called to events for the teams it copies to flag_evaluations, which on PostHog Cloud is every team outside INGESTION_FLAG_EVALUATIONS_EXCLUDED_TEAMS, unless the organization keeps writing flag calls to events. With that kept, every reader behaves as described here, and FLAG_EVALUATIONS_READS_FORCE_EVENTS moves the organization back to events. The events copy starts when that takes effect and holds no earlier calls, so a read that moves back to events misses the calls only flag_evaluations holds. On 2, a HogQL query reads flag_evaluations for any date range and fails when it can't, a query that mixes flag calls with other events reads both tables, realtime cohorts refuse new flag-call criteria, and flags keep no last called time unless it syncs from flag_evaluations. On PostHog Cloud the table is available in SQL on every mode. Self-hosted, it is available on 1 and 2. This is the stored mode: while the FLAG_EVALUATIONS_READS_FORCE_EVENTS instance setting is on, an organization on 1, or on 2 with its events writes kept, reads events anyway. An organization on 0 or 1 whose every team reads the native JSON events table reads as 2 with its events writes kept, so that setting moves it back to events as well.
+      /** Which table the $feature_flag_called data of this team's organization is read from. Every team of an organization shares one mode. 0 reads events. 1 reads flag_evaluations for the flag Usage tab, the per-project counts on a flag's Projects tab, events lists filtered to only $feature_flag_called, such as the Activity page, and the flag call and experiment enrollment counts on the home page. On 1, a HogQL query, such as an insight, also reads flag_evaluations when it pins $feature_flag_called and $feature_flag to string keys, and its date range starts within the table's coverage. Other queries, including default experiment exposures, read events. 1 also hides $feature_flag_called from event pickers, and refuses a new action step on it and a new cohort criterion on it that the batch calculation would read from events. 2 also stops ingestion writing $feature_flag_called to events for the teams it copies to flag_evaluations, which on PostHog Cloud is every team outside INGESTION_FLAG_EVALUATIONS_EXCLUDED_TEAMS, unless the organization keeps writing flag calls to events. With that kept, every reader behaves as described here, and FLAG_EVALUATIONS_READS_FORCE_EVENTS moves the organization back to events. The events copy starts when that takes effect and holds no earlier calls, so a read that moves back to events misses the calls only flag_evaluations holds. On 2, a HogQL query reads flag_evaluations for any date range and fails when it can't, a query that mixes flag calls with other events reads both tables, real-time cohorts refuse new flag-call criteria, and flags keep no last called time unless it syncs from flag_evaluations. On PostHog Cloud the table is available in SQL on every mode. Self-hosted, it is available on 1 and 2. This is the stored mode: while the FLAG_EVALUATIONS_READS_FORCE_EVENTS instance setting is on, an organization on 1, or on 2 with its events writes kept, reads events anyway. An organization on 0 or 1 whose every team reads the native JSON events table reads as 2 with its events writes kept, so that setting moves it back to events as well.
        *
        * * `0` - Events
        * * `1` - Read flag evaluations
@@ -130016,6 +130726,86 @@ export namespace Schemas {
       summary_prompt_guide?: string;
       /** Per-delivery rendering options. Every option applies to one subscription kind or delivery target only, and each option's own description says where it applies and whether a mismatch is rejected or ignored. Omit this field unless the user asks for one of the options. */
       delivery_config?: DeliveryConfig;
+    }
+
+    export interface SurfaceSource {
+      /** The web app area that ran the query. Empty when it is unknown. */
+      product: string;
+      /** Distinct people who ran the query there. */
+      people: number;
+      /** Query runs from that area. */
+      runs: number;
+    }
+
+    export interface SuggestedMetric {
+      /** Stable ID of the row: the measure fingerprint, or 'proposal-', the proposal name and a short hash of its definition. */
+      key: string;
+      /**
+         * Drafted metric name, or null when the measure has no draft.
+         * @nullable
+         */
+      name: string | null;
+      /**
+         * Readable description of the measure. Null for a proposal, which merges measures.
+         * @nullable
+         */
+      measure: string | null;
+      /** What the drafted metric counts. Empty when the measure has no draft. */
+      description: string;
+      /** Drafted HogQL definition. A measure without a draft shows one query that computes it. Empty when the drafter named a proposal but wrote no definition. */
+      sql: string;
+      /** Recurring measures that the row merges. 1 for a single measure. */
+      measures: number;
+      /** slice: a catalog metric computes the measure without the extra filters. uncovered: no catalog metric computes it.
+       *
+       * * `covered` - Covered
+       * * `slice` - Slice
+       * * `uncovered` - Uncovered */
+      outcome: ShapeOutcomeEnum;
+      /**
+         * The catalog metric that computes the measure, for a slice.
+         * @nullable
+         */
+      matched_metric_id: string | null;
+      /** Distinct people who wrote the measures or created a chart of them, directly or through an agent. Without scouts. */
+      people: number;
+      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
+      views: number;
+      /** Times a person or an agent wrote the most-built measure, plus one per chart, notebook query or canvas query. */
+      built: number;
+      /** Saved charts that ran the queries and that the reader may open, most people first. */
+      charts: ChartSource[];
+      /** Saved charts that are not listed in charts. */
+      other_charts: number;
+      /** Web app areas that ran the queries outside a saved chart. */
+      surfaces: SurfaceSource[];
+      /** Agent use, or null when no agent use was counted. */
+      agents: AgentSource | null;
+      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
+      complexity: number;
+      /** Rank score from complexity and the people who built or viewed the measures. A higher score ranks first. 0 on scans before the score existed. */
+      priority: number;
+    }
+
+    export interface SuggestedMetricsPage {
+      /** Start of the scanned window. */
+      window_start: string;
+      /** End of the scanned window. */
+      window_end: string;
+      /**
+         * When the scan finished.
+         * @nullable
+         */
+      computed_at: string | null;
+      /** Rows that the reader may see and that match the search, across all pages. At most 70. */
+      count: number;
+      /** The rows of this page, highest rank first. */
+      results: SuggestedMetric[];
+      /**
+         * Why the scan step that builds the list failed, or null when it did not fail.
+         * @nullable
+         */
+      failure_reason: string | null;
     }
 
     /**
@@ -134322,6 +135112,8 @@ export namespace Schemas {
       item: ToolListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -134359,6 +135151,8 @@ export namespace Schemas {
       counts: ToolListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -134904,6 +135698,8 @@ export namespace Schemas {
       toolsCalled: string[];
       /** Whether a support agent ran the trace while impersonating the user. */
       isSupportTrace: boolean;
+      /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
+      isSlow: boolean;
       /** The trace's review and review queue, or null when it has neither that the user may see. */
       review: TraceReviewStatus | null;
     }
@@ -134915,6 +135711,10 @@ export namespace Schemas {
       errors: number;
       /** How many of them have user feedback. */
       feedback: number;
+      /** How many of them took at least 10 seconds. */
+      slow: number;
+      /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+      needsReview: number;
     }
 
     export interface TraceList {
@@ -134924,6 +135724,8 @@ export namespace Schemas {
       counts: TraceListCounts | null;
       /** The cursor of the next page, or null on the last one. */
       nextCursor: string | null;
+      /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
+      slowAfterMs: number;
     }
 
     export type TraceMessageRoleEnum = typeof TraceMessageRoleEnum[keyof typeof TraceMessageRoleEnum];
@@ -135064,6 +135866,8 @@ export namespace Schemas {
       bucketSize: TraceMetricBucketSize;
       /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** One tile for each metric. */
       tiles: TraceMetricTile[];
     }
@@ -135949,51 +136753,6 @@ export namespace Schemas {
       passkeys_enabled_for_2fa: boolean;
     }
 
-    export interface UncoveredGroup {
-      /** Stable ID of the measure the queries compute. */
-      fingerprint_digest: string;
-      /** Readable description of the measure. */
-      measure: string;
-      /** covered: a catalog metric computes it. slice: a catalog metric computes it without the extra filters. uncovered: no catalog metric computes it.
-       *
-       * * `covered` - Covered
-       * * `slice` - Slice
-       * * `uncovered` - Uncovered */
-      outcome: ShapeOutcomeEnum;
-      /**
-         * The matching catalog metric, for covered and slice.
-         * @nullable
-         */
-      matched_metric_id: string | null;
-      /** People who wrote the measure or created a chart of it, directly or through an agent. Without scouts. */
-      distinct_people: number;
-      /** Runs of the measure that a person saw, in the web app or an agent session. At least the built count. */
-      views: number;
-      /** Times a person or an agent wrote the measure, plus one per chart, notebook query or canvas query. */
-      built: number;
-      /** One query that computes the measure. */
-      sample_sql: string;
-      /**
-         * Proposed metric name, when one was drafted.
-         * @nullable
-         */
-      draft_name: string | null;
-      /**
-         * Proposed metric description, when one was drafted.
-         * @nullable
-         */
-      draft_description: string | null;
-      /**
-         * Proposed HogQL definition, when one was drafted.
-         * @nullable
-         */
-      draft_definition: string | null;
-      /** How hard the query is to write by hand: 1 low, 2 medium, 3 high, 0 when it does not parse. */
-      complexity: number;
-      /** Rank score from complexity and the people who built or viewed the measure. A higher score ranks first. 0 on scans before the score existed. */
-      priority: number;
-    }
-
     export interface UnquarantineQuery {
       /**
          * Snapshot identifier to unquarantine
@@ -136322,11 +137081,6 @@ export namespace Schemas {
          */
       metric_runs: MetricRunCounts[] | null;
       /**
-         * Agent queries that re-derived a metric. Null until judged.
-         * @nullable
-         */
-      adjusted_runs: AdjustedRun[] | null;
-      /**
          * Agent session topics. Null until grouped.
          * @nullable
          */
@@ -136338,16 +137092,6 @@ export namespace Schemas {
          * @nullable
          */
       table_sources: TableSource[] | null;
-      /**
-         * Recurring query shapes and their catalog outcome. Null until grouped.
-         * @nullable
-         */
-      uncovered: UncoveredGroup[] | null;
-      /**
-         * Proposed metrics with their sources. Null until drafted.
-         * @nullable
-         */
-      proposed_metrics: ProposedMetric[] | null;
       /** Sections whose scan step failed. Each one stays null, and the others keep their results. */
       failed_sections: SectionFailure[];
     }
@@ -136376,7 +137120,7 @@ export namespace Schemas {
       computed_at: string | null;
       /** When the scan started. */
       created_at: string;
-      /** The scan result, one key per section. */
+      /** The scan result, one key per section. The suggested metrics and the usage of each metric have their own endpoints. */
       payload: UsageSnapshotPayload;
       /** How many of the scan's topics the payload leaves out for this reader. A topic is left out when its sessions read a table or view the reader is denied, or read data the scan could not trace to tables. */
       hidden_topics: number;
@@ -138726,6 +139470,7 @@ export namespace Schemas {
        * * `dispatching` - dispatching
        * * `provisioning` - provisioning
        * * `preparing_workspace` - preparing_workspace
+       * * `selecting_app` - selecting_app
        * * `executing_wizard` - executing_wizard
        * * `creating_artifacts` - creating_artifacts */
       readonly stage: WizardRunStageEnum | null;
@@ -138748,6 +139493,14 @@ export namespace Schemas {
       readonly tasks: readonly WizardInstallTask[];
       /** What happens next, in a sentence to relay to the user. */
       readonly next_step: string;
+    }
+
+    export interface WizardRunAppPickRequest {
+      /**
+         * Path of the app to work in, as one of the selection's options gives it.
+         * @maxLength 512
+         */
+      app_path: string;
     }
 
     export interface WizardRunCreateRequest {
@@ -139156,7 +139909,7 @@ export namespace Schemas {
       layouts?: WorkflowImportRequestLayouts;
       /** Customer.io sender identities, from `GET /v1/environments/{environment_id}/identities?type=email`. Each email gets the PostHog sender with the same address. */
       sender_identities?: CustomerioSenderIdentity[];
-      /** Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a realtime cohort. */
+      /** Customer.io segments, without members: ids, names and types, so the notes can name each segment and flag static ones, and the rules of each segment the automations check, so the import can turn it into a real-time cohort. */
       segments?: CustomerioSegment[];
       /** When true, translate and check the automations but save nothing, to preview the import. */
       dry_run?: boolean;
@@ -139225,7 +139978,7 @@ export namespace Schemas {
       segment_id: string;
       /** The segment's name. */
       segment_name: string;
-      /** `created`: the import made a realtime cohort from the segment's rules. `reused`: an earlier import made it. `would_create`: a real import makes one, in a preview. `not_converted`: no cohort is used, see `reason`.
+      /** `created`: the import made a real-time cohort from the segment's rules. `reused`: an earlier import made it. `would_create`: a real import makes one, in a preview. `not_converted`: no cohort is used, see `reason`.
        *
        * * `created` - Created
        * * `reused` - Reused
@@ -146805,10 +147558,12 @@ export namespace Schemas {
      */
     tool?: string;
     /**
-     * Lists only traces with an error, or only traces with user feedback. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
+     * * `slow` - slow
+     * * `needs_review` - needs_review
      * @minLength 1
      */
     view?: AiObservabilityTracesListView;
@@ -146820,6 +147575,8 @@ export namespace Schemas {
     export const AiObservabilityTracesListView = {
       Errors: 'errors',
       Feedback: 'feedback',
+      Slow: 'slow',
+      NeedsReview: 'needs_review',
     } as const;
 
     export type AiObservabilityTracesClustersRetrieveParams = {
@@ -148689,6 +149446,25 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type ConversationsEmailStatusRetrieveParams = {
+    /**
+     * Email channel kind to return. Defaults to support channels.
+     *
+     * * `support` - Support
+     * * `customer_communication` - Customer communication
+     * @minLength 1
+     */
+    kind?: ConversationsEmailStatusRetrieveKind;
+    };
+
+    export type ConversationsEmailStatusRetrieveKind = typeof ConversationsEmailStatusRetrieveKind[keyof typeof ConversationsEmailStatusRetrieveKind];
+
+
+    export const ConversationsEmailStatusRetrieveKind = {
+      Support: 'support',
+      CustomerCommunication: 'customer_communication',
+    } as const;
+
     export type ConversationsMacrosListParams = {
     /**
      * Number of results to return per page.
@@ -149167,6 +149943,10 @@ export namespace Schemas {
      * Optional. Match against dashboard `name`, `description`, and tag names. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, transpositions, prefix-as-you-type) matches instead. Results are then ordered by relevance, then pinned status, then name; each result's `search_match_type` is `exact` or `similar`. When omitted, dashboards are ordered by pinned status then alphabetical name. Capped at 200 characters; longer queries return a 400 error.
      */
     search?: string;
+    /**
+     * Optional. Return only dashboards with at least one of these tags, as a JSON array, e.g. `["a","b"]`.
+     */
+    tags?: string;
     };
 
     export type DashboardsListFormat = typeof DashboardsListFormat[keyof typeof DashboardsListFormat];
@@ -149769,6 +150549,25 @@ export namespace Schemas {
      * Only relationships involving this table on either side.
      */
     table_name?: string;
+    };
+
+    export type DataCatalogUsageSuggestedMetricsRetrieveParams = {
+    /**
+     * Rows on the page.
+     * @minimum 1
+     * @maximum 70
+     */
+    limit?: number;
+    /**
+     * Rows to skip before the page.
+     * @minimum 0
+     */
+    offset?: number;
+    /**
+     * Text that the name, the measure or the description must contain. The match ignores case.
+     * @maxLength 200
+     */
+    search?: string;
     };
 
     export type DataDeletionRequestsListParams = {
@@ -152265,11 +153064,13 @@ export namespace Schemas {
 
     export type EvaluationsRunsRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152302,11 +153103,13 @@ export namespace Schemas {
 
     export type EvaluationsScoreDistributionRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -152317,11 +153120,13 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
-     * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
+     * Start of the period: a date for the whole day in the project's timezone, an ISO 8601 datetime, or a relative date such as `-7d` or `mStart` for the whole day it falls on. Without `date_to`, `-24h` is the exact 24 hours up to the current minute and `-7d` the 7 whole days up to and including today. `all` is refused as too long. Defaults to 13 days before `date_to`.
+     * @minLength 1
      */
     date_from?: string;
     /**
-     * End of the period: a date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * End of the period: a date or a relative date includes that whole day, a datetime is an exclusive instant. Defaults to today.
+     * @minLength 1
      */
     date_to?: string;
     /**
@@ -155347,6 +156152,7 @@ export namespace Schemas {
      * * `linkedin-ads` - Linkedin Ads
      * * `meta-ads` - Meta Ads
      * * `motherduck` - Motherduck
+     * * `notion` - Notion
      * * `pardot` - Pardot
      * * `pinterest-ads` - Pinterest Ads
      * * `postgresql` - Postgresql
@@ -155417,6 +156223,7 @@ export namespace Schemas {
       LinkedinAds: 'linkedin-ads',
       MetaAds: 'meta-ads',
       Motherduck: 'motherduck',
+      Notion: 'notion',
       Pardot: 'pardot',
       PinterestAds: 'pinterest-ads',
       Postgresql: 'postgresql',
@@ -159252,6 +160059,13 @@ export namespace Schemas {
       email: string;
     }};
 
+    export type SignalsReportsForErrorTrackingIssueParams = {
+    /**
+     * Id of an error tracking issue in this project.
+     */
+    issue_id: string;
+    };
+
     export type SignalsReportsForMeRetrieveParams = {
     /**
      * Free text about what to put first, such as `error tracking` or `billing reports`. A request with focus always starts a new build, and an unfocused request never reuses it. Pass `wait_seconds` to wait for it.
@@ -161595,6 +162409,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -161647,11 +162469,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -161871,6 +162693,14 @@ export namespace Schemas {
      */
     group?: string;
     /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
+    /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
     include_routine?: boolean;
@@ -161931,11 +162761,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -161957,6 +162787,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162010,11 +162848,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162036,6 +162874,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162089,11 +162935,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -162139,6 +162985,14 @@ export namespace Schemas {
      * Only issue observations in this group of near duplicates, an `id` from the groups list. Pair it with the same `date_from`, `date_to`, `include_routine` and `variant` to list the observations the group counted.
      */
     group?: string;
+    /**
+     * Only observations the highlight feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `highlight_group` and the feed's `categories`.
+     */
+    highlight_category?: string;
+    /**
+     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     */
+    highlight_group?: string;
     /**
      * With `group`, also list the group's routine observations, as the groups list does with the same flag.
      */
@@ -162192,11 +163046,11 @@ export namespace Schemas {
      */
     verdict?: string;
     /**
-     * Only observations the watch feed ranks under any of these kinds (comma-separated: failure, struggle, revenue). Pair it with `watch_group` and the feed's `categories`.
+     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
      */
     watch_category?: string;
     /**
-     * Only observations the highlight feed groups with this observation as near duplicates, including itself. Pair it with the feed's `date_from` to list the sessions a feed card counts.
+     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
      */
     watch_group?: string;
     };
@@ -163026,6 +163880,13 @@ export namespace Schemas {
 
     export type WebVitalsRetrieve200 = { [key: string]: unknown };
 
+    export type WizardDiscoveryDetectedSourcesRetrieveParams = {
+    /**
+     * Only return sources a scan found at or after this time, such as the start of a wizard run.
+     */
+    seen_since?: string;
+    };
+
     export type WizardRegistryListParams = {
     /**
      * Number of results to return per page.
@@ -163083,13 +163944,6 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
-    };
-
-    export type WizardScansDetectedSourcesRetrieveParams = {
-    /**
-     * Only return sources a scan found at or after this time, such as the start of a wizard run.
-     */
-    seen_since?: string;
     };
 
     export type WizardSessionsListParams = {

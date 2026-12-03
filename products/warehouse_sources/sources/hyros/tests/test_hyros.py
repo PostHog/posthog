@@ -151,6 +151,86 @@ class TestHyrosSourcePagination:
         assert result.queries == [{"pageSize": ("250",)}]
 
 
+class TestHyrosLeadBatchEndpoints:
+    @parameterized.expand(
+        [
+            (
+                "clicks_paginate_per_batch",
+                "LeadClicks",
+                [
+                    _response([{"id": "c1", "leadId": "l1"}], next_page_id="clicks-2"),
+                    _response([{"id": "c2", "leadId": "l2"}]),
+                ],
+                [_response([{"id": "c1", "leadId": "l3"}])],
+                [
+                    {"pageSize": ("250",), "leadIds": ('"l1","l2"',)},
+                    {"pageSize": ("250",), "leadIds": ('"l1","l2"',), "pageId": ("clicks-2",)},
+                ],
+                {"pageSize": ("250",), "leadIds": ('"l3"',)},
+                [("l1", "c1"), ("l2", "c2"), ("l3", "c1")],
+            ),
+            (
+                "journeys_lift_lead_id",
+                "LeadJourneys",
+                [
+                    _response(
+                        [
+                            {"lead": {"id": "l1"}, "journey": [{"type": "opt-in"}]},
+                            {"lead": {"id": "l2"}, "journey": []},
+                        ]
+                    )
+                ],
+                [_response([{"lead": {"id": "l3"}, "journey": [{"type": "sl"}]}])],
+                [{"fields": ("lead,journey",), "ids": ('"l1","l2"',)}],
+                {"fields": ("lead,journey",), "ids": ('"l3"',)},
+                [("l1",), ("l2",), ("l3",)],
+            ),
+        ]
+    )
+    def test_walks_leads_and_requests_each_batch_of_ids(
+        self,
+        _name: str,
+        endpoint: str,
+        first_batch: list[ScriptedResponse],
+        second_batch: list[ScriptedResponse],
+        first_batch_queries: list[dict[str, tuple[str, ...]]],
+        second_batch_query: dict[str, tuple[str, ...]],
+        expected_keys: list[tuple[str, ...]],
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _response([{"id": "l1"}, {"id": "l2"}], next_page_id="leads-2"),
+                *first_batch,
+                _response([{"id": "l3"}]),
+                *second_batch,
+            ],
+        )
+
+        assert result.raised is None
+        assert result.queries == [
+            {"pageSize": ("50",)},
+            *first_batch_queries,
+            {"pageSize": ("50",), "pageId": ("leads-2",)},
+            second_batch_query,
+        ]
+        primary_keys = ["leadId", "id"] if endpoint == "LeadClicks" else ["leadId"]
+        assert [tuple(row[key] for key in primary_keys) for row in result.rows] == expected_keys
+        assert result.committed_states == [HyrosResumeConfig(cursor="leads-2")]
+
+    @parameterized.expand([("LeadClicks",), ("LeadJourneys",)])
+    def test_resumes_from_saved_leads_cursor_and_skips_empty_lead_page(self, endpoint: str) -> None:
+        result = _driver().run(
+            endpoint,
+            [_response([])],
+            resume_state=HyrosResumeConfig(cursor="leads-7"),
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert result.queries == [{"pageSize": ("50",), "pageId": ("leads-7",)}]
+
+
 class TestValidateCredentials:
     def test_ok(self) -> None:
         with scripted_network([ScriptedResponse(status=200)]) as network:

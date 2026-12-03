@@ -125,6 +125,11 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
     late_start = window.start + timedelta(days=window.days - 3)
     first_hours = f"timestamp >= {window.literal(window.start)} AND timestamp < '{window.start.isoformat()} 02:00:00'"
     early_visitors = f"(SELECT distinct_id FROM events WHERE event = '$pageview' AND {first_hours})"
+    daily_summary = (
+        "SELECT toDate(timestamp) AS day, count() AS events, uniq(distinct_id) AS people, "
+        f"countIf(properties.$browser = 'Chrome') AS chrome_events FROM events WHERE {window.where()} GROUP BY day"
+    )
+    recent_days = f"day >= '{(window.start + timedelta(days=2)).isoformat()}'"
     users_and_events = ("$pageview", EventsNode(event="$pageview", math=BaseMathType.DAU))
     return (
         CorpusBatch(
@@ -319,6 +324,50 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
             expected_groups=(
                 ExpectedGroup(
                     rule="base_scan_fusion", query_ids=("early_visitors", "later_visitors", "early_visitors_on_chrome")
+                ),
+            ),
+        ),
+        CorpusBatch(
+            name="shared_subquery",
+            description="Three SQL tiles that read different columns of one daily summary, with the same date filter",
+            sources=(
+                HogQLSource(
+                    query_id="daily_events",
+                    hogql=f"SELECT day, events FROM ({daily_summary}) WHERE {recent_days} ORDER BY day LIMIT 100",
+                ),
+                HogQLSource(
+                    query_id="daily_people",
+                    hogql=f"SELECT day, people, chrome_events FROM ({daily_summary}) WHERE {recent_days} "
+                    "ORDER BY day LIMIT 100",
+                ),
+                HogQLSource(
+                    query_id="totals",
+                    hogql=f"SELECT sum(events) AS total, max(people) AS busiest FROM ({daily_summary}) WHERE {recent_days}",
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(rule="shared_subquery", query_ids=("daily_events", "daily_people", "totals")),
+            ),
+        ),
+        CorpusBatch(
+            name="shared_subquery_different_filters",
+            description="Two SQL tiles over one daily summary that filter it on different dates",
+            sources=(
+                HogQLSource(
+                    query_id="recent",
+                    hogql=f"SELECT day, events FROM ({daily_summary}) WHERE {recent_days} ORDER BY day LIMIT 100",
+                ),
+                HogQLSource(
+                    query_id="whole_window",
+                    hogql=f"SELECT day, people FROM ({daily_summary}) WHERE day >= '{window.start.isoformat()}' "
+                    "ORDER BY day LIMIT 100",
+                ),
+            ),
+            expected_groups=(),
+            # Each filter can be pushed into the summary's scan, which a shared materialized CTE would prevent.
+            expected_rejections=(
+                ExpectedRejection(
+                    query_id="recent", rule="shared_subquery", reason="no other query reads the same subquery"
                 ),
             ),
         ),

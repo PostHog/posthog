@@ -69,7 +69,7 @@ export function SectionTile({
     /** Draws the section's own grid. Passed in because that grid draws sections too. */
     renderGrid: (grid: SectionGridProps) => ReactNode
 }): JSX.Element {
-    const { onEdit, onSectionFoldedChange, can } = useDashboard()
+    const { onEdit, onSectionFoldedChange, isAbleTo } = useDashboard()
     const collapsed = !!panel.collapsed
     const { mode: descriptionMode, text: description } = shownDescription(panel)
     const [draft, setDraft] = useState<string | null>(null)
@@ -78,7 +78,7 @@ export function SectionTile({
     const placementActions = useSectionPlacementActions(id, panel, () => setConfirmingRemove(true))
     const actions = useMemo(() => [...ownActions, ...placementActions], [ownActions, placementActions])
     const hasMenu = hasMenuActions(actions)
-    const showAdd = can('addTile')
+    const showAdd = isAbleTo('addTile')
 
     const descriptionRows = sectionDescriptionRows(panel)
     const onLiveRows = useCallback(
@@ -138,7 +138,7 @@ export function SectionTile({
                         <SectionTitle
                             title={panel.title}
                             collapsed={collapsed}
-                            canEdit={can('updateSection')}
+                            canEdit={isAbleTo('updateSection')}
                             onToggle={() => onSectionFoldedChange(id, !collapsed)}
                             onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
                             draft={draft}

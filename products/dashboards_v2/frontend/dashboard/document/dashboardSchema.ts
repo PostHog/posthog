@@ -19,6 +19,13 @@ import {
  * next save. `validateDashboard` reports them as warnings, so a misspelled field in a hand-written dashboard still shows.
  */
 
+/**
+ * The most rows a content tile, or the height a person gives a section, can have, so one tile in a hostile document
+ * cannot stretch the page without end. A section's own height is not capped, because it is worked out from its tiles.
+ * `validateDashboard` reports a taller one. The schemas accept it, so a board saved with one still loads.
+ */
+export const MAX_TILE_ROWS = 50
+
 export const tilePlaceSchema = z.object({
     x: z.int().nonnegative(),
     y: z.int().nonnegative(),

@@ -206,7 +206,7 @@ function DashboardV2(): JSX.Element {
         (actions: MenuAction[]): MenuAction[] => [
             {
                 key: 'import',
-                label: 'Import from Grafana or New Relic',
+                label: 'Import a dashboard',
                 dataAttr: 'dashboard-v2-import-open-dialog',
                 // Without real queries, charts show sample numbers, which would pass as the imported board's own.
                 disabledReason: runsRealQueries
@@ -269,6 +269,8 @@ function DashboardV2(): JSX.Element {
                 <SaveConflictDialog />
                 <ImportDashboardDialog
                     open={importing}
+                    filterKinds={filterKinds}
+                    panels={panels}
                     onClose={() => setImporting(false)}
                     onOpenBoard={(imported) => {
                         openDashboard(imported)
