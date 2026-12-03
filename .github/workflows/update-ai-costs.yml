@@ -2,10 +2,14 @@ name: Update AI Costs
 
 on:
     workflow_dispatch: # Allow manual triggering
+        inputs:
+            allow_row_drop:
+                description: 'Write the export even when it has more than 10% fewer rows than llm-costs.json'
+                type: boolean
+                default: false
     schedule:
-        # Run at 10am UTC and 8pm UTC on weekdays (Monday-Friday)
-        - cron: '0 10 * * 1-5' # 10am UTC
-        - cron: '0 20 * * 1-5' # 8pm UTC
+        # Run at 10am UTC on weekdays (Monday-Friday)
+        - cron: '0 10 * * 1-5'
 
 permissions:
     contents: read
@@ -41,10 +45,13 @@ jobs:
 
             # Single definition for the writer and the PR body; a job-level env
             # block cannot reference the `runner` context.
-            - name: Set discount summary path
-              run: echo "DISCOUNT_SUMMARY_PATH=$RUNNER_TEMP/discount-summary.md" >> "$GITHUB_ENV"
+            - name: Set cost summary path
+              run: echo "COST_SUMMARY_PATH=$RUNNER_TEMP/cost-summary.md" >> "$GITHUB_ENV"
 
             - name: Update AI costs
+              env:
+                  AI_GATEWAY_COST_EXPORT_BASE_URL: https://ai-gateway.us.posthog.com
+                  AI_COSTS_ALLOW_ROW_DROP: ${{ inputs.allow_row_drop || false }}
               run: |
                   cd nodejs
                   pnpm update-ai-costs
@@ -142,7 +149,7 @@ jobs:
               run: |
                   body_file="$RUNNER_TEMP/pr-body.md"
                   cat > "$body_file" <<'BODY'
-                  This is an automated PR to update LLM pricing models.
+                  This is an automated PR to update LLM pricing models from the AI gateway cost export.
 
                   ## Reviewer checklist
 
@@ -156,11 +163,11 @@ jobs:
 
                   # A missing summary annotates and continues: the commit is already
                   # pushed, so the price book shipping outweighs a complete PR body.
-                  if [ -f "$DISCOUNT_SUMMARY_PATH" ]; then
+                  if [ -f "$COST_SUMMARY_PATH" ]; then
                     printf '\n' >> "$body_file"
-                    cat "$DISCOUNT_SUMMARY_PATH" >> "$body_file"
+                    cat "$COST_SUMMARY_PATH" >> "$body_file"
                   else
-                    echo "::warning::No discount summary at $DISCOUNT_SUMMARY_PATH; PR body omits the promotions section"
+                    echo "::warning::No cost summary at $COST_SUMMARY_PATH; PR body omits the coverage section"
                   fi
 
                   # GitHub rejects a body over 65536 characters. Cut on a line

@@ -12,6 +12,7 @@ import {
 } from './cost-model-matching'
 import { finiteNumberOrUndefined } from './cost-utils'
 import { calculateInputCost } from './input-costs'
+import { applyLongContextRates } from './long-context'
 import { extractModalityTokens } from './modality-tokens'
 import { calculateOutputCost } from './output-costs'
 import { ResolvedModelCost } from './providers/types'
@@ -147,15 +148,17 @@ const setCostsOnEvent = (event: EventWithProperties, cost: ResolvedModelCost): v
         return
     }
 
+    const tokenRates = applyLongContextRates(event, cost)
+
     // Each side's cost is a token rate times that side's counts, so a side
     // without counts is unknown, not zero. One reported side must not fabricate
     // a $0 for the other. The other two components stay known either way.
     if (hasInputTokenCount) {
-        const inputCost = calculateInputCost(event, cost)
+        const inputCost = calculateInputCost(event, tokenRates)
         setPropertyIfValidOrMissing(event.properties, '$ai_input_cost_usd', parseFloat(inputCost))
     }
     if (hasOutputTokenCount) {
-        const outputCost = calculateOutputCost(event, cost)
+        const outputCost = calculateOutputCost(event, tokenRates)
         setPropertyIfValidOrMissing(event.properties, '$ai_output_cost_usd', parseFloat(outputCost))
     }
     setPropertyIfValidOrMissing(event.properties, '$ai_request_cost_usd', parseFloat(requestCost))

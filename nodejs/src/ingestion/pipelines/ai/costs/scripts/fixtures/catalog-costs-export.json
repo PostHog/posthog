@@ -1,0 +1,203 @@
+{
+    "generated_at": "2026-10-01T10:00:00Z",
+    "data": [
+        {
+            "model": "anthropic/claude-sonnet-5",
+            "served": true,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 3e-6,
+                    "completion_token": 1.5e-5,
+                    "cache_read_token": 3e-7,
+                    "cache_write_token": 3.75e-6,
+                    "cache_write_1h_token": 6e-6,
+                    "web_search": 0.01
+                },
+                "amazon-bedrock": {
+                    "prompt_token": 3e-6,
+                    "completion_token": 1.5e-5,
+                    "cache_read_token": 3e-7,
+                    "cache_write_token": 3.75e-6
+                },
+                "anthropic": {
+                    "prompt_token": 3e-6,
+                    "completion_token": 1.5e-5,
+                    "cache_read_token": 3e-7,
+                    "cache_write_token": 3.75e-6,
+                    "cache_write_1h_token": 6e-6,
+                    "web_search": 0.01
+                },
+                "google-vertex": {
+                    "prompt_token": 3.3e-6,
+                    "completion_token": 1.65e-5,
+                    "cache_read_token": 3.3e-7,
+                    "cache_write_token": 4.125e-6
+                }
+            }
+        },
+        {
+            "model": "claude-sonnet-5",
+            "served": true,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 3e-6,
+                    "completion_token": 1.5e-5,
+                    "cache_read_token": 3e-7,
+                    "cache_write_token": 3.75e-6,
+                    "cache_write_1h_token": 6e-6,
+                    "web_search": 0.01
+                },
+                "anthropic": {
+                    "prompt_token": 3e-6,
+                    "completion_token": 1.5e-5,
+                    "cache_read_token": 3e-7,
+                    "cache_write_token": 3.75e-6,
+                    "cache_write_1h_token": 6e-6,
+                    "web_search": 0.01
+                }
+            }
+        },
+        {
+            "model": "deepseek/deepseek-v4",
+            "served": false,
+            "provenance": "feed",
+            "single_source": true,
+            "cost": {
+                "default": {
+                    "prompt_token": 2.7e-7,
+                    "completion_token": 1.1e-6,
+                    "cache_read_token": 7e-8
+                },
+                "deepseek": {
+                    "prompt_token": 2.7e-7,
+                    "completion_token": 1.1e-6,
+                    "cache_read_token": 7e-8
+                },
+                "fireworks-ai": {
+                    "prompt_token": 9e-7,
+                    "completion_token": 9e-7
+                },
+                "togetherai": {
+                    "prompt_token": 1.25e-6,
+                    "completion_token": 1.25e-6
+                }
+            }
+        },
+        {
+            "model": "google/gemini-3-pro",
+            "served": false,
+            "provenance": "curated",
+            "cost": {
+                "default": {
+                    "prompt_token": 2e-6,
+                    "completion_token": 1.2e-5,
+                    "cache_read_token": 2e-7,
+                    "long_context_threshold": 200000,
+                    "long_context_prompt_token": 4e-6,
+                    "long_context_completion_token": 1.8e-5
+                },
+                "google-ai-studio": {
+                    "prompt_token": 2e-6,
+                    "completion_token": 1.2e-5,
+                    "cache_read_token": 2e-7
+                },
+                "google-ai-studio-priority": {
+                    "prompt_token": 3.6e-6,
+                    "completion_token": 2.16e-5,
+                    "cache_read_token": 3.6e-7
+                },
+                "google-vertex": {
+                    "prompt_token": 2e-6,
+                    "completion_token": 1.2e-5
+                }
+            }
+        },
+        {
+            "model": "moonshotai/kimi-k3",
+            "served": true,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 6e-7,
+                    "completion_token": 2.5e-6,
+                    "cache_read_token": 1.5e-7
+                },
+                "moonshotai": {
+                    "prompt_token": 6e-7,
+                    "completion_token": 2.5e-6,
+                    "cache_read_token": 1.5e-7
+                }
+            }
+        },
+        {
+            "model": "openai/gpt-5.5",
+            "served": true,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 1.25e-6,
+                    "completion_token": 1e-5,
+                    "cache_read_token": 1.25e-7,
+                    "web_search": 0.01
+                },
+                "azure": {
+                    "prompt_token": 1.25e-6,
+                    "completion_token": 1e-5,
+                    "cache_read_token": 1.25e-7
+                },
+                "openai": {
+                    "prompt_token": 1.25e-6,
+                    "completion_token": 1e-5,
+                    "cache_read_token": 1.25e-7,
+                    "web_search": 0.01
+                },
+                "openai-flex": {
+                    "prompt_token": 6.25e-7,
+                    "completion_token": 5e-6,
+                    "cache_read_token": 6.25e-8,
+                    "web_search": 0.005
+                },
+                "openai-priority": {
+                    "prompt_token": 2.5e-6,
+                    "completion_token": 2e-5,
+                    "cache_read_token": 2.5e-7,
+                    "web_search": 0.02
+                }
+            }
+        },
+        {
+            "model": "openai/text-embedding-3-small",
+            "served": false,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 2e-8,
+                    "completion_token": 0
+                },
+                "openai": {
+                    "prompt_token": 2e-8,
+                    "completion_token": 0
+                }
+            }
+        },
+        {
+            "model": "z-ai/glm-5.2",
+            "served": true,
+            "provenance": "feed",
+            "cost": {
+                "default": {
+                    "prompt_token": 6e-7,
+                    "completion_token": 2.2e-6,
+                    "cache_read_token": 1.1e-7
+                },
+                "z-ai": {
+                    "prompt_token": 6e-7,
+                    "completion_token": 2.2e-6,
+                    "cache_read_token": 1.1e-7
+                }
+            }
+        }
+    ]
+}
