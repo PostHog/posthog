@@ -293,6 +293,12 @@ tasks:
     tasks:doctor:
         click: hogli_commands.tasks.doctor:tasks_doctor
         description: Check local setup
+    tasks:run:
+        click: hogli_commands.tasks.run:tasks_run
+        description: Start a local task run
+    tasks:logs:
+        click: hogli_commands.tasks.run:tasks_logs
+        description: Show a run's conversation
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup

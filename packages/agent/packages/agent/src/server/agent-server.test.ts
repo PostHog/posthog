@@ -1659,7 +1659,7 @@ describe("AgentServer HTTP Mode", () => {
 
       // Appended to the log, and before the flush.
       expect(order).toEqual(["append", "flush"]);
-      // Exactly the notification the drain's `_extract_agent_error` parses.
+      // Exactly the notification the drain's `extract_agent_error` parses.
       const rawLine = appendRawLine.mock.calls[0][1] as string;
       const notification = JSON.parse(rawLine);
       expect(notification.method).toBe("_posthog/error");

@@ -2108,11 +2108,15 @@ def exec_replace(name: str, command: list[str], *, in_flox: bool = False, tty: b
     ``tty`` allocates a terminal for commands that prompt, which ssh does not
     do by default when it runs a remote command.
     """
+    _execvp("ssh", ssh_command(name, command, in_flox=in_flox, tty=tty))
+
+
+def ssh_command(name: str, command: list[str], *, in_flox: bool, tty: bool = False) -> list[str]:
     remote_command = shlex.join(command)
     if in_flox:
         remote_command = f"cd {REMOTE_REPO_PATH} && exec flox activate -- {remote_command}"
     tty_flags = ["-t"] if tty else []
-    _execvp("ssh", ["ssh", *tty_flags, _ssh_host_alias(name), remote_command])
+    return ["ssh", *tty_flags, _ssh_host_alias(name), remote_command]
 
 
 def run_in_workspace(
@@ -2129,11 +2133,8 @@ def run_in_workspace(
     For callers that must act on the remote exit code and output instead of
     handing the terminal over to the command.
     """
-    remote_command = shlex.join(command)
-    if in_flox:
-        remote_command = f"cd {REMOTE_REPO_PATH} && exec flox activate -- {remote_command}"
     return subprocess.run(
-        ["ssh", _ssh_host_alias(name), remote_command],
+        ssh_command(name, command, in_flox=in_flox),
         input=input,
         capture_output=True,
         text=True,
