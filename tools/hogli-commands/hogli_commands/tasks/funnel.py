@@ -232,6 +232,14 @@ def _resolve_devbox(target: str) -> str:
     return resolve_workspace_name(target)[0]
 
 
+def is_up() -> bool:
+    state = _load_state()
+    if state.devbox is not None:
+        return True
+    funnels = _plan_funnels(_read_serve_config(), _targets(None), state.funnels)
+    return bool(funnels) and all(funnel.served == funnel.target for funnel in funnels)
+
+
 def _load_state() -> State:
     try:
         raw = json.loads(STATE_PATH.read_text())
