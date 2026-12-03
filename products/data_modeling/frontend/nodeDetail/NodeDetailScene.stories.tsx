@@ -523,6 +523,44 @@ const snapshotRun = (id: string, createdAt: string): Record<string, unknown> => 
     updated_at: createdAt,
 })
 
+export const MaterializationKeepsHistory: Story = {
+    parameters: {
+        ...MaterializedView.parameters,
+        featureFlags: [FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION],
+        pageUrl: urls.nodeDetail(node.id, 'materialization'),
+        msw: {
+            mocks: {
+                get: {
+                    '/api/environments/:team_id/data_modeling_nodes/:id/': () => [200, { ...node, type: 'matview' }],
+                    '/api/environments/:team_id/warehouse_saved_queries/:id/': () => [
+                        200,
+                        {
+                            ...savedQuery,
+                            is_materialized: true,
+                            status: 'Completed',
+                            sync_frequency: '1hour',
+                            snapshot: { strategy: 'check', unique_key: ['region', 'channel'] },
+                        },
+                    ],
+                    '/api/projects/:team_id/data_modeling_jobs/': () => [200, { results: [], count: 0, next: null }],
+                },
+                post: {
+                    '/api/environments/:team_id/warehouse_saved_queries/check_incremental/': () => [
+                        200,
+                        {
+                            eligible: true,
+                            key_candidates: ['region'],
+                            unique_key_candidates: ['region', 'channel'],
+                            blockers: [],
+                            warnings: [],
+                        },
+                    ],
+                },
+            },
+        },
+    },
+}
+
 export const QuillMaterializationKeepsHistory: Story = {
     parameters: {
         ...QUILL_PARAMETERS,

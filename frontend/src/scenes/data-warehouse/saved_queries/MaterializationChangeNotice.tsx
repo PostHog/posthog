@@ -1,20 +1,15 @@
 import { useActions, useValues } from 'kea'
 
-import {
-    AlertDialog,
-    AlertDialogClose,
-    AlertDialogContent,
-    AlertDialogDescription,
-    AlertDialogFooter,
-    AlertDialogHeader,
-    AlertDialogTitle,
-    Button,
-    Text,
-} from '@posthog/quill'
+import { LemonButton } from 'lib/lemon-ui/LemonButton'
+import { LemonModal } from 'lib/lemon-ui/LemonModal'
 
 import { materializationJobsLogic } from './materializationJobsLogic'
-
-const HISTORY_LOSS = "The history recorded so far can't be recreated from the source and will be deleted."
+import {
+    HISTORY_RESET_CONFIRM,
+    HISTORY_RESET_TITLE,
+    historyResetDescription,
+    materializationChangeNotice,
+} from './materializationJobUtils'
 
 /** What saving the pending materialization settings does to the stored table, as the server decides it. */
 export function MaterializationChangeNotice({ viewId }: { viewId: string }): JSX.Element {
@@ -28,51 +23,42 @@ export function MaterializationChangeNotice({ viewId }: { viewId: string }): JSX
         savingMaterialization,
     } = useValues(logic)
     const { closeHistoryResetConfirm, confirmHistoryReset } = useActions(logic)
-
-    let notice: string | null = null
-    if (refreshModeChanged && materializationChange) {
-        if (materializationChange.history_reset_required) {
-            notice = `Saving deletes this model's history. ${materializationChange.history_reset_reason ?? ''}`
-        } else if (materializationChange.rebuilds) {
-            notice = 'The next run rebuilds the whole table from the source. After that, runs update only new rows.'
-        } else if (incrementalDraft.enabled) {
-            notice = 'The new lookback applies from the next run.'
-        }
-    }
+    const notice = materializationChangeNotice(refreshModeChanged, materializationChange, incrementalDraft)
 
     return (
         <>
             {notice && (
-                <Text size="xs" variant="muted" className="m-0" data-attr="materialization-change-notice">
-                    {notice.trim()}
-                </Text>
+                <div className="text-xs text-secondary" data-attr="materialization-change-notice">
+                    {notice}
+                </div>
             )}
-            <AlertDialog
-                open={historyResetConfirmOpen}
-                onOpenChange={(open: boolean) => !open && !savingMaterialization && closeHistoryResetConfirm()}
-            >
-                <AlertDialogContent data-attr="materialization-history-reset-dialog">
-                    <AlertDialogHeader>
-                        <AlertDialogTitle>Delete this model's history?</AlertDialogTitle>
-                        <AlertDialogDescription>
-                            {historyResetReason ? `${historyResetReason} ${HISTORY_LOSS}` : HISTORY_LOSS}
-                        </AlertDialogDescription>
-                    </AlertDialogHeader>
-                    <AlertDialogFooter>
-                        <AlertDialogClose render={<Button variant="outline" disabled={savingMaterialization} />}>
+            <LemonModal
+                isOpen={historyResetConfirmOpen}
+                onClose={() => !savingMaterialization && closeHistoryResetConfirm()}
+                title={HISTORY_RESET_TITLE}
+                description={historyResetDescription(historyResetReason)}
+                maxWidth="32rem"
+                footer={
+                    <>
+                        <LemonButton
+                            type="secondary"
+                            disabledReason={savingMaterialization ? 'Saving' : undefined}
+                            onClick={closeHistoryResetConfirm}
+                        >
                             Cancel
-                        </AlertDialogClose>
-                        <Button
-                            variant="destructive-outline"
+                        </LemonButton>
+                        <LemonButton
+                            type="primary"
+                            status="danger"
                             loading={savingMaterialization}
                             onClick={confirmHistoryReset}
                             data-attr="materialization-history-reset-confirm"
                         >
-                            Delete history and rebuild
-                        </Button>
-                    </AlertDialogFooter>
-                </AlertDialogContent>
-            </AlertDialog>
+                            {HISTORY_RESET_CONFIRM}
+                        </LemonButton>
+                    </>
+                }
+            />
         </>
     )
 }

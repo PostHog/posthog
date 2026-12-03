@@ -742,6 +742,76 @@ describe('materializationJobsLogic', () => {
         })
     })
 
+    it.each([
+        ['an incremental model with the flag off', false, false, false, false],
+        ['an incremental model with the flag on', false, true, true, false],
+        ['a history-keeping model with the flag off', true, false, true, true],
+    ])('offers keeping history in the panel for %s', async (_name, keepsHistory, flagOn, offered, selected) => {
+        useMocks(
+            apiMocks({
+                isMaterialized: true,
+                incremental: keepsHistory
+                    ? null
+                    : { enabled: true, incremental_key: 'timestamp', unique_key: ['id'], lookback_seconds: 0 },
+                savedQueryExtras: keepsHistory ? { snapshot: { strategy: 'check', unique_key: ['id'] } } : {},
+            })
+        )
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION], {
+            [FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION]: flagOn,
+        })
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSavedQuerySuccess', 'loadIncrementalCheckSuccess'])
+
+        render(createElement(MaterializationStatusPanel, { viewId: 'view-1', showRunActions: false }))
+        const radio = document.querySelector<HTMLInputElement>('[data-attr="materialization-refresh-mode-snapshot"]')
+        expect(!!radio).toBe(offered)
+        expect(radio?.checked ?? false).toBe(selected)
+        expect(!!document.querySelector('[data-attr="materialization-snapshot-unique-key"]')).toBe(selected)
+
+        if (offered && !selected) {
+            act(() => {
+                fireEvent.click(radio!)
+            })
+            expect(logic.values.incrementalDraft).toMatchObject({ enabled: false, snapshot: true })
+        }
+    })
+
+    it('confirms a history reset from the panel dialog', async () => {
+        const submitted: any[] = []
+        const mocks = apiMocks({
+            isMaterialized: true,
+            savedQueryExtras: { snapshot: { strategy: 'check', unique_key: ['id'] } },
+        })
+        mocks.post!['/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/'] = [
+            200,
+            { rebuilds: false, history_reset_required: true, history_reset_reason: null },
+        ]
+        useMocks({
+            ...mocks,
+            patch: {
+                '/api/environments/:team_id/warehouse_saved_queries/:id/': async ({ request }) => {
+                    submitted.push(await request.json())
+                    return [200, { id: 'view-1' }]
+                },
+            },
+        })
+        logic = materializationJobsLogic({ viewId: 'view-1' })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadSavedQuerySuccess', 'loadIncrementalCheckSuccess'])
+        render(createElement(MaterializationStatusPanel, { viewId: 'view-1', showRunActions: false }))
+        logic.actions.setIncrementalDraft({ uniqueKey: ['id', 'timestamp'] })
+        await expectLogic(logic, () => logic.actions.saveMaterializationChanges()).toDispatchActions([
+            'openHistoryResetConfirm',
+        ])
+
+        expect(await screen.findByText("Delete this model's history?")).toBeTruthy()
+        await expectLogic(logic, () => {
+            fireEvent.click(buttonByAttr('materialization-history-reset-confirm')!)
+        }).toDispatchActions(['confirmHistoryReset', 'finishSavingMaterialization'])
+        expect(submitted).toEqual([expect.objectContaining({ confirm_history_reset: true })])
+    })
+
     it('loads whether a pending change rebuilds the table', async () => {
         const mocks = apiMocks({ isMaterialized: true })
         mocks.post!['/api/environments/:team_id/warehouse_saved_queries/:id/check_materialization_change/'] = [

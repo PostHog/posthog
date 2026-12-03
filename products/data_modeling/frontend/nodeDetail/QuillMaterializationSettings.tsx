@@ -7,12 +7,12 @@ import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { QuillIncrementalConfigOptions } from 'scenes/data-warehouse/editor/QuillIncrementalConfigOptions'
 import { dataWarehouseViewsLogic } from 'scenes/data-warehouse/saved_queries/dataWarehouseViewsLogic'
-import { MaterializationChangeNotice } from 'scenes/data-warehouse/saved_queries/MaterializationChangeNotice'
 import { materializationJobsLogic } from 'scenes/data-warehouse/saved_queries/materializationJobsLogic'
 import {
     formatWatermark,
     materializedSettingsReasons,
 } from 'scenes/data-warehouse/saved_queries/materializationJobUtils'
+import { QuillMaterializationChangeNotice } from 'scenes/data-warehouse/saved_queries/QuillMaterializationChangeNotice'
 import { QuillSyncFrequencySelect } from 'scenes/data-warehouse/saved_queries/QuillSyncFrequencySelect'
 import { SyncFrequencyValue, defaultCadenceWithin } from 'scenes/data-warehouse/saved_queries/SyncFrequencySelect'
 
@@ -44,7 +44,7 @@ function RefreshModeSettings({
                 onChange={setIncrementalDraft}
                 snapshotAvailable={snapshotAvailable}
             />
-            <MaterializationChangeNotice viewId={savedQuery.id} />
+            <QuillMaterializationChangeNotice viewId={savedQuery.id} />
         </FieldSet>
     )
 }

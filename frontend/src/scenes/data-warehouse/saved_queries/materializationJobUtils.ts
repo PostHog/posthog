@@ -6,6 +6,8 @@ import { EMPTY_INCREMENTAL_DRAFT, IncrementalConfigDraft } from 'scenes/data-war
 
 import { DataModelingJob, DataWarehouseSavedQuery, LogEntryLevel } from '~/types'
 
+import type { MaterializationChangeApi } from 'products/data_warehouse/frontend/generated/api.schemas'
+
 const LOGS_FILTER_FORMAT = 'YYYY-MM-DD HH:mm:ss'
 
 /** The fields the duration helpers read. Both the handwritten job type and the generated `DataModelingJobApi` satisfy it. */
@@ -212,4 +214,30 @@ export function materializedSettingsReasons({
         refreshModeReason: running ? MATERIALIZATION_RUNNING_REASON : frequencyReason,
         cadenceNote: running && hasCadenceDraft ? CADENCE_CHANGE_DURING_RUN_NOTE : undefined,
     }
+}
+
+export const HISTORY_RESET_TITLE = "Delete this model's history?"
+export const HISTORY_RESET_CONFIRM = 'Delete history and rebuild'
+const HISTORY_LOSS = "The history recorded so far can't be recreated from the source and will be deleted."
+
+export function historyResetDescription(reason: string | null): string {
+    return reason ? `${reason} ${HISTORY_LOSS}` : HISTORY_LOSS
+}
+
+/** The line under the refresh-mode choice saying what saving does to the stored table, or null for nothing. */
+export function materializationChangeNotice(
+    refreshModeChanged: boolean,
+    change: MaterializationChangeApi | null,
+    draft: IncrementalConfigDraft
+): string | null {
+    if (!refreshModeChanged || !change) {
+        return null
+    }
+    if (change.history_reset_required) {
+        return `Saving deletes this model's history. ${change.history_reset_reason ?? ''}`.trim()
+    }
+    if (change.rebuilds) {
+        return 'The next run rebuilds the whole table from the source. After that, runs update only new rows.'
+    }
+    return draft.enabled ? 'The new lookback applies from the next run.' : null
 }

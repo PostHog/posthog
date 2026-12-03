@@ -133,6 +133,7 @@ export function MaterializationStatusPanel({
     const { updatingDataWarehouseSavedQuery, materializationActionLoading } = useValues(dataWarehouseViewsLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const managedWarehouseEnabled = !!featureFlags[FEATURE_FLAGS.MANAGED_TRINO_QUERY]
+    const snapshotAvailable = !!featureFlags[FEATURE_FLAGS.DATA_MODELING_SNAPSHOT_MATERIALIZATION]
 
     const { timezone } = useValues(teamLogic)
     const { user } = useValues(userLogic)
@@ -286,6 +287,7 @@ export function MaterializationStatusPanel({
                                             check={incrementalCheck}
                                             draft={incrementalDraft}
                                             onChange={setIncrementalDraft}
+                                            snapshotAvailable={snapshotAvailable}
                                         />
                                         <div className="mt-2">
                                             <MaterializationChangeNotice viewId={viewId} />
