@@ -9,6 +9,7 @@ from django.core.cache import caches
 from django.utils.connection import ConnectionProxy
 
 provisioning_cache = ConnectionProxy(caches, "provisioning")
+provisioning_memo_cache = ConnectionProxy(caches, "provisioning_memo")
 
 SINGLE_USE_TOKEN_RE = re.compile(r"[A-Za-z0-9_\-]{1,128}")
 

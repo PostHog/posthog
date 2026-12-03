@@ -939,6 +939,16 @@ CACHES["provisioning"] = {
     },
 }
 
+# The provisioning region proxies read this memo of which bearer tokens exist here before authentication, so the
+# serializer refuses classes. A replica miss only costs a database lookup, so it keeps default's replica reads.
+CACHES["provisioning_memo"] = {
+    **CACHES["default"],
+    "OPTIONS": {
+        **CACHES["default"]["OPTIONS"],
+        "SERIALIZER": "posthog.caching.plain_data_pickle_serializer.PlainDataPickleSerializer",
+    },
+}
+
 # Batch reservations and the transactional email throttles read and write throttle history here. A read from
 # a lagging replica would miss the units that an earlier send charged and let a batch past its limit.
 # Keep default's key prefix and primary: other throttles count single requests through default and must see
@@ -1057,6 +1067,7 @@ if TEST:
     CACHES["signup_throttle"] = CACHES["default"]
     CACHES["throttle_history"] = CACHES["default"]
     CACHES["provisioning"] = CACHES["default"]
+    CACHES["provisioning_memo"] = CACHES["default"]
     CACHES["admin_console_results"] = CACHES["default"]
     CACHES["distinct_id_usage_report"] = CACHES["default"]
     CACHES["data_deletion_stats"] = CACHES["default"]

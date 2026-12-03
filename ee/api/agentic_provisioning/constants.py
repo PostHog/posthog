@@ -10,6 +10,8 @@ from django.utils.connection import ConnectionProxy
 
 PROVISIONING_CACHE_ALIAS = "provisioning"
 provisioning_cache = ConnectionProxy(caches, PROVISIONING_CACHE_ALIAS)
+PROVISIONING_MEMO_CACHE_ALIAS = "provisioning_memo"
+provisioning_memo_cache = ConnectionProxy(caches, PROVISIONING_MEMO_CACHE_ALIAS)
 
 AUTH_CODE_CACHE_PREFIX = "provisioning_auth_code:"
 PENDING_AUTH_CACHE_PREFIX = "provisioning_pending_auth:"
