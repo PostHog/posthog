@@ -2967,7 +2967,7 @@ class FeatureFlagSerializer(
             if before and (after := describe_flag(flag)) and after != before:
                 properties = {"source": get_event_source(request), "was_impersonated": is_impersonated(request)}
                 properties |= {"before": asdict(before), "after": asdict(after)}
-                transaction.on_commit(functools.partial(_send_launch_check, flag.team, properties))
+                transaction.on_commit(functools.partial(_send_launch_check, flag.team, properties), robust=True)
         except Exception as error:
             capture_exception(error)
 

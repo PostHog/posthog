@@ -17315,7 +17315,7 @@ def _shape(rollout: float) -> dict[str, Any]:
         "remote_configuration": False,
         "device_bucketing": False,
         "evaluation_runtime": "all",
-        "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None, "pinned": False}],
+        "conditions": [{"rollout": rollout, "has_properties": False, "aggregation": None, "pin": None}],
         "variants": [],
     }
 
@@ -17465,9 +17465,14 @@ class TestFeatureFlagLaunchCheck(APIBaseTest):
                 raise ConnectionError("capture down")
 
         captured: list[BaseException] = []
+
+        def fail_error_tracking(error: BaseException) -> None:
+            captured.append(error)
+            raise ConnectionError("error tracking down")
+
         with (
             patch("posthog.event_usage.posthoganalytics.capture", side_effect=fail_launch_event),
-            patch("products.feature_flags.backend.api.feature_flag.capture_exception", side_effect=captured.append),
+            patch("products.feature_flags.backend.api.feature_flag.capture_exception", side_effect=fail_error_tracking),
         ):
             response = self._patch(flag, {"filters": FULL})
 

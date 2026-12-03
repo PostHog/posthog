@@ -19,7 +19,7 @@ FULL_PERSON_FLAG = FlagDescription(
     remote_configuration=False,
     device_bucketing=False,
     evaluation_runtime="all",
-    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None, pinned=False),),
+    conditions=(ConditionShape(rollout=100.0, has_properties=False, aggregation=None, pin=None),),
     variants=(),
 )
 
@@ -78,9 +78,9 @@ class TestDescribeFlag(SimpleTestCase):
             device_bucketing=False,
             evaluation_runtime="all",
             conditions=(
-                ConditionShape(rollout=30.0, has_properties=True, aggregation=1, pinned=True),
-                ConditionShape(rollout=100.0, has_properties=True, aggregation=None, pinned=False),
-                ConditionShape(rollout=0.0, has_properties=False, aggregation=1, pinned=False),
+                ConditionShape(rollout=30.0, has_properties=True, aggregation=1, pin=1),
+                ConditionShape(rollout=100.0, has_properties=True, aggregation=None, pin=None),
+                ConditionShape(rollout=0.0, has_properties=False, aggregation=1, pin=None),
             ),
             variants=(60.0, 40.0),
         )
@@ -106,6 +106,11 @@ class TestDescribeFlag(SimpleTestCase):
                 {"rollout": None},
             ),
             ("absent_rollout_reads_full", {"groups": [{"properties": []}]}, {"rollout": 100.0}),
+            (
+                "pin_to_no_variant_of_the_flag_is_null",
+                {"groups": [{"properties": [], "rollout_percentage": 100, "variant": "gone"}]},
+                {"pin": None},
+            ),
             (
                 "group_index_that_is_no_int_is_null",
                 {"aggregation_group_type_index": "1", "groups": [{"properties": [], "rollout_percentage": 100}]},

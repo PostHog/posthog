@@ -4,7 +4,11 @@ from posthog.dataclasses import frozen
 
 from products.feature_flags.backend.facade.config import detect_config_format
 from products.feature_flags.backend.facade.edits import parse_percentage
-from products.feature_flags.backend.facade.filters import condition_aggregation, condition_rollout_percentage
+from products.feature_flags.backend.facade.filters import (
+    condition_aggregation,
+    condition_rollout_percentage,
+    pinned_variant,
+)
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
 
@@ -13,7 +17,7 @@ class ConditionShape:
     rollout: float | None
     has_properties: bool
     aggregation: int | None
-    pinned: bool
+    pin: int | None
 
 
 @frozen
@@ -39,17 +43,22 @@ def _group_index(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _position(key: str | None, keys: list[str]) -> int | None:
+    return None if key is None else keys.index(key)
+
+
 def describe_flag(flag: FeatureFlag) -> FlagDescription | None:
     if detect_config_format(flag.filters).kind != "v1":
         return None
     variants, runtime, holdout = _mappings(flag.variants), flag.evaluation_runtime, flag.holdout
     exclusion = holdout.get("exclusion_percentage") if isinstance(holdout, Mapping) else None
+    keys = [key for variant in variants if isinstance(key := variant.get("key"), str)]
     conditions = tuple(
         ConditionShape(
             rollout=parse_percentage(condition_rollout_percentage(condition)),
             has_properties=bool(condition.get("properties")),
             aggregation=_group_index(condition_aggregation(condition, flag.aggregation_group_type_index)),
-            pinned=bool(condition.get("variant")),
+            pin=_position(pinned_variant(condition, keys), keys),
         )
         for condition in _mappings(flag.conditions)
     )
