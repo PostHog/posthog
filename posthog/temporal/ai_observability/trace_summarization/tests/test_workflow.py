@@ -203,8 +203,19 @@ class TestSampleItemsInWindowActivity:
                     if node.chain and node.chain[-1] == self.name:
                         self.found = True
 
+            # The condition names a column of the inner select, which holds the filter.
+            condition = argmaxif.found[0].args[2]
+            assert isinstance(condition, ast.Field)
+            assert isinstance(query.select_from, ast.JoinExpr)
+            inner = query.select_from.table
+            assert isinstance(inner, ast.SelectQuery)
+            [condition_column] = [
+                column.expr
+                for column in inner.select
+                if isinstance(column, ast.Alias) and column.alias == condition.chain[-1]
+            ]
             trace_filter_in_argmaxif = PlaceholderFinder("trace_filter")
-            trace_filter_in_argmaxif.visit(argmaxif.found[0].args[2])
+            trace_filter_in_argmaxif.visit(condition_column)
             assert trace_filter_in_argmaxif.found, (
                 "Filter placeholder must be inside argMaxIf so the picked generation itself satisfies it"
             )
