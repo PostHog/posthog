@@ -45,6 +45,12 @@ const codeSend = { to: 'jane@example.com', template_key: 'welcome', subject: 'Hi
 const codeSendFrom = { ...codeSend, from: 'hello@example.com' }
 const templateSend = { to: 'jane@example.com', template_id: '0190f1d2-3c4b-7a5e-9f00-112233445566' }
 const LONGEST_HOSTNAME = [...['a', 'b', 'c'].map((label) => label.repeat(63)), 'd'.repeat(57), 'com'].join('.')
+const CODE_SEND_FACTS = ['template_key "welcome", from "hello@example.com"', 'Per request: to, distinct_id']
+const TEMPLATE_SEND_FACTS = [
+    `template_id "${templateSend.template_id}"`,
+    'templateId/TemplateID',
+    'Per request: to, distinct_id and message_data (templateData',
+]
 const queued: SendAnswer = { status: 202, body: { message_id: 'msg-1', replayed: false } }
 const queuedFromSandbox: SendAnswer = {
     status: 202,
@@ -206,20 +212,10 @@ describe('the send-from-code notice after an MCP test send', () => {
     }
 
     it.each([
-        ['direct', 'workflows-send-email', codeSendFrom, ['such as template_key, from', 'sensitive and tracking']],
-        ['exec', 'workflows-send-email', codeSendFrom, ['such as template_key, from', 'sensitive and tracking']],
-        [
-            'direct',
-            'workflows-send-email-template',
-            templateSend,
-            ['templateId/TemplateID', 'message_data is templateData'],
-        ],
-        [
-            'exec',
-            'workflows-send-email-template',
-            templateSend,
-            ['templateId/TemplateID', 'message_data is templateData'],
-        ],
+        ['direct', 'workflows-send-email', codeSendFrom, CODE_SEND_FACTS],
+        ['exec', 'workflows-send-email', codeSendFrom, CODE_SEND_FACTS],
+        ['direct', 'workflows-send-email-template', templateSend, TEMPLATE_SEND_FACTS],
+        ['exec', 'workflows-send-email-template', templateSend, TEMPLATE_SEND_FACTS],
     ] as const)('hands a successful %s %s over to server code', async (mode, tool, input, sentFacts) => {
         const { send } = session(mode)
 
@@ -297,8 +293,24 @@ describe('the send-from-code notice after an MCP test send', () => {
         }
     )
 
-    const codeSendFromSandbox = { fromTemplate: false, fromRequested: true, fromTestSender: true }
-    const templateSendFromSandbox = { fromTemplate: true, fromRequested: false, fromTestSender: true }
+    const codeSendFromSandbox = {
+        templateId: undefined,
+        templateKey: 'welcome',
+        from: 'hello@example.com',
+        fromTestSender: true,
+    }
+    const longCodeSend = {
+        templateId: undefined,
+        templateKey: 'k'.repeat(96),
+        from: `${'A'.repeat(80)} <a@example.com>`,
+        fromTestSender: false,
+    }
+    const templateSendFromSandbox = {
+        templateId: templateSend.template_id,
+        templateKey: undefined,
+        from: undefined,
+        fromTestSender: true,
+    }
 
     it.each([
         [
@@ -306,21 +318,37 @@ describe('the send-from-code notice after an MCP test send', () => {
             `https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`,
             PROJECT_TOKEN,
             codeSendFromSandbox,
-            [`AppHost: https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`, PROJECT_TOKEN],
+            [
+                `AppHost: https://${'a'.repeat(60)}.${'b'.repeat(20)}.example.com`,
+                'template_key "welcome"',
+                PROJECT_TOKEN,
+            ],
         ],
         [
-            'the longest origin a hostname allows',
-            `https://${LONGEST_HOSTNAME}:65535`,
+            'a longer origin',
+            `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`,
             PROJECT_TOKEN,
             codeSendFromSandbox,
-            ["AppHost: the key link's origin", "the key link's origin/api/projects/42/", PROJECT_TOKEN],
+            [
+                "AppHost: the key link's origin",
+                "the key link's origin/api/projects/42/",
+                'template_key "welcome"',
+                PROJECT_TOKEN,
+            ],
+        ],
+        [
+            'the longest http origin and long sent values',
+            `http://${LONGEST_HOSTNAME}:65535`,
+            PROJECT_TOKEN,
+            longCodeSend,
+            ["AppHost: the key link's origin", PROJECT_TOKEN],
         ],
         [
             'the longest http origin and project token',
             `http://${LONGEST_HOSTNAME}:65535`,
             'phc_'.padEnd(200, 'x'),
             templateSendFromSandbox,
-            ['AllowInsecureAppHost: true', 'PostHog project token: shown in the project settings'],
+            ['Use https: http sends the key unencrypted', 'PostHog project token: shown in the project settings'],
         ],
     ])(
         'keeps every step under the guidance text cap on a self-hosted app with %s',
