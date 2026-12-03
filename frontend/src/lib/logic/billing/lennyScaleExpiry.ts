@@ -1,3 +1,4 @@
+import { OrganizationMembershipLevel } from 'lib/constants'
 import { Dayjs, dayjs } from 'lib/dayjs'
 import { pluralize } from 'lib/utils/strings'
 
@@ -34,13 +35,24 @@ export const hasFreeLennyScale = (billing: BillingType | null): boolean =>
         )
     )
 
+// Only admins can read coupons and remove the add-on.
+export const canSeeLennyScaleExpiry = (
+    billing: BillingType | null,
+    canAccessBilling: boolean,
+    membershipLevel: OrganizationMembershipLevel | null | undefined
+): boolean =>
+    canAccessBilling && (membershipLevel ?? 0) >= OrganizationMembershipLevel.Admin && hasFreeLennyScale(billing)
+
 /**
  * Billing switches free Lenny Scale to paid Scale at the start of the expiry date (UTC).
  * Like the billing reminder emails, only the earliest claimed coupon counts: an overdue coupon can convert Scale
  * before a later coupon expires, so the later date would be a false promise.
  */
-export const getLennyScaleExpiry = (claimedCoupons: BillingClaimedCouponApi[], now: Dayjs): LennyScaleExpiry | null => {
-    const expiryDates = claimedCoupons
+export const getLennyScaleExpiry = (
+    claimedCoupons: BillingClaimedCouponApi[] | null,
+    now: Dayjs
+): LennyScaleExpiry | null => {
+    const expiryDates = (claimedCoupons ?? [])
         .filter(
             (coupon) =>
                 coupon.campaign_slug === LENNY_NEWSLETTER_CAMPAIGN_SLUG &&

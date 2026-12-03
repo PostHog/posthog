@@ -64,7 +64,7 @@ import {
 } from './billingAccess'
 import { isCompanionProduct } from './companionProducts'
 import { eventsRetentionMonths } from './eventsRetentionMonths'
-import { buildLennyScaleExpiryNotice, getLennyScaleExpiry, hasFreeLennyScale } from './lennyScaleExpiry'
+import { buildLennyScaleExpiryNotice, canSeeLennyScaleExpiry, getLennyScaleExpiry } from './lennyScaleExpiry'
 import {
     buildUsageLimitApproachingMessage,
     buildUsageLimitReachedMessage,
@@ -2026,14 +2026,15 @@ export const billingLogic = kea<billingLogicType>([
                 return
             }
 
-            // Only admins can read coupons and remove the add-on. Reading the lazy value starts its only load.
-            const lennyScaleCoupons =
-                values.canAccessBilling &&
-                (values.currentOrganization?.membership_level ?? 0) >= OrganizationMembershipLevel.Admin &&
-                hasFreeLennyScale(values.billing)
-                    ? values.lennyScaleCoupons
-                    : null
-            const lennyScaleExpiry = lennyScaleCoupons ? getLennyScaleExpiry(lennyScaleCoupons, dayjs()) : null
+            // Reading the lazy value starts its only load, so read it only for organizations that can see the notice.
+            const lennyScaleCoupons = canSeeLennyScaleExpiry(
+                values.billing,
+                values.canAccessBilling,
+                values.currentOrganization?.membership_level
+            )
+                ? values.lennyScaleCoupons
+                : null
+            const lennyScaleExpiry = getLennyScaleExpiry(lennyScaleCoupons, dayjs())
             if (
                 lennyScaleExpiry &&
                 !isBillingAlertDismissed(
