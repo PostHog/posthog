@@ -14,7 +14,7 @@ from django.db import (
     connection as db_connection,
     transaction,
 )
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from rest_framework.exceptions import ValidationError
@@ -337,13 +337,15 @@ def relationships_visible_to_user(
     team: Team, user: User, user_access_control: UserAccessControl
 ) -> QuerySet[RelationshipProposal]:
     """The team's proposals, without the ones whose match counts come from a table that the user cannot read."""
-    proposals = relationships_for_team(team)
-    measured = proposals.filter(id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id"))
+    measured = RelationshipProposal.objects.for_team(team.id).filter(
+        id__in=JoinCandidate.objects.for_team(team.id).values("proposal_id")
+    )
     names = list(measured.values_list("id", "source_table_name", "joining_table_name"))
     # The denied tables need the HogQL database, which is slow to build.
     denied = denied_tables_for_user(team, user, user_access_control) if names else set()
-    hidden = [proposal_id for proposal_id, *tables in names if references_denied_table(tables, denied)]
-    return proposals.exclude(id__in=hidden) if hidden else proposals
+    readable = [proposal_id for proposal_id, *tables in names if not references_denied_table(tables, denied)]
+    # The returned query runs later. A proposal that the check stores until then has no access decision, so it stays out.
+    return relationships_for_team(team).filter(~Q(id__in=measured.values("id")) | Q(id__in=readable))
 
 
 def relationships_for_team(team: Team) -> QuerySet[RelationshipProposal]:

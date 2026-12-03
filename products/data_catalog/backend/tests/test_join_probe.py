@@ -491,9 +491,11 @@ class TestJoinProbe(ClickhouseTestMixin, BaseTest):
 
     def test_match_counts_are_hidden_from_a_reader_without_table_access(self) -> None:
         self._send()
+        access = UserAccessControl(user=self.user, team=self.team)
+        read_before_the_check = relationships_visible_to_user(self.team, self.user, access)
         self._probe()
         proposal = RelationshipProposal.objects.for_team(self.team.id).get()
-        access = UserAccessControl(user=self.user, team=self.team)
+        assert list(read_before_the_check) == []
         for denied, visible in ((set(), [proposal]), ({"stripe.customer"}, [])):
             with patch.object(relationships, "denied_tables_for_user", return_value=denied):
                 assert list(relationships_visible_to_user(self.team, self.user, access)) == visible
