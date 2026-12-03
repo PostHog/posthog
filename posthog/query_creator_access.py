@@ -89,7 +89,7 @@ def object_ids_creator_cannot_view(user: Optional[User], team: Team, objects: It
         in_project, *viewable = authorization.check(
             [
                 CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
-                for resource in (Resource.project(team.project_id), *(resource_for_object(obj) for obj in objects))
+                for resource in (Resource.project(team.pk), *(resource_for_object(obj) for obj in objects))
             ]
         )
     return {obj.pk for obj, can_view in zip(objects, viewable) if not (in_project and can_view)}
