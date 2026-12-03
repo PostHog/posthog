@@ -101,6 +101,31 @@ def _disk_filled_by_chunk_files(*, times: int | None) -> Any:
     return _free_bytes
 
 
+class _RowCappedHandle:
+    """A deltalite handle that refuses a call above `max_rows`, as its source limit refuses a call too large."""
+
+    def __init__(self, handle: Any, max_rows: int) -> None:
+        self._handle = handle
+        self._max_rows = max_rows
+
+    def key_buckets(self, *args: Any, **kwargs: Any) -> Any:
+        return self._handle.key_buckets(*args, **kwargs)
+
+    def scd2_upsert(self, data: pa.Table, *args: Any, **kwargs: Any) -> Any:
+        from deltalite import DeltaLiteSourceTooLargeError
+
+        if data.num_rows > self._max_rows:
+            raise DeltaLiteSourceTooLargeError("SCD2 upsert is too large")
+        return self._handle.scd2_upsert(data, *args, **kwargs)
+
+
+def _row_capped(max_rows: int) -> Any:
+    open_deltalite = history_upsert._open_deltalite
+    return patch.object(
+        history_upsert, "_open_deltalite", lambda *args: _RowCappedHandle(open_deltalite(*args), max_rows)
+    )
+
+
 class TestHistoryUpsert:
     @pytest.mark.asyncio
     async def test_a_sync_closes_changed_keys_and_skips_rows_that_are_not_newer(self, tmp_path: Path) -> None:
@@ -162,6 +187,26 @@ class TestHistoryUpsert:
         ]
         assert result is not None
         assert (result.rows_redelivered, result.rows_order_mismatch) == (1, 0)
+
+    @pytest.mark.asyncio
+    async def test_a_call_over_the_source_limit_splits_by_key(self, tmp_path: Path) -> None:
+        # The rows a call reads from the table count against the limit, so a chunk sized from staged rows can fail.
+        tables = _Tables(tmp_path)
+        rows = [(key, f"v{key}", _at(1, key)) for key in range(1, 9)]
+        with _row_capped(max_rows=2):
+            result = await tables.run("run-1", _batch(rows))
+
+        assert [(r[0], r[1], r[3]) for r in tables.rows()] == [(key, f"v{key}", None) for key in range(1, 9)]
+        assert result is not None and result.staged_rows == 8
+
+    @pytest.mark.asyncio
+    async def test_one_key_over_the_source_limit_fails_and_stays_staged(self, tmp_path: Path) -> None:
+        tables = _Tables(tmp_path)
+        with _row_capped(max_rows=2), pytest.raises(HistoryChunkTooLargeError):
+            await tables.run("run-1", _batch([(1, "a", _at(1)), (1, "b", _at(2)), (1, "c", _at(3))]))
+
+        staged = deltalake.DeltaTable(str(tmp_path / "staging")).to_pyarrow_table()
+        assert staged.num_rows == 3
 
     @pytest.mark.parametrize("same_run", [True, False])
     @pytest.mark.asyncio
