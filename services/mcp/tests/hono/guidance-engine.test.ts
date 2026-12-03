@@ -638,6 +638,11 @@ describe('GuidanceEngine', () => {
             const engine = new GuidanceEngine(redis, [messagingRule])
             const onSession = (distinctId: string, sessionId: string): ResolvedState => {
                 const state = messagingState('after_cohorts_create', { distinctId })
+                state.context.api = new ApiClient({
+                    apiToken: 'synthetic-credential',
+                    baseUrl: 'https://us.example.com',
+                    publicBaseUrl: 'https://us.example.com',
+                })
                 return { ...state, requestContext: { ...state.requestContext, mcpSessionId: sessionId } }
             }
 
