@@ -36,8 +36,7 @@
         "selection.postmono.json": {
             "format": 1,
             "status": "not_run",
-            "reason": "no Python file in the diff",
-            "sees_cascades": false
+            "reason": "no Python file in the diff"
         },
         "links.json": { "format": 1, "links": [] }
     },

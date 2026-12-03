@@ -48,7 +48,7 @@ The caller then runs everything.
    A changed path that a links evidence pair names as a target, or a path under one or a directory above one, also counts as a change at the link's path (`link` plus the part under the target), whether or not it is admitted.
    That path is placed like an admitted file, except that `[units] data` does not stop its cascade, and a link inside an isolated unit makes the unit `changed` and nothing more, unless the graph evidence names the link's path in the unit's `watched` list, which makes it a contract change.
    When a `[shared]` file changed too, any changed file of an isolated unit reaches its importers, contract or not.
-   A `[shared]` file makes every unit `uncertain` when the graph is missing, malformed or incomplete, since only the graph can say which units the change reaches.
+   A `[shared]` file makes every unit `uncertain` when no usable graph exists: no graph evidence is configured, or the file is missing, malformed, incomplete or names a unit with no directory. Only the graph can say which units the change reaches.
    A `[shared]` file whose trusted selector selects no test for a suite is `uncertain` for every target, unless the suite's `empty_ok` explains the empty answer: every changed `empty_ok` file still exists, the selector sees cascades, and every other changed file belongs to a unit or matches the suite's `empty_ok_beside` without being admitted.
 
 3. **Trust.** A selector that failed, or whose file is missing, turns `selected` and every kind its subset narrows into `uncertain`.
@@ -69,6 +69,7 @@ The caller then runs everything.
 `postmono check` refuses an unknown kind, group, stage or `unless_triggered` reach source, a row whose `later` is its own stage, and a row whose `later` stage would defer one of the row's kinds again, with or without a full pass, a `[shared]` change or a triggered reach source.
 It also refuses a `[run_all]` path, an `[[inputs]]` path or a reach trigger that `[admit]` never admits, since rules only see admitted files.
 A path without wildcards must be admitted itself; a glob must overlap an `[admit] paths` or `runtime` glob, and excludes and `start_only` are not checked for it.
+It refuses a second graph or links evidence source, since `pick` reads only one of each.
 With `--root`, it also refuses an `[[inputs]]` row that names a unit with no directory.
 
 ## Evidence lookup
@@ -112,6 +113,8 @@ A diff file names no revision, so with `--diff-file` stamps are not compared, an
 A unit the graph does not list counts as non-isolated, so a producer must list every unit that can be isolated.
 The file needs a `units` table with `isolated` true or false on every entry, a `watched` list on every isolated unit, `covers`, and an `imports` table, which may leave out a unit that imports nothing.
 Without them the graph reads as malformed, which widens the plan.
+A graph whose `units` or `imports` names a unit with no directory, as a key or an imported unit, is unusable: every cascade it would decide is `uncertain`, and the plan's evidence entry names the unit.
+A changed file under a unit the `units` table leaves out, when `covers` matches it, makes every unit `uncertain`, since nothing says whether that unit is isolated.
 
 **Selector evidence** (`kind = "selector"`):
 
@@ -131,12 +134,14 @@ Without them the graph reads as malformed, which widens the plan.
 A producer writes `not_run` only for a run that would otherwise give an `ok` answer that sees every cascade, requests no full run and names nothing, because no changed file can be in the selector's answer. The planner reads it as exactly that answer.
 A selector that cannot answer, for example because its test durations are missing or it crashed, writes `failed`, never `not_run`, even when no changed file could be in its answer.
 An answer blind to cascades or with a full-run request is not `not_run` either: the producer writes it as it is (`sees_cascades: false`, or the `full_run` reasons) or as `failed`.
+A `not_run` file with `sees_cascades` other than true, or a non-empty `full_run`, `subset` or `units`, contradicts its status and reads as malformed (`failed`).
 A producer writes `disabled` when the selector is switched off for the run, so it gave no answer. The planner reads it like `failed`: untrusted, and blind to cascades.
 A missing file reads as `not_run` too, but stays untrusted: the planner runs in full what the subset would have narrowed.
 An `ok` answer needs `subset`, `full_run` and `units`, each empty when it names nothing. Without one the file reads as malformed, since a missing field would otherwise read as an empty answer. `subset` may leave out a variant it selects no test for.
 
 A list field that is not a list of strings makes the whole file unknown, so the plan widens as if it were missing.
 So does a `subset` key that is no variant of a suite whose `subset_from` names this selector.
+A trusted answer whose `units` names a unit with no directory reads as `failed`, since it may have meant a unit it left out.
 A suite counts only the files under its own variants, so a selector that several suites share can leave one of them with an empty selection.
 
 **Reach evidence** (`kind = "reach"`, read only when a changed file matches its `triggers`):
@@ -152,7 +157,8 @@ A suite counts only the files under its own variants, so a selector that several
 ```
 
 A producer leaves out a link that sits where no test runs, so a change that reaches only that link plans nothing.
-A missing or malformed links file, one without a `links` list included, makes every target `uncertain`, since any changed path could be a link's target.
+Each `link` and `target` is a repo path spelled as the diff spells it: not empty, no leading or trailing `/`, no `//`, and no `.` or `..` segment. A link is matched against changed paths as a string, so any other spelling would match nothing.
+A missing or malformed links file, one without a `links` list or with a path spelled otherwise included, makes every target `uncertain`, since any changed path could be a link's target.
 
 **plan.json** lists every unit and suite with a verdict: `run`, `deferred` (with `later` stages), `skipped` (with the facts' reason) or `unaffected`.
 Each entry carries its obligations and the ids of the rows that removed any of them, and `decisions` explains each row.

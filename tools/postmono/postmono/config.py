@@ -311,6 +311,8 @@ class ConfigChecker:
     def _check_evidence(self) -> None:
         if len(self.config.evidence_of_kind("graph")) > 1:
             raise ConfigError("only one graph evidence source is allowed")
+        if len(self.config.evidence_of_kind("links")) > 1:
+            raise ConfigError("only one links evidence source is allowed")
 
     def _check_suites(self) -> None:
         selectors = {source.name for source in self.config.evidence_of_kind("selector")}

@@ -137,6 +137,30 @@ def test_shared_selector_answers_each_suite_only_for_its_own_variants(tmp_path: 
     assert plan["targets"]["edge"]["variants"] == {"wide": {"run": "full"}}
 
 
+@pytest.mark.parametrize(
+    "link,target",
+    [
+        ("apps/gamma/vendor", ""),
+        ("apps/gamma/vendor", "/libs/delta"),
+        ("apps/gamma/vendor", "libs/delta/"),
+        ("apps/gamma/vendor", "libs/./delta"),
+        ("apps/gamma/vendor", "libs/../libs/delta"),
+        ("apps/gamma/vendor", "libs//delta"),
+        ("./apps/gamma/vendor", "libs/delta"),
+    ],
+    ids=["empty", "absolute", "trailing-slash", "dot", "dot-dot", "double-slash", "dot-in-link"],
+)
+def test_unnormalized_link_path_widens_every_target(link: str, target: str, tmp_path: Path) -> None:
+    case = tmp_path / "case.json"
+    links = {"format": 1, "links": [{"link": link, "target": target}]}
+    case.write_text(
+        json.dumps({"stage": "review", "diff": ["M\tlibs/delta/impl.py"], "evidence": {"links.json": links}})
+    )
+    plan, _ = CaseRun(case, tmp_path / "run").pick()
+    assert plan["evidence"]["links"]["present"] is False
+    assert all(entry["verdict"] == "run" for entry in plan["targets"].values())
+
+
 def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
     parts: list[tuple[str, str | None]] = [(later, None) for later in target.get("later", [])]
     for variant, decision in target.get("variants", {}).items():
@@ -200,6 +224,11 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         ('triggers = ["shared/schema.json",', 'triggers = ["schemas/*.json",', "never admits"),
         ('file = "graph.json"', 'file = "../graph.json"', "not a plain file name"),
         ('file = "graph.json"', 'file = "/tmp/graph.json"', "not a plain file name"),
+        (
+            'links = { kind = "links", file = "links.json" }',
+            'links = { kind = "links", file = "links.json" }\nmore_links = { kind = "links", file = "more-links.json" }',
+            "only one links evidence source",
+        ),
     ],
     ids=[
         "unknown-kind",
@@ -218,6 +247,7 @@ def deferred_parts(target: dict[str, Any]) -> list[tuple[str, str | None]]:
         "trigger-glob-never-admitted",
         "evidence-file-leaves-its-directory",
         "evidence-file-is-absolute",
+        "second-links-source",
     ],
 )
 def test_config_check_refuses_unsound_policy(old: str, new: str, message: str, tmp_path: Path) -> None:

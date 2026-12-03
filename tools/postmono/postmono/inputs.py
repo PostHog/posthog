@@ -492,7 +492,15 @@ class EvidenceReader:
         if status not in ("ok", "failed", "not_run", "disabled"):
             return SelectorEvidence(True, "failed", f"{file} has status {status!r}", (), False, {}, frozenset())
         if status == "not_run":
-            # An ok answer that selected nothing sees cascades too, so a cascade stays waivable after a full pass.
+            # not_run stands for an ok answer that sees cascades and names nothing, so a cascade stays waivable after a
+            # full pass. A file that says otherwise contradicts its status, and dropping those fields would trust an
+            # answer the producer did not give.
+            contradicting = [key for key in ("full_run", "subset", "units") if data.get(key)]
+            if data.get("sees_cascades", True) is not True:
+                contradicting.append("sees_cascades")
+            if contradicting:
+                reason = f"malformed: {file} is not_run but sets {', '.join(contradicting)}"
+                return SelectorEvidence(True, "failed", reason, (), False, {}, frozenset())
             return SelectorEvidence(True, "not_run", str(data.get("reason", "")), (), True, {}, frozenset())
         if status == "disabled":
             return SelectorEvidence(True, "disabled", str(data.get("reason", "")), (), False, {}, frozenset())
@@ -541,6 +549,14 @@ class EvidenceReader:
             targets=frozenset(targets),
         )
 
+    def _is_repo_path(self, path: str) -> bool:
+        """Whether `path` is spelled the way the diff spells a repo path.
+
+        Links match changed paths by string comparison, so `apps//x`, `./apps/x` or `apps/x/` would match no changed
+        path and drop every change the link carries.
+        """
+        return all(part not in ("", ".", "..") for part in path.split("/"))
+
     def _links(self, file: str) -> LinksEvidence:
         data, reason = self._load(file)
         if data is None:
@@ -557,5 +573,10 @@ class EvidenceReader:
                 isinstance(entry, dict) and isinstance(entry.get("link"), str) and isinstance(entry.get("target"), str)
             ):
                 return LinksEvidence(False, f"malformed: {file} has a link entry without a link and a target", ())
+            for path in (entry["link"], entry["target"]):
+                if not self._is_repo_path(path):
+                    return LinksEvidence(
+                        False, f"malformed: {file} has the link path {path!r}, which is not normalized", ()
+                    )
             pairs.append((entry["link"], entry["target"]))
         return LinksEvidence(True, "", tuple(pairs))

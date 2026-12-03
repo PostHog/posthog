@@ -1,3 +1,4 @@
+from dataclasses import replace
 from typing import Any
 
 from postmono.config import KINDS, UNITS_GROUP, Config, ConfigError, DeferRow, Stage, Suite
@@ -206,6 +207,13 @@ class ObligationBuilder:
             return
         code = [file for file in files if not self.config.tests.match(file)]
         importers = graph.importers({owner})
+        if owner not in graph.watched and any(graph.covers.match(file) for file in files):
+            # A unit the units table leaves out reads as non-isolated. When the producer missed an isolated unit, a
+            # changed test file there cascades as a `test_cascade`, which a stage can defer, where its watched list
+            # could make it a contract change. `watched` has an entry for every unit the table lists.
+            witness = f"{owner} is not in the graph's units table, so nothing says whether it is isolated"
+            for unit in self.inventory.ids:
+                self.obligations.add(unit, "uncertain", [witness])
         if owner not in graph.isolated:
             self.importers_walked = True
             # A test file beside code of any other unit, isolated or not, or beside any file `_tests_only` does not
@@ -478,7 +486,31 @@ class Planner:
         self.evidence = evidence
         self.facts = facts
 
+    def _bound_to_inventory(self, evidence: EvidenceSet) -> EvidenceSet:
+        """Reads evidence that names a unit with no directory as unknown.
+
+        The planner matches evidence to units by name, so a name that is no unit is dropped. A graph that names such a
+        unit is the graph of another tree, or of a typo'd unit whose real edges are missing. A selector that names one
+        could have meant a unit it left out. Either way the evidence cannot narrow the plan.
+        """
+        known = set(self.inventory.ids)
+        graph = evidence.graph
+        named = {*graph.watched, *graph.imports, *(unit for imported in graph.imports.values() for unit in imported)}
+        unknown = sorted(named - known)
+        if unknown and graph.usable():
+            reason = f"the graph names {', '.join(unknown)}, which is no unit directory"
+            graph = replace(graph, complete=False, reason=reason)
+        selectors: dict[str, SelectorEvidence] = {}
+        for name, selector in evidence.selectors.items():
+            unknown = sorted(selector.units - known)
+            if unknown and selector.trusted():
+                reason = f"{name} names {', '.join(unknown)}, which is no unit directory"
+                selector = replace(selector, status="failed", reason=reason, sees_cascades=False)
+            selectors[name] = selector
+        return replace(evidence, graph=graph, selectors=selectors)
+
     def plan(self) -> dict[str, Any]:
+        self.evidence = self._bound_to_inventory(self.evidence)
         try:
             stage = self.config.stage(self.facts.stage)
         except ConfigError as error:

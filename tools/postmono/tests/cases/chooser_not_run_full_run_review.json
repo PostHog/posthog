@@ -1,0 +1,12 @@
+{
+    "stage": "review",
+    "diff": ["M\tshared/core.py"],
+    "evidence": {
+        "chooser.json": {
+            "format": 1,
+            "status": "not_run",
+            "reason": "no file the chooser reads changed",
+            "full_run": ["conftest changed"]
+        }
+    }
+}
