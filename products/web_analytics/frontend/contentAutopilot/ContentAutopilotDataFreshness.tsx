@@ -1,5 +1,6 @@
 import { useValues } from 'kea'
 
+import { IconClock } from '@posthog/icons'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
@@ -8,13 +9,14 @@ import { aiVisibilityDataFreshnessLogic } from './aiVisibilityDataFreshnessLogic
 import { AiVisibilityTag } from './AiVisibilityTag'
 import { engineLabel } from './utils'
 
-/** When the latest run finished and how often the engines run, at the end of a filter bar. Shows nothing
+/** When the latest run finished, and each engine's schedule in a tooltip, at the end of a filter bar. Shows nothing
  *  until each value has loaded, since the page reads fine without them. */
 export const ContentAutopilotDataFreshness = (): JSX.Element | null => {
     const { lastRun, cadence } = useValues(aiVisibilityDataFreshnessLogic)
     const endedAt = lastRun?.ended_at ?? null
 
-    if (!endedAt && !cadence?.summary) {
+    const schedules = cadence?.engines ?? []
+    if (!endedAt && schedules.length === 0) {
         return null
     }
 
@@ -26,17 +28,18 @@ export const ContentAutopilotDataFreshness = (): JSX.Element | null => {
                     <TZLabel time={endedAt} />
                 </AiVisibilityTag>
             ) : null}
-            {cadence?.summary ? (
+            {schedules.length > 0 ? (
                 <Tooltip>
-                    <TooltipTrigger render={<span className="inline-flex" />}>
+                    <TooltipTrigger
+                        render={<span tabIndex={0} className="inline-flex" aria-label="Engine schedules" />}
+                    >
                         <AiVisibilityTag type="muted" data-attr="content-autopilot-engine-cadence">
-                            <span className="text-muted">Runs</span>
-                            {cadence.summary}
+                            <IconClock />
                         </AiVisibilityTag>
                     </TooltipTrigger>
                     <TooltipContent>
                         <ul className="m-0 flex flex-col gap-0.5 p-0">
-                            {cadence.engines.map(({ engine, label }) => (
+                            {schedules.map(({ engine, label }) => (
                                 <li key={engine} className="flex justify-between gap-4">
                                     <span>{engineLabel(engine)}</span>
                                     <span>{label}</span>
