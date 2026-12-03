@@ -2,15 +2,19 @@ import './BigNumberViz.css'
 
 import type { DataFrame } from '../../../../query/queryTypes'
 import { latestValue, splitPrevious } from '../../data/frameShapes'
-import { METRIC_FORMATTERS, thresholdColor } from '../metric/metricSpec'
+import { formatMetricValue, thresholdColor } from '../metric/metricSpec'
+import { useElementSize } from '../metric/useElementSize'
 import type { BigNumberOptions } from './bigNumberSpec'
 
 export function BigNumberViz({ frames, options }: { frames: DataFrame[]; options: BigNumberOptions }): JSX.Element {
     const { current, change } = splitPrevious(frames)
     const latest = latestValue(current.slice(0, 1))
-    const text = latest === null ? '-' : METRIC_FORMATTERS[options.format ?? 'number'](latest)
+    const [ref, { width, height }] = useElementSize<HTMLDivElement>()
+    // Mirrors the font-size rule in BigNumberViz.css: the full value is kept while it stays at least 70% of the height cap.
+    const fits = (text: string): boolean => (1.5 * width) / text.length >= 0.7 * 0.5 * height
+    const text = latest === null ? '-' : formatMetricValue(latest, options.format, fits)
     return (
-        <div className="BigNumberViz">
+        <div className="BigNumberViz" ref={ref}>
             {/* The font scales with the tile, and shrinks further per character so a long value still fits. */}
             <span
                 className="BigNumberViz__value"

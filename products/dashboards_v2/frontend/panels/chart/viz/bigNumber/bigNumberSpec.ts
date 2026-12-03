@@ -14,7 +14,7 @@ export const bigNumberSpec: VizSpec<BigNumberOptions> = {
     label: 'Big number',
     section: 'Total value',
     icon: 'number',
-    size: { w: 4, h: 8, minW: 2, minH: 4 },
+    size: { w: 4, h: 8, minW: 3, minH: 4 },
     optionsSchema: bigNumberOptionsSchema,
     ignoredFilterTypes: [BREAKDOWN_FILTER_TYPE],
     drawsPrevious: true,

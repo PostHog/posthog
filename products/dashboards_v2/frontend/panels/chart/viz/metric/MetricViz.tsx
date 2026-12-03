@@ -11,12 +11,14 @@ import type { DataFrame } from '../../../../query/queryTypes'
 import { PanelHostContext } from '../../../core/panelHostContext'
 import { latestValue, splitPrevious } from '../../data/frameShapes'
 import { timeSeriesFromFrames } from '../../data/timeSeriesFrames'
-import { METRIC_FORMATTERS, type MetricOptions, thresholdColor } from './metricSpec'
+import { formatMetricValue, type MetricOptions, thresholdColor } from './metricSpec'
+import { useElementSize } from './useElementSize'
 
 /** The latest value of the first frame as a metric card, over a sparkline of the whole range when the frame has timestamps. */
 export function MetricViz({ frames, options }: { frames: DataFrame[]; options: MetricOptions }): JSX.Element {
     const theme = useResolvedChartTheme()
     const { timezone } = useContext(PanelHostContext)
+    const [ref, { width }] = useElementSize<HTMLDivElement>()
     const { thresholds } = options
     const { current, compared, change } = splitPrevious(frames)
     const first = current.slice(0, 1)
@@ -38,14 +40,14 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             {...(compared ? { change: comparedChange } : {})}
             goodDirection={options.lowerIsBetter ? 'down' : 'up'}
             valueColor={thresholds?.length ? (value) => thresholdColor(value, thresholds) : undefined}
-            formatValue={METRIC_FORMATTERS[options.format ?? 'number']}
+            formatValue={(value) => formatMetricValue(value, options.format, (text) => textWidth(text) <= width)}
             theme={theme}
             sparklineFill
             // The tile already pads its content, so the card's own padding would inset the number past the title.
             className="MetricViz px-0"
         >
             {/* The change wraps under the value when both do not fit, so a narrow tile cuts the value off last. */}
-            <div className="MetricViz__headline">
+            <div className="MetricViz__headline" ref={ref}>
                 <MetricValue />
                 {(trend || compared) && <MetricDelta />}
             </div>
@@ -59,6 +61,18 @@ export function MetricViz({ frames, options }: { frames: DataFrame[]; options: M
             )}
         </Metric>
     )
+}
+
+let measureContext: CanvasRenderingContext2D | null = null
+
+// Matches MetricValue's text-4xl bold, so the full value is only shown when it would not be truncated.
+function textWidth(text: string): number {
+    measureContext ??= document.createElement('canvas').getContext('2d')
+    if (!measureContext) {
+        return 0
+    }
+    measureContext.font = `700 36px ${getComputedStyle(document.body).fontFamily}`
+    return measureContext.measureText(text).width
 }
 
 const DATE_INTERVALS = new Set(['day', 'week', 'month'])

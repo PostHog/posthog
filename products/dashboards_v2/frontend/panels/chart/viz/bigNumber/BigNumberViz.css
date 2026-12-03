@@ -12,7 +12,7 @@
 }
 
 .BigNumberViz__value {
-    font-size: max(1.5rem, min(70cqh, calc(170cqw / var(--chars))));
+    font-size: max(0.75rem, min(50cqh, calc(150cqw / var(--chars))));
     font-weight: 700;
     font-variant-numeric: tabular-nums;
     line-height: 1;
