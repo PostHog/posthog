@@ -72,6 +72,7 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
     chart_display_type: ChartDisplayType
     query_date_range: QueryDateRange
     is_total_value: bool
+    use_active_users_day_offsets: bool
 
     def __init__(
         self,
@@ -80,12 +81,14 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
         chart_display_type: ChartDisplayType,
         query_date_range: QueryDateRange,
         is_total_value: bool,
+        use_active_users_day_offsets: bool = False,
     ) -> None:
         self.team = team
         self.series = series
         self.chart_display_type = chart_display_type
         self.query_date_range = query_date_range
         self.is_total_value = is_total_value
+        self.use_active_users_day_offsets = use_active_users_day_offsets
 
     def select_aggregation(self) -> ast.Expr:
         if self.series.math == "hogql" and self.series.math_hogql is not None:
@@ -220,6 +223,19 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
 
     def is_active_users_math(self):
         return self.series.math in ["weekly_active", "monthly_active"]
+
+    def _builds_active_users_from_day_offsets(self) -> bool:
+        # Hour and minute intervals keep the CROSS JOIN query, because one actor can be active in
+        # hundreds of buckets per window and the per-actor arrays would grow by the same factor.
+        return (
+            self.use_active_users_day_offsets
+            and self.is_active_users_math()
+            and self.query_date_range.interval_name == "day"
+            and self.query_date_range.interval_count == 1
+        )
+
+    def _active_users_lookback_days(self) -> int:
+        return 7 if self.series.math == "weekly_active" else 30
 
     def is_first_time_ever_math(self):
         return self.series.math in FIRST_TIME_EVER_MATH_TYPES
@@ -537,6 +553,9 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
 
             return query
 
+        if self._builds_active_users_from_day_offsets():
+            return self._active_users_day_offsets_inner_select_query()
+
         # For a given label, WAU is calculated as the 7 days leading up to the time on that label, non inclusive of that label.
         # For example, hourly WAU for 2024/03/10 06:00:00 shows events with 2024/03/03 06:00:00 <= timestamp < 2024/03/10 06:00:00
         # MAU is the same but for 30 days
@@ -573,6 +592,60 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
 
         return query
 
+    def _active_users_day_offsets_inner_select_query(self) -> ast.SelectQuery:
+        """
+        Returns the same rows as the CROSS JOIN query for a day interval, from one row per actor.
+
+        `day_offsets` holds the days on which the actor was active, as sorted counts of days before the last
+        bucket. An active day `x` puts the actor in the buckets `x - lookback + 1` to `x`. Each range starts
+        after the previous active day, so the ranges do not overlap and each actor yields a bucket only once.
+        A plain `count()` per bucket is then a count of distinct actors, and ClickHouse holds no set of
+        actors per bucket in memory.
+        """
+        lookback_days = self._active_users_lookback_days()
+        timestamp = parse_expr(
+            f"""
+                {{date_to_start_of_interval}} - toIntervalDay(
+                    arrayJoin(
+                        arrayFlatten(
+                            arrayMap(
+                                (day_offset, previous_day_offset) -> range(
+                                    greatest(day_offset - {lookback_days - 1}, previous_day_offset + 1),
+                                    least(
+                                        day_offset,
+                                        dateDiff('day', {{date_from_start_of_interval}}, {{date_to_start_of_interval}})
+                                    ) + 1
+                                ),
+                                day_offsets,
+                                arrayPushFront(arrayPopBack(day_offsets), -1)
+                            )
+                        )
+                    )
+                )
+            """,
+            placeholders=self.query_date_range.to_placeholders(),
+        )
+
+        query = parse_select(
+            """
+                SELECT
+                    {timestamp} AS timestamp,
+                    count() AS counts
+                FROM {events_query}
+                GROUP BY timestamp
+                ORDER BY timestamp
+            """,
+            placeholders={"timestamp": timestamp, "events_query": create_placeholder("events_query")},
+        )
+        assert isinstance(query, ast.SelectQuery)
+        assert isinstance(query.group_by, list)
+
+        if self.is_total_value:
+            query.select = [ast.Alias(alias="timestamp", expr=timestamp), ast.Field(chain=["actor_id"])]
+            query.group_by.append(ast.Field(chain=["actor_id"]))
+
+        return query
+
     def _actors_events_query(
         self, events_where_clause: ast.Expr, sample_value: ast.RatioExpr
     ) -> ast.SelectQuery | ast.SelectSetQuery:
@@ -587,16 +660,20 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
             # This way we at least ensure the date range is the probably expected 7 or 30 days.
             date_from_with_lookback = "{date_to} - {inclusive_lookback}"
 
+        # The CROSS JOIN query aliases the start of the day as `timestamp`, and its date filters compare that
+        # alias. The day offsets query has no such alias, so it states the start of the day.
+        filtered_timestamp = "toStartOfDay(timestamp)" if self._builds_active_users_from_day_offsets() else "timestamp"
+
         date_filters = [
             parse_expr(
-                f"timestamp >= {date_from_with_lookback}",
+                f"{filtered_timestamp} >= {date_from_with_lookback}",
                 placeholders={
                     **self.query_date_range.to_placeholders(),
                     **self._interval_placeholders(),
                 },
             ),
             parse_expr(
-                "timestamp <= {date_to}",
+                f"{filtered_timestamp} <= {{date_to}}",
                 placeholders={
                     **self.query_date_range.to_placeholders(),
                     **self._interval_placeholders(),
@@ -649,6 +726,29 @@ class AggregationOperations(DataWarehouseInsightQueryMixin):
                 query.group_by.append(ast.Field(chain=["day_start"]))
 
             return query
+
+        if self._builds_active_users_from_day_offsets():
+            return parse_select(
+                """
+                    SELECT
+                        {person_field} AS actor_id,
+                        arraySort(
+                            groupUniqArray(dateDiff('day', toStartOfDay(timestamp), {date_to_start_of_interval}))
+                        ) AS day_offsets
+                    FROM
+                        events e
+                    SAMPLE {sample}
+                    WHERE {events_where_clause}
+                    GROUP BY
+                        actor_id
+                """,
+                placeholders={
+                    **self.query_date_range.to_placeholders(),
+                    "events_where_clause": where_clause_combined,
+                    "sample": sample_value,
+                    "person_field": self.person_field,
+                },
+            )
 
         if self.query_date_range.interval_name == "hour":
             timestamp_expr = "toStartOfHour(timestamp) AS timestamp"
