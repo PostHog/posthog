@@ -46,7 +46,7 @@ from posthog.hogql.functions.embed_text import resolve_embed_text
 from posthog.hogql.functions.prompt_jev import is_decision_call
 from posthog.hogql.functions.udfs import JSON_DROP_KEYS_CLICKHOUSE_NAME
 from posthog.hogql.helpers.timestamp_visitor import parse_zoned_datetime_string
-from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type
+from posthog.hogql.printer.base import BasePrinter, get_channel_definition_dict, resolve_field_type, table_filter_type
 from posthog.hogql.printer.events_json_document import (
     event_document_matches_sql,
     event_document_sql,
