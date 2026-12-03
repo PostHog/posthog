@@ -5,6 +5,7 @@ from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -27,6 +28,7 @@ from products.replay_vision.backend.prompt_questions import (
     MAX_QUESTION_CHARS,
     _budget_key,
     condense_prompt,
+    question_for_snapshot,
     scanner_question,
 )
 from products.replay_vision.backend.tests.helpers import snapshot_for
@@ -276,3 +278,64 @@ class TestPromptQuestions(APIBaseTest):
         )
         assert (summarize.prompt_question, custom.prompt_question) == (SUMMARY.question, "")
         self.client_mock.return_value.generate_content.assert_not_called()
+
+
+class TestPromptQuestionSourceFingerprint(SimpleTestCase):
+    # Every stored question is matched against this text, so changing it for any stored shape regenerates questions.
+    @parameterized.expand(
+        [
+            ("monitor", {"prompt": "Did checkout fail?", "allow_inconclusive": True}, "Did checkout fail?"),
+            ("classifier", {"prompt": "Which step?", "tags": ["a", "b"], "multi_label": False}, "Which step?"),
+            ("summarizer", {"prompt": "Summarize it", "length": "short"}, "Summarize it"),
+            ("experiment", {"prompt": "Compare", "experiment_id": 7, "variants": ["control"]}, "Compare"),
+            (
+                "scorer_int_scale",
+                {"prompt": "How frustrated?", "scale": {"min": 1, "max": 5, "label": "frustration"}},
+                "How frustrated?\n\nScale: 1 to 5, measuring frustration",
+            ),
+            (
+                "scorer_float_scale",
+                {"prompt": "How fast?", "scale": {"min": 0.5, "max": 2.5}},
+                "How fast?\n\nScale: 0.5 to 2.5",
+            ),
+            (
+                "scorer_whole_float_scale",
+                {"prompt": "How fast?", "scale": {"min": 1.0, "max": 10.0, "label": "speed"}},
+                "How fast?\n\nScale: 1.0 to 10.0, measuring speed",
+            ),
+            ("scorer_missing_scale", {"prompt": "How fast?"}, "How fast?"),
+            (
+                "scorer_scale_with_extra_keys",
+                {"prompt": "How hard?", "scale": {"min": 1, "max": 5, "label": "effort", "step": 1}},
+                "How hard?\n\nScale: 1 to 5, measuring effort",
+            ),
+            ("scorer_scale_not_a_dict", {"prompt": "How hard?", "scale": "1-5"}, "How hard?"),
+            ("scorer_scale_missing_min", {"prompt": "How hard?", "scale": {"max": 5}}, "How hard?\n\nScale: None to 5"),
+            (
+                "scorer_scale_text_bounds",
+                {"prompt": "How hard?", "scale": {"min": "1", "max": "5", "label": 3}},
+                "How hard?\n\nScale: 1 to 5, measuring 3",
+            ),
+            (
+                "scorer_scale_empty_label",
+                {"prompt": "How hard?", "scale": {"min": 1, "max": 5, "label": ""}},
+                "How hard?\n\nScale: 1 to 5",
+            ),
+            (
+                "monitor_carrying_a_scale",
+                {"prompt": "Did it work?", "scale": {"min": 1, "max": 3}},
+                "Did it work?\n\nScale: 1 to 3",
+            ),
+            ("missing_prompt", {"scale": {"min": 1, "max": 5}}, "\n\nScale: 1 to 5"),
+            ("prompt_not_a_string", {"prompt": 5}, ""),
+            ("config_none", None, ""),
+            ("config_a_list", ["Did checkout fail?"], ""),
+        ]
+    )
+    def test_source_fingerprints_stored_config_shapes(self, _name: str, config: Any, fingerprinted_text: str) -> None:
+        assert (
+            question_for_snapshot(
+                snapshot_config=config, question="Kept?", source=prompt_fingerprint(fingerprinted_text)
+            )
+            == "Kept?"
+        )

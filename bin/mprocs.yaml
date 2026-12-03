@@ -113,22 +113,147 @@ procs:
             layer: Ingestion pipeline
             tech: Node
 
-    ingestion:
+    # Each ingestion processor serves its gRPC stream on its HTTP port plus 100,
+    # the offset bin/start-rust-service gives the consumers.
+    # A processor exits when it cannot process a batch. The file watcher would hold the exited
+    # process until the next save, so the processors run without it and bin/posthog-node restarts them.
+    ingestion-analytics-processor:
         sandbox: true
-        shell: 'bin/wait-for-docker objectstorage && PLUGIN_SERVER_MODE=ingestion-v2-combined HTTP_SERVER_PORT=6739 ./bin/posthog-node'
+        shell: 'bin/wait-for-docker && PLUGIN_SERVER_MODE=ingestion-api HTTP_SERVER_PORT=6739 ./bin/posthog-node'
         capability: event_ingestion
+        ready_pattern: 'All systems go'
+        # A batch processed before PersonHog can serve makes the processor exit and restart, so it starts after them.
+        depends_on:
+            - personhog-router-leader
+            - personhog-leader
+            - personhog-identity
+        groups:
+            layer: Ingestion pipeline
+            tech: Node
+        env:
+            INGESTION_PIPELINE: analytics
+            INGESTION_API_GRPC_PORT: '6839'
+            NO_WATCH: '1'
+            PERSONS_STORE_MODE: personhog
+            PERSONHOG_ADDR: '127.0.0.1:50054'
+            PERSONHOG_IDENTITY_ADDR: '127.0.0.1:50054'
+
+    ingestion-heatmaps-processor:
+        sandbox: true
+        shell: 'bin/wait-for-docker && PLUGIN_SERVER_MODE=ingestion-api HTTP_SERVER_PORT=6747 ./bin/posthog-node'
+        capability: heatmaps_ingestion
         ready_pattern: 'All systems go'
         groups:
             layer: Ingestion pipeline
             tech: Node
         env:
-            # The combined-mode AI consumer reads persons through PersonHog; the
-            # event_ingestion capability pulls the personhog services in.
+            INGESTION_PIPELINE: heatmaps
+            INGESTION_API_GRPC_PORT: '6847'
+            NO_WATCH: '1'
+
+    ingestion-clientwarnings-processor:
+        sandbox: true
+        shell: 'bin/wait-for-docker && PLUGIN_SERVER_MODE=ingestion-api HTTP_SERVER_PORT=6748 ./bin/posthog-node'
+        capability: client_warnings_ingestion
+        ready_pattern: 'All systems go'
+        groups:
+            layer: Ingestion pipeline
+            tech: Node
+        env:
+            INGESTION_PIPELINE: clientwarnings
+            INGESTION_API_GRPC_PORT: '6848'
+            NO_WATCH: '1'
+
+    ingestion-analytics-main-consumer:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service ingestion-consumer
+        capability: event_ingestion
+        ready_pattern: 'Health/metrics server starting'
+        groups:
+            layer: Ingestion pipeline
+            tech: Rust
+        env:
+            INGESTION_CONSUMER_CONSUME_TOPIC: events_plugin_ingestion
+            INGESTION_CONSUMER_GROUP_ID: clickhouse-ingestion
+            WORKER_ADDRESSES: 'http://127.0.0.1:6739'
+            BIND_PORT: '3321'
+
+    ingestion-analytics-historical-consumer:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service ingestion-consumer
+        capability: event_ingestion
+        ready_pattern: 'Health/metrics server starting'
+        groups:
+            layer: Ingestion pipeline
+            tech: Rust
+        env:
+            INGESTION_CONSUMER_CONSUME_TOPIC: events_plugin_ingestion_historical
+            INGESTION_CONSUMER_GROUP_ID: clickhouse-ingestion-historical
+            WORKER_ADDRESSES: 'http://127.0.0.1:6739'
+            BIND_PORT: '3322'
+
+    ingestion-analytics-overflow-consumer:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service ingestion-consumer
+        capability: event_ingestion
+        ready_pattern: 'Health/metrics server starting'
+        groups:
+            layer: Ingestion pipeline
+            tech: Rust
+        env:
+            INGESTION_CONSUMER_CONSUME_TOPIC: events_plugin_ingestion_overflow
+            INGESTION_CONSUMER_GROUP_ID: clickhouse-ingestion-overflow
+            WORKER_ADDRESSES: 'http://127.0.0.1:6739'
+            BIND_PORT: '3323'
+
+    ingestion-heatmaps-consumer:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service ingestion-consumer
+        capability: heatmaps_ingestion
+        ready_pattern: 'Health/metrics server starting'
+        groups:
+            layer: Ingestion pipeline
+            tech: Rust
+        env:
+            INGESTION_CONSUMER_CONSUME_TOPIC: heatmaps_ingestion
+            INGESTION_CONSUMER_GROUP_ID: heatmaps_ingestion
+            WORKER_ADDRESSES: 'http://127.0.0.1:6747'
+            BIND_PORT: '3324'
+
+    ingestion-clientwarnings-consumer:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service ingestion-consumer
+        capability: client_warnings_ingestion
+        ready_pattern: 'Health/metrics server starting'
+        groups:
+            layer: Ingestion pipeline
+            tech: Rust
+        env:
+            INGESTION_CONSUMER_CONSUME_TOPIC: ingestion-clientwarnings-main-1
+            INGESTION_CONSUMER_GROUP_ID: ingestion-clientwarnings-main
+            WORKER_ADDRESSES: 'http://127.0.0.1:6748'
+            BIND_PORT: '3325'
+
+    ingestion-ai:
+        sandbox: true
+        shell: 'bin/wait-for-docker objectstorage && PLUGIN_SERVER_MODE=ingestion-v2 HTTP_SERVER_PORT=6749 ./bin/posthog-node'
+        capability: ai_event_ingestion
+        ready_pattern: 'All systems go'
+        groups:
+            layer: Ingestion pipeline
+            tech: Node
+        env:
+            INGESTION_PIPELINE: ai
+            INGESTION_CONSUMER_CONSUME_TOPIC: events_plugin_ingestion_ai
+            INGESTION_CONSUMER_GROUP_ID: clickhouse-ingestion-ai
             PERSONHOG_ENABLED: 'true'
             PERSONHOG_ADDR: '127.0.0.1:50052'
-            # Combined mode's AI consumer owns the events_plugin_ingestion_ai lane locally;
-            # without a bucket it silently skips blob offload, so give it the same store the
-            # compose stacks use.
+            # Without a bucket the AI consumer skips blob offload.
             AI_BLOB_S3_BUCKET: ai-blobs
             AI_BLOB_S3_PREFIX: 'aio/'
             AI_BLOB_S3_ENDPOINT: 'http://objectstorage:19000'
@@ -318,7 +443,7 @@ procs:
             bin/wait-for-docker && \
             python manage.py run_replay_vision_highlight_rank_consumer --health-port 8092 --metrics-port 8093
         capability: embedding_service
-        ready_pattern: 'replay_vision.watch_rank_consumer.started'
+        ready_pattern: 'replay_vision.highlight_rank_consumer.started'
         groups:
             layer: Product services
             tech: Python
@@ -496,7 +621,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-identity
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'Starting gRPC server on *'
         groups:
             layer: Product services
             tech: Rust
@@ -511,10 +636,20 @@ procs:
             layer: Product services
             tech: Rust
 
+    personhog-changelog-relay:
+        shell: |-
+            bin/wait-for-docker && \
+            bin/start-rust-service personhog-changelog-relay
+        capability: personhog
+        ready_pattern: 'subscribed to the changelog'
+        groups:
+            layer: Product services
+            tech: Rust
+
     personhog-etcd-init:
         shell: |-
             bin/wait-for-docker --only etcd && \
-            docker exec posthog-etcd-1 etcdctl put /personhog/config/changelog '{"topic":"personhog_updates","partitions":4,"epoch":1,"writer_group":"personhog-writer","draining":[]}' && \
+            docker exec posthog-etcd-1 etcdctl put /personhog/config/changelog '{"topic":"personhog_updates","partitions":1,"epoch":1,"writer_group":"personhog-writer","retire_groups":["personhog-changelog-relay"],"draining":[]}' && \
             echo 'etcd init complete'
         capability: personhog
         ready_pattern: 'etcd init complete'
@@ -528,7 +663,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-router-leader
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'Starting gRPC server on *'
         groups:
             layer: Product services
             tech: Rust
@@ -538,7 +673,7 @@ procs:
             bin/wait-for-docker && \
             bin/start-rust-service personhog-leader
         capability: personhog
-        ready_pattern: 'Metrics server listening on *'
+        ready_pattern: 'partition warmed'
         groups:
             layer: Product services
             tech: Rust

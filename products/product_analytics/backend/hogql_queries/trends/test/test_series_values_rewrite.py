@@ -287,6 +287,7 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
         [
             (Blocker.OTHER_AGGREGATE, {"series": [_UNIQUE_USERS]}, "UTC"),
             (Blocker.MULTIPLE_SERIES, {"series": [_COUNT, _OTHER]}, "UTC"),
+            (Blocker.MULTIPLE_SERIES, {"trendsFilter": TrendsFilter(formulas=["A", "A * 2"])}, "UTC"),
             (Blocker.BREAKDOWN, {"breakdownFilter": BreakdownFilter(breakdown="plan", breakdown_type="event")}, "UTC"),
             (Blocker.OTHER_INTERVAL, {"interval": IntervalType.WEEK, "dateRange": DateRange(date_from="-30d")}, "UTC"),
             (
@@ -315,7 +316,9 @@ class TestSeriesValuesRewrite(ClickhouseTestMixin, APIBaseTest):
                 "UTC",
             ),
             (Blocker.SAMPLING, {"samplingFactor": 0.1}, "UTC"),
-            (Blocker.NO_COUNT_QUERY, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.COMPARE, {"compareFilter": CompareFilter(compare=True)}, "UTC"),
+            (Blocker.TOTAL_VALUE, {"trendsFilter": TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)}, "UTC"),
+            (Blocker.NO_COUNT_QUERY, {"series": [EventsNode(event="signed_up", math="weekly_active")]}, "UTC"),
             (Blocker.TIMEZONE, {}, "Asia/Kolkata"),
             (
                 Blocker.PARTIAL_HOUR,
