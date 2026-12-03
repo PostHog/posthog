@@ -87,7 +87,6 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(setup.coder, "tailscale_self_dns", lambda: _DNS)
     monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
     monkeypatch.setattr(_shared, "_today", lambda: "20261127")
-    monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     monkeypatch.setattr(setup, "_new_jwt_key", lambda: _NEW_JWT)
     for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
         monkeypatch.delenv(key, raising=False)
@@ -551,16 +550,6 @@ def test_disable_rows_show_only_the_url_origin(sandbox: Sandbox, args: tuple[str
         False,
         False,
     )
-
-
-def test_a_modal_toml_token_needs_no_env_keys(sandbox: Sandbox) -> None:
-    sandbox.write(".env", "\n".join(line for line in _CONFIGURED.splitlines() if not line.startswith("MODAL_")))
-    sandbox.write("modal.toml", '[default]\ntoken_id = "ak-x"\ntoken_secret = "as-y"\nactive = true\n')
-    sandbox.op_installed = False
-
-    result = sandbox.run("--dry-run")
-
-    assert ("MODAL_TOKEN" in result.stdout, "✗" in result.stdout) == (False, False)
 
 
 @pytest.mark.parametrize("current,kept", [(None, False), (_EXAMPLE_JWT, False), (_MY_JWT, True)])
