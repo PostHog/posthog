@@ -37,6 +37,7 @@ const DEFINITIONS_DIR = path.resolve(MCP_ROOT, 'definitions')
 
 const productAliases: Record<string, string> = {
     llm_analytics: 'ai_observability',
+    replay: 'session_replay',
 }
 
 // ------------------------------------------------------------------

@@ -48,6 +48,12 @@ TRANSIENT_EGRESS_PROXY_ERRORS: tuple[str, ...] = (
     "Unable to connect to proxy', NameResolutionError",
     "Unable to connect to proxy', ConnectTimeoutError",
     "Unable to connect to proxy', EgressProxyTunnelDropped",
+    # The CONNECT succeeded, then the TLS handshake inside the tunnel was cut before it finished.
+    # urllib3 reports it as a plain SSLError, because the proxy leg is already up, so the text does
+    # not name the proxy. Every urllib3 request from a sync goes through the egress tunnel, so this
+    # is the same kind of connection blip, and a retry recovers it. Only this EOF shape matches:
+    # a certificate or protocol-version failure is deterministic and stays reportable.
+    "Caused by SSLError(SSLEOFError(",
 )
 
 
