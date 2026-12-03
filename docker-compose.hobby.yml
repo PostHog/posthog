@@ -35,16 +35,16 @@ x-recording-storage: &recording-storage
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
 
 # The replay services get a key that objectstorage limits to session_recordings*, so a compromised
-# replay container cannot read exports, uploaded media or symbol sets. An install whose .env does
-# not hold the replay key yet, such as one upgraded by an older upgrade script, falls back to the
-# install's keys. The next upgrade adds the replay key. ingestion-sessionreplay checks the bucket
+# replay container cannot read exports, uploaded media or symbol sets. There is no fallback to the
+# install's Admin keys: an older upgrade script that did not add the replay key stops here, and the
+# next run of bin/upgrade-hobby adds it. ingestion-sessionreplay checks the bucket
 # with HeadBucket at startup, and SeaweedFS allows that only to a key that can read the whole
 # bucket. So it logs s3_session_batch_writer_healthcheck_error with a 403 once per start, and the
 # consumer ignores the result and runs.
 x-replay-storage: &replay-storage
     SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
-    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
-    SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
+    SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
 
 # Hobby runs one temporal-django-worker, and a worker polls one task queue. The services that
 # start workflows and the worker that runs them collapse every Temporal task queue onto that
@@ -723,6 +723,29 @@ services:
         extends:
             file: docker-compose.base.yml
             service: objectstorage
+        # SeaweedFS from 4.49 accepts identity changes over the S3 gRPC port only from a local
+        # client. Earlier versions accept them from any container on the network, and Caddy then
+        # forwards requests signed with such an identity from the internet.
+        image: chrislusf/seaweedfs:4.54
+        # Only the S3 gateway listens on the network. The master, volume server and filer bind to
+        # loopback, because their HTTP and gRPC ports have no authentication and would let any
+        # container read every object or change the stored identities. The Iceberg and Lance
+        # catalogs are off, because nothing in PostHog uses them.
+        command:
+            [
+                'server',
+                '-master.port=19001',
+                '-s3',
+                '-s3.port=19000',
+                '-dir=/data',
+                '-volume.max=1000',
+                '-master.volumePreallocate=false',
+                '-ip=127.0.0.1',
+                '-ip.bind=127.0.0.1',
+                '-s3.ip.bind=0.0.0.0',
+                '-s3.port.iceberg=0',
+                '-s3.port.lance=0',
+            ]
         restart: unless-stopped
         logging: *default-logging
         # The dev/CI bootstrap this replaces also registers an `anonymous` identity with
@@ -754,14 +777,16 @@ services:
         environment:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-            OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:-}
-            OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:-}
-            OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-}
-            OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-}
+            OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
         entrypoint:
             - /bin/sh
             - -c
             - |
+                # A stopped container keeps /tmp, so a restart would report ready before S3 listens.
+                rm -f /tmp/objectstorage-ready
                 BOOTSTRAP=""
                 for arg in "$$@"; do
                     case "$$arg" in -s3*) ;; *) BOOTSTRAP="$$BOOTSTRAP $$arg" ;; esac
@@ -1325,10 +1350,10 @@ services:
             OBJECT_STORAGE_BUCKET: posthog
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
             # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
-            # which cymbal does once at startup. It falls back to the install's keys like the
-            # replay key does.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
+            # which cymbal does once at startup. Like the replay key, it has no fallback to the
+            # install's keys.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             BIND_HOST: '0.0.0.0'
@@ -1372,10 +1397,10 @@ services:
             OBJECT_STORAGE_BUCKET: posthog
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
             # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
-            # which cymbal does once at startup. It falls back to the install's keys like the
-            # replay key does.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
+            # which cymbal does once at startup. Like the replay key, it has no fallback to the
+            # install's keys.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:?}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:?}
             OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'

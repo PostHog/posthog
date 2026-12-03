@@ -64,11 +64,12 @@ Hobby now runs only `objectstorage`, and every service signs its requests with t
 
 - `objectstorage` runs on the old `seaweedfs` volume, so session recordings, usually the largest data, stay in place.
 - It takes over the old server's container name, `seaweedfs-main`. SeaweedFS does not lock its data directory, and Compose refuses to start a second container with that name, so two servers never share the volume.
-- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it after the stack starts.
+- `bin/merge-objectstorage-hobby` copies the old `objectstorage-data` volume (exports, uploaded media, symbol sets, AI blobs) into `objectstorage`. `bin/upgrade-hobby`, a re-run of `bin/deploy-hobby` and the installer run it before the stack starts.
+- Only `objectstorage` runs during the copy. A running PostHog would delete expired exports that the copy then restores, and an upload could land between the copy's existence check and its write. Run by hand, the script stops a running stack and starts it again when it finishes.
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
 - At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
 - The merge runs the copy tool from the `posthog` checkout, because the plugins image an upgrade pulls can be older than the checkout.
-- A merge that fails records `OBJECTSTORAGE_MERGED=failed` in `.env`. While it says so, `bin/upgrade-hobby` and the installer's checks warn that the old objects are still unavailable, and each upgrade runs the merge again.
+- A merge that fails against an existing old volume records `OBJECTSTORAGE_MERGED=failed` in `.env`. A run that finds another run holding the lock changes nothing. While it says so, `bin/upgrade-hobby` and the installer's checks warn that the old objects are still unavailable, and each upgrade runs the merge again.
 - Do not roll back past this change. The old `seaweedfs` server signs with `any`/`any`, and the volume now requires the install's keys, so it cannot read the recordings.
 - Start the stack with `--remove-orphans`, as `bin/upgrade-hobby` and the installer do. A plain `docker compose up -d` leaves the old `seaweedfs-main` container, and Compose then refuses to start `objectstorage` under that name.
 
@@ -79,7 +80,7 @@ It does not execute `bin/upgrade-hobby` or its environment substitution step.
 The separate `Test hobby upgrade rendering` CI job exercises `bin/helpers/render-hobby-compose.sh`, which the upgrade script calls.
 It checks that deployment values render while container shell variables and Compose defaults stay intact.
 It also renders the hobby Compose file with `docker compose config`.
-It fails if a service gets the shared object storage keys, directly or from `.env.services`, or if a reference to the keys has a default.
+It fails if a service gets the shared object storage keys, directly or from `.env.services`, or if a reference to the install, replay or cymbal keys has a default.
 
 ## Option 2: stay on your current version
 
@@ -106,6 +107,16 @@ Only the `posthog` identity is registered, so SeaweedFS rejects unsigned request
 SeaweedFS serves S3 without authentication while it has no identities: on a new volume, on the `seaweedfs` volume the open-access server used, and for a moment while each start registers the `posthog` identity again.
 So `objectstorage` starts SeaweedFS without the S3 gateway first, writes and checks the identities, and only then starts S3.
 Until then, Caddy's `/posthog/*` route gets no answer from it, and the healthcheck passes only once S3 refuses an unsigned request.
+
+Caddy refuses `/posthog/session_recordings*` and any request with an `X-Amz-Copy-Source` header.
+Browsers only need presigned URLs for exports, media and symbol sets, so a leaked key cannot download recordings from the internet, or copy them to a prefix Caddy serves.
+
+## What else listens on the network
+
+`objectstorage` runs the SeaweedFS master, volume server and filer next to the S3 gateway.
+Their HTTP and gRPC ports have no authentication, so they bind to loopback inside the container, and only S3 listens on the stack's network.
+Hobby pins SeaweedFS 4.54, because releases before 4.49 accept identity changes over the S3 gateway's gRPC port from any container.
+The Iceberg and Lance catalogs that newer SeaweedFS releases start are off.
 
 ## Per-install object storage keys
 
@@ -134,8 +145,8 @@ The replay services and cymbal get keys of their own, which `objectstorage` limi
 SeaweedFS allows that only to a key that can read the whole bucket, so with the replay key it logs `s3_session_batch_writer_healthcheck_error` with a 403 once per start.
 The consumer ignores the result, and recordings are written and played as usual.
 
-The installers and `bin/upgrade-hobby` generate these keys.
-An install whose `.env` lacks them, such as one upgraded by an older upgrade script, signs with the install's keys until the next upgrade adds them.
+The installers and `bin/upgrade-hobby` generate these keys, and Compose refuses to start without them, so a compromised replay or cymbal container never holds the install's Admin keys.
+An older upgrade script that does not add them stops at `docker-compose pull`, like it does for the install's keys, and the next run of `bin/upgrade-hobby` adds them.
 
 Tools that used the shared keys against `127.0.0.1:19000` must use the keys in `.env`.
 Use hex only: the keys go through `weed shell`, which splits on spaces.

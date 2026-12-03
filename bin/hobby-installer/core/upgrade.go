@@ -155,10 +155,12 @@ are unavailable until it finishes. This upgrade runs it again. To run it by hand
   ./posthog/bin/merge-objectstorage-hobby`
 }
 
-// mergeObjectStorage copies the old objectstorage-data volume into the single object store. The
-// script exits at once when .env records that it already finished. It is a variable so that a
-// test can make the merge fail without Docker.
+// mergeObjectStorage copies the old objectstorage-data volume into the single object store. It
+// stops the stack first, because the copy must run while only objectstorage runs, and the script
+// would otherwise stop and restart the stack itself. The script exits at once when .env records
+// that it already finished. It is a variable so that a test can make the merge fail without Docker.
 var mergeObjectStorage = func() error {
+	_ = DockerComposeStop()
 	_, err := RunCommand("bash", "posthog/bin/merge-objectstorage-hobby")
 	return err
 }

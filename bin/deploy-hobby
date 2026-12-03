@@ -356,6 +356,14 @@ start_stack() {
     wait "$up_pid"
 }
 
+# A re-run on an existing install moves objectstorage onto the seaweedfs volume, so copy what is
+# left on the old objectstorage volume first, while only objectstorage runs. A new install has no
+# old volume, and this returns at once.
+if ! sudo -E ./posthog/bin/merge-objectstorage-hobby; then
+    echo "⚠️  Could not finish moving the old objectstorage data. It is still on disk."
+    echo "   Run ./posthog/bin/merge-objectstorage-hobby again. It stops PostHog while it copies."
+fi
+
 echo "Starting the stack!"
 echo "The first start downloads over 10 GB of images and migrates the database."
 echo "Expect 30 minutes or more before PostHog is up. Progress prints every 30 seconds after the download."
@@ -375,13 +383,6 @@ for attempt in 1 2 3; do
         fi
     fi
 done
-
-# A re-run on an existing install moves objectstorage onto the seaweedfs volume, so copy what is
-# left on the old objectstorage volume. A new install has no old volume, and this returns at once.
-if ! sudo -E ./posthog/bin/merge-objectstorage-hobby; then
-    echo "⚠️  Could not finish moving the old objectstorage data. It is still on disk."
-    echo "   Run ./posthog/bin/merge-objectstorage-hobby again once the stack is up."
-fi
 
 if [ -z "$SKIP_HEALTH_CHECK" ]; then
     # Normal hobby deployment: wait for health check

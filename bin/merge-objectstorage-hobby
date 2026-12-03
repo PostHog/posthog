@@ -7,12 +7,15 @@ set -o pipefail
 # seaweedfs server for session recordings and the symbol sets cymbal reads. objectstorage now runs
 # on the seaweedfs volume, so recordings stay in place. This script copies what is left on the
 # old objectstorage-data volume (exports, uploaded media, symbol sets, AI blobs) into
-# objectstorage. bin/upgrade-hobby and the hobby installer run it after every start. It skips
-# objects that already exist, so a run that fails partway continues on the next upgrade, and it
-# never deletes the old volume.
+# objectstorage. bin/upgrade-hobby, bin/deploy-hobby and the hobby installer run it before they
+# start the stack. It skips objects that already exist, so a run that fails partway continues on
+# the next upgrade, and it never deletes the old volume.
+#
+# Only objectstorage runs during the copy. A running PostHog would delete expired exports that
+# the copy then restores, and a new upload could land between the copy's existence check and its
+# write. So the script stops a running stack first and starts it again when it finishes.
 
 MARKER="OBJECTSTORAGE_MERGED"
-SOURCE_CONTAINER="posthog-objectstorage-legacy"
 
 if command -v docker-compose >/dev/null 2>&1; then
     COMPOSE=(docker-compose)
@@ -26,8 +29,11 @@ read_env_value() {
     grep "^$1=" .env | tail -n 1 | cut -d '=' -f2- | sed -e 's/^["'\'']//' -e 's/["'\'']$//'
 }
 
+SOURCE_CONTAINER=""
 stop_source() {
-    docker rm -f "$SOURCE_CONTAINER" >/dev/null 2>&1 || true
+    if [ -n "$SOURCE_CONTAINER" ]; then
+        docker rm -f "$SOURCE_CONTAINER" >/dev/null 2>&1 || true
+    fi
 }
 
 # Replaces the marker line, so the value is always the last result. The leading newline keeps the
@@ -38,17 +44,19 @@ set_marker() {
 }
 
 # A failed attempt records `failed`, so bin/upgrade-hobby and the installer can warn on the next
-# upgrade that the old objects are still unavailable. Exits before the merge has work to do, such
-# as when another run holds the lock, record nothing.
-ATTEMPTED=false
+# upgrade that the old objects are still unavailable.
+RESTART=false
 on_exit() {
     local status=$?
     stop_source
-    if [ "$status" -ne 0 ] && [ "$ATTEMPTED" = true ]; then
+    if [ "$status" -ne 0 ]; then
         set_marker failed
     fi
+    if [ "$RESTART" = true ]; then
+        echo "Starting PostHog again..."
+        "${COMPOSE[@]}" up -d --remove-orphans
+    fi
 }
-trap on_exit EXIT
 
 if [ ! -f .env ]; then
     echo "❌ No .env here. Run this from the directory that holds your docker-compose.yml." >&2
@@ -59,32 +67,22 @@ if [ "$(read_env_value "$MARKER" || true)" = "done" ]; then
     exit 0
 fi
 
-# A manual retry while an upgrade runs this script would remove the other run's temporary server
-# partway through its copy, because both use the same container name.
+# The exit trap is set only after this run holds the lock, so a run that finds the lock taken
+# leaves the other run's temporary server and the marker alone.
 exec 9>.merge-objectstorage.lock
 if ! flock -n 9; then
     echo "❌ Another merge is already running. Wait for it to finish." >&2
     exit 1
 fi
 
-KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
-SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
-if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
-    echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env." >&2
-    exit 1
-fi
-
-TARGET=$("${COMPOSE[@]}" ps -q objectstorage 2>/dev/null | head -1)
-if [ -z "$TARGET" ]; then
-    echo "❌ The objectstorage service is not running. Start the stack, then run this again." >&2
-    exit 1
-fi
-
 # The volume name carries the compose project name, which depends on the install directory.
-PROJECT=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$TARGET")
-NETWORK=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$TARGET" | head -1)
-IMAGE=$(docker inspect -f '{{.Config.Image}}' "$TARGET")
+PROJECT=$("${COMPOSE[@]}" config 2>/dev/null | awk '$1 == "name:" { print $2; exit }' || true)
+if [ -z "$PROJECT" ]; then
+    echo "❌ Could not read the compose project name. Check that docker-compose.yml is valid." >&2
+    exit 1
+fi
 VOLUME="${PROJECT}_objectstorage-data"
+SOURCE_CONTAINER="${PROJECT}-objectstorage-legacy"
 
 # A failed docker call stops the script here instead of looking like a missing volume.
 VOLUMES=$(docker volume ls -q)
@@ -93,7 +91,39 @@ if ! grep -Fxq "$VOLUME" <<<"$VOLUMES"; then
     set_marker done
     exit 0
 fi
-ATTEMPTED=true
+trap on_exit EXIT
+
+KEY=$(read_env_value OBJECT_STORAGE_ACCESS_KEY_ID || true)
+SECRET=$(read_env_value OBJECT_STORAGE_SECRET_ACCESS_KEY || true)
+if [ -z "$KEY" ] || [ -z "$SECRET" ]; then
+    echo "❌ Could not read OBJECT_STORAGE_ACCESS_KEY_ID and OBJECT_STORAGE_SECRET_ACCESS_KEY from .env." >&2
+    exit 1
+fi
+
+# The plugins image can be older than this checkout, because an upgrade pulls the image tag while
+# git brings the script. Run the copy tool from the checkout, so it always has --skip-existing.
+COPY_TOOL="$(pwd)/posthog/nodejs/bin/migrate-minio-to-seaweedfs.js"
+if [ ! -f "$COPY_TOOL" ]; then
+    echo "❌ $COPY_TOOL is missing. Run this from the directory that holds the posthog checkout." >&2
+    exit 1
+fi
+
+# With nothing running, compose prints one empty line, which must not count as a service.
+if "${COMPOSE[@]}" ps --services --status running | grep -vxqF -e objectstorage -e ''; then
+    echo "Stopping PostHog while the copy runs..."
+    RESTART=true
+    "${COMPOSE[@]}" stop
+fi
+# --remove-orphans removes a seaweedfs-main container left by the old seaweedfs service, which
+# would block objectstorage from taking that name.
+"${COMPOSE[@]}" up -d --no-deps --remove-orphans objectstorage
+TARGET=$("${COMPOSE[@]}" ps -q objectstorage 2>/dev/null | head -1)
+if [ -z "$TARGET" ]; then
+    echo "❌ The objectstorage service did not start." >&2
+    exit 1
+fi
+NETWORK=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{"\n"}}{{end}}' "$TARGET" | head -1)
+IMAGE=$(docker inspect -f '{{.Config.Image}}' "$TARGET")
 
 echo "Waiting for objectstorage to register its buckets and keys..."
 for _ in $(seq 1 60); do
@@ -110,11 +140,10 @@ fi
 echo "Copying $VOLUME into objectstorage..."
 stop_source
 
-# SeaweedFS does not lock its data directory, so a second server on this volume corrupts it. An
-# objectstorage container from before the upgrade still mounts it.
+# SeaweedFS does not lock its data directory, so a second server on this volume corrupts it.
 VOLUME_USERS=$(docker ps -q --filter "volume=$VOLUME")
 if [ -n "$VOLUME_USERS" ]; then
-    echo "❌ A running container still mounts $VOLUME. Finish the upgrade so objectstorage is recreated, then run this again." >&2
+    echo "❌ A running container still mounts $VOLUME. Stop it, then run this again." >&2
     exit 1
 fi
 
@@ -129,14 +158,15 @@ if [ "$AVAILABLE" -lt $((NEEDED + MARGIN)) ]; then
     exit 1
 fi
 
-# The old server's flags.
+# The old server's flags, with the same loopback binds as objectstorage.
 docker run -d \
     --name "$SOURCE_CONTAINER" \
     --network "$NETWORK" \
     -v "$VOLUME:/data" \
     --entrypoint /usr/bin/weed \
     "$IMAGE" \
-    server -master.port=19001 -s3 -s3.port=19000 -dir=/data -volume.max=1000 -master.volumePreallocate=false >/dev/null
+    server -master.port=19001 -s3 -s3.port=19000 -dir=/data -volume.max=1000 -master.volumePreallocate=false \
+    -ip=127.0.0.1 -ip.bind=127.0.0.1 -s3.ip.bind=0.0.0.0 -s3.port.iceberg=0 -s3.port.lance=0 >/dev/null
 
 ready=false
 for _ in $(seq 1 60); do
@@ -173,14 +203,6 @@ sleep 5
 # query cache, which PostHog rebuilds.
 export SESSION_RECORDING_V2_S3_ACCESS_KEY_ID="$KEY"
 export SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY="$SECRET"
-
-# The plugins image can be older than this checkout, because an upgrade pulls the image tag while
-# git brings the script. Run the copy tool from the checkout, so it always has --skip-existing.
-COPY_TOOL="$(pwd)/posthog/nodejs/bin/migrate-minio-to-seaweedfs.js"
-if [ ! -f "$COPY_TOOL" ]; then
-    echo "❌ $COPY_TOOL is missing. Run this from the directory that holds the posthog checkout." >&2
-    exit 1
-fi
 
 for service in general-storage ai-blobs; do
     "${COMPOSE[@]}" run --rm --no-deps -T \

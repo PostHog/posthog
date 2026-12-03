@@ -13,6 +13,9 @@ func TestFailedObjectStorageMergeDoesNotFailTheUpgrade(t *testing.T) {
 	mergeObjectStorage = func() error { return errors.New("exit status 1") }
 
 	for _, step := range GetInstallSteps() {
+		if step.Name == "Start PostHog stack" {
+			t.Fatal("the merge must run before the stack starts, so no service writes during the copy")
+		}
 		if step.Name != "Merge object storage" {
 			continue
 		}

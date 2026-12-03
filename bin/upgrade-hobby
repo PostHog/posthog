@@ -518,14 +518,16 @@ read -r -p "Do you want to restart the PostHog stack now ? (docker-compose up) [
 if [[ "$response" =~ ^([yY][eE][sS]|[yY])+$ ]]
 then
     echo "OK, Restarting the stack!"
-    sudo -E docker-compose up -d --remove-orphans
+    # The merge copies while only objectstorage runs, so it goes before the rest of the stack
+    # starts. A new install, or one that already merged, returns at once.
     if ! sudo -E ./posthog/bin/merge-objectstorage-hobby; then
         echo "⚠️  Could not finish moving the old objectstorage data. It is still on disk."
-        echo "   Run ./posthog/bin/merge-objectstorage-hobby again once the stack is up."
+        echo "   Run ./posthog/bin/merge-objectstorage-hobby again. It stops PostHog while it copies."
     fi
+    sudo -E docker-compose up -d --remove-orphans
 else
-    echo "OK, we are leaving the stack OFFLINE. Run 'sudo -E docker-compose up -d --remove-orphans' when you are ready to start it,"
-    echo "then ./posthog/bin/merge-objectstorage-hobby to move the old objectstorage data."
+    echo "OK, we are leaving the stack OFFLINE. When you are ready, run ./posthog/bin/merge-objectstorage-hobby"
+    echo "to move the old objectstorage data, then 'sudo -E docker-compose up -d --remove-orphans' to start the stack."
     exit
 fi
 

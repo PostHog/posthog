@@ -181,6 +181,24 @@ services:
                         reverse_proxy plugins:6738
                     }
 
+                    # Browsers only need the presigned URLs for exports, media and symbol sets.
+                    # Recordings are read and written by services on the stack's network, so a
+                    # leaked key cannot download them through this route. A copy request could
+                    # move a recording to a prefix this route serves, so it is refused too.
+                    @objectstorage-recordings path /posthog/session_recordings*
+                    @objectstorage-copy {
+                        path /posthog/*
+                        header X-Amz-Copy-Source *
+                    }
+
+                    handle @objectstorage-recordings {
+                        respond 403
+                    }
+
+                    handle @objectstorage-copy {
+                        respond 403
+                    }
+
                     @objectstorage {
                         path /posthog
                         path /posthog/
