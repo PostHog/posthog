@@ -123,7 +123,7 @@ export interface previousProviderLogicMeta {
                 | null,
             importProviders: ImportProviderOptionApi[] | null,
             offersImport: boolean,
-            isAdminOrOwner: any
+            isAdminOrOwner: boolean | null
         ) => ImportProviderOptionApi | null
     }
 }

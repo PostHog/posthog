@@ -27,8 +27,8 @@ const FAKE_IMPORT_STEPS: Record<'suppressions' | 'contacts', Omit<ImportStepOpti
         label: 'Contacts',
         description: 'Imports each contact list as a static cohort.',
         opt_in: false,
-        needs: [],
-        counts_as_events: false,
+        needs: ['suppressions'],
+        counts_as_events: true,
     },
 }
 

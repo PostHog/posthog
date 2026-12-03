@@ -13,6 +13,7 @@ jest.unmock('posthog-js')
 const INGESTION_HOST = 'https://ingest.example.com'
 const DOMAIN = 'mail.acme.com'
 const EVENT = 'email previous provider selected'
+const STATUS_POLL_MS = 10_000
 
 type SentEvent = { event: string; properties: Record<string, any> }
 
@@ -27,7 +28,6 @@ describe('previous provider pick on the ready step', () => {
         featureFlagLogic: typeof import('lib/logic/featureFlagLogic').featureFlagLogic
         backendModule: typeof import('./__mocks__/fakeEmailDomainBackend')
         EmailDomainScene: typeof import('./EmailDomainScene').EmailDomainScene
-        providerImportLogic: typeof import('../../OptOuts/providerImportLogic').providerImportLogic
     }
 
     beforeAll(async () => {
@@ -51,7 +51,6 @@ describe('previous provider pick on the ready step', () => {
             featureFlagLogic: (await import('lib/logic/featureFlagLogic')).featureFlagLogic,
             backendModule: await import('./__mocks__/fakeEmailDomainBackend'),
             EmailDomainScene: (await import('./EmailDomainScene')).EmailDomainScene,
-            providerImportLogic: (await import('../../OptOuts/providerImportLogic')).providerImportLogic,
         }
     })
 
@@ -69,13 +68,14 @@ describe('previous provider pick on the ready step', () => {
         } as AppContext
     }
 
-    beforeEach(() => {
-        appContextBefore = window.POSTHOG_APP_CONTEXT
-        grantWorkflowAccess(AccessControlLevel.Editor)
-        sentEvents.length = 0
+    const useFakeBackend = (domainVerified: boolean): void => {
         backend = new app.backendModule.FakeEmailDomainBackend()
         senderId = backend.addSender({ email: `hello@${DOMAIN}` }).id
-        backend.verifyDomain(DOMAIN)
+        if (domainVerified) {
+            backend.verifyDomain(DOMAIN)
+        } else {
+            backend.publishRecords(DOMAIN)
+        }
         const mocks = backend.mocks()
         useMocks({
             ...mocks,
@@ -87,22 +87,34 @@ describe('previous provider pick on the ready step', () => {
                 },
             },
         })
+    }
+
+    beforeEach(() => {
+        appContextBefore = window.POSTHOG_APP_CONTEXT
+        grantWorkflowAccess(AccessControlLevel.Editor)
+        sentEvents.length = 0
+        useFakeBackend(true)
         app.initKeaTests()
         app.featureFlagLogic.mount()
     })
 
     afterEach(() => {
+        jest.useRealTimers()
         app.rtl.cleanup()
         window.POSTHOG_APP_CONTEXT = appContextBefore
     })
 
-    const openReadyStep = async (): Promise<void> => {
+    const openSetup = (): void => {
         app.router.actions.push(app.urls.workflowsEmailDomain(senderId))
         app.rtl.render(
             <app.Provider>
                 <app.EmailDomainScene id={String(senderId)} />
             </app.Provider>
         )
+    }
+
+    const openReadyStep = async (): Promise<void> => {
+        openSetup()
         await app.rtl.screen.findByText(/You can send from/)
     }
 
@@ -209,9 +221,11 @@ describe('previous provider pick on the ready step', () => {
     it('retries the import list once when it fails while the card is open', async () => {
         backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
         backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
+        const releaseProviders = backend.hold('import_providers')
         await openReadyStep()
 
         await pick('Resend')
+        releaseProviders()
         await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
         await app.rtl.waitFor(() =>
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
@@ -248,13 +262,20 @@ describe('previous provider pick on the ready step', () => {
         expect(app.rtl.screen.queryByText(/^Bring your/)).toBeNull()
     })
 
-    it('loads the import list again on the ready step when it failed earlier in the setup', async () => {
+    it('loads the import list again on the ready step when it failed while DNS was checked', async () => {
+        jest.useFakeTimers()
+        useFakeBackend(false)
         backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
         backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
-        app.providerImportLogic.mount()
-        await app.rtl.waitFor(() => expect(app.providerImportLogic.values.importProvidersLoading).toBe(false))
-        expect(app.providerImportLogic.values.importProviders).toBeNull()
-        await openReadyStep()
+        openSetup()
+        await app.rtl.screen.findByText('Checking your settings…')
+        await app.rtl.waitFor(() => expect(backend.requestsTo('import_providers')).toHaveLength(1))
+        await app.rtl.act(() => jest.advanceTimersByTimeAsync(0))
+
+        backend.verifyDomain(DOMAIN)
+        await app.rtl.act(() => jest.advanceTimersByTimeAsync(STATUS_POLL_MS))
+        await app.rtl.screen.findByText(/You can send from/)
+        jest.useRealTimers()
 
         await pick('Resend')
         await app.rtl.screen.findByText('Bring your suppressions and contacts from Resend')
