@@ -695,11 +695,11 @@ filters:
         - posthog/taxonomy/__init__.py
         - posthog/taxonomy/dynamic_properties.py
         - posthog/session_recordings/__init__.py
-        - posthog/session_recordings/utils.py
-        - posthog/session_recordings/constants.py
-        - 'posthog/session_recordings/queries/**'
-        - posthog/session_recordings/models/__init__.py
-        - posthog/session_recordings/models/metadata.py
+        - products/session_replay/backend/utils.py
+        - products/session_replay/backend/constants.py
+        - 'products/session_replay/backend/queries/**'
+        - 'products/session_replay/backend/models/**'
+        - products/session_replay/backend/__init__.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
         - ee/clickhouse/materialized_columns/columns.py
@@ -1879,8 +1879,8 @@ filters:
         - posthog/temporal/ai_observability/evaluation_hog.py
         - posthog/temporal/ai_observability/evaluation_errors.py
         - posthog/temporal/ai_observability/evaluation_types.py
-        - posthog/session_recordings/playlist_filters.py
-        - 'posthog/session_recordings/queries/**'
+        - products/session_replay/backend/playlist_filters.py
+        - 'products/session_replay/backend/queries/**'
         - 'posthog/temporal/health_checks/**'
         - 'posthog/tasks/alerts/**'
         - '!posthog/tasks/alerts/**/test/**'
@@ -1942,21 +1942,23 @@ filters:
         - products/session_replay/backend/facade/api.py
         - products/session_replay/backend/facade/contracts.py
         - '!products/session_replay/backend/temporal/**/tests/**'
-        - 'posthog/session_recordings/queries/**'
-        - '!posthog/session_recordings/queries/test/**'
-        - posthog/session_recordings/data_retention.py
-        - posthog/session_recordings/playlist_filters.py
-        - posthog/session_recordings/session_recording_api.py
-        - posthog/session_recordings/session_recording_playlist_api.py
-        - posthog/session_recordings/utils.py
-        - posthog/session_recordings/models/metadata.py
-        - posthog/session_recordings/models/session_recording.py
-        - posthog/session_recordings/models/session_recording_playlist.py
-        - posthog/session_recordings/recordings/errors.py
-        - posthog/session_recordings/recordings/recording_api_client.py
-        - posthog/session_recordings/recordings/recording_api_jwt.py
-        - posthog/session_recordings/recordings/replay_blocks_jwt.py
-        - posthog/session_recordings/recordings/replay_proxy_jwt.py
+        - 'products/session_replay/backend/queries/**'
+        - '!products/session_replay/backend/queries/test/**'
+        - products/session_replay/backend/data_retention.py
+        - products/session_replay/backend/playlist_filters.py
+        - products/session_replay/backend/presentation/session_recording_api.py
+        - products/session_replay/backend/presentation/session_recording_playlist_api.py
+        - products/session_replay/backend/utils.py
+        - products/session_replay/backend/models/metadata.py
+        - products/session_replay/backend/models/__init__.py
+        - products/session_replay/backend/__init__.py
+        - products/session_replay/backend/models/session_recording.py
+        - products/session_replay/backend/models/session_recording_playlist.py
+        - products/session_replay/backend/recordings/errors.py
+        - products/session_replay/backend/recordings/recording_api_client.py
+        - products/session_replay/backend/recordings/recording_api_jwt.py
+        - products/session_replay/backend/recordings/replay_blocks_jwt.py
+        - products/session_replay/backend/recordings/replay_proxy_jwt.py
         - posthog/helpers/session_recording_playlist_templates.py
         - products/exports/backend/analytics.py
         - products/exports/backend/source_authentication.py
@@ -2013,14 +2015,16 @@ filters:
         - products/exports/backend/asset_render.py
         - products/exports/backend/facade/api_renders.py
         - products/exports/backend/facade/contracts.py
-        - 'posthog/session_recordings/queries/**'
-        - '!posthog/session_recordings/queries/test/**'
-        - posthog/session_recordings/session_recording_v2_service.py
-        - posthog/session_recordings/models/metadata.py
-        - posthog/session_recordings/models/session_recording.py
-        - posthog/session_recordings/recordings/errors.py
-        - posthog/session_recordings/recordings/recording_api_client.py
-        - posthog/session_recordings/recordings/recording_api_jwt.py
+        - 'products/session_replay/backend/queries/**'
+        - '!products/session_replay/backend/queries/test/**'
+        - products/session_replay/backend/session_recording_v2_service.py
+        - products/session_replay/backend/models/metadata.py
+        - products/session_replay/backend/models/__init__.py
+        - products/session_replay/backend/__init__.py
+        - products/session_replay/backend/models/session_recording.py
+        - products/session_replay/backend/recordings/errors.py
+        - products/session_replay/backend/recordings/recording_api_client.py
+        - products/session_replay/backend/recordings/recording_api_jwt.py
         - products/experiments/backend/facade/contracts.py
         - products/experiments/backend/facade/replay.py
         - products/experiments/backend/replay_context.py
@@ -2307,10 +2311,10 @@ filters:
         - products/access_control/backend/facade/contracts.py
         - 'products/access_control/backend/models/**'
         - 'products/warehouse_sources/backend/models/**'
-        - 'posthog/session_recordings/queries/**'
-        - '!posthog/session_recordings/queries/test/**'
-        - posthog/session_recordings/session_recording_playlist_api.py
-        - posthog/session_recordings/models/session_recording_playlist.py
+        - 'products/session_replay/backend/queries/**'
+        - '!products/session_replay/backend/queries/test/**'
+        - products/session_replay/backend/presentation/session_recording_playlist_api.py
+        - products/session_replay/backend/models/session_recording_playlist.py
         - posthog/helpers/session_recording_playlist_templates.py
         - posthog/email.py
         - posthog/helpers/email_utils.py

@@ -595,7 +595,7 @@
 6 products/managed_warehouse/backend/temporal/ducklake_copy_data_imports_workflow.py
 6 products/marketing_analytics/backend/services/attribution_health.py
 6 products/marketing_analytics/backend/services/mapping_suggester.py
-7 posthog/session_recordings/synthetic_playlists.py
+7 products/session_replay/backend/synthetic_playlists.py
 5 products/experiments/backend/temporal/timeseries/models.py
 7 products/batch_exports/backend/temporal/monitoring.py
 6 products/growth/backend/sdk_health.py

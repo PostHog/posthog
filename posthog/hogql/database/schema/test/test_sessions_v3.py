@@ -29,10 +29,10 @@ from posthog.hogql.database.schema.util.where_clause_extractor import WhereClaus
 from posthog.hogql.parser import parse_select
 from posthog.hogql.query import execute_hogql_query
 
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.uuidt import uuid7
 
 from products.event_definitions.backend.models.property_definition import PropertyType
+from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 @snapshot_clickhouse_queries

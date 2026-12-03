@@ -934,13 +934,13 @@ def _create_notebook(team: Team, label: str) -> Notebook:
 
 
 def _create_session_recording(team: Team, label: str):
-    from posthog.models import SessionRecording
+    from products.session_replay.backend.models import SessionRecording
 
     return SessionRecording.objects.create(team=team, session_id=f"session_{label}")
 
 
 def _create_session_recording_playlist(team: Team, label: str):
-    from posthog.models import SessionRecordingPlaylist
+    from products.session_replay.backend.models import SessionRecordingPlaylist
 
     return SessionRecordingPlaylist.objects.create(team=team, name=f"playlist_{label}", type="collection")
 

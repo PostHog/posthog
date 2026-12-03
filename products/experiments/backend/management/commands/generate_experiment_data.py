@@ -14,12 +14,12 @@ import posthoganalytics
 from pydantic import BaseModel, Field, ValidationError
 
 from posthog.models import Team, User
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 
 from products.experiments.backend.hogql_queries.exposure_query_logic import (
     DEFAULT_EXPOSURE_EVENT,
     EXPERIMENT_EXPOSURE_EVENT,
 )
+from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 
 def initialize_self_capture(team_id: int | None = None):

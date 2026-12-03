@@ -4,13 +4,13 @@ from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING
 
 from posthog.models import User
-from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import CheckRequest, Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.exports.backend.facade.contracts import SourceAccess
+from products.session_replay.backend.models.session_recording import SessionRecording
 
 if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl

@@ -57,7 +57,6 @@ from posthog.rate_limit import (
     SessionEventDeltasSustainedRateThrottle,
 )
 from posthog.scopes.checks import scopes_not_covered
-from posthog.session_recordings.models.session_recording import SessionRecording
 from posthog.user_permissions import UserPermissions
 from posthog.utils import str_to_bool
 
@@ -183,6 +182,7 @@ from products.experiments.backend.presentation.serializers import (
 from products.feature_flags.backend.facade.config import ConfigFormatError
 from products.feature_flags.backend.facade.rules import ExperimentRuleError
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.session_replay.backend.facade import api as session_replay_api
 from products.tasks.backend.facade import api as tasks_facade
 
 logger = logging.getLogger(__name__)
@@ -255,13 +255,8 @@ def _accessible_session_ids(
         # scope and project membership instead of object-level RBAC.
         return session_ids
 
-    recordings = SessionRecording.objects.filter(team=team, session_id__in=session_ids)
-    denied_ids = {
-        recording.session_id
-        for recording in recordings
-        if not user_access_control.check_access_level_for_object(recording, required_level="viewer")
-    }
-    return [session_id for session_id in session_ids if session_id not in denied_ids]
+    access = session_replay_api.recording_viewer_access(team.id, session_ids, user_access_control)
+    return [session_id for session_id in session_ids if access.get(session_id, True)]
 
 
 # Query parameters shared by the list endpoint and matching_ids, which accepts the same filters.

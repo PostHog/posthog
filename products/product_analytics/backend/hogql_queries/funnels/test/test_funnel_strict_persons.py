@@ -14,10 +14,10 @@ from django.utils import timezone
 
 from posthog.schema import DateRange, EventsNode, FunnelsFilter, FunnelsQuery, IntervalType, StepOrderValue
 
-from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
 from posthog.test.test_journeys import journeys_for
 
 from products.product_analytics.backend.hogql_queries.funnels.test.test_funnel_persons import get_actors
+from products.session_replay.backend.queries.test.session_replay_sql import produce_replay_summary
 
 FORMAT_TIME = "%Y-%m-%d 00:00:00"
 

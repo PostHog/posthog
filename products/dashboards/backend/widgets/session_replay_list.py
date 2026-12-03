@@ -8,19 +8,16 @@ from posthog.schema import RecordingOrder, RecordingOrderDirection, RecordingsQu
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
 from posthog.models.user import User
-from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
-from posthog.session_recordings.models.session_recording_playlist_item import SessionRecordingPlaylistItem
-from posthog.session_recordings.playlist_filters import convert_playlist_to_recordings_query
-from posthog.session_recordings.session_recording_api import run_recordings_list_query
-from posthog.session_recordings.utils import filter_from_params_to_query, recordings_query_has_event_filters
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.dashboards.backend.constants import MAX_COLLECTION_SESSION_IDS, MAX_WIDGET_RESULT_LIMIT
 from products.dashboards.backend.widget_specs.configs import SESSION_REPLAY_LIST_WIDGET_TYPE
 from products.dashboards.backend.widget_specs.registry import validate_widget_config
 from products.dashboards.backend.widgets.config import resolve_filter_test_accounts
 from products.dashboards.backend.widgets.list_widget import ListWidgetPage, run_list_widget
 from products.dashboards.backend.widgets.widget_filters import build_event_property_filters_from_widget_filters
+from products.session_replay.backend.facade import api as session_replay_api
+from products.session_replay.backend.presentation.session_recording_api import run_recordings_list_query
+from products.session_replay.backend.utils import filter_from_params_to_query, recordings_query_has_event_filters
 
 logger = logging.getLogger(__name__)
 
@@ -36,33 +33,18 @@ ORDER_BY_TO_RECORDING_ORDER: dict[str, RecordingOrder] = {
 }
 
 
-def _user_can_view_playlist(user: User | None, team: Team, playlist: SessionRecordingPlaylist) -> bool:
-    # Mirror the object-level "viewer" access the playlist API enforces, so a widget can't surface a
-    # playlist the requesting user isn't allowed to see. No-ops to True when access controls aren't
-    # licensed/configured, so the common case (everyone can view) is unaffected.
-    if user is None or user.is_anonymous:
-        return False
-    return UserAccessControl(user=user, team=team).check_access_level_for_object(playlist, "viewer")
-
-
 def _build_saved_filter_recordings_query(
     team: Team,
     config: ValidatedSessionReplayListWidgetConfig,
     saved_filter_id: str,
     user: User | None,
 ) -> RecordingsQuery | None:
-    # The saved filter (SessionRecordingPlaylist of type "filters") is the source of truth for
-    # date range and property filters; the widget only layers its own sort and limit on top.
-    playlist = SessionRecordingPlaylist.objects.filter(
-        team=team, short_id=saved_filter_id, deleted=False, type="filters"
-    ).first()
-    # Treat a playlist the user can't view the same as a missing one — fall back without revealing it exists.
-    if playlist is None or not _user_can_view_playlist(user, team, playlist):
+    # The saved filter is the source of truth for date range and property filters; the widget only layers
+    # its own sort and limit on top. A playlist the user can't view reads as missing, so it isn't revealed.
+    query = session_replay_api.saved_filter_recordings_query(team, saved_filter_id, user)
+    if query is None:
         logger.warning("session_replay_widget_saved_filter_not_found", extra={"short_id": saved_filter_id})
         return None
-
-    # Read path: convert legacy filters in-memory, never write back to the shared playlist row.
-    query = convert_playlist_to_recordings_query(playlist, persist_legacy_conversion=False)
     query.limit = config["limit"]
     query.offset = 0
     query.order = ORDER_BY_TO_RECORDING_ORDER[config["orderBy"]]
@@ -71,25 +53,12 @@ def _build_saved_filter_recordings_query(
 
 
 def _build_collection_session_ids(team: Team, collection_id: str, user: User | None) -> list[str] | None:
-    # The pinned recordings of a collection (SessionRecordingPlaylist of type "collection"). Returns None when
-    # the collection can't be reached (deleted, missing, or owned by another team) so the caller can ignore it.
-    playlist = SessionRecordingPlaylist.objects.filter(
-        team=team, short_id=collection_id, deleted=False, type="collection"
-    ).first()
-    # Treat a collection the user can't view the same as a missing one — fall back without revealing it exists.
-    if playlist is None or not _user_can_view_playlist(user, team, playlist):
+    # The pinned recordings of a collection, or None when it can't be reached (deleted, missing, owned by
+    # another team, or not viewable) so the caller can ignore it. The cap keeps the ClickHouse IN clause small.
+    session_ids = session_replay_api.collection_session_ids(team, collection_id, user, limit=MAX_COLLECTION_SESSION_IDS)
+    if session_ids is None:
         logger.warning("session_replay_widget_collection_not_found", extra={"short_id": collection_id})
-        return None
-
-    # Legacy items can have a null recording FK (they used the deprecated session_id field instead); skip
-    # them so no None leaks into session_ids and corrupts the ClickHouse IN clause. Cap the count so a huge
-    # collection can't blow up the materialized list or the ClickHouse IN clause (the widget shows far fewer).
-    return list(
-        SessionRecordingPlaylistItem.objects.filter(playlist=playlist, recording__isnull=False)
-        .exclude(deleted=True)
-        .order_by("-created_at")
-        .values_list("recording_id", flat=True)[:MAX_COLLECTION_SESSION_IDS]
-    )
+    return session_ids
 
 
 def _build_recordings_query(
