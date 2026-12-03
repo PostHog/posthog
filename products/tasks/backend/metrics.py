@@ -110,6 +110,12 @@ TASK_STATE_SHADOW_MISMATCH_TOTAL = Counter(
     labelnames=["key", "model"],
 )
 
+TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL = Counter(
+    "posthog_tasks_run_state_patch_unlisted_keys_total",
+    "Run state PATCH requests that set, remove or append a key outside the listed client and agent keys.",
+    labelnames=["caller"],
+)
+
 TASK_RUN_WORKFLOW_START_TOTAL = Counter(
     "posthog_tasks_task_run_workflow_start_total",
     "TaskRun workflow start lifecycle events",
@@ -727,6 +733,10 @@ def observe_contract_violation(*, check: str, profile: str) -> None:
 
 def observe_state_shadow_mismatch(*, key: str, model: str) -> None:
     TASK_STATE_SHADOW_MISMATCH_TOTAL.labels(key=key, model=model).inc()
+
+
+def observe_run_state_patch_unlisted_keys(*, caller: str) -> None:
+    TASK_RUN_STATE_PATCH_UNLISTED_KEYS_TOTAL.labels(caller=caller).inc()
 
 
 def observe_sandbox_run_start(*, endpoint: str, outcome: str) -> None:

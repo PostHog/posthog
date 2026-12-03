@@ -3652,6 +3652,12 @@ _PROTECTED_RUN_STATE_KEYS = frozenset(
     }
 )
 
+_AGENT_WRITTEN_RUN_STATE_KEYS = frozenset(
+    {"agent_version", "benjamin_version", "budget_guard", "token_usage", "upstream_turn_retry"}
+)
+_LISTED_RUN_STATE_PATCH_KEYS = _TASK_RUN_PUBLIC_STATE_KEYS | _TASK_RUN_AGENT_STATE_KEYS | _AGENT_WRITTEN_RUN_STATE_KEYS
+_MAX_LOGGED_STATE_KEYS = 20
+
 _TERMINAL_TASK_RUN_STATUSES = (TaskRun.Status.COMPLETED, TaskRun.Status.FAILED, TaskRun.Status.CANCELLED)
 
 TASK_RUN_FAILURE_ERROR_TYPES = (
@@ -4147,6 +4153,7 @@ def update_task_run(
     from products.tasks.backend.metrics import (  # noqa: PLC0415 — keep prometheus deps off the api import path
         observe_agent_turn_failed,
         observe_prewarmed_unused_if_never_activated,
+        observe_run_state_patch_unlisted_keys,
         observe_task_run_terminal,
         observe_wizard_run_unbound,
     )
@@ -4192,6 +4199,19 @@ def update_task_run(
         else {}
     )
     has_state_mutation = has_state_merge or bool(state_remove_keys) or bool(state_append)
+    unlisted_state_keys = sorted(
+        {*(validated_data["state"] if has_state_merge else ()), *state_remove_keys, *state_append}
+        - _LISTED_RUN_STATE_PATCH_KEYS
+    )
+    if unlisted_state_keys:
+        observe_run_state_patch_unlisted_keys(caller="agent" if caller_is_agent else "client")
+        logger.info(
+            "task_run_state_patch_unlisted_keys",
+            extra={
+                "run_id": str(run.id),
+                "keys": [str(key)[:64] for key in unlisted_state_keys[:_MAX_LOGGED_STATE_KEYS]],
+            },
+        )
     update_fields: set[str] = set()
 
     with transaction.atomic():
@@ -4211,6 +4231,7 @@ def update_task_run(
                 transaction.on_commit(lambda: resume_workflow_step_for_run(run))
             return _task_run_detail_to_dto(run, user_id=user_id, include_log_url=include_log_url)
         old_status = run.status
+        old_state = run.state
         old_output = run.output
         old_branch = run.branch
         old_pr_url = (run.output or {}).get("pr_url") if isinstance(run.output, dict) else None
@@ -4293,6 +4314,12 @@ def update_task_run(
                 run.completed_at = django_timezone.now()
                 update_fields.add("completed_at")
 
+        if (
+            "state" in update_fields
+            and not TaskOptions.is_waiting_warm_run(run.state)
+            and TaskOptions.settings_of(old_state) != TaskOptions.settings_of(run.state)
+        ):
+            transaction.on_commit(partial(Task.sync_options_from_latest_run, run.task_id))
         update_fields.add("updated_at")
         run.save(update_fields=list(update_fields))
         PullRequestReconciler.schedule(run, previous_output=old_output, previous_branch=old_branch)
