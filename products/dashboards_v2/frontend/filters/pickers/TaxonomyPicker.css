@@ -47,7 +47,7 @@
     padding-left: 1.75rem;
 }
 
-.TaxonomyPicker__tabs {
+.TaxonomyPicker .TaxonomyPicker__tabs {
     display: flex;
     width: 100%;
 }
@@ -118,11 +118,11 @@
 }
 
 .TaxonomyPicker__row[data-active='true'] {
-    background: var(--accent);
+    background: var(--fill-hover, var(--color-bg-fill-button-tertiary-hover));
 }
 
 .TaxonomyPicker__row:focus-visible {
-    outline: 2px solid var(--ring);
+    outline: 2px solid var(--ring, var(--color-accent));
     outline-offset: -2px;
 }
 
@@ -181,7 +181,7 @@
     width: 2.5rem;
     height: 0.25rem;
     overflow: hidden;
-    background: var(--muted);
+    background: var(--fill-selected, var(--color-bg-fill-button-tertiary-active));
     border-radius: 999px;
 }
 
@@ -246,7 +246,7 @@
 .TaxonomyPicker__skeleton > span {
     display: block;
     height: 0.75rem;
-    background: var(--muted);
+    background: var(--fill-selected, var(--color-bg-fill-button-tertiary-active));
     border-radius: 0.25rem;
     animation: TaxonomyPicker__pulse 1.2s ease-in-out infinite;
 }
@@ -331,7 +331,7 @@
 .TaxonomyPicker__valueBar {
     position: absolute;
     inset: 0 auto 0 0;
-    background: var(--muted);
+    background: var(--fill-selected, var(--color-bg-fill-button-tertiary-active));
     border-radius: 0.25rem;
 }
 
