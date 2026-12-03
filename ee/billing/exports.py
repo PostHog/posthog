@@ -14,7 +14,6 @@ import requests
 from asgiref.sync import sync_to_async
 from rest_framework.exceptions import Throttled
 
-from posthog.api.streaming import iterate_in_thread
 from posthog.clickhouse.client.limit import ConcurrencyLimitExceeded, ConcurrencySlot, RateLimit
 from posthog.models import Organization, Team, User
 from posthog.utils import generate_short_id
@@ -88,10 +87,28 @@ async def _released_after(stream: AsyncGenerator[bytes], slot: Optional[Concurre
         await sync_to_async(_release_export_stream_slot)(slot)
 
 
-def _stream_chunks(upstream: requests.Response, chunks: Iterator[bytes]) -> AsyncGenerator[bytes]:
-    """Hand the file to the ASGI server one chunk at a time, closing the upstream response when
-    the consumer stops, which is also what happens when the browser cancels the download."""
-    return iterate_in_thread(chunks, close=upstream.close)
+async def _stream_chunks(upstream: requests.Response, chunks: Iterator[bytes]) -> AsyncGenerator[bytes]:
+    """Hand the file to the ASGI server one chunk at a time.
+
+    Django 5 consumes a synchronous iterator in full before an ASGI server sends anything -
+    StreamingHttpResponse.__aiter__ calls sync_to_async(list) on it - so a large export would
+    arrive all at once at the end. Pulling each chunk on a worker thread keeps the body
+    asynchronous, and it goes out as billing produces it. The upstream response is closed when
+    the consumer stops, which is also what happens when the browser cancels the download.
+    """
+    iterator = iter(chunks)
+
+    def pull() -> bytes | None:
+        return next(iterator, None)
+
+    try:
+        while True:
+            chunk = await sync_to_async(pull, thread_sensitive=False)()
+            if chunk is None:
+                return
+            yield chunk
+    finally:
+        upstream.close()
 
 
 def _rewrite_csv_labels(chunks: Iterator[bytes], teams_map: dict[int, str]) -> Iterator[bytes]:
