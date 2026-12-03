@@ -2674,6 +2674,20 @@ def test_percentage_limit_rounds_up(percentage: int, offset: int, expected: list
             [(datetime.timedelta(days=1),)],
         ),
         (
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN (SELECT 7, 2 AS k, "
+            "CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) AS r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
+        ),
+        (
+            "WITH r AS (SELECT 2 AS k, CAST('2024-01-02' AS DateTime) - CAST('2024-01-01' AS DateTime) AS d) "
+            "SELECT r.d FROM (SELECT 2 AS k) AS l LEFT JOIN r ON l.k = r.k",
+            [(datetime.timedelta(days=1),)],
+        ),
+        (
+            "SELECT l.k FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, 5 AS v) AS r ON l.k = r.k WHERE r.v = '0'",
+            [(1,)],
+        ),
+        (
             "WITH l AS (SELECT 1 AS k, 1 AS live UNION ALL SELECT 1, 0) "
             "SELECT l.live, r.v FROM l ANY INNER JOIN right_view AS r ON and(equals(l.k, r.k), equals(l.live, r.live)) "
             "ORDER BY l.live",
@@ -4026,6 +4040,16 @@ def test_lowers_left_any_join_against_a_cte() -> None:
     assert "LEFT ANY JOIN" not in sql
     assert 'row_number() OVER (PARTITION BY "__hogql_any_source_0"."user_id")' in sql
     assert '"right_rows" AS "__hogql_any_source_0"' in sql
+
+
+def test_keeps_direct_trino_outer_join_columns_unwrapped() -> None:
+    sql, _ = prepare_and_print_ast(
+        parse_select("SELECT other.user_id FROM users LEFT JOIN users AS other ON users.id = other.id"),
+        _context_with_trino_table(),
+        "trino",
+    )
+
+    assert "coalesce" not in sql
 
 
 def test_left_any_join_against_an_unaliased_cte_keeps_one_match() -> None:

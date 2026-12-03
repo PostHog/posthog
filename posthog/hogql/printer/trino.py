@@ -266,6 +266,14 @@ def _maps_to_literals(transform: ast.Call) -> bool:
     return len(transform.args) in {3, 4} and all(_is_literal(arg) for arg in transform.args[2:])
 
 
+def _projection_name(column: ast.Expr) -> str | None:
+    if isinstance(column, ast.Alias):
+        return column.alias
+    if isinstance(column, ast.Field) and isinstance(column.type, ast.FieldType):
+        return column.type.name
+    return None
+
+
 def _without_hidden_aliases(expr: ast.Expr) -> ast.Expr:
     while isinstance(expr, ast.Alias) and expr.hidden:
         expr = expr.expr
@@ -1581,7 +1589,12 @@ class TrinoPrinter(PostgresPrinter):
         select = self._last_select()
         outer_join = self._outer_joins(select).get(id(node.type.table_type)) if select is not None else None
         field_type = self._resolve_type(node) if outer_join is not None else None
-        if outer_join is None or field_type is None or self._filter_rejects_default(node, field_type):
+        if (
+            outer_join is None
+            or field_type is None
+            or self._reads_direct_sql_column(node.type)
+            or self._filter_rejects_default(node, field_type)
+        ):
             return None
         if isinstance(field_type, _RESOLVER_UNSAFE_ITEM_TYPES) and not self._column_prints_resolved_type(
             outer_join.table, node.type.name
@@ -1613,13 +1626,32 @@ class TrinoPrinter(PostgresPrinter):
         cache[key] = (select, outer_joins)
         return outer_joins
 
+    def _reads_direct_sql_column(self, field_type: ast.FieldType) -> bool:
+        backing_type = self._backing_field_type(field_type)
+        table_type: ast.Type | None = backing_type.table_type if backing_type is not None else None
+        while isinstance(table_type, (ast.TableAliasType, ast.ColumnAliasedTableType)):
+            table_type = table_type.table_type
+        return isinstance(table_type, ast.TableType) and isinstance(table_type.table, DirectSQLTable)
+
+    def _cte_definition(self, table: ast.Field) -> ast.Expr | None:
+        table_type = table.type.cte_table_type if isinstance(table.type, ast.CTETableAliasType) else table.type
+        if not isinstance(table_type, ast.CTETableType):
+            return None
+        for parent in reversed(self.stack):
+            if isinstance(parent, ast.SelectQuery) and parent.ctes and table_type.name in parent.ctes:
+                return parent.ctes[table_type.name].expr
+        return None
+
     def _column_prints_resolved_type(self, table: ast.Expr | None, name: str) -> bool:
+        if isinstance(table, ast.Field) and isinstance(table.type, (ast.CTETableType, ast.CTETableAliasType)):
+            table = self._cte_definition(table)
+            if table is None:
+                return False
         while isinstance(table, ast.SelectSetQuery):
             table = table.initial_select_query
         if not isinstance(table, ast.SelectQuery):
             return True
-        names = list(table.type.columns) if isinstance(table.type, ast.SelectQueryType) else []
-        column = table.select[names.index(name)] if name in names[: len(table.select)] else None
+        column = next((column for column in table.select if _projection_name(column) == name), None)
         while isinstance(column, ast.Alias):
             column = column.expr
         if column is None:
@@ -1635,9 +1667,14 @@ class TrinoPrinter(PostgresPrinter):
 
     def _is_projected_column(self, node: ast.Field) -> bool:
         parent = self._parent_beyond_hidden_aliases()
-        return isinstance(parent, ast.SelectQuery) and any(
-            _without_hidden_aliases(column) is node for column in parent.select
-        )
+        if not isinstance(parent, ast.SelectQuery):
+            return False
+        cache: dict[int, tuple[ast.SelectQuery, frozenset[int]]] = self.__dict__.setdefault("_projected_columns", {})
+        cached = cache.get(id(parent))
+        if cached is None or cached[0] is not parent:
+            cached = (parent, frozenset(id(_without_hidden_aliases(column)) for column in parent.select))
+            cache[id(parent)] = cached
+        return id(node) in cached[1]
 
     def _filter_rejects_default(self, node: ast.Field, field_type: ast.ConstantType) -> bool:
         comparison = self._parent_beyond_hidden_aliases()
@@ -1646,7 +1683,12 @@ class TrinoPrinter(PostgresPrinter):
         left = _without_hidden_aliases(comparison.left)
         other = _without_hidden_aliases(comparison.right) if left is node else left
         default = _PYTHON_DEFAULTS.get(type(field_type))
-        if not isinstance(other, ast.Constant) or other.value is None or default is None or other.value == default:
+        if (
+            not isinstance(other, ast.Constant)
+            or default is None
+            or type(other.value) is not type(default)
+            or other.value == default
+        ):
             return False
         child: ast.AST = comparison
         for parent in reversed(self.stack[: self.stack.index(comparison)]):
