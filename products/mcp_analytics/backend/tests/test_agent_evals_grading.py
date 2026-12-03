@@ -368,6 +368,7 @@ class TestGradeCommand(SimpleTestCase):
             ("that_is_not_configured", "", "", "AI_GATEWAY_URL and AI_GATEWAY_API_KEY must be configured"),
             ("in_clear_on_another_machine", "http://gateway.example.com/v1", "phs_invented", "AI_GATEWAY_URL must be https"),
             ("whose_url_does_not_parse", "https://[::1/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
+            ("whose_port_is_not_a_number", "https://gateway.example.com:abc/v1", "phs_invented", "AI_GATEWAY_URL is not a valid URL"),
             ("whose_credential_records_prompts", "https://gateway.example.com/v1", "phe_invented", "AI_GATEWAY_API_KEY cannot keep prompts off"),
         ]
     )  # fmt: skip

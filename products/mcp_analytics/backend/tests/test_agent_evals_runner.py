@@ -15,6 +15,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import SimpleTestCase, override_settings
 
+import httpx
 import anthropic
 from anthropic.types import ToolParam
 from mcp.types import CallToolResult, ImageContent, ListToolsResult, TextContent, Tool
@@ -323,13 +324,33 @@ class TestEvalModelClient(SimpleTestCase):
     @parameterized.expand(
         [("over_https", "https://gateway.example.com/v1"), ("in_clear_on_this_machine", "http://localhost:8080/v1")]
     )
-    def test_every_request_is_labelled_and_asks_the_gateway_to_keep_its_prompt_off_the_record(
+    def test_a_request_carries_only_the_gateway_key_and_asks_to_stay_off_the_gateway_record(
         self, _name: str, url: str
     ) -> None:
-        with override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY="phs_invented"):
-            headers = eval_model_client("eval_agent").default_headers
+        sent: list[httpx.Headers] = []
 
-        assert (headers["X-PostHog-Privacy-Mode"], headers["X-PostHog-Product"]) == ("true", "mcp_analytics")
+        def gateway(request: httpx.Request) -> httpx.Response:
+            sent.append(request.headers)
+            return httpx.Response(401, json={"type": "error", "error": {"type": "authentication_error", "message": ""}})
+
+        with (
+            override_settings(AI_GATEWAY_URL=url, AI_GATEWAY_API_KEY="phs_invented"),
+            # The SDK reads this variable, and a developer shell often holds one for another endpoint.
+            patch.dict("os.environ", {"ANTHROPIC_AUTH_TOKEN": "ambient-invented"}),
+            self.assertRaises(anthropic.AuthenticationError),
+        ):
+            client = eval_model_client("eval_agent").with_options(
+                http_client=httpx.AsyncClient(transport=httpx.MockTransport(gateway)), max_retries=0
+            )
+            asyncio.run(client.messages.create(model="m", max_tokens=1, messages=[{"role": "user", "content": "x"}]))
+
+        [headers] = sent
+        assert (
+            headers.get("authorization"),
+            headers["x-api-key"],
+            headers["x-posthog-privacy-mode"],
+            headers["x-posthog-product"],
+        ) == (None, "phs_invented", "true", "mcp_analytics")
 
     @override_settings(**{**GATEWAY, "AI_GATEWAY_API_KEY": "phe_invented"})
     def test_a_credential_that_records_prompts_is_refused_until_the_caller_accepts_the_record(self) -> None:
