@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from functools import partial
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -30,6 +32,9 @@ from .rendering import render_signature
 MODEL = "gpt-4.1-mini"
 AI_PRODUCT = "semantic_autocapture"
 BATCH_SIZE = 25
+# Batches asked at once. Batches in one wave do not see each other's names, only those of earlier waves, so a larger
+# wave is faster but gives one control more chances to get two names.
+INTERPRET_CONCURRENCY = 4
 # Names already given, handed to every later batch so one control is not renamed per batch.
 MAX_VOCABULARY = 300
 # The model sometimes returns an empty reading for a control that carries a label or identifier, in one run for a
@@ -128,22 +133,30 @@ def interpret_sentences(llm: OpenAI, team_id: int, sentences: list[str]) -> list
     vocabulary: Counter[str] = Counter()
     examples: dict[str, str] = {}
 
-    def read(batch_sentences: list[str], note: str) -> None:
-        for item in _interpret_batch(llm, team_id, batch_sentences, note + _vocabulary_hint(vocabulary, examples)):
-            readings[control_key(item.sentence)] = item
-            if item.nameable:
-                vocabulary[item.event_name] += 1
-                examples.setdefault(item.event_name, control_key(item.sentence))
+    def read(pool: ThreadPoolExecutor, pending: list[str], note: str) -> None:
+        batches = [pending[start : start + BATCH_SIZE] for start in range(0, len(pending), BATCH_SIZE)]
+        # The first batch holds the most clicked controls and runs alone, so every later batch starts from its names.
+        waves = [batches[:1]] + [
+            batches[start : start + INTERPRET_CONCURRENCY] for start in range(1, len(batches), INTERPRET_CONCURRENCY)
+        ]
+        for wave in waves:
+            hint = note + _vocabulary_hint(vocabulary, examples)
+            # Results are taken in batch order, so a run's names do not depend on which call answers first.
+            for items in pool.map(partial(_interpret_batch, llm, team_id, vocabulary_hint=hint), wave):
+                for item in items:
+                    readings[control_key(item.sentence)] = item
+                    if item.nameable:
+                        vocabulary[item.event_name] += 1
+                        examples.setdefault(item.event_name, control_key(item.sentence))
 
-    for start in range(0, len(distinct), BATCH_SIZE):
-        read(distinct[start : start + BATCH_SIZE], "")
-    refused = [
-        first_sentence[key]
-        for key, reading in readings.items()
-        if not reading.nameable and _IDENTITY_MARKERS.search(key)
-    ]
-    for start in range(0, len(refused), BATCH_SIZE):
-        read(refused[start : start + BATCH_SIZE], RETRY_NOTE)
+    with ThreadPoolExecutor(max_workers=INTERPRET_CONCURRENCY) as pool:
+        read(pool, distinct, "")
+        refused = [
+            first_sentence[key]
+            for key, reading in readings.items()
+            if not reading.nameable and _IDENTITY_MARKERS.search(key)
+        ]
+        read(pool, refused, RETRY_NOTE)
     return [replace(readings[control_key(sentence)], sentence=sentence) for sentence in sentences]
 
 

@@ -113,6 +113,21 @@ class TestInterpretSignatures(SimpleTestCase):
         assert (result[7].nameable, result[7].intent, result[7].event_name) == (False, "", "")
         assert (result[13].nameable, result[13].intent, result[13].event_name) == (False, "", "")
 
+    def test_batches_asked_together_start_from_the_names_of_every_earlier_batch(self) -> None:
+        gateway = _FakeGateway()
+        # Six batches: the first alone, then four at once, then the last.
+        signatures = [_signature(number) for number in range(150)]
+
+        result = interpretation.interpret_signatures(team_id=1, signatures=signatures, client=cast(OpenAI, gateway))
+
+        last_batch = next(prompt for prompt in gateway.prompts if 'labeled "Button 149"' in prompt)
+        assert "- button_1_pressed:" in last_batch
+        assert "- button_26_pressed:" in last_batch
+        assert "- button_124_pressed:" in last_batch
+        assert [item.event_name for item in result if item.nameable] == [
+            f"button_{number}_pressed" for number in range(150) if number % 7 and number != 13
+        ]
+
     def test_a_skipped_signature_is_an_error_not_a_shift(self) -> None:
         gateway = _FakeGateway(skip_index=3)
 
