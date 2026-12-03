@@ -14,6 +14,7 @@ import os
 import json
 import time
 import hashlib
+import dataclasses
 import importlib.util
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
@@ -25,6 +26,7 @@ from typing import Any
 from unittest import mock
 
 import django
+from django.apps import apps
 from django.conf import settings
 from django.core import management
 from django.core.management.base import BaseCommand
@@ -173,8 +175,6 @@ class SchemaInputs:
 
 def read_schema_inputs(repo_root: Path, setup_sources: Sequence[str]) -> SchemaInputs:
     """Read the schema inputs of the checkout from disk, without importing a migration module."""
-    from django.apps import apps  # noqa: PLC0415 — the app registry is only ready once Django is set up
-
     migration_sets: dict[str, MigrationSet] = {}
     for app_config in apps.get_app_configs():
         module_name, _explicit = MigrationLoader.migrations_module(app_config.label)
@@ -209,6 +209,7 @@ class TemplateLabel:
     migration_sets: Mapping[str, MigrationSetSummary]
     roles: tuple[str, ...]
     migration_rows: int
+    built_at: float
     used_at: float
 
     @classmethod
@@ -219,6 +220,7 @@ class TemplateLabel:
             migration_sets=inputs.summaries(),
             roles=tuple(sorted(roles)),
             migration_rows=migration_rows,
+            built_at=time.time(),
             used_at=time.time(),
         )
 
@@ -239,6 +241,7 @@ class TemplateLabel:
                 },
                 roles=tuple(str(role) for role in data["roles"]),
                 migration_rows=int(data["migration_rows"]),
+                built_at=float(data["built_at"]),
                 used_at=float(data["used_at"]),
             )
         except (ValueError, TypeError, KeyError, AttributeError):
@@ -256,20 +259,14 @@ class TemplateLabel:
                 },
                 "roles": list(self.roles),
                 "migration_rows": self.migration_rows,
+                "built_at": self.built_at,
                 "used_at": self.used_at,
             },
             separators=(",", ":"),
         )
 
     def touched(self) -> TemplateLabel:
-        return TemplateLabel(
-            fingerprint=self.fingerprint,
-            base_digest=self.base_digest,
-            migration_sets=self.migration_sets,
-            roles=self.roles,
-            migration_rows=self.migration_rows,
-            used_at=time.time(),
-        )
+        return dataclasses.replace(self, used_at=time.time())
 
 
 def template_names(fingerprint: str, roles: Iterable[str]) -> dict[str, str]:
@@ -331,6 +328,7 @@ class TemplateCache:
         self.templates = template_names(self.fingerprint, self.test_databases)
         self.connection_options = dict(connection_options)
         self.report = report
+        self.started_at = time.time()
         self.admin = self._connect("postgres")
         self.admin.execute(sql.SQL("SET lock_timeout = {}").format(sql.Literal(LOCK_TIMEOUT)))
 
@@ -386,15 +384,15 @@ class TemplateCache:
             sql.SQL("COMMENT ON DATABASE {} IS NULL").format(sql.Identifier(self.test_databases[DEFAULT_ROLE]))
         )
 
-    def clone_exact_template(self) -> bool:
+    def clone_exact_template(self, *, built_after: float = 0.0) -> bool:
         """Clone this fingerprint's template, if it exists, into the test databases."""
         key = _lock_key(self.fingerprint)
         self.admin.execute("SELECT pg_advisory_lock_shared(%s, %s)", [LOCK_NAMESPACE, key])
         try:
             label = self._complete_label(self.fingerprint, self.templates)
-            if label is None:
+            if label is None or label.built_at < built_after:
                 return False
-            self._clone(self.templates, label)
+            self._clone(self.templates, label, roles=self.test_databases)
             self._set_label(self.test_databases[DEFAULT_ROLE], label)
             return True
         finally:
@@ -420,7 +418,9 @@ class TemplateCache:
                 locked_label = self._complete_label(fingerprint, names)
                 if locked_label is None:
                     continue
-                self._clone(names, locked_label)
+                # Django builds the product databases from the current models (`MIGRATE: False`), so `migrate`
+                # cannot bring an older copy forward. Leaving them out makes Django create them fresh.
+                self._clone(names, locked_label, roles=[DEFAULT_ROLE, PERSONS_ROLE])
             finally:
                 self.admin.execute("SELECT pg_advisory_unlock_shared(%s, %s)", [LOCK_NAMESPACE, key])
             self.report(f"test database: migrating forward from template {fingerprint[:NAME_FINGERPRINT_LENGTH]}")
@@ -473,12 +473,12 @@ class TemplateCache:
             return None
         return label
 
-    def _clone(self, templates: Mapping[str, str], label: TemplateLabel) -> None:
+    def _clone(self, templates: Mapping[str, str], label: TemplateLabel, *, roles: Iterable[str]) -> None:
         self._drop(self.test_databases.values())
-        for role, test_database in self.test_databases.items():
+        for role in roles:
             self.admin.execute(
                 sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
-                    sql.Identifier(test_database), sql.Identifier(templates[role])
+                    sql.Identifier(self.test_databases[role]), sql.Identifier(templates[role])
                 )
             )
         self._set_label(templates[DEFAULT_ROLE], label.touched())
@@ -514,6 +514,23 @@ class TemplateCache:
         names = [name for name, _comment in self._template_rows() if name == main or name.startswith(f"{main}_")]
         # The main template goes first, so that a set that fails halfway reads as incomplete.
         self._drop(sorted(names, key=lambda name: name != main))
+
+
+def _reuse_or_clone(cache: TemplateCache, *, force_rebuild: bool) -> bool:
+    """Return whether the test databases now hold this fingerprint. Otherwise hold the build lock."""
+    if not force_rebuild:
+        if cache.test_databases_match():
+            return True
+        if cache.clone_exact_template():
+            cache.report(f"test database: cloned template {cache.fingerprint[:NAME_FINGERPRINT_LENGTH]}")
+            return True
+    cache.lock_for_build()
+    # Another session can have saved the template while this one waited for the lock. With --create-db,
+    # only a template built after this session started counts, so that xdist workers rebuild it once.
+    if cache.clone_exact_template(built_after=cache.started_at if force_rebuild else 0.0):
+        cache.report(f"test database: cloned template {cache.fingerprint[:NAME_FINGERPRINT_LENGTH]}")
+        return True
+    return False
 
 
 def setup_test_databases(
@@ -554,15 +571,23 @@ def setup_test_databases(
     else:
         with cache:
             try:
-                if _reuse_or_clone(cache, force_rebuild=force_rebuild):
-                    run_django_setup(True)
-                    return True
-                cache.prepare_build(use_base=not force_rebuild)
+                reused = _reuse_or_clone(cache, force_rebuild=force_rebuild)
+                if not reused:
+                    cache.prepare_build(use_base=not force_rebuild)
             except Exception as error:
                 failure = error
                 with suppress(Exception):
                     cache.forget_test_databases()
             else:
+                if reused:
+                    try:
+                        run_django_setup(True)
+                    except BaseException:
+                        # Django has renamed the aliases by now, so a second setup cannot run in this session.
+                        with suppress(Exception):
+                            cache.forget_test_databases()
+                        raise
+                    return True
                 run_django_setup(False)
                 provision_postgres()
                 try:
@@ -575,22 +600,4 @@ def setup_test_databases(
     # The fallback runs after the cache session closed, so it holds no lock while it builds.
     report(f"test database template cache failed, so the full setup runs: {type(failure).__name__}: {failure}")
     run_django_setup(False)
-    return False
-
-
-def _reuse_or_clone(cache: TemplateCache, *, force_rebuild: bool) -> bool:
-    """Return whether the test databases now hold this fingerprint. Otherwise hold the build lock."""
-    if force_rebuild:
-        cache.lock_for_build()
-        return False
-    if cache.test_databases_match():
-        return True
-    if cache.clone_exact_template():
-        cache.report(f"test database: cloned template {cache.fingerprint[:NAME_FINGERPRINT_LENGTH]}")
-        return True
-    cache.lock_for_build()
-    # Another session can have saved the template while this one waited for the lock.
-    if cache.clone_exact_template():
-        cache.report(f"test database: cloned template {cache.fingerprint[:NAME_FINGERPRINT_LENGTH]}")
-        return True
     return False

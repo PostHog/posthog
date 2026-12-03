@@ -5,7 +5,7 @@ import inspect
 import logging
 import warnings
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import nullcontext
 from functools import partial
 from pathlib import Path
@@ -452,7 +452,7 @@ def _seed_migration_defaults(django_db_blocker: Any) -> None:
             )
 
 
-def _django_db_setup(django_db_keepdb, django_db_blocker, postgres_ready: bool = False):
+def _django_db_setup(django_db_keepdb: bool, django_db_blocker: Any, postgres_ready: bool = False) -> Iterator[None]:
     # Django migrations have run (via django_db_setup parameter)
     # Configure persons database now that we know the actual test database name
     from django.db import connection
@@ -513,7 +513,7 @@ def _django_db_setup(django_db_keepdb, django_db_blocker, postgres_ready: bool =
 if db_template_cache.is_enabled():
 
     @pytest.fixture(scope="session")
-    def _postgres_ready_from_template_cache(
+    def postgres_ready_from_template_cache(
         request: pytest.FixtureRequest,
         django_test_environment: None,
         django_db_blocker: Any,
@@ -539,7 +539,9 @@ if db_template_cache.is_enabled():
                 setup_databases(
                     verbosity=request.config.option.verbose,
                     interactive=False,
-                    keepdb=True,
+                    # A cloned database must survive this setup. With --create-db the cache already dropped the
+                    # databases it builds, so only the fallback setup still recreates them here.
+                    keepdb=skip_migrate or not django_db_createdb,
                     aliases=None,
                     serialized_aliases=serialized_aliases,
                 )
@@ -561,9 +563,11 @@ if db_template_cache.is_enabled():
             )
 
     @pytest.fixture(scope="package")
-    def django_db_setup(_postgres_ready_from_template_cache, django_db_keepdb, django_db_blocker):
+    def django_db_setup(
+        postgres_ready_from_template_cache: bool, django_db_keepdb: bool, django_db_blocker: Any
+    ) -> Iterator[None]:
         yield from _django_db_setup(
-            django_db_keepdb, django_db_blocker, postgres_ready=_postgres_ready_from_template_cache
+            django_db_keepdb, django_db_blocker, postgres_ready=postgres_ready_from_template_cache
         )
 
 else:

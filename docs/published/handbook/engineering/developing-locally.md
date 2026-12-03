@@ -393,6 +393,7 @@ Set `POSTHOG_TEST_DB_TEMPLATE_CACHE=1` to keep the set-up test databases as Post
 A session whose migrations match a template clones it.
 When the checkout only adds migrations to a template's set, the session clones that template and applies the new migrations.
 Any other change builds from scratch.
+So does the first session with the cache on, which replaces test databases that the cache did not build.
 The 3 most recently used templates are kept, under names that start with `posthog_test_tmpl_`.
 `--create-db` rebuilds the template for the current migrations.
 The cache needs `--reuse-db`, which `pytest.ini` turns on, and it is off in CI.
