@@ -222,7 +222,10 @@ def _bearer_exists_locally(token_value: str) -> bool:
 
     exists = find_oauth_access_token(token_value) is not None
     ttl = BEARER_EXISTS_POSITIVE_TTL if exists else BEARER_EXISTS_NEGATIVE_TTL
-    provisioning_memo_cache.set(cache_key, exists, timeout=ttl)
+    try:
+        provisioning_memo_cache.set(cache_key, exists, timeout=ttl)
+    except Exception:
+        logger.warning("provisioning.proxy.bearer_memo_unwritable")
     return exists
 
 

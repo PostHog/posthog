@@ -213,6 +213,9 @@ class UnreachableCache:
     def get(self, key: str) -> Any:
         raise ConnectionInterrupted("redis is down")
 
+    def set(self, key: str, value: Any, timeout: int | None = None) -> None:
+        raise ConnectionInterrupted("redis is down")
+
 
 class ProvisioningTestBase(APIBaseTest):
     def setUp(self):
