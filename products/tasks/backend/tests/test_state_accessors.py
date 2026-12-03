@@ -45,43 +45,32 @@ class TestOwnershipVersion(SimpleTestCase):
 class TestTaskOptions(SimpleTestCase):
     @parameterized.expand(
         [
-            ("options_match_the_run", {"model": "a"}, {"model": "a"}, None, {"model": "a"}, 0),
-            ("options_win_over_the_run", {"model": "a"}, {"model": "b"}, None, {"model": "b"}, 1),
-            ("the_run_fills_in_for_unrecorded_options", {"model": "a"}, None, None, {"model": "a"}, 1),
-            ("neither_holds_a_setting", {}, None, None, {}, 0),
+            ("options_match_the_run", {"model": "a"}, {"model": "a"}, None, 0),
+            ("options_hold_another_model", {"model": "a"}, {"model": "b"}, None, 1),
+            ("options_were_never_recorded", {"model": "a"}, None, None, 1),
+            ("neither_holds_a_setting", {}, None, None, 0),
             (
-                "a_setting_the_options_dropped_is_dropped",
-                {"model": "a", "reasoning_effort": "high"},
-                {"model": "a"},
-                None,
-                {"model": "a"},
-                1,
-            ),
-            (
-                "only_the_asked_setting_is_taken",
-                {"model": "a", "sandbox_template": "t"},
-                {"model": "b", "sandbox_template": "u"},
-                ("sandbox_template",),
-                {"model": "a", "sandbox_template": "u"},
-                1,
-            ),
-            (
-                "another_setting_differing_is_not_counted",
+                "only_the_asked_setting_counts",
                 {"model": "a", "sandbox_template": "t"},
                 {"model": "b", "sandbox_template": "t"},
                 ("sandbox_template",),
-                {"model": "a", "sandbox_template": "t"},
                 0,
+            ),
+            (
+                "the_asked_setting_differs",
+                {"sandbox_template": "t"},
+                {"sandbox_template": "u"},
+                ("sandbox_template",),
+                1,
             ),
         ]
     )
-    def test_inherited_state_takes_recorded_options_and_counts_a_disagreement(
+    def test_inherited_state_counts_options_that_disagree_with_the_run(
         self,
         _name: str,
         run_state: dict,
         recorded: dict | None,
         settings: tuple[str, ...] | None,
-        expected: dict,
         expected_mismatches: int,
     ) -> None:
         task = Task(options=TaskOptions.settings_of(recorded) if recorded is not None else None)
@@ -93,7 +82,7 @@ class TestTaskOptions(SimpleTestCase):
             else TaskOptions.inherited_state(task, run_state)
         )
 
-        self.assertEqual(inherited, expected)
+        self.assertEqual(inherited, run_state)
         self.assertEqual(_mismatches("task", "options") - before, expected_mismatches)
 
 

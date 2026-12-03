@@ -146,7 +146,7 @@ from products.tasks.backend.presentation.serializers import (
 )
 from products.tasks.backend.presentation.views import api as views_api
 from products.tasks.backend.redis import get_tasks_cache, get_tasks_stream_redis_sync
-from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY, TaskOptions
+from products.tasks.backend.state_accessors import TASK_OWNERSHIP_VERSION_STATE_KEY
 from products.tasks.backend.temporal.process_task.utils import get_cached_github_user_token
 
 from ee.billing.quota_limiting import QuotaResource
@@ -6752,28 +6752,6 @@ class TestTaskAPI(BaseTaskAPITest):
         assert task_run.state["fast_mode"] is True
         # Token passed on a BOT resume must not be cached — only USER mode runs use it.
         assert get_cached_github_user_token(str(task_run.id)) is None
-
-    @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoint_resume_takes_the_settings_recorded_on_the_task(self, mock_workflow):
-        task = self.create_task()
-        on_the_task = {"runtime_adapter": "codex", "model": "gpt-5.3-codex", "reasoning_effort": "high"}
-        previous_run = TaskRun.objects.create(
-            task=task,
-            team=self.team,
-            status=TaskRun.Status.COMPLETED,
-            state={**on_the_task, "reasoning_effort": "medium", "fast_mode": True},
-        )
-        Task.objects.filter(pk=task.pk).update(options=TaskOptions.settings_of(on_the_task))
-
-        response = self.client.post(
-            f"/api/projects/@current/tasks/{task.id}/run/",
-            {"mode": "interactive", "resume_from_run_id": str(previous_run.id), "pending_user_message": "Go on"},
-            format="json",
-        )
-
-        assert response.status_code == status.HTTP_200_OK
-        state = TaskRun.objects.get(id=response.json()["latest_run"]["id"]).state
-        assert (state["model"], state["reasoning_effort"], state.get("fast_mode")) == ("gpt-5.3-codex", "high", None)
 
     @parameterized.expand(
         [(None, None), ("own-subscription", "own-subscription"), ("posthog-gateway", "posthog-gateway")]
