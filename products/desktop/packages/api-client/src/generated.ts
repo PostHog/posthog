@@ -10908,7 +10908,6 @@ export namespace Schemas {
      * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
      * * `stats_method` - The statistics method of the results: bayesian or frequentist
      * * `confidence_level_percentage` - The confidence level of the results
-     * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
      * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
      * * `metric_count` - Metrics that the calculation computes
      * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -10987,7 +10986,6 @@ export namespace Schemas {
         | "significant_secondary_metric_count"
         | "stats_method"
         | "confidence_level_percentage"
-        | "adjusted_confidence_level_percentage"
         | "waiting_metric_count"
         | "metric_count"
         | "completed_metric_count"
@@ -11077,7 +11075,6 @@ export namespace Schemas {
          * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
          * * `stats_method` - The statistics method of the results: bayesian or frequentist
          * * `confidence_level_percentage` - The confidence level of the results
-         * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
@@ -11165,7 +11162,6 @@ export namespace Schemas {
          * * `significant_secondary_metric_count` - Of the secondary metrics, those that show a variant as significant
          * * `stats_method` - The statistics method of the results: bayesian or frequentist
          * * `confidence_level_percentage` - The confidence level of the results
-         * * `adjusted_confidence_level_percentage` - The confidence level divided across the comparisons that the secondary metrics make, which a significant result has to pass to rule out chance
          * * `waiting_metric_count` - Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet
          * * `metric_count` - Metrics that the calculation computes
          * * `completed_metric_count` - Metrics whose result of the latest calculation the page shows
