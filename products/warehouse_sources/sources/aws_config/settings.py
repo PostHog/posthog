@@ -207,6 +207,31 @@ AWS_CONFIG_ENDPOINTS: dict[str, AwsConfigEndpoint] = {
         incremental_filter=("Filters", "TimeWindow", "StartTime"),
         partition_key="evaluation_start_timestamp",
     ),
+    "remediation_exceptions": AwsConfigEndpoint(
+        operation="DescribeRemediationExceptions",
+        result_key="RemediationExceptions",
+        primary_key=("region", "config_rule_name", "resource_type", "resource_id"),
+        description="Resources excluded from the remediation of each rule, with the reason and the expiration time.",
+        page_size=100,
+        parent=CONFIG_RULES,
+        parent_params=("ConfigRuleName",),
+    ),
+    "organization_config_rules": AwsConfigEndpoint(
+        operation="DescribeOrganizationConfigRules",
+        result_key="OrganizationConfigRules",
+        primary_key=("organization_config_rule_arn",),
+        description="Rules deployed from this account to the accounts of its AWS organization. Needs the management or delegated administrator account.",
+        page_size=100,
+    ),
+    "discovered_resource_counts": AwsConfigEndpoint(
+        operation="GetDiscoveredResourceCounts",
+        result_key="resourceCounts",
+        primary_key=("region", "resource_type"),
+        description="Number of recorded resources of each resource type in the selected region.",
+        page_size=100,
+        limit_key="limit",
+        token_key="nextToken",
+    ),
 }
 
 ENDPOINTS = tuple(AWS_CONFIG_ENDPOINTS)
@@ -232,6 +257,7 @@ ERROR_MESSAGES = {
     "OptInRequired": "Enable AWS Config in the selected account and region, then try again.",
     "SubscriptionRequiredException": "Enable AWS Config in the selected account and region, then try again.",
     "NoAvailableConfigurationRecorderException": "Set up an AWS Config recorder in the selected region, then try again.",
+    "OrganizationAccessDeniedException": "Only the management account or a delegated administrator of the AWS organization can read organization config rules. Connect with that account, or turn off the organization config rules table.",
 }
 
 
@@ -244,10 +270,13 @@ AWS_SESSION_ACTIONS = (
     "config:DescribeConfigRules",
     "config:DescribeConfigurationAggregators",
     "config:DescribeConformancePacks",
+    "config:DescribeOrganizationConfigRules",
     "config:DescribeRemediationConfigurations",
+    "config:DescribeRemediationExceptions",
     "config:DescribeRemediationExecutionStatus",
     "config:GetComplianceDetailsByConfigRule",
     "config:GetConformancePackComplianceDetails",
+    "config:GetDiscoveredResourceCounts",
     "config:GetResourceConfigHistory",
     "config:ListConformancePackComplianceScores",
     "config:ListResourceEvaluations",

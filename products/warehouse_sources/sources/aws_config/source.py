@@ -129,7 +129,7 @@ class AwsConfigSource(ResumableSource[AwsConfigSourceConfig, AwsConfigResumeConf
             name=ExternalDataSourceType.AWSCONFIG,
             category=DataWarehouseSourceCategory.ENGINEERING___MONITORING,
             label="AWS Config",
-            caption="""Sync resource configurations and their history, rules and their evaluation status, rule and resource compliance, evaluation results, conformance packs, remediation configurations and executions, proactive evaluations, and aggregated resources and compliance from one AWS region.
+            caption="""Sync resource configurations and their history, rules and their evaluation status, rule and resource compliance, evaluation results, conformance packs, remediation configurations, executions and exceptions, proactive evaluations, organization config rules, resource counts, and aggregated resources and compliance from one AWS region.
 
 Grant these IAM permissions for the tables you want to sync:
 - `config:SelectResourceConfig`
@@ -147,10 +147,14 @@ Grant these IAM permissions for the tables you want to sync:
 - `config:DescribeConfigRules` and `config:DescribeRemediationExecutionStatus`
 - `config:DescribeConfigRules` and `config:DescribeRemediationConfigurations`
 - `config:ListResourceEvaluations`
+- `config:DescribeConfigRules` and `config:DescribeRemediationExceptions`
+- `config:DescribeOrganizationConfigRules`
+- `config:GetDiscoveredResourceCounts`
 
 Enable an AWS Config recorder for resource inventory. The resources table contains current configurations and excludes deleted resources.
 The aggregated resources and aggregate rule compliance tables read every configuration aggregator in the selected region.
 The resource configuration history table reads the history of each current resource. A full refresh or a first incremental sync reads the last 90 days.
+The organization config rules table works only from the management account or a delegated administrator account of the AWS organization.
 Connect with an IAM role, or with access keys. Add a session token if you use temporary credentials, and replace them when they expire.""",
             iconPath="/static/services/aws_config.png",
             docsUrl="https://docs.aws.amazon.com/config/latest/APIReference/Welcome.html",
