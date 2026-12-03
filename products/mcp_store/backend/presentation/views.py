@@ -51,7 +51,7 @@ from posthog.security.url_validation import has_ambiguous_authority
 from products.cdp.backend.presentation.icons import CDPIconsService
 
 from ..agents import credential_owner_eligible, eligible_credential_owners, sync_built_in_agents
-from ..facade.api import check_mcp_url_policy, resolve_member_tool_states
+from ..facade.api import check_mcp_url_policy, mcp_url_origin, resolve_member_tool_states
 from ..gateway import (
     is_project_admin,
     link_installation_to_gateway,
@@ -102,7 +102,6 @@ from ..proxy import (
 )
 from ..tasks import sync_installation_tools_task
 from ..tools import ToolCallError, ToolsFetchError, call_upstream_tool, sync_installation_tools
-from ..url_policy import mcp_url_origin
 from .run_scope import request_run_installation_allowlist
 
 

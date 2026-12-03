@@ -92,7 +92,7 @@ from products.mcp_store.backend.tools import (
 # validation, overridden only by the exact team-scoped internal allowlist.
 from products.mcp_store.backend.url_policy import (
     check_mcp_url_policy as check_mcp_url_policy,
-    mcp_url_origin,
+    mcp_url_origin as mcp_url_origin,
 )
 
 logger = structlog.get_logger(__name__)
