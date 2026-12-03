@@ -1,5 +1,6 @@
 import csv
 import json
+import contextlib
 from typing import Any
 
 from posthog.test.base import APIBaseTest, BaseTest, ClickhouseTestMixin, _create_person, flush_persons_and_events
@@ -7,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
 
+import requests
 from parameterized import parameterized
 
 from posthog.models.integration import Integration
@@ -593,13 +595,44 @@ class TestCustomerIOTransactionalMessages(APIBaseTest):
         assert MessageTemplate.objects.get(id=reset.id).name == "Edited by the team"
         assert progress["counts"] == {"already_present": 2, "empty": 1, "failed": 1}
 
-    def test_no_verified_sender_skips_the_step_with_a_warning_and_the_run_completes(self) -> None:
-        progress = self._import()
+    @parameterized.expand(
+        [
+            ("messages_skip_the_step", 200, TRANSACTIONAL_MESSAGES, "completed", True, None),
+            ("no_messages_complete_the_step", 200, [], "completed", False, None),
+            ("an_api_error_fails_the_step", 500, [], "failed", False, "Customer.io returned HTTP 500."),
+        ]
+    )
+    def test_without_a_verified_sender(
+        self,
+        _name: str,
+        status: int,
+        messages: list[dict[str, Any]],
+        outcome: str,
+        skipped: bool,
+        error: str | None,
+    ) -> None:
+        def answer(method: str, url: str, **kwargs: Any) -> MagicMock:
+            if not url.endswith("/v1/transactional"):
+                return _customerio_answer(method, url, **kwargs)
+            response = MagicMock(status_code=status)
+            response.json.return_value = {"messages": messages}
+            if status >= 400:
+                response.raise_for_status.side_effect = requests.HTTPError(response=response)
+            return response
 
-        run = ProviderImportRun.objects.for_team(self.team.id).get()
-        assert run.status == "completed"
-        assert progress["status"] == "completed" and progress["skipped"] is True
-        assert "Add and verify a sending domain" in progress["warnings"][0]
+        with patch(
+            "products.messaging.backend.services.customerio_client.requests.Session.request", side_effect=answer
+        ):
+            run = runs.start_run(self.team.id, "customerio", ["transactional"], "app-key", self.user.id)
+            with contextlib.suppress(ImportStepError):
+                runs.run_step(self.team.id, run.id, "transactional", attempt=1)
+            runs.finish_run(self.team.id, run.id)
+
+        run.refresh_from_db()
+        progress = run.progress["transactional"]
+        assert (run.status, progress["status"], progress.get("skipped", False)) == (outcome, outcome, skipped)
+        assert progress["last_error"] == error
+        assert ("Add and verify a sending domain" in " ".join(progress["warnings"])) == skipped
         assert not MessageTemplate.objects.filter(team_id=self.team.id).exists()
 
     def test_restricted_property_access_refuses_the_step(self) -> None:

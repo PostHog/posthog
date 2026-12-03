@@ -97,8 +97,8 @@ function ImportStepPicker({ provider }: { provider: ImportProviderOptionApi }): 
                                 className="text-xs text-warning ml-6"
                                 data-attr={`${provider.key}-import-step-${step.key}-no-sender`}
                             >
-                                PostHog has no verified email sender, so this step will be skipped. Add and verify a
-                                sending domain first.
+                                PostHog has no verified email sender, so transactional messages won't be imported. Add
+                                and verify a sending domain first.
                             </div>
                         )}
                     </div>
