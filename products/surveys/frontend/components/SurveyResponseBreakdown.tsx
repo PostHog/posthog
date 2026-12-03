@@ -25,10 +25,7 @@ export function SurveyResponseBreakdown({ outcomes }: { outcomes: SurveyResponse
                 {outcomes.map((outcome) => {
                     const content = OUTCOME_LABELS[outcome.label]
                     return (
-                        <div
-                            key={outcome.label}
-                            className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1"
-                        >
+                        <div key={outcome.label} className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                             <dt className="flex items-center gap-2 text-secondary">
                                 <span
                                     aria-hidden="true"
