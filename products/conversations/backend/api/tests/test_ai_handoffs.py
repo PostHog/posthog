@@ -3,6 +3,8 @@ from typing import Any
 
 from posthog.test.base import APIBaseTest
 
+from django.core.cache import cache
+
 from parameterized import parameterized
 
 from posthog.models.comment import Comment
@@ -20,6 +22,7 @@ def _triage(result: str, **extra: Any) -> dict[str, Any]:
 class TestAiHandoffs(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        cache.clear()
         self.team.conversations_enabled = True
         self.team.save()
         self.list_url = f"/api/projects/{self.team.id}/conversations/tickets/"
@@ -38,13 +41,15 @@ class TestAiHandoffs(APIBaseTest):
     def _comment(
         self, ticket: Ticket, *, minutes_after_run: int, by_teammate: bool, context: dict[str, Any], content: str = "Hi"
     ) -> Comment:
+        deleted = bool(context.get("_deleted"))
         comment = Comment.objects.create(
             team=self.team,
             scope="conversations_ticket",
             item_id=str(ticket.id),
             content=content,
             created_by=self.user if by_teammate else None,
-            item_context=context,
+            item_context={key: value for key, value in context.items() if key != "_deleted"},
+            deleted=deleted,
         )
         Comment.objects.filter(id=comment.id).update(created_at=RUN_FINISHED_AT + timedelta(minutes=minutes_after_run))
         return comment
@@ -60,6 +65,7 @@ class TestAiHandoffs(APIBaseTest):
             ("teammate_replied_after_the_run", Status.OPEN, (5, True, {"is_private": False}), False),
             ("teammate_replied_before_the_run", Status.OPEN, (-5, True, {"is_private": False}), True),
             ("teammate_left_a_private_note", Status.OPEN, (5, True, {"is_private": True}), True),
+            ("teammate_deleted_their_reply", Status.OPEN, (5, True, {"is_private": False, "_deleted": True}), True),
             ("customer_wrote_again", Status.OPEN, (5, False, {"author_type": "customer"}), True),
             ("ticket_set_to_pending", Status.PENDING, None, False),
             ("ticket_resolved", Status.RESOLVED, None, False),
@@ -113,6 +119,13 @@ class TestAiHandoffs(APIBaseTest):
         response = self.client.get(self.list_url, {"ai_handoff": "reply_ready"})
 
         assert [ticket["ai_note_preview"] for ticket in response.json()["results"]] == ["Second draft"]
+
+    def test_a_stored_finish_time_that_is_not_a_date_does_not_fail_the_queue(self) -> None:
+        ticket = self._ticket({"status": "done", "result": "suggested", "finished_at": "2026-02-30T01:02:03"})
+        self._comment(ticket, minutes_after_run=5, by_teammate=True, context={"is_private": False})
+
+        assert self.client.get(self.list_url, {"ai_handoff": "reply_ready"}).status_code == 200
+        assert self.client.get(self.counts_url).status_code == 200
 
     def test_counts_are_zero_when_support_is_off(self) -> None:
         self._ticket(_triage("suggested"))

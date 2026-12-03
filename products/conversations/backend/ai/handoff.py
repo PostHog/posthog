@@ -6,9 +6,9 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from django.db import models
-from django.db.models import Case, CharField, DateTimeField, Exists, OuterRef, Q, QuerySet, When
+from django.db.models import CharField, Exists, F, Func, OuterRef, Q, QuerySet
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, Left
 
 from posthog.models.comment import Comment
 
@@ -35,8 +35,14 @@ _RESULT_REASONS: dict[str, AiHandoffReason] = {
 HANDOFF_STATUSES = (Status.NEW, Status.OPEN)
 NOTE_PREVIEW_MAX_CHARS = 300
 
-# A stored value that is not a timestamp must not reach the cast: one bad row would fail the whole query.
-_ISO_TIMESTAMP_PREFIX = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}"
+_SECONDS_PRECISION = len("2026-01-01T00:00:00")
+
+
+class _UtcIsoSeconds(Func):
+    """A timestamp as `YYYY-MM-DDTHH:MM:SS` text in UTC, the leading part of `datetime.isoformat()`."""
+
+    template = "to_char(%(expressions)s AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS')"
+    output_field = CharField()
 
 
 def handoff_reason(ai_triage: Mapping[str, Any] | None) -> AiHandoffReason | None:
@@ -69,29 +75,31 @@ def filter_ai_handoffs(queryset: QuerySet, reasons: Iterable[AiHandoffReason | s
     for reason in wanted:
         reasons_filter |= reason_q(reason)
 
-    teammate_reply_since_run = Comment.objects.filter(
-        team_id=OuterRef("team_id"),
-        scope="conversations_ticket",
-        item_id=Cast(OuterRef("id"), output_field=CharField()),
-        created_by_id__isnull=False,
-        created_at__gt=OuterRef("ai_run_finished_at"),
-    ).filter(
-        public_ticket_message_context(),
-        ~Q(item_context__author_type="customer") | Q(item_context__author_type__isnull=True),
+    # `finished_at` is JSON text that the pipeline writes with `isoformat()` in UTC. The two sides
+    # are compared as text, to the second. A cast to a timestamp fails the whole query on one
+    # stored value that is not a real date, and text cannot fail.
+    teammate_reply_since_run = (
+        Comment.objects.filter(
+            team_id=OuterRef("team_id"),
+            scope="conversations_ticket",
+            item_id=Cast(OuterRef("id"), output_field=CharField()),
+            created_by_id__isnull=False,
+        )
+        # A deleted reply no longer shows on the ticket, so the ticket still waits for a teammate.
+        .exclude(deleted=True)
+        .filter(
+            public_ticket_message_context(),
+            ~Q(item_context__author_type="customer") | Q(item_context__author_type__isnull=True),
+        )
+        .annotate(created_at_text=_UtcIsoSeconds(F("created_at")))
+        .filter(created_at_text__gt=OuterRef("ai_run_finished_at_text"))
     )
 
     return (
         queryset.filter(status__in=HANDOFF_STATUSES)
         .filter(reasons_filter)
         .annotate(
-            ai_run_finished_at=Case(
-                When(
-                    ai_triage__finished_at__regex=_ISO_TIMESTAMP_PREFIX,
-                    then=Cast(KeyTextTransform("finished_at", "ai_triage"), output_field=DateTimeField()),
-                ),
-                default=None,
-                output_field=DateTimeField(),
-            )
+            ai_run_finished_at_text=Left(KeyTextTransform("finished_at", "ai_triage"), _SECONDS_PRECISION),
         )
         .filter(~Exists(teammate_reply_since_run))
     )

@@ -112,10 +112,12 @@ from products.conversations.backend.api.ticket_filters import (
     query_params_to_view_filters,
 )
 from products.conversations.backend.cache import (
+    get_cached_ai_handoff_counts,
     get_cached_unread_count,
     invalidate_identity_tickets_cache,
     invalidate_tickets_cache,
     invalidate_unread_count_cache,
+    set_cached_ai_handoff_counts,
     set_cached_unread_count,
 )
 from products.conversations.backend.events import (
@@ -1814,6 +1816,14 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response(TicketAiHandoffCountsResponseSerializer(dict.fromkeys(_AI_HANDOFF_COUNT_KEYS, 0)).data)
 
+        # The tab polls this action, and each call scans the project's open tickets. A short cache
+        # per user absorbs repeated calls from several tabs. Service credentials have no user id.
+        user_id = request.user.pk if request.user.is_authenticated else None
+        if user_id is not None:
+            cached = get_cached_ai_handoff_counts(self.team_id, user_id)
+            if cached is not None:
+                return Response(TicketAiHandoffCountsResponseSerializer(cached).data)
+
         # `_filter_queryset_by_access_level` only filters the list action, so this aggregate filters
         # explicitly. Without it the counts include tickets the caller is denied.
         visible = filter_queryset(
@@ -1825,6 +1835,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             **{reason.value: Count("id", filter=reason_q(reason)) for reason in AiHandoffReason},
         )
         counts["in_progress"] = visible.filter(status__in=HANDOFF_STATUSES, ai_triage__status="in_progress").count()
+        if user_id is not None:
+            set_cached_ai_handoff_counts(self.team_id, user_id, counts)
         return Response(TicketAiHandoffCountsResponseSerializer(counts).data)
 
     @extend_schema(

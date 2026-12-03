@@ -58,7 +58,9 @@ const COLUMNS: LemonTableColumns<AiHandoffTicket> = [
         key: 'last_message',
         render: (_, ticket) =>
             ticket.last_message_text ? (
-                <span className="line-clamp-2 max-w-md text-xs">{stripMarkdown(ticket.last_message_text)}</span>
+                <span className="ph-no-capture line-clamp-2 max-w-md text-xs">
+                    {stripMarkdown(ticket.last_message_text)}
+                </span>
             ) : (
                 <span className="text-muted-alt text-xs">—</span>
             ),
@@ -76,7 +78,9 @@ const COLUMNS: LemonTableColumns<AiHandoffTicket> = [
                     </Tooltip>
                 )}
                 {ticket.ai_note_preview && (
-                    <span className="line-clamp-2 text-xs text-secondary">{stripMarkdown(ticket.ai_note_preview)}</span>
+                    <span className="ph-no-capture line-clamp-2 text-xs text-secondary">
+                        {stripMarkdown(ticket.ai_note_preview)}
+                    </span>
                 )}
             </div>
         ),
