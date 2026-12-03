@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ingestion_framework::{create_ok_context, ChunkPipeline, OkResultWithContext};
+use ingestion_framework_node_port::{create_ok_context, ChunkPipeline, OkResultWithContext};
 
 pub type Ctx = ();
 
@@ -65,7 +65,7 @@ pub fn shared<T>(value: T) -> Arc<Mutex<T>> {
 }
 
 use async_trait::async_trait;
-use ingestion_framework::{IngestionOutputs, KafkaMessage, OutputMessage};
+use ingestion_framework_node_port::{IngestionOutputs, KafkaMessage, OutputMessage};
 
 #[derive(Clone)]
 pub struct MockOutputs {
@@ -135,7 +135,7 @@ pub struct MsgCtx {
     pub message: KafkaMessage,
 }
 
-impl ingestion_framework::HasMessage for MsgCtx {
+impl ingestion_framework_node_port::HasMessage for MsgCtx {
     fn message(&self) -> &KafkaMessage {
         &self.message
     }
@@ -146,7 +146,7 @@ pub struct TeamCtx {
     pub team_id: i64,
 }
 
-impl ingestion_framework::HasTeamId for TeamCtx {
+impl ingestion_framework_node_port::HasTeamId for TeamCtx {
     fn team_id(&self) -> i64 {
         self.team_id
     }

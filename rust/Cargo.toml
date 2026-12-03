@@ -62,7 +62,7 @@ members = [
   "kafka-assigner",
   "kafka-assigner-proto",
   "ingestion-consumer",
-  "ingestion-framework",
+  "ingestion-framework-node-port",
   "logs-ingestion",
   "ingestion-control-plane",
   "ingestion-worker-proto",

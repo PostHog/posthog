@@ -3,7 +3,9 @@
 mod common;
 
 use common::shared;
-use ingestion_framework::{create_ok_context, new_pipeline, ok, step, PipelineResultType};
+use ingestion_framework_node_port::{
+    create_ok_context, new_pipeline, ok, step, PipelineResultType,
+};
 
 type Event = (&'static str, &'static str);
 

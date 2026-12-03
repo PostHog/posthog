@@ -109,7 +109,7 @@
   project: mtvzx98zjn
 
 # rust/logs-ingestion. Named apart from the Node logs-ingestion release, and
-# shares ingestion-consumer's Depot project because both build on ingestion-framework.
+# shares ingestion-consumer's Depot project.
 - image: logs-ingestion-rust
   bin: logs-ingestion
   dockerfile: ./rust/Dockerfile
