@@ -1,9 +1,10 @@
 from datetime import timedelta
 from typing import cast
+from uuid import UUID
 
 from posthog.test.base import BaseTest
 
-from django.test import override_settings
+from django.test import SimpleTestCase, override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
@@ -14,8 +15,19 @@ from posthog.models.team.event_retention import (
     events_retention_months_for_team,
     parse_events_feature_to_months,
     reconcile_organization_events_retention,
+    should_delete_past_default_period,
 )
 from posthog.models.team.team import Team
+
+
+class TestShouldDeletePastDefaultPeriod(SimpleTestCase):
+    @parameterized.expand([("exempt_team", [7], False), ("other_team", [8], True)])
+    @override_settings(EVENTS_DATA_RETENTION_ENFORCED=True)
+    def test_an_exempt_team_never_deletes(self, _name: str, exempt_team_ids: list[int], expected: bool) -> None:
+        team = Team(id=7, organization_id=UUID(int=0), event_retention_months=12)
+
+        with override_settings(EVENTS_DELETION_EXEMPT_TEAM_IDS=exempt_team_ids):
+            assert should_delete_past_default_period(team) is expected
 
 
 class TestParseEventsFeatureToMonths:
