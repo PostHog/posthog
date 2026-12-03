@@ -195,6 +195,10 @@ from products.warehouse_sources.backend.facade.types import ExternalDataSourceAc
 # type-only references live in TYPE_CHECKING; posthog.schema (pydantic) is likewise runtime-imported
 # inside serialize()/serialize_fields().
 if TYPE_CHECKING:
+    from uuid import UUID
+
+    from django.db.models import QuerySet
+
     from posthog.schema import (
         DatabaseSchemaDataWarehouseTable,
         DatabaseSchemaEndpointTable,
@@ -998,6 +1002,141 @@ def system_table_denials(
     across many users.
     """
     return frozenset(_compute_system_table_access_decision(team, user, user_access_control, unentitled=unentitled)[1])
+
+
+def _is_managed_viewset_enabled(team: Team) -> bool:
+    return _cached_team_flag(
+        "managed-viewsets",
+        team,
+        lambda: feature_enabled_or_false(
+            "managed-viewsets",
+            str(team.uuid),
+            groups={"organization": str(team.organization_id), "project": str(team.id)},
+            group_properties={"organization": {"id": str(team.organization_id)}, "project": {"id": str(team.id)}},
+            send_feature_flag_events=False,
+        ),
+    )
+
+
+def _referenceable_saved_queries(
+    saved_queries: Sequence[DataWarehouseSavedQuery], *, is_managed_viewset_enabled: bool
+) -> list[DataWarehouseSavedQuery]:
+    """The saved queries that a HogQL query on ClickHouse can read by name."""
+    return [
+        saved_query
+        for saved_query in saved_queries
+        if (is_managed_viewset_enabled or saved_query.managed_viewset_id is None)
+        and saved_query.engine.referenceable_from_clickhouse.available
+    ]
+
+
+def _endpoint_saved_queries(saved_queries: Sequence[DataWarehouseSavedQuery]) -> list[DataWarehouseSavedQuery]:
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+
+    return [
+        saved_query for saved_query in saved_queries if saved_query.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
+    ]
+
+
+def _backing_table_ids(saved_queries: Sequence[DataWarehouseSavedQuery]) -> set[UUID]:
+    # Materialized views store their backing table under the saved-query-specific S3 path.
+    # Exclude that private storage table so the view owns access control, even after a rename.
+    return {
+        saved_query.table_id
+        for saved_query in saved_queries
+        if saved_query.table_id is not None
+        and saved_query.table is not None
+        and saved_query.folder_path in saved_query.table.url_pattern
+    }
+
+
+def _catalog_tables_query(
+    team_id: int, *, backing_table_ids: set[UUID], connection_id: str | None
+) -> QuerySet[DataWarehouseTable]:
+    """The warehouse tables of one direct connection, or with no connection, every table on no direct connection."""
+    from products.warehouse_sources.backend.facade.models import DataWarehouseTable  # noqa: PLC0415
+
+    # `queryable()` drops soft-deleted tables and orphans left by a soft-deleted
+    # source, so an orphan can't shadow the live table sharing its name.
+    tables_query = DataWarehouseTable.raw_objects.filter(team_id=team_id).queryable()
+    if backing_table_ids:
+        tables_query = tables_query.exclude(id__in=backing_table_ids)
+    if connection_id is not None:
+        return tables_query.filter(external_data_source_id=connection_id)
+    return tables_query.exclude(external_data_source__access_method=ExternalDataSourceAccessMethod.DIRECT)
+
+
+@tracer.start_as_current_span("denied_table_names")
+def denied_table_names(
+    team: Team,
+    user: Optional[User | SyntheticUser | SharedLinkUser],
+    user_access_control: Optional[UserAccessControl] = None,
+) -> set[str]:
+    """The names that `Database.create_for` denies this user in the default catalog, as `_denied_tables` holds them.
+
+    Runs the build's own access checks on the same tables and views, and loads only the columns those
+    checks read. It skips the rest of the build: table definitions, joins, foreign keys and credentials.
+    A direct-connection catalog is out of scope.
+    """
+    # Lazy imports keep the Django ORM off this module's import path.
+    from posthog.models.utils import strict_fetch  # noqa: PLC0415
+    from posthog.shared_link_user import SharedLinkUser  # noqa: PLC0415
+
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+
+    # A database with no warehouse sources holds only the access decisions that the checks below record.
+    database = Database()
+    user_access_control, denied_system_table_names = _compute_system_table_access_decision(
+        team, user, user_access_control
+    )
+    database._apply_system_table_access(user_access_control, denied_system_table_names)
+    if isinstance(user, SyntheticUser | SharedLinkUser) or not _evaluate_warehouse_access_control_flag(team):
+        return set(database._denied_tables)
+
+    all_saved_queries = list(
+        strict_fetch(
+            DataWarehouseSavedQuery.objects.filter(team_id=team.pk)
+            .exclude(deleted=True)
+            .select_related("table")
+            .only(
+                "id",
+                "team_id",
+                "name",
+                "created_by_id",
+                "managed_viewset_id",
+                "origin",
+                "query",
+                "table_id",
+                "table__url_pattern",
+            )
+        )
+    )
+    views = (
+        *_referenceable_saved_queries(all_saved_queries, is_managed_viewset_enabled=_is_managed_viewset_enabled(team)),
+        *_endpoint_saved_queries(all_saved_queries),
+    )
+    for view in views:
+        if not is_reserved_system_name(view.name):
+            database._is_warehouse_view_denied(view)
+
+    tables = strict_fetch(
+        _catalog_tables_query(team.pk, backing_table_ids=_backing_table_ids(all_saved_queries), connection_id=None)
+        .select_related("external_data_source")
+        .only(
+            "id",
+            "team_id",
+            "name",
+            "created_by_id",
+            "external_data_source_id",
+            "external_data_source__id",
+            "external_data_source__source_type",
+            "external_data_source__prefix",
+            "external_data_source__access_method",
+        )
+    )
+    for table in tables:
+        database._is_warehouse_table_denied(table)
+    return set(database._denied_tables)
 
 
 class Database(BaseModel):
@@ -2463,10 +2602,7 @@ class Database(BaseModel):
         from products.data_tools.backend.models.expression import DataWarehouseExpression  # noqa: PLC0415
         from products.data_tools.backend.models.join import DataWarehouseJoin  # noqa: PLC0415
         from products.mcp_analytics.backend.facade.api import custom_harness_rules  # noqa: PLC0415
-        from products.warehouse_sources.backend.facade.models import (  # noqa: PLC0415
-            DataWarehouseTable,
-            ExternalDataSource,
-        )
+        from products.warehouse_sources.backend.facade.models import ExternalDataSource  # noqa: PLC0415
         from products.warehouse_sources.backend.facade.source_inputs import (  # noqa: PLC0415 - avoids the model import cycle
             SourceInputsStore,
         )
@@ -2493,27 +2629,7 @@ class Database(BaseModel):
         is_direct_query = connection_id is not None
 
         with timings.measure("feature_flags", emit_span=True):
-            is_managed_viewset_enabled = _cached_team_flag(
-                "managed-viewsets",
-                team,
-                lambda: feature_enabled_or_false(
-                    "managed-viewsets",
-                    str(team.uuid),
-                    groups={
-                        "organization": str(team.organization_id),
-                        "project": str(team.id),
-                    },
-                    group_properties={
-                        "organization": {
-                            "id": str(team.organization_id),
-                        },
-                        "project": {
-                            "id": str(team.id),
-                        },
-                    },
-                    send_feature_flag_events=False,
-                ),
-            )
+            is_managed_viewset_enabled = _is_managed_viewset_enabled(team)
 
             flag_calls = _resolve_flag_call_catalog(team, is_direct_query=is_direct_query)
 
@@ -2612,19 +2728,14 @@ class Database(BaseModel):
                         .select_related("table", "managed_viewset")
                     )
                     all_saved_queries = list(queryset)
-                    saved_queries = [
-                        sq
-                        for sq in all_saved_queries
-                        if (is_managed_viewset_enabled or sq.managed_viewset_id is None)
-                        and sq.engine.referenceable_from_clickhouse.available
-                    ]
+                    saved_queries = _referenceable_saved_queries(
+                        all_saved_queries, is_managed_viewset_enabled=is_managed_viewset_enabled
+                    )
 
         with timings.measure("endpoint_saved_query", emit_span=True):
             # Endpoint-origin rows are a subset of the non-deleted saved queries fetched above,
             # so derive them in memory instead of issuing a second per-request query.
-            endpoint_saved_queries: list[DataWarehouseSavedQuery] = [
-                sq for sq in all_saved_queries if sq.origin == DataWarehouseSavedQuery.Origin.ENDPOINT
-            ]
+            endpoint_saved_queries = _endpoint_saved_queries(all_saved_queries)
 
         with timings.measure("revenue_analytics_views", emit_span=True):
             revenue_views: list[RevenueAnalyticsBaseView] = []
@@ -2651,13 +2762,7 @@ class Database(BaseModel):
                 except Exception as e:
                     capture_exception(e)
 
-        # Materialized views store their backing table under the saved-query-specific S3 path.
-        # Exclude that private storage table so the view owns access control, even after a rename.
-        backing_table_ids = {
-            sq.table_id
-            for sq in (*all_saved_queries, *endpoint_saved_queries)
-            if sq.table_id is not None and sq.table is not None and sq.folder_path in sq.table.url_pattern
-        }
+        backing_table_ids = _backing_table_ids((*all_saved_queries, *endpoint_saved_queries))
 
         with timings.measure("data_warehouse_joins", emit_span=True):
             data_warehouse_joins = list(DataWarehouseJoin.objects.filter(team_id=team.pk).exclude(deleted=True))
@@ -2696,10 +2801,7 @@ class Database(BaseModel):
             else:
                 with timings.measure("select", emit_span=True):
                     tables_query = (
-                        # `queryable()` drops soft-deleted tables and orphans left by a soft-deleted
-                        # source, so an orphan can't shadow the live table sharing its name.
-                        DataWarehouseTable.raw_objects.filter(team_id=team.pk)
-                        .queryable()
+                        _catalog_tables_query(team.pk, backing_table_ids=backing_table_ids, connection_id=connection_id)
                         # created_by is not joined: the access-control creator check compares created_by_id.
                         # credential/external_data_source attached in bulk below, not joined per row; the
                         # access_method filter still joins the source for its WHERE without hydrating it.
@@ -2707,14 +2809,6 @@ class Database(BaseModel):
                         # name collisions resolve first-come-first-served when added to the table tree.
                         .order_by("-created_at")
                     )
-                    if backing_table_ids:
-                        tables_query = tables_query.exclude(id__in=backing_table_ids)
-                    if is_direct_query:
-                        tables_query = tables_query.filter(external_data_source_id=connection_id)
-                    else:
-                        tables_query = tables_query.exclude(
-                            external_data_source__access_method=ExternalDataSourceAccessMethod.DIRECT
-                        )
 
                     if schema_table_names and not is_direct_query and not modifiers.dataWarehouseEventsModifiers:
                         catalog = list(
