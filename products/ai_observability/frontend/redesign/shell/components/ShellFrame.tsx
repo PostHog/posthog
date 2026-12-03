@@ -2,6 +2,7 @@ import { LemonButton, LemonTabs } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
 
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
+import { cn } from 'lib/utils/css-classes'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
 
@@ -45,7 +46,7 @@ export function ShellFrame({
     const docsUrl = shellDocsUrl(location)
 
     return (
-        <SceneContent className={fillHeight ? 'min-h-0 flex-1' : undefined}>
+        <SceneContent className={cn('pb-4', fillHeight && 'min-h-0 flex-1')}>
             <SceneTitleSection
                 name={scene.name}
                 description={tab?.description ?? scene.description}
