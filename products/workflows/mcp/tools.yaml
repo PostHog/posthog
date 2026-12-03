@@ -560,11 +560,12 @@ tools:
             addressing blocks by path in the step's config.inputs.email.value.design.emailDocument.doc, which
             workflows-get returns when you pass that path in `expand`) to edit the email, and email_patch to change
             subject, preheader or recipients. After document ops the html and plain text are rendered server-side, so
-            the sent email always matches the design. Edits apply atomically: an invalid batch changes nothing. On an active workflow or one disabled
-            while active, edits stage a draft (composing with any staged graph edits) and nothing reaches real people
-            until workflows-publish. The updated workflow is returned without step inputs; read one back with
-            workflows-get. Prefer this over workflows-patch-graph update_action for email content - it's smaller to send
-            and keeps design and HTML in sync. For library templates use workflows-patch-email-template instead.
+            the sent email always matches the design. Edits apply atomically: an invalid batch changes nothing. On an
+            active workflow or one disabled while active, edits stage a draft (composing with any staged graph edits)
+            and nothing reaches real people until workflows-publish. The updated workflow is returned without step
+            inputs; read one back with workflows-get. Prefer this over workflows-patch-graph update_action for email
+            content - it's smaller to send and keeps design and HTML in sync. For library templates use
+            workflows-patch-email-template instead.
         response:
             exclude:
                 - actions.*.config.inputs
