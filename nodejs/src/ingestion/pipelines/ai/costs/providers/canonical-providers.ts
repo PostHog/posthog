@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-12-01 20:03:09 UTC
+// Generated at: 2026-12-02 20:02:57 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -15,6 +15,7 @@ export type CanonicalProvider =
     | 'amazon-bedrock'
     | 'amazon-bedrock-eu-west-1'
     | 'amazon-bedrock-global'
+    | 'amazon-bedrock-us'
     | 'amazon-bedrock-us-east-1'
     | 'amazon-bedrock-us-east-2'
     | 'amazon-bedrock-us-west-2'
@@ -84,12 +85,13 @@ export type CanonicalProvider =
     | 'featherless'
     | 'featherless-fp4'
     | 'featherless-fp8'
+    | 'featherless-mxfp4'
     | 'fireworks'
     | 'fireworks-fast'
     | 'fireworks-flex'
     | 'fireworks-spot'
     | 'fireworks-us'
-    | 'friendli'
+    | 'friendli-zdr'
     | 'google-ai-studio'
     | 'google-ai-studio-flex'
     | 'google-ai-studio-global'
@@ -107,6 +109,7 @@ export type CanonicalProvider =
     | 'inceptron-fp4'
     | 'inceptron-fp8'
     | 'inceptron-int4'
+    | 'inferact-vllm-mxfp8'
     | 'inferact-vllm-nvfp4'
     | 'inference-net-bf16'
     | 'inference-net-fast'
@@ -148,6 +151,7 @@ export type CanonicalProvider =
     | 'moonshotai-mxfp4'
     | 'morph-bf16'
     | 'morph-fast'
+    | 'morph-fp4'
     | 'morph-fp8'
     | 'morph-us'
     | 'near-ai'
@@ -161,7 +165,6 @@ export type CanonicalProvider =
     | 'nextbit-fp4'
     | 'nextbit-fp8'
     | 'nextbit-int4'
-    | 'novita-fp8'
     | 'nvidia'
     | 'nvidia-bf16'
     | 'nvidia-nvfp4'

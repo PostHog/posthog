@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
 import { buildToolResultPayload } from '@/lib/build-tool-result'
+import { CHART_DATA_PREAMBLE, CHART_LINK_LABEL } from '@/lib/time-series-chart-data'
 import { ExecuteSQLSchema } from '@/schema/tool-inputs'
 import { executeSqlHandler } from '@/tools/posthogAiTools/executeSql'
 import type { Context } from '@/tools/types'
@@ -75,6 +76,48 @@ describe('executeSqlHandler', () => {
                 structured && includeAppData ? { query, results: content } : undefined
             )
             expect(payload.structuredContent).toBeUndefined()
+        }
+    })
+
+    it.each([
+        [{}, 'https://us.posthog.com/project/2/sql?open_query=SELECT%20day%2C%20count()%20FROM%20signups'],
+        [{ connectionId: 'example-connection' }, undefined],
+        [{ filters: { filterTestAccounts: true } }, undefined],
+    ])('with %j, links the chart to the SQL editor: %s', async (extraParams, expectedUrl) => {
+        const content = 'day|count\n2026-11-10|5\n2026-11-11|7'
+        vi.stubGlobal(
+            'fetch',
+            vi.fn().mockResolvedValue(
+                new Response(
+                    JSON.stringify({
+                        success: true,
+                        content,
+                        structured_content: {
+                            query: { kind: 'HogQLQuery', query: 'SELECT day, count() FROM signups' },
+                        },
+                    })
+                )
+            )
+        )
+        const context = {
+            api: new ApiClient({ apiToken: 'phx_test', baseUrl: 'https://us.posthog.com' }),
+            stateManager: { getProjectId: vi.fn().mockResolvedValue(2) },
+        } as unknown as Context
+        const params = ExecuteSQLSchema.parse({ query: 'SELECT day, count() FROM signups;', ...extraParams })
+
+        const handlerResult = await executeSqlHandler(context, params)
+        const payload = buildToolResultPayload({
+            handlerResult,
+            toolName: 'execute-sql',
+            params,
+            appendTimeSeriesChartData: true,
+        })
+
+        const text = payload.content[0]!.text
+        expect(text).toContain(CHART_DATA_PREAMBLE)
+        expect(text.includes(CHART_LINK_LABEL)).toBe(expectedUrl !== undefined)
+        if (expectedUrl !== undefined) {
+            expect(text).toContain(`${CHART_LINK_LABEL} ${expectedUrl}\n\n${CHART_DATA_PREAMBLE}`)
         }
     })
 

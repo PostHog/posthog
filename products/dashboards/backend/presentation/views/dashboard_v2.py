@@ -98,9 +98,12 @@ class QueryBatchTimeSerializer(serializers.Serializer):
 
 
 class QueryBatchPropertySerializer(serializers.Serializer):
-    key = serializers.CharField(max_length=400, help_text="The property's name, such as `$browser`.")
+    key = serializers.CharField(
+        max_length=400, help_text="The property's name, such as `$browser`. For a cohort, the cohort's ID."
+    )
     type = serializers.ChoiceField(
-        choices=QueryBatchPropertyType.choices, help_text="Whether `key` is an event or a person property."
+        choices=QueryBatchPropertyType.choices,
+        help_text="Whether `key` is an event property, a person property, or a cohort the person is in.",
     )
     operator = serializers.CharField(
         max_length=40, help_text="A PostHog property operator, such as `exact`, `is_not` or `icontains`."
@@ -118,6 +121,17 @@ class QueryBatchPropertySerializer(serializers.Serializer):
             raise serializers.ValidationError(f"Unknown property operator: {value!r}.")
         return value
 
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs["type"] != QueryBatchPropertyType.COHORT:
+            return attrs
+        # Not `str.isdigit()`, which accepts characters such as "²" that `int()` rejects. 18 digits fit a bigint.
+        if not re.fullmatch(r"[0-9]{1,18}", attrs["key"]):
+            raise serializers.ValidationError({"key": "A cohort property's key is the cohort's ID."})
+        if attrs["operator"] not in (PropertyOperator.IN_, PropertyOperator.NOT_IN):
+            raise serializers.ValidationError({"operator": "A cohort property takes `in` or `not_in`."})
+        # Queries read a cohort filter as `{"key": "id", "value": <cohort id>}`.
+        return {"type": attrs["type"], "key": "id", "value": int(attrs["key"]), "operator": attrs["operator"]}
+
 
 class QueryBatchQuerySerializer(serializers.Serializer):
     target = QueryBatchTargetSerializer(help_text="What to run.")
@@ -132,7 +146,11 @@ class QueryBatchQuerySerializer(serializers.Serializer):
     variables = _JSONObjectField(
         required=False,
         allow_null=True,
-        help_text="SQL variable values by variable ID, as `/query` takes in `variables_override`.",
+        help_text=(
+            "Dashboard variables by name, as `{name: {values: [...], all?: true}}`. PromQL fills in `$name`, SQL reads `{variables.name}` as a value, and a query "
+            "node sets each SQL variable it declares with that `code_name`. Entries keyed by SQL variable ID, as "
+            "`/query` takes in `variables_override`, pass through as they are."
+        ),
     )
     interval = serializers.CharField(
         required=False,

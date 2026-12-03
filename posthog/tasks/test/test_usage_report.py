@@ -107,8 +107,7 @@ from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
-from products.replay_vision.backend.models.replay_scanner_sweep_state import ReplayScannerSweepState
+from products.replay_vision.backend.facade import testing as replay_vision_testing
 from products.signals.backend.facade.billing import TeamSignalsCredits
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
@@ -357,15 +356,12 @@ class TestUsageReport(APIBaseTest, ClickhouseTestMixin, ClickhouseDestroyTablesM
             )
 
             for name, enabled in [("Enabled scanner", True), ("Disabled scanner", False)]:
-                scanner = ReplayScanner.objects.create(
+                replay_vision_testing.create_scanner(
                     team=self.org_1_team_1,
                     name=name,
-                    scanner_type=ScannerType.MONITOR,
-                    model=ScannerModel.GEMINI_3_8_FLASH,
+                    scanner_config={},
                     enabled=enabled,
-                )
-                ReplayScannerSweepState.objects.unscoped().filter(pk=scanner.pk).update(
-                    estimated_monthly_observations=100
+                    estimated_monthly_observations=100,
                 )
 
             ErrorTrackingIssue.objects.create(team=self.org_1_team_1)

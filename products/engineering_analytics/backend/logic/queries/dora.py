@@ -21,13 +21,7 @@ from products.engineering_analytics.backend.facade.contracts import (
     LeadTimeBucket,
 )
 from products.engineering_analytics.backend.logic.delivery_scope import DeliveryScope
-from products.engineering_analytics.backend.logic.queries._buckets import (
-    Granularity,
-    bucket_expr,
-    normalize_bucket,
-    pick_granularity,
-    window_buckets,
-)
+from products.engineering_analytics.backend.logic.queries._buckets import Bucketing, Granularity, pick_granularity
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource, DeploySources, opt_float
 from products.engineering_analytics.backend.logic.queries._workflow_filters import (
     UNPAGED_SCAN_LIMIT,
@@ -537,18 +531,19 @@ def _query_deploy_outcomes(scan: _DoraScan) -> _DeployOutcomes:
 
 def _query_frequency_series(scan: _DoraScan, granularity: Granularity) -> list[DeploymentFrequencyBucket]:
     """Successful deployments per bucket across the window, oldest first, zero-filled."""
+    bucketing = Bucketing(date_from=scan.date_from, date_to=scan.date_to, granularity=granularity)
     sql = f"WITH {scan.deploys_cte} " + (
-        _FREQUENCY_SERIES_SELECT.replace("__BUCKET_FN__", bucket_expr(granularity, "first_success_at")).replace(
+        _FREQUENCY_SERIES_SELECT.replace("__BUCKET_FN__", bucketing.bucket_expr("first_success_at")).replace(
             "__DATE_TO_SUCCESS__", scan.date_to_filter("first_success_at")
         )
     )
     response = scan.run(sql, query_type="engineering_analytics.dora_frequency")
     count_by_bucket = {
-        normalize_bucket(bucket_start, granularity): int(count or 0) for bucket_start, count in response.results or []
+        bucketing.start_of(bucket_start): int(count or 0) for bucket_start, count in response.results or []
     }
     return [
         DeploymentFrequencyBucket(bucket_start=bucket, deployment_count=count_by_bucket.get(bucket, 0))
-        for bucket in window_buckets(scan.date_from, scan.date_to, granularity)
+        for bucket in bucketing.starts()
     ]
 
 
@@ -612,8 +607,9 @@ def _query_lead_time(
         .replace("__PR_SOURCE__", scan.curated.pr_source())
         .replace("__TEAM_FILTER__", team_filter)
     )
+    bucketing = Bucketing(date_from=scan.date_from, date_to=scan.date_to, granularity=granularity)
     series_sql = f"WITH {attribution_ctes} " + (
-        _LEAD_TIME_SERIES_SELECT.replace("__BUCKET_FN__", bucket_expr(granularity, "deployed_at")).replace(
+        _LEAD_TIME_SERIES_SELECT.replace("__BUCKET_FN__", bucketing.bucket_expr("deployed_at")).replace(
             "__DATE_TO_DEPLOYED__", scan.date_to_filter("deployed_at")
         )
     )
@@ -639,8 +635,8 @@ def _query_lead_time(
         attributed_cur,
         merged_cur,
     ) = headline.results[0] if headline.results else (0, 0, None, None, None, None, 0, 0)
-    stats_by_bucket = {normalize_bucket(row[0], granularity): row[1:] for row in (rows.results or [])}
-    buckets = window_buckets(scan.date_from, scan.date_to, granularity)
+    stats_by_bucket = {bucketing.start_of(row[0]): row[1:] for row in (rows.results or [])}
+    buckets = bucketing.starts()
     return _LeadTime(
         deployed_count=int(deployed_cur or 0),
         deployed_count_prev=int(deployed_prev or 0),

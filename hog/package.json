@@ -1,6 +1,6 @@
 {
     "name": "hog",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "private": true,
     "description": "hog, the PostHog command line. Successor to posthog-cli in cli/",
     "bin": {

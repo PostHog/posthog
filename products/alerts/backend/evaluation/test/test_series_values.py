@@ -13,6 +13,7 @@ from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from posthoganalytics.types import FeatureFlagResult
 from temporalio.converter import value_to_type
 from temporalio.exceptions import CancelledError
 
@@ -27,10 +28,10 @@ from products.alerts.backend.evaluation.dispatcher import check_alert_for_insigh
 from products.alerts.backend.evaluation.query_slot import QuerySlotFull
 from products.alerts.backend.evaluation.series_values_shadow import (
     SHADOW_COMPARISON_EVENT,
+    calculate_alert_trends,
     collecting_shadow_comparisons,
     compare_after_check,
     compare_precomputed_values,
-    compare_series_values_shadow,
 )
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts.backend.platform_series_values_shadow_detail import (
@@ -50,11 +51,13 @@ from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
+_SERVING = "products.product_analytics.backend.hogql_queries.trends.series_values_serving"
 _EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
+_COUNT = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
 _DAILY_SQL = {
     "kind": "HogQLQuery",
     "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
@@ -85,7 +88,7 @@ def _platform_check(
 def _trends_query(interval: str) -> dict[str, Any]:
     return {
         "kind": "TrendsQuery",
-        "series": [{"kind": "EventsNode", "event": "signed_up", "math": "total"}],
+        "series": [_COUNT],
         "interval": interval,
         "dateRange": {"date_from": "-7d" if interval == "day" else "-24h"},
     }
@@ -152,8 +155,16 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             ),
         )
 
-    def _enrolled(self) -> Any:
-        return patch(f"{_SHADOW}.posthoganalytics.feature_enabled", return_value=True)
+    @contextmanager
+    def _enrolled(self, *, shadow: bool = True, serving: tuple[str, ...] = ()) -> Iterator[None]:
+        serve = FeatureFlagResult.from_value_and_payload(
+            "series-values-serve", "trusted" if serving else False, {"kinds": list(serving), "settled_hours": 1}
+        )
+        with (
+            patch(f"{_SERVING}.posthoganalytics.feature_enabled", return_value=shadow),
+            patch(f"{_SERVING}.posthoganalytics.get_feature_flag_result", return_value=serve),
+        ):
+            yield
 
     def _jobs(self) -> int:
         return PreaggregationJob.objects.filter(team_id=self.team.pk).count()
@@ -192,6 +203,21 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             {"team_id": self.team.pk},
         )
         return {row[0] for row in rows}
+
+    def _add_to_stored_day(self, value: int) -> None:
+        job = PreaggregationJob.objects.get(
+            team_id=self.team.pk,
+            time_range_start__lte="2024-01-14T00:00:00Z",
+            time_range_end__gt="2024-01-14T00:00:00Z",
+        )
+        sync_execute(
+            """
+            INSERT INTO sharded_series_values_preaggregated
+                (team_id, job_id, time_window_start, time_window_end, series_key, value)
+            VALUES (%(team_id)s, %(job_id)s, '2024-01-14 10:00:00', '2024-01-14 11:00:00', '', %(value)s)
+            """,
+            {"team_id": self.team.pk, "job_id": str(job.id), "value": value},
+        )
 
     def _shadowed_check(self, alert: AlertConfiguration) -> tuple[Any, dict[str, Any]]:
         with self._enrolled(), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
@@ -238,24 +264,63 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         alert = self._alert(detector=detector)
         live = check_alert_for_insight(alert)
         self._shadowed_check(alert)
-        job = PreaggregationJob.objects.get(
-            team_id=self.team.pk,
-            time_range_start__lte="2024-01-14T00:00:00Z",
-            time_range_end__gt="2024-01-14T00:00:00Z",
-        )
-        sync_execute(
-            """
-            INSERT INTO sharded_series_values_preaggregated
-                (team_id, job_id, time_window_start, time_window_end, series_key, value)
-            VALUES (%(team_id)s, %(job_id)s, '2024-01-14 10:00:00', '2024-01-14 11:00:00', '', 1)
-            """,
-            {"team_id": self.team.pk, "job_id": str(job.id)},
-        )
+        self._add_to_stored_day(1)
 
         shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
         assert (properties["outcome"], properties["max_abs_difference"]) == ("mismatch", 1.0)
+
+    @parameterized.expand(
+        [
+            ("threshold", None, ("event_name",), 203, [("served", None)]),
+            ("detector", _THRESHOLD_DETECTOR, ("event_name",), 203, [("served", None)]),
+            ("kind_not_trusted", None, ("event_property_filters",), 3, [("mismatch", "not_trusted")]),
+        ]
+    )
+    def test_stored_values_decide_the_check_only_for_a_trusted_kind(
+        self,
+        _name: str,
+        detector: dict[str, Any] | None,
+        serving: tuple[str, ...],
+        value: int,
+        recorded: list[tuple[str, str | None]],
+    ) -> None:
+        alert = self._alert(detector=detector)
+        self._shadowed_check(alert)
+        self._add_to_stored_day(200)
+
+        with self._enrolled(serving=serving), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
+            checked = _platform_check(alert)
+
+        assert (checked.value, bool(checked.breaches)) == (value, value > 100)
+        assert [(event["outcome"], event["not_served_reason"]) for event in _shadow_events(capture)] == recorded
+
+    def test_a_check_is_not_run_again_on_events_once_its_attempt_is_out_of_time(self) -> None:
+        alert = self._alert(detector=None)
+        replayed = ServerException("slow", code=159)
+        replayed.served_from_query_failure_cache = True
+        runs: list[int] = []
+
+        def calculate() -> InsightResult:
+            runs.append(len(runs))
+            raise replayed
+
+        with (
+            self._enrolled(serving=("event_name",)),
+            patch(f"{_SHADOW}.attempt_outlasts", return_value=False),
+            collecting_shadow_comparisons(),
+            self.assertRaises(CancelledError),
+        ):
+            calculate_alert_trends(
+                alert,
+                TrendsQuery.model_validate(_trends_query("day")),
+                None,
+                alert_kind="threshold",
+                calculate=calculate,
+            )
+
+        assert runs == [0]
 
     @parameterized.expand(
         [("preparing_the_request", "payload_bytes"), ("reading_stored_values", "precomputed_series_values")]
@@ -381,19 +446,27 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert (properties["outcome"], properties["reason"]) == ("unavailable", "no_query_slot")
         assert self._jobs() == 0
 
-    def test_a_result_with_several_series_is_not_compared(self) -> None:
-        count = {"kind": "EventsNode", "event": "signed_up", "math": "total"}
+    @parameterized.expand(
+        [
+            ("several_series", {"series": [_COUNT, {**_COUNT, "event": "other"}]}, 1, "unavailable", "multiple_series"),
+            ("compare", {"compareFilter": {"compare": True}}, 0, "unavailable", "compare"),
+            ("all_time_insight_narrowed_by_the_alert", {"dateRange": {"date_from": "all"}}, 0, "match", None),
+        ]
+    )
+    def test_the_query_the_check_runs_decides_whether_it_is_compared(
+        self, _name: str, overrides: dict[str, Any], series_index: int, outcome: str, reason: str | None
+    ) -> None:
         alert = self._alert_on(
-            {**_trends_query("day"), "series": [count, {**count, "event": "other"}]},
-            {"type": "TrendsAlertConfig", "series_index": 1},
+            {**_trends_query("day"), **overrides},
+            {"type": "TrendsAlertConfig", "series_index": series_index},
             detector=None,
             calculation_interval="daily",
         )
 
         _, properties = self._shadowed_check(alert)
 
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "multiple_series")
-        assert self._jobs() == 0
+        assert (properties["outcome"], properties["reason"]) == (outcome, reason)
+        assert (self._jobs() > 0) is (outcome == "match")
 
     @parameterized.expand(
         [
@@ -435,12 +508,14 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         with self._enrolled(), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
             with collecting_shadow_comparisons() as requested:
-                compare_series_values_shadow(
+                calculate_alert_trends(
                     alert,
                     TrendsQuery.model_validate(_trends_query("day")),
                     None,
-                    InsightResult(result=live, last_refresh=None, cache_key=None, is_cached=is_cached, timezone=None),
                     alert_kind="threshold",
+                    calculate=lambda: InsightResult(
+                        result=live, last_refresh=None, cache_key=None, is_cached=is_cached, timezone=None
+                    ),
                 )
             deferred = [comparison.deferred(live_duration_ms=_LIVE_DURATION_MS) for comparison in requested]
 
@@ -462,7 +537,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         live = check_alert_for_insight(alert)
 
         with (
-            patch(f"{_SHADOW}.posthoganalytics.feature_enabled", **flag),
+            patch(f"{_SERVING}.posthoganalytics.feature_enabled", **flag),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
         ):
             checked = _platform_check(alert)
@@ -485,7 +560,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         live = check_alert_for_insight(alert)
 
         with (
-            patch(f"{_SHADOW}.posthoganalytics.feature_enabled", return_value=enrolled),
+            patch(f"{_SERVING}.posthoganalytics.feature_enabled", return_value=enrolled),
             patch(f"{_SHADOW}.posthoganalytics.capture") as capture,
         ):
             checked = _platform_check(alert)
@@ -519,7 +594,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         with (
             patch(
-                f"{_SHADOW}.posthoganalytics.feature_enabled",
+                f"{_SERVING}.posthoganalytics.feature_enabled",
                 side_effect=CancelledError() if cancelled_in == "feature_enabled" else None,
                 return_value=True,
             ),
@@ -550,6 +625,32 @@ class TestComparePrecomputedValues(SimpleTestCase):
             comparison.buckets_missing,
             comparison.max_abs_difference,
         ) == (outcome, 1, 1, max_abs_difference)
+
+    @parameterized.expand(
+        [
+            ("late_events_on_an_older_day", [6, 2, 3], 3, (1, 0, 1.0, 1 / 6, 48)),
+            ("stored_above_a_live_zero_on_the_newest_day", [6, 2, 0], 2, (2, 1, 2.0, 2.0, 0)),
+            ("age_counted_from_a_newer_live_day_without_a_stored_value", [6, 2, 3, 4], 3, (1, 0, 1.0, 1 / 6, 72)),
+        ]
+    )
+    def test_a_mismatch_records_the_size_and_age_of_its_differences(
+        self, _name: str, live_values: list[int], stored_newest: int, expected: tuple[int, int, float, float, int]
+    ) -> None:
+        precomputed = PrecomputedSeriesValues(
+            values={datetime(2024, 1, 13): 5, datetime(2024, 1, 14): 2, datetime(2024, 1, 15): stored_newest}
+        )
+        live = [{"days": [f"2024-01-{13 + day}" for day in range(len(live_values))], "data": live_values}]
+
+        comparison = compare_precomputed_values(precomputed, live)
+
+        assert comparison.outcome == "mismatch"
+        assert (
+            comparison.buckets_differing,
+            comparison.buckets_live_below_stored,
+            comparison.max_abs_difference,
+            comparison.max_rel_difference,
+            comparison.newest_difference_hours_back,
+        ) == expected
 
     @parameterized.expand(
         [

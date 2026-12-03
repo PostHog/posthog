@@ -2408,18 +2408,23 @@ class BatchQueue:
         *,
         job_id: str,
         reason: str,
+        exclude_sync_types: list[str] | None = None,
     ) -> int:
         """Mark every non-terminal batch of a job as failed, across all its runs.
 
         Takeover uses this before force-failing the job: leftover claimable
         batches would otherwise load after the takeover and stale-overwrite
         newer data or flip the FAILED job back to COMPLETED via the final batch.
+
+        ``exclude_sync_types`` leaves batches of those sync types for the loader to decide.
         """
+        scope_sql, scope_params = sync_type_scope_sql(exclude_sync_types=exclude_sync_types)
         cursor = conn.execute(
-            _bulk_fail_dual_write_sql("b.job_id = %(job_id)s"),
+            _bulk_fail_dual_write_sql(f"b.job_id = %(job_id)s {scope_sql}"),
             {
                 "job_id": job_id,
                 "error_response": json.dumps({"error": reason}),
+                **scope_params,
             },
         )
         return cursor.rowcount or 0
@@ -2455,7 +2460,7 @@ class BatchQueue:
         ``spare_runs_with_progress=False`` drops the sparing rule. Pass it when the
         incoming run overwrites the table regardless, which is a fresh non-resume
         ``full_refresh``: its batch 0 writes with ``mode="overwrite"`` (``should_overwrite_table``
-        in ``load/processor.py``, applied in the full_refresh branch of ``core/delta/writer.py``),
+        in ``load/batch_write.py``, applied in the full_refresh branch of ``core/delta/writer.py``),
         so every row an older attempt loaded is discarded the moment this run starts. Sparing
         those runs protects nothing, and leaves their batches to drain through the serial
         per-(team, schema) gate — holding the queue head for hours to write data that has

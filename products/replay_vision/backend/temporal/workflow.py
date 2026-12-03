@@ -15,12 +15,10 @@ from temporalio.workflow import ParentClosePolicy
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.errors import MAX_ERROR_MESSAGE_CHARS, truncate_for_temporal_payload, unwrap_temporal_cause
 from posthog.temporal.common.search_attributes import POSTHOG_SESSION_RECORDING_ID_KEY, POSTHOG_TEAM_ID_KEY
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    BumpStuckCounterInput,
-    bump_stuck_counter_activity,
-)
-from posthog.temporal.session_replay.rasterize_recording.types import (
+
+from products.session_replay.backend.facade.contracts import (
     RASTERIZE_WORKFLOW_SINGLE_ATTEMPT_TIMEOUT,
+    BumpStuckCounterInput,
     RasterizeRecordingInputs,
 )
 
@@ -28,7 +26,9 @@ with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
+from products.replay_vision.backend.error_kinds import encode_error_reason
 from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.temporal.activities.bump_stuck_counter import bump_stuck_counter_activity
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import call_scanner_provider_activity
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
@@ -151,15 +151,15 @@ _RASTERIZER_INFRA_TRANSIENT_TYPES = frozenset(
 )
 
 
-def _activity_timeout_kind(e: BaseException) -> str | None:
+def _activity_timeout_kind(e: BaseException) -> FailureKind | None:
     """Map an activity start-to-close/heartbeat timeout onto whichever side ran out of time."""
     if not isinstance(e, ActivityError) or not isinstance(e.cause, TemporalTimeoutError):
         return None
     if e.activity_type in _PROVIDER_TIMEOUT_ACTIVITY_TYPES:
-        return FailureKind.PROVIDER_TRANSIENT.value
+        return FailureKind.PROVIDER_TRANSIENT
     # Every other activity here talks to our own dependencies (ClickHouse, Postgres, Redis, object storage). A
     # timeout against those is capacity, so it recovers on a retry; `internal_error` would send the user to support.
-    return FailureKind.INFRA_TRANSIENT.value
+    return FailureKind.INFRA_TRANSIENT
 
 
 def _failure_type(e: BaseException) -> str | None:
@@ -198,11 +198,6 @@ def _normalized_rasterizer_infra_message(code: str) -> str:
     the message on the code collapses those variants back into a single issue.
     """
     return f"rasterizer could not reach a PostHog dependency ({code})"
-
-
-def _encode_reason(kind: str, message: str) -> str:
-    """`kind:message` — the frontend splits on the first colon to render the kind as a badge."""
-    return f"{kind}:{message}"
 
 
 def _rasterizer_workflow_id(inputs: ApplyScannerInputs) -> str:
@@ -358,7 +353,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 failure_kind = (
                     _extract_kind_for_type(e, SCANNER_FAILURE_ERROR_TYPE)
                     or _activity_timeout_kind(e)
-                    or FailureKind.INTERNAL_ERROR.value
+                    or FailureKind.INTERNAL_ERROR
                 )
                 await self._mark_failed(observation_id, scanner_type, failure_kind, _root_cause_message(e))
             raise
@@ -432,8 +427,11 @@ class ApplyScannerWorkflow(PostHogWorkflow):
                 # quarantine threshold. Bump from here instead; the child's own bump covers every
                 # failure that surfaces as an exception.
                 try:
+                    # Histories from before the move scheduled session_replay's activity under its own name.
                     await wf.execute_activity(
-                        bump_stuck_counter_activity,
+                        bump_stuck_counter_activity
+                        if wf.patched("replay-vision-own-stuck-counter-activity-2026-12")
+                        else "bump_stuck_counter_activity",
                         BumpStuckCounterInput(team_id=inputs.team_id, session_id=inputs.session_id),
                         start_to_close_timeout=dt.timedelta(seconds=10),
                         retry_policy=common.RetryPolicy(maximum_attempts=2),
@@ -484,7 +482,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             MarkObservationFailedInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
@@ -497,7 +495,7 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             MarkObservationIneligibleInputs(
                 observation_id=observation_id,
                 scanner_type=scanner_type,
-                error_reason=_encode_reason(kind, message),
+                error_reason=encode_error_reason(kind, message),
             ),
             start_to_close_timeout=dt.timedelta(seconds=30),
             schedule_to_close_timeout=STATE_ACTIVITY_SCHEDULE_TO_CLOSE,
