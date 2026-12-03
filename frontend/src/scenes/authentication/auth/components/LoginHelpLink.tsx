@@ -19,7 +19,7 @@ export function LoginHelpLink(): JSX.Element | null {
     }
 
     return (
-        <p className="mt-5 mb-0 text-sm text-secondary text-center">
+        <p className="mt-6 mb-0 text-sm text-secondary text-center">
             <span>Can't log in?</span>{' '}
             <Link
                 data-attr="login-help-contact-support"

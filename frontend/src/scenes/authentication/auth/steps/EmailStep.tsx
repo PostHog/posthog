@@ -35,13 +35,7 @@ export function EmailStep(): JSX.Element {
 
     return (
         <AuthSceneCard
-            footer={
-                step === 'signup_credentials' ? (
-                    <CreateAccountTerms />
-                ) : step === 'login' || entry === 'login' ? (
-                    <LoginHelpLink />
-                ) : undefined
-            }
+            footer={step === 'signup_credentials' ? <CreateAccountTerms /> : undefined}
             showPendingConnection
         >
             <EmailStepTitle />
@@ -78,6 +72,7 @@ export function EmailStep(): JSX.Element {
             </form>
             {step === 'login' && <LoginSignupLink />}
             <EmailStepSocialButtons />
+            {(step === 'login' || entry === 'login') && <LoginHelpLink />}
             <JoinOrganizationHint />
         </AuthSceneCard>
     )
