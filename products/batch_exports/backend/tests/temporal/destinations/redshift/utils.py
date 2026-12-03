@@ -8,11 +8,11 @@ import collections.abc
 from psycopg import sql
 
 from posthog.models.integration import Integration
+from posthog.storage.customer_s3 import AWSCredentials
 from posthog.temporal.common.clickhouse import ClickHouseClient
 
 from products.batch_exports.backend.service import (
     AnyBatchExportModel,
-    AWSCredentials,
     BackfillDetails,
     BatchExportEventsCustomModel,
     BatchExportEventsModel,

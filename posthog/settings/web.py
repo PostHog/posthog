@@ -54,6 +54,7 @@ PRODUCTS_APPS = [
     "products.stamphog.backend.apps.StamphogConfig",
     "products.knowledge_writer.backend.apps.KnowledgeWriterConfig",
     "products.highlights.backend.apps.HighlightsConfig",
+    "products.board_specs.backend.apps.BoardSpecsConfig",
     "products.today.backend.apps.TodayConfig",
     "products.ui_customization.backend.apps.UiCustomizationConfig",
     "products.links.backend.apps.LinksConfig",
@@ -123,7 +124,7 @@ PRODUCTS_APPS = [
     "products.batch_exports.backend.apps.BatchExportsConfig",
     "products.engineering_analytics.backend.apps.EngineeringAnalyticsConfig",
     "products.managed_migrations.backend.apps.ManagedMigrationsConfig",
-    "products.replay.backend.apps.ReplayConfig",
+    "products.session_replay.backend.apps.ReplayConfig",
     "products.cohorts.backend.apps.CohortsConfig",
     "products.growth.backend.apps.GrowthConfig",
     "products.reminders.backend.apps.RemindersConfig",
@@ -687,7 +688,7 @@ SPECTACULAR_SETTINGS = {
             # Matches Subscription frequency (daily/weekly/monthly).
             "RecurrenceIntervalEnum": "products.reminders.backend.models.reminder.Reminder.RecurrenceInterval",
             # Matches the messaging email channel setup provider list.
-            "ScannerProviderEnum": "products.replay_vision.backend.models.replay_scanner.ScannerProvider",
+            "ScannerProviderEnum": "products.replay_vision.backend.facade.enums.ScannerProvider.choices",
             # Matches replay_vision's VisionAlertState.
             "LogsAlertConfigurationStateEnum": "products.logs.backend.models.LogsAlertConfiguration.State",
             # Matches the shared alerts skeleton's PlatformAlert.State.
@@ -1727,5 +1728,16 @@ WEB_ANALYTICS_SESSION_ID_SET_TEAM_IDS: list[int] = [
 # header, so those consumers must reconnect from their onerror handler.
 # 0 rejects every stream (emergency lever).
 SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env("SSE_MAX_CONCURRENT_STREAMS_PER_PROCESS", 500, type_cast=int)
+# The maximum number of AI blob downloads one worker process streams concurrently, and how many
+# of them one project may hold. Above either limit, the endpoint returns 503 with a Retry-After.
+AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS = get_from_env(
+    "AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS", 64, type_cast=int
+)
+AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT = get_from_env(
+    "AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT", 16, type_cast=int
+)
+# Threads that read and close AI blob streams. They are separate from the event loop's default
+# executor, so slow blob reads cannot starve other sync_to_async work in the process.
+AI_BLOB_STREAM_THREADS = get_from_env("AI_BLOB_STREAM_THREADS", 16, type_cast=int)
 
 CONTEXT_SELECTION_TIMEOUT_SECONDS = 8.0

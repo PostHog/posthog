@@ -153,6 +153,7 @@ class TestE2EProvisioningFlow(StripeProvisioningTestBase):
             "scopes": ["query:read", "project:read"],
             "expires_at": (timezone.now() + timedelta(minutes=10)).isoformat(),
             "orchestrator": {"type": "stripe", "stripe": {"account": "acct_e2e_existing"}},
+            "kyc": {"verified_fields": ["email"]},
         }
         res = self._post_signed(f"{BASE_PATH}/provisioning/account_requests", data=account_request)
         assert res.status_code == 200

@@ -12,8 +12,11 @@ TREE = {
     ".depot/workflows/ci-backend.yml": "steps:\n  - uses: ./.depot/actions/setup-uv\n  - uses: './.github/actions/pnpm-install'\n",
     ".github/actions/setup-uv/action.yml": "name: uv\n",
     ".depot/actions/setup-uv/action.yml": "name: uv\n",
-    ".github/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n",
-    ".depot/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - restore\n  - install\n  - save\n",
+    ".github/actions/pnpm-install/action.yml": "name: pnpm\nsteps:\n  - uses: actions/cache/restore@v1\n  - install\n",
+    ".depot/actions/pnpm-install/action.yml": (
+        "name: pnpm\nsteps:\n  - uses: actions/cache/restore@v1\n  - install\n  - uses: actions/cache/save@v1 # v1.0.0\n"
+        "  - uses: depot/setup-action@v3\n"
+    ),
     ".github/actions/semgrep-ci/action.yml": "name: not used by depot\n",
     ".github/actions/twin-steps/action.yml": "- name: verify\n  echo ready\n  echo done\n- name: log\n  echo ready\n  echo done\n",
     ".depot/actions/twin-steps/action.yml": (
@@ -26,6 +29,12 @@ def _prepend(root: Path, line: str, *relatives: str) -> None:
     for relative in relatives:
         path = root / relative
         path.write_text(line + path.read_text())
+
+
+def _replace(root: Path, old: str, new: str, *relatives: str) -> None:
+    for relative in relatives:
+        path = root / relative
+        path.write_text(path.read_text().replace(old, new))
 
 
 def _drift_mirror_used_through_parent_dir(root: Path) -> None:
@@ -59,6 +68,36 @@ class TestMirrorViolations:
                 id="change-ported-to-both-copies-of-delta-mirror",
             ),
             pytest.param(
+                lambda root: _replace(
+                    root,
+                    "@v1",
+                    "@v2",
+                    ".github/actions/pnpm-install/action.yml",
+                    ".depot/actions/pnpm-install/action.yml",
+                ),
+                None,
+                id="pin-in-delta-line-bumped-in-both-copies",
+            ),
+            pytest.param(
+                lambda root: _replace(root, "save@v1", "save@v2", ".depot/actions/pnpm-install/action.yml"),
+                "actions/cache has more than one pin across .github/actions/pnpm-install/ and .depot/actions/pnpm-install/",
+                id="pin-bumped-in-one-copy",
+            ),
+            pytest.param(
+                lambda root: _replace(
+                    root, "actions/cache/save@v1", "Actions/cache/save@v2", ".depot/actions/pnpm-install/action.yml"
+                ),
+                "actions/cache has more than one pin across",
+                id="pin-bumped-in-one-copy-with-other-case",
+            ),
+            pytest.param(
+                lambda root: _replace(
+                    root, "setup-action@v3", "setup-action@v4", ".depot/actions/pnpm-install/action.yml"
+                ),
+                ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
+                id="pin-only-in-mirror-changes",
+            ),
+            pytest.param(
                 lambda root: _prepend(root, "# edit\n", ".github/actions/setup-uv/action.yml"),
                 ".depot/actions/setup-uv/ differs from .github/actions/setup-uv/ and has no recorded delta",
                 id="exact-mirror-drifts",
@@ -80,7 +119,7 @@ class TestMirrorViolations:
             ),
             pytest.param(
                 lambda root: (root / ".depot/actions/pnpm-install/action.yml").write_text(
-                    "name: pnpm\nsteps:\n  - restore\n  - save\n  - install\n"
+                    "name: pnpm\nsteps:\n  - uses: actions/cache/restore@v1\n  - uses: actions/cache/save@v1 # v1.0.0\n  - install\n"
                 ),
                 ".depot/actions/pnpm-install/ differs from .github/actions/pnpm-install/ by more than",
                 id="delta-line-moves",
