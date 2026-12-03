@@ -240,7 +240,8 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
         const pinoSerializesError = depth === 1 && key === 'err' && errorLike && !hasEnumerableToJSON(value)
         const toJSON = serialized || pinoSerializesError ? undefined : (value as { toJSON?: unknown }).toJSON
         if (typeof toJSON === 'function') {
-            return walk(key, toJSON.call(value, key), depth, ancestors, true)
+            // Pino stringifies each top-level field on its own, so their `toJSON` gets an empty key, as from JSON.stringify.
+            return walk(key, toJSON.call(value, depth === 1 ? '' : key), depth, ancestors, true)
         }
         ancestors.add(value)
         try {
@@ -249,7 +250,7 @@ const walk = (key: string, value: unknown, depth: number, ancestors: WeakSet<obj
                 const items: unknown[] = new Array(value.length)
                 for (let index = 0; index < value.length; index++) {
                     if (index in value) {
-                        items[index] = walk('', value[index], depth + 1, ancestors)
+                        items[index] = walk(String(index), value[index], depth + 1, ancestors)
                     }
                 }
                 return items

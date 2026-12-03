@@ -126,6 +126,7 @@ describe('Logger', () => {
                 }),
                 note: { message: 'saved', constructor: 'https://u:fake-pw@example.com' },
                 key: `sk-${'a'.repeat(9_000_000)}`,
+                keyed: { toJSON: (key: string) => (key === '' ? 'top level' : `nested under ${key}`) },
             })
         )
         const logged = records()
@@ -135,8 +136,10 @@ describe('Logger', () => {
                 msg: '[TEST] fetch failed for https://example.com/a?token=[REDACTED]',
                 err: expect.objectContaining({
                     type: 'RequestError',
-                    message: expect.stringContaining('boom https://example.com'),
-                    stack: expect.stringMatching(/^Error: boom https:\/\/example\.com\n/),
+                    message: 'boom https://example.com: inner https://example.com',
+                    stack: expect.stringMatching(
+                        /^Error: boom https:\/\/example\.com\n[^]*\ncaused by: Error: inner https:\/\/example\.com\n/
+                    ),
                     config: { headers: { authorization: '[REDACTED]' } },
                 }),
                 loop: { url: 'https://example.com/h?token=[REDACTED]', self: '[Circular]', again: '[Circular]' },
@@ -154,6 +157,7 @@ describe('Logger', () => {
                 filtered: ['https://example.com/i?token=[REDACTED]'],
                 note: { message: 'saved', constructor: 'https://example.com' },
                 key: '[REDACTED]',
+                keyed: 'top level',
             }),
         ])
     })
