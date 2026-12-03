@@ -36,6 +36,15 @@ function translatePagination(params: Record<string, unknown>): Record<string, un
     return forwarded
 }
 
+// The old routes answered with a bare cursor in `next`, and callers pass that value back as `after`. The time-series
+// routes answer with the whole next-page URL, so the alias returns only its cursor to keep page 2 reachable.
+function legacyCursor(next: unknown): unknown {
+    if (typeof next !== 'string' || !URL.canParse(next)) {
+        return next
+    }
+    return new URL(next).searchParams.get('cursor') ?? next
+}
+
 function makeAlias(oldName: string, newName: string): () => ToolBase<ZodObjectAny> {
     return (): ToolBase<ZodObjectAny> => {
         const inner = GENERATED_TOOLS[newName]!()
@@ -44,9 +53,10 @@ function makeAlias(oldName: string, newName: string): () => ToolBase<ZodObjectAn
             name: oldName,
             schema: (inner.schema as z.ZodObject<z.ZodRawShape>).extend(LEGACY_PAGINATION),
             handler: async (context: Context, params: z.infer<ZodObjectAny>) => {
-                const result = await inner.handler(context, translatePagination(params))
+                const result = (await inner.handler(context, translatePagination(params))) as { next?: unknown }
                 // Spreading the result would drop the non-enumerable markers that fence project names as data, so
-                // the notice goes onto the same object.
+                // the cursor and the notice go onto the same object.
+                result.next = legacyCursor(result.next)
                 Object.defineProperty(result, '_deprecation_notice', {
                     value: `${oldName} is deprecated. Call ${newName} directly next time, with limit and cursor in place of page_size and after. This alias will be removed.`,
                     enumerable: true,
