@@ -133,7 +133,7 @@ const HogFlowStepConfigs: Partial<{
         icon: () => <IconFlask />,
         color: (_, isDarkModeOn) => (isDarkModeOn ? '#D6247B' : '#9a004d'),
         getPreviews: (action) => {
-            const [control, challenger] = 'arms' in action.config ? action.config.arms : []
+            const [control, challenger] = 'experiment_id' in action.config ? [] : action.config.arms
             const split = control && challenger ? `${control.weight}/${challenger.weight}` : 'A/B test'
             return [{ label: challenger?.holdout ? `${split} · holdout` : split }]
         },

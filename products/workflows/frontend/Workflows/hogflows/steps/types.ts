@@ -75,6 +75,8 @@ const AB_TEST_DRAFT_CONFIG = z
 const AB_TEST_PUBLISHED_CONFIG = z.object({
     experiment_id: z.number().int().positive(),
     holdout: z.boolean().optional(),
+    // The split as published, kept as a record: a ship changes the experiment's flag, not this.
+    arms: z.array(z.object({ weight: z.number(), holdout: z.boolean().optional() })).optional(),
 })
 
 export type ABTestDraftConfig = z.infer<typeof AB_TEST_DRAFT_CONFIG>

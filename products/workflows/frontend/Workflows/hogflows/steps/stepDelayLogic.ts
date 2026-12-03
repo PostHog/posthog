@@ -208,10 +208,6 @@ export interface stepDelayLogicActions {
                   type: 'schedule'
               }
             | {
-                  experiment_id: number
-                  holdout?: boolean | undefined
-              }
-            | {
                   filters: {
                       all_roles_unassigned?: boolean | undefined
                       assigned_to_user_ids?: number[] | undefined
@@ -295,6 +291,16 @@ export interface stepDelayLogicActions {
                         }
                       | undefined
                   max_delay_duration?: string | undefined
+              }
+            | {
+                  arms?:
+                      | {
+                            holdout?: boolean | undefined
+                            weight: number
+                        }[]
+                      | undefined
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   inputs: {
@@ -571,9 +577,6 @@ export interface stepDelayLogicActions {
                   }[]
               }
             | {
-                  experiment_id: number
-              }
-            | {
                   reason?: string | undefined
               }
             | {
@@ -581,6 +584,10 @@ export interface stepDelayLogicActions {
               }
             | {
                   type: 'schedule'
+              }
+            | {
+                  experiment_id: number
+                  holdout?: boolean | undefined
               }
             | {
                   filters: {

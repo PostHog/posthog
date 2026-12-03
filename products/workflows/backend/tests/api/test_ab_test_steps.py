@@ -273,6 +273,7 @@ class TestABTestSteps(APIBaseTest):
         variants = experiment.feature_flag.filters["multivariate"]["variants"]
         assert config == {
             "experiment_id": experiment.id,
+            "arms": [{"weight": 50}, {"weight": 50}],
             "metrics_hash": ab_test_metrics_hash(experiment.metrics or [], experiment.metrics_secondary or []),
         }
         assert (

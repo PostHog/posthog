@@ -27,7 +27,7 @@ export function abTestArmLabel(action: Extract<HogFlowAction, { type: 'ab_test' 
     if (index === 0) {
         return 'Control'
     }
-    const holdout = 'arms' in action.config ? action.config.arms[1].holdout : action.config.holdout
+    const holdout = 'experiment_id' in action.config ? action.config.holdout : action.config.arms[1].holdout
     return holdout ? 'Holdout' : 'Challenger'
 }
 
