@@ -1,5 +1,5 @@
 [package]
-name = "ingestion-framework"
+name = "ingestion-framework-node-port"
 version = "0.1.0"
 edition = "2021"
 description = "Rust port of the Node ingestion pipeline framework (nodejs/src/ingestion/framework)"

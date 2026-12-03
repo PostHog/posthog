@@ -3,11 +3,11 @@ mod common;
 use std::collections::HashMap;
 
 use common::{collect_chunks, consume_all_within, items, shared, sleep_ms};
-use ingestion_framework::{new_chunk_pipeline, ok, step};
+use ingestion_framework_node_port::{new_chunk_pipeline, ok, step};
 
 type Event = (&'static str, i64);
 
-fn events(list: &[Event]) -> Vec<ingestion_framework::OkResultWithContext<Event, ()>> {
+fn events(list: &[Event]) -> Vec<ingestion_framework_node_port::OkResultWithContext<Event, ()>> {
     items(list.iter().copied())
 }
 
