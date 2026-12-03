@@ -49,7 +49,7 @@ from posthog.ip_restrictions import (
 )
 from posthog.models import Organization, OrganizationIPRestrictions, User
 from posthog.models.activity_logging.model_activity import ImpersonatedContext
-from posthog.models.organization import OrganizationMembership
+from posthog.models.organization import OrganizationMembership, exclusive_membership_conflict
 from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_external_project_link import OrganizationExternalProjectLink
 from posthog.models.tagged_item import TaggedItem
@@ -329,6 +329,7 @@ class OrganizationSerializer(
             "customer_id",
             "enforce_2fa",
             "enforce_verified_domains",
+            "enforce_exclusive_membership",
             "members_can_invite",
             "members_can_create_projects",
             "members_can_use_personal_api_keys",
@@ -404,6 +405,8 @@ class OrganizationSerializer(
         user = self.context["request"].user
         if not user.is_human:
             raise exceptions.PermissionDenied("This account can't create organizations.")
+        if conflict := exclusive_membership_conflict(user.id, None):
+            raise exceptions.PermissionDenied(conflict.message)
         ip_restrictions = validated_data.pop("ip_restrictions", None)
         ip_restrictions_enabled = validated_data.pop("ip_restrictions_enabled", None)
         with transaction.atomic():
@@ -662,6 +665,17 @@ class OrganizationSerializer(
                     "You must upgrade your plan to configure personal API key permissions.",
                     code="payment_required",
                 )
+        return value
+
+    def validate_enforce_exclusive_membership(self, value: bool) -> bool:
+        turning_on = value and not (self.instance and self.instance.enforce_exclusive_membership)
+        if turning_on and not (
+            self.instance and self.instance.is_feature_available(AvailableFeature.MEMBER_GOVERNANCE)
+        ):
+            raise serializers.ValidationError(
+                "You must upgrade your plan to limit members to this organization.",
+                code="payment_required",
+            )
         return value
 
     def validate_members_can_see_org_members(self, value: bool) -> bool:
