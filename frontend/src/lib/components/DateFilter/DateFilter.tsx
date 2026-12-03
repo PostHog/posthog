@@ -72,6 +72,8 @@ export interface DateFilterProps {
     allowSingleAndRange?: boolean
     /** Called when the dropdown opens (true) or closes (false). Used for interaction analytics. */
     onOpenChange?: (open: boolean) => void
+    /** Pass false on a screen that stays on LemonUI under today-rail-nav, so the button matches the Lemon controls beside it. */
+    quill?: boolean
 }
 
 interface RawDateFilterProps extends DateFilterProps {
@@ -138,12 +140,13 @@ export const DateFilter = forwardRef<HTMLButtonElement, RawDateFilterProps>(func
         allowSingleAndRange = false,
         onOpenChange,
         footerComponent,
+        quill = true,
     },
     ref
 ) {
     const effectiveShowCustomRelativeRange = allowSingleAndRange ? true : showCustomRelativeRange
     const key = useRef(uuid()).current
-    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV') && quill
     const logicProps: DateFilterLogicProps = {
         key,
         dateFrom,

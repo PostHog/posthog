@@ -1,7 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { useCallback, useMemo } from 'react'
 
-import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
@@ -16,6 +15,7 @@ import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
 import { ListScopeChipHost } from '../lists/ListScopeChipHost'
+import { ShellDateRangeHost } from '../shell/ShellDateRangeHost'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { formatLatencyMs } from '../trace/components/formatStats'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
@@ -50,8 +50,8 @@ export function TracesListHost(): JSX.Element {
         listFiltersLogic(TRACES_LIST_FILTERS)
     )
     const { previews, people, sentiments } = useValues(traceCellsLogic)
-    const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
-    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
+    const { filterTestAccounts } = useValues(shellScopeLogic)
+    const { setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
 
     const fullPageHref = useTraceFullPageHref(TRACES_DRAWER_LIST)
@@ -129,7 +129,7 @@ export function TracesListHost(): JSX.Element {
                         size="small"
                     />
                 }
-                dateRange={<DateFilter dateFrom={dateFrom} dateTo={dateTo} onChange={setDateRange} size="small" />}
+                dateRange={<ShellDateRangeHost />}
                 onReload={reload}
                 reloading={state === 'loading' || refreshing}
                 data-attr={DATA_ATTR}
