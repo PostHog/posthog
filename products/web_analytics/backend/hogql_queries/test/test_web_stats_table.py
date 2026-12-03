@@ -51,6 +51,10 @@ from posthog.models.utils import uuid7
 from products.actions.backend.facade.contracts import Action
 from products.actions.backend.facade.testing import create_action
 from products.cohorts.backend.models.cohort import Cohort
+from products.web_analytics.backend.hogql_queries.session_restriction_preflight import (
+    cached_sessions_per_day,
+    cached_web_sessions_per_day,
+)
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.test.first_pageview_attribution_test_base import (
     FirstPageviewAttributionTestMixin,
@@ -3306,6 +3310,29 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         first, second, other_filter = reads
         assert first[1]
         assert (first[0], second, other_filter[0]) == (False, (True, first[1]), False)
+        # The range ended two weeks before the read, so its count says nothing about the team's current volume.
+        assert cached_sessions_per_day(self.team.pk, "raw_sessions") is None
+        assert cached_sessions_per_day(self.team.pk, "raw_sessions_v3") is None
+
+    def test_session_restriction_declines_a_range_that_ends_before_it_starts(self):
+        self._create_channel_sessions()
+        query = WebStatsTableQuery(
+            dateRange=DateRange(date_from="2025-01-15", date_to="2025-01-14"),
+            breakdownBy=WebStatsBreakdown.INITIAL_CHANNEL_TYPE,
+            properties=[],
+        )
+
+        reset_query_tags()
+        with (
+            time_machine.travel("2025-01-15", tick=False),
+            patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True),
+        ):
+            runner = WebStatsTableQueryRunner(team=self.team, query=query)
+            runner.calculate()
+
+        assert runner.restrict_sessions is False
+        assert get_query_tags().web_analytics_session_restriction_sessions_in_range is None
+        assert cached_web_sessions_per_day(self.team.pk) is None
 
     @parameterized.expand(
         [
@@ -3332,7 +3359,8 @@ class TestWebStatsTableNoJoinFastPath(ClickhouseTestMixin, APIBaseTest):
         for properties in ([], [], [host_filter]):
             reset_query_tags()
             with ExitStack() as stack:
-                stack.enter_context(time_machine.travel(self.QUERY_TIMESTAMP, tick=False))
+                # The read happens on the last day of the range, because only a current range stores estimates.
+                stack.enter_context(time_machine.travel("2025-01-15", tick=False))
                 stack.enter_context(patch.object(WebStatsTableQueryRunner, "_session_restriction_flag_enabled", True))
                 for name, value in thresholds.items():
                     stack.enter_context(patch(f"{runner_module}.{name}", value))

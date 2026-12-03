@@ -524,7 +524,8 @@ class QueryTags(BaseModel):
     web_analytics_session_restriction_preflight_cached: Optional[bool] = None
     # Why a read declined without counting: "small_range" when the team's cached sessions per day put the range
     # under half of the restriction's minimum, "matching_over_cap" when its cached web sessions per day put an
-    # unfiltered range over one and a half times the cap on matching sessions.
+    # unfiltered range over one and a half times the cap on matching sessions, "count_in_flight" when another
+    # read was still counting the same key after the wait.
     web_analytics_session_restriction_preflight_skipped: Optional[str] = None
     entity_math: Optional[list[str]] = None
 

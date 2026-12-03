@@ -2,9 +2,11 @@ import json
 import time
 import hashlib
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 import structlog
+from redis.exceptions import LockError
 
 from posthog import redis
 from posthog.dataclasses import frozen
@@ -19,11 +21,17 @@ COUNTS_TTL_SECONDS = 60 * 60
 SESSIONS_PER_DAY_TTL_SECONDS = 24 * 60 * 60
 
 # One dashboard load starts several reads with the same range and filters at the same moment. The first one
-# counts, and the others wait for its result. The lock outlives the slowest count a read can wait for, and a
-# waiter that sees no result in time counts for itself.
+# counts, and the others wait for its result. A waiter that sees no result in time declines the restriction,
+# because a second count of the same key would add load while the first one is still running.
 COUNT_LOCK_TTL_SECONDS = 30
 COUNT_WAIT_SECONDS = 15.0
 COUNT_POLL_SECONDS = 0.1
+
+# The cache is optional, so a Redis that stops answering must cost a read much less than the count it saves.
+REDIS_TIMEOUT_SECONDS = 0.25
+
+# An estimate describes the team's current volume, so only a range that ends within this time of now teaches one.
+ESTIMATE_MAX_RANGE_AGE = timedelta(days=1)
 
 
 @frozen
@@ -36,6 +44,21 @@ class SessionCounts:
 class CountsLookup:
     counts: Optional[SessionCounts]
     cached: bool
+    # Another read was still counting this key when the wait ended.
+    count_in_flight: bool = False
+
+
+def _client() -> Any:
+    return redis.get_client(socket_timeout=REDIS_TIMEOUT_SECONDS, socket_connect_timeout=REDIS_TIMEOUT_SECONDS)
+
+
+def range_teaches_estimates(date_from: datetime, date_to: datetime, now: datetime) -> bool:
+    """Whether a count of this range may set the team's per-day estimates.
+
+    A range from before the team had traffic would store a zero estimate, and every later read would then skip its
+    count as too small until the estimate expired.
+    """
+    return date_from <= date_to and date_to >= now - ESTIMATE_MAX_RANGE_AGE
 
 
 def estimated_sessions_in_range(sessions_per_day: float, days: int, periods: int) -> float:
@@ -62,8 +85,11 @@ def hash_filters(filters: list[Any]) -> str:
     return hashlib.sha256(json.dumps(canonical).encode()).hexdigest()[:16]
 
 
-def counts_cache_key(*, team_id: int, sessions_table: str, periods: list[tuple[str, str]], filters_hash: str) -> str:
-    period_part = "|".join(f"{date_from}:{date_to}" for date_from, date_to in periods)
+def counts_cache_key(
+    *, team_id: int, sessions_table: str, periods: list[tuple[datetime, datetime]], filters_hash: str
+) -> str:
+    # The count reads the exact bounds, so two ranges inside the same calendar days must not share a count.
+    period_part = "|".join(f"{date_from.isoformat()}~{date_to.isoformat()}" for date_from, date_to in periods)
     return f"web_analytics:session_restriction:counts:{team_id}:{sessions_table}:{period_part}:{filters_hash}"
 
 
@@ -92,7 +118,7 @@ def _web_sessions_per_day_key(team_id: int) -> str:
 
 def _read_estimate(key: str, team_id: int) -> Optional[float]:
     try:
-        raw = redis.get_client().get(key)
+        raw = _client().get(key)
         return float(raw) if raw is not None else None
     except Exception:
         logger.exception("web_analytics_session_restriction_size_estimate_read_failed", team_id=team_id)
@@ -101,7 +127,7 @@ def _read_estimate(key: str, team_id: int) -> Optional[float]:
 
 def _write_estimate(key: str, team_id: int, value: float) -> None:
     try:
-        redis.get_client().set(key, repr(value), ex=SESSIONS_PER_DAY_TTL_SECONDS)
+        _client().set(key, repr(value), ex=SESSIONS_PER_DAY_TTL_SECONDS)
     except Exception:
         logger.exception("web_analytics_session_restriction_size_estimate_write_failed", team_id=team_id)
 
@@ -139,13 +165,14 @@ def lookup_session_counts(
 
     Any Redis failure falls back to `count`, so the cache can only remove a preflight, never block a read.
     """
-    lock_key = f"{key}:lock"
     try:
-        client = redis.get_client()
+        client = _client()
         cached = _decode(client.get(key))
         if cached is not None:
             return CountsLookup(counts=cached, cached=True)
-        is_leader = bool(client.set(lock_key, "1", nx=True, ex=COUNT_LOCK_TTL_SECONDS))
+        # The lock carries a token, so a read whose lease expired cannot release the lock of the read that took over.
+        lock = client.lock(f"{key}:lock", timeout=COUNT_LOCK_TTL_SECONDS)
+        is_leader = bool(lock.acquire(blocking=False))
         if not is_leader:
             for _ in range(int(COUNT_WAIT_SECONDS / COUNT_POLL_SECONDS)):
                 sleep(COUNT_POLL_SECONDS)
@@ -153,8 +180,10 @@ def lookup_session_counts(
                 if cached is not None:
                     return CountsLookup(counts=cached, cached=True)
                 # The leader released the lock without a result: its count failed, so waiting longer cannot help.
-                if not client.exists(lock_key):
+                if not client.exists(lock.name):
                     break
+            else:
+                return CountsLookup(counts=None, cached=False, count_in_flight=True)
     except Exception:
         logger.exception("web_analytics_session_restriction_counts_cache_read_failed")
         return CountsLookup(counts=count(), cached=False)
@@ -166,21 +195,24 @@ def lookup_session_counts(
             _store(key, counts)
     finally:
         if is_leader:
-            _release(lock_key)
+            _release(lock)
     return CountsLookup(counts=counts, cached=False)
 
 
 def _store(key: str, counts: SessionCounts) -> None:
     try:
-        redis.get_client().set(
+        _client().set(
             key, json.dumps({"matching": counts.matching, "in_range": counts.in_range}), ex=COUNTS_TTL_SECONDS
         )
     except Exception:
         logger.exception("web_analytics_session_restriction_counts_cache_write_failed")
 
 
-def _release(lock_key: str) -> None:
+def _release(lock: Any) -> None:
     try:
-        redis.get_client().delete(lock_key)
+        lock.release()
+    except LockError:
+        # The lease expired during the count. The lock, if one exists, belongs to another read now.
+        pass
     except Exception:
         logger.exception("web_analytics_session_restriction_counts_lock_release_failed")

@@ -90,6 +90,7 @@ from products.web_analytics.backend.hogql_queries.session_restriction_preflight 
     hash_filters,
     lookup_session_counts,
     matching_certainly_over_cap,
+    range_teaches_estimates,
     range_too_small_to_restrict,
     sessions_per_day_from_counts,
     store_sessions_per_day,
@@ -568,6 +569,9 @@ WHERE and(
         if self.query_compare_to_date_range is not None:
             periods.append(self.query_compare_to_date_range)
         days = (self.query_date_range.date_to().date() - self.query_date_range.date_from().date()).days + 1
+        # A range that ends before it starts has no rows to restrict, and no per-day rate to estimate from.
+        if days < 1:
+            return False
 
         sessions_per_day = cached_sessions_per_day(self.team.pk, sessions_table)
         if range_too_small_to_restrict(
@@ -590,14 +594,18 @@ WHERE and(
             counts_cache_key(
                 team_id=self.team.pk,
                 sessions_table=sessions_table,
-                periods=[(p.date_from().date().isoformat(), p.date_to().date().isoformat()) for p in periods],
+                periods=[(p.date_from(), p.date_to()) for p in periods],
                 filters_hash=hash_filters(event_filters),
             ),
             self._count_restriction_sessions,
         )
         if lookup.counts is None:
+            if lookup.count_in_flight:
+                tag_queries(web_analytics_session_restriction_preflight_skipped="count_in_flight")
             return False
-        if not lookup.cached:
+        if not lookup.cached and range_teaches_estimates(
+            self.query_date_range.date_from(), self.query_date_range.date_to(), self.query_date_range.now_with_timezone
+        ):
             store_sessions_per_day(
                 self.team.pk, sessions_table, sessions_per_day_from_counts(lookup.counts.in_range, days, len(periods))
             )

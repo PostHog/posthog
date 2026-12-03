@@ -78,10 +78,11 @@ Queries with a conversion goal, or with an OR filter that mixes session and non-
 The preflight counts only the filters the pushdown keeps (event properties), and counts sessions over each compared period's own range.
 Once the flag is on, the `web_analytics_sessions_restricted` query tag is `true` on a restricted read and `false` when the preflight or the query's shape declines. Reads with the flag off carry no tag.
 Whenever the preflight decides from counts, the read also carries its counts (`web_analytics_session_restriction_matching_sessions`, `web_analytics_session_restriction_sessions_in_range`) and its wall time (`web_analytics_session_restriction_preflight_ms`), so query_log can relate the speed-up to the share of sessions matched.
-The counts are cached in Redis for an hour per team, whole-day range, compared range, event filters and sessions table.
+The counts are cached in Redis for an hour per team, exact range bounds, compared range, event filters and sessions table.
 Reads that start together with the same key share one preflight: the first one counts and the others wait for its result.
+A read that waits 15 seconds without a result declines and carries `web_analytics_session_restriction_preflight_skipped: "count_in_flight"`.
 A read served that way carries `web_analytics_session_restriction_preflight_cached: true`.
-Each count also stores the team's sessions per day for a day.
+Each count of a range that ends within a day of now also stores the team's sessions per day for a day.
 When that estimate puts a range under half of the 2M minimum, the read skips the preflight, declines, and carries `web_analytics_session_restriction_preflight_skipped: "small_range"` and no counts.
 A count without event filters also stores the team's web sessions per day.
 When that estimate puts a read without event filters over 15M matching sessions, one and a half times the 10M cap, the read skips the preflight the same way and carries `"matching_over_cap"`.

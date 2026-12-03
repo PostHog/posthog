@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from typing import Optional
 
 from unittest.mock import patch
@@ -19,6 +20,7 @@ from products.web_analytics.backend.hogql_queries.session_restriction_preflight 
     hash_filters,
     lookup_session_counts,
     matching_certainly_over_cap,
+    range_teaches_estimates,
     range_too_small_to_restrict,
     sessions_per_day_from_counts,
     store_sessions_per_day,
@@ -26,9 +28,8 @@ from products.web_analytics.backend.hogql_queries.session_restriction_preflight 
     web_sessions_per_day_from_counts,
 )
 
-KEY = counts_cache_key(
-    team_id=1, sessions_table="raw_sessions", periods=[("2026-11-01", "2026-11-30")], filters_hash="abc"
-)
+NOVEMBER = (datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC))
+KEY = counts_cache_key(team_id=1, sessions_table="raw_sessions", periods=[NOVEMBER], filters_hash="abc")
 COUNTS = SessionCounts(matching=5_000_000, in_range=77_000_000)
 
 
@@ -105,6 +106,34 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
         assert not range_too_small_to_restrict(estimate, 7, 2, min_sessions_in_range=2_000_000)
         assert range_too_small_to_restrict(estimate, 1, 1, min_sessions_in_range=2_000_000)
 
+    @parameterized.expand(
+        [
+            ("ends_today", datetime(2026, 11, 24, tzinfo=UTC), datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC), True),
+            (
+                "ended_yesterday",
+                datetime(2026, 11, 23, tzinfo=UTC),
+                datetime(2026, 11, 29, 23, 59, 59, tzinfo=UTC),
+                True,
+            ),
+            ("historical", datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 7, 23, 59, 59, tzinfo=UTC), False),
+            ("inverted", datetime(2026, 12, 2, tzinfo=UTC), datetime(2026, 11, 30, 23, 59, 59, tzinfo=UTC), False),
+        ]
+    )
+    def test_range_teaches_estimates(self, _name: str, date_from: datetime, date_to: datetime, expected: bool) -> None:
+        assert range_teaches_estimates(date_from, date_to, now=datetime(2026, 11, 30, 12, tzinfo=UTC)) is expected
+
+    def test_counts_key_separates_ranges_inside_the_same_days(self) -> None:
+        def key(date_from: datetime, date_to: datetime) -> str:
+            return counts_cache_key(
+                team_id=1, sessions_table="raw_sessions", periods=[(date_from, date_to)], filters_hash="abc"
+            )
+
+        one_hour = key(datetime(2026, 11, 1, 10, tzinfo=UTC), datetime(2026, 11, 1, 11, tzinfo=UTC))
+        whole_day = key(datetime(2026, 11, 1, tzinfo=UTC), datetime(2026, 11, 1, 23, 59, 59, tzinfo=UTC))
+
+        assert one_hour != whole_day
+        assert one_hour == key(datetime(2026, 11, 1, 10, tzinfo=UTC), datetime(2026, 11, 1, 11, tzinfo=UTC))
+
     def test_filter_hash_ignores_order_and_separates_values(self) -> None:
         test_account_filter = {"key": "realm", "value": "demo", "operator": "is_not", "type": "event"}
 
@@ -151,6 +180,40 @@ class TestSessionRestrictionPreflight(SimpleTestCase):
 
         assert (lookup.counts, lookup.cached) == (COUNTS, False)
         assert count.runs == 1
+
+    def test_concurrent_read_declines_when_the_first_read_is_still_counting(self) -> None:
+        redis.get_client().set(f"{KEY}:lock", "1")
+        count = _Counter(COUNTS)
+
+        lookup = lookup_session_counts(KEY, count, sleep=lambda _seconds: None)
+
+        assert (lookup.counts, lookup.cached, lookup.count_in_flight) == (None, False, True)
+        assert count.runs == 0
+
+    def test_failed_count_leaves_a_lock_that_another_read_took_over(self) -> None:
+        client = redis.get_client()
+
+        def lease_expires_and_count_fails() -> Optional[SessionCounts]:
+            client.set(f"{KEY}:lock", "another read")
+            return None
+
+        lookup_session_counts(KEY, lease_expires_and_count_fails)
+
+        assert client.get(f"{KEY}:lock") == b"another read"
+
+    def test_cache_uses_a_short_redis_timeout(self) -> None:
+        with patch(
+            "products.web_analytics.backend.hogql_queries.session_restriction_preflight.redis.get_client",
+            wraps=redis.get_client,
+        ) as get_client:
+            lookup_session_counts(KEY, _Counter(COUNTS))
+            cached_sessions_per_day(1, "raw_sessions")
+            store_sessions_per_day(1, "raw_sessions", 5.0)
+
+        assert get_client.call_count >= 3
+        for call in get_client.call_args_list:
+            assert 0 < call.kwargs["socket_timeout"] <= 1
+            assert 0 < call.kwargs["socket_connect_timeout"] <= 1
 
     def test_failed_count_is_not_cached_and_frees_the_key(self) -> None:
         failed = lookup_session_counts(KEY, _Counter(None))
