@@ -497,7 +497,7 @@ async function runTestStep(
 ): Promise<HogflowTestResult> {
     // The generated hogFlowsInvocationsCreate returns void because the action declares no response schema, and this caller needs the test result.
     return await apiMutator<HogflowTestResult>(
-        getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentProjectId()), 'new'),
+        getHogFlowsInvocationsCreateUrl(String(ApiConfig.getCurrentTeamId()), 'new'),
         {
             method: 'POST',
             body: JSON.stringify({
