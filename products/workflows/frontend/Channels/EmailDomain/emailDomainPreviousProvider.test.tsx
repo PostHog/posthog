@@ -23,6 +23,7 @@ describe('previous provider pick on the ready step', () => {
         featureFlagLogic: typeof import('lib/logic/featureFlagLogic').featureFlagLogic
         backendModule: typeof import('./__mocks__/fakeEmailDomainBackend')
         EmailDomainScene: typeof import('./EmailDomainScene').EmailDomainScene
+        providerImportLogic: typeof import('../../OptOuts/providerImportLogic').providerImportLogic
     }
 
     beforeAll(async () => {
@@ -46,6 +47,7 @@ describe('previous provider pick on the ready step', () => {
             featureFlagLogic: (await import('lib/logic/featureFlagLogic')).featureFlagLogic,
             backendModule: await import('./__mocks__/fakeEmailDomainBackend'),
             EmailDomainScene: (await import('./EmailDomainScene')).EmailDomainScene,
+            providerImportLogic: (await import('../../OptOuts/providerImportLogic')).providerImportLogic,
         }
     })
 
@@ -171,5 +173,20 @@ describe('previous provider pick on the ready step', () => {
             expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: false }])
         )
         expect(app.rtl.screen.queryByRole('button', { name: /^Bring your/ })).toBeNull()
+    })
+
+    it('loads the import list again on the ready step when it failed earlier in the setup', async () => {
+        backend.importProviders = [app.backendModule.fakeImportProvider('resend', 'Resend')]
+        backend.failOnce('import_providers', { status: 503, body: { detail: 'Service unavailable' } })
+        app.providerImportLogic.mount()
+        await app.rtl.waitFor(() => expect(app.providerImportLogic.values.importProvidersLoading).toBe(false))
+        expect(app.providerImportLogic.values.importProviders).toBeNull()
+        await openReadyStep()
+
+        await pick('Resend')
+        await app.rtl.screen.findByRole('button', { name: 'Bring your suppressions and contacts from Resend' })
+        await app.rtl.waitFor(() =>
+            expect(picksSent()).toEqual([{ provider: 'Resend', surface: 'email_domain_ready', import_offered: true }])
+        )
     })
 })
