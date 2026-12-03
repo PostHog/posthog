@@ -539,7 +539,9 @@ def has_write_scopes(scopes: PosthogMcpScopes) -> bool:
             "signals_research",
             "signals_implementation",
         )
-    return any(s in MCP_WRITE_SCOPES for s in scopes)
+    # The context layer scope is internal, so it is not in MCP_WRITE_SCOPES, but it is what unlocks a dream's
+    # draft tools, which read-only mode would strip.
+    return any(s in MCP_WRITE_SCOPES or s == CONTEXT_LAYER_INTERNAL_SCOPE for s in scopes)
 
 
 def grants_scratchpad_write(scopes: PosthogMcpScopes) -> bool:

@@ -368,6 +368,7 @@ class TestHasWriteScopes(SimpleTestCase):
             ("custom_with_mcp_write", ["feature_flag:read", "feature_flag:write"], True),
             ("custom_read_only", ["feature_flag:read", "insight:read"], False),
             ("custom_with_non_mcp_write", ["task:write"], False),
+            ("custom_with_context_layer_write", ["insight:read", CONTEXT_LAYER_INTERNAL_SCOPE], True),
             ("empty_custom", [], False),
         ]
     )
