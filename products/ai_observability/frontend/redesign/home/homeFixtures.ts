@@ -134,6 +134,7 @@ function metricsOf(tiles: TileWithoutSeries[]): TraceMetricsApi {
             { length: DAYS },
             (_, index) => `2026-11-${String(12 + index).padStart(2, '0')}T00:00:00Z`
         ),
+        lastBucketPartial: false,
         tiles: tiles.map((tile) => ({
             ...tile,
             detail: DETAILS[tile.key],
