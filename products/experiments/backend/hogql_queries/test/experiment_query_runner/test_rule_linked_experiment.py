@@ -300,20 +300,32 @@ class TestRuleLinkedExperiment(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            ("old_sdk_only", None, "sdk_without_rule_support"),
-            ("rule_answers_calls", LINKED_RULE, "calls_not_counted"),
+            ("old_sdk_only", None, {}, "sdk_without_rule_support"),
+            ("no_rule_answers", None, {"$feature_flag_config_version": 2}, "rule_not_matched"),
+            (
+                "rule_paused",
+                LINKED_RULE,
+                {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_paused"},
+                "rule_paused",
+            ),
+            (
+                "rule_answers_calls",
+                LINKED_RULE,
+                {"$feature_flag_config_version": 2, "$feature_flag_reason_code": "experiment_split"},
+                "calls_not_counted",
+            ),
         ]
     )
     @time_machine.travel("2020-01-03T12:00:00Z", tick=False)
     def test_exposures_runner_names_why_flag_calls_count_no_exposure(
-        self, _name: str, rule_id: str | None, subcode: str
+        self, _name: str, rule_id: str | None, rule_properties: dict[str, Any], subcode: str
     ) -> None:
         experiment = self._create_rule_linked_experiment(start_date=timezone.now() - timedelta(days=2))
         experiment.end_date = None
         experiment.save()
         self.flag.last_called_at = timezone.now() - timedelta(hours=1)
         self.flag.save()
-        library = {"$lib": "posthog-ios", "$lib_version": "3.2.0"}
+        library = {"$lib": "posthog-ios", "$lib_version": "3.2.0", **rule_properties}
         for index in range(3):
             self._expose(
                 f"caller_{index}", "test", rule_id=rule_id, event="$feature_flag_called", other_properties=library

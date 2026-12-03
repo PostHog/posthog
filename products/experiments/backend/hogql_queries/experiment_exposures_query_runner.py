@@ -506,7 +506,9 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             segments = self._segments(exposure_params, segments_first_exposed_after(context))
             exposures = replace(exposures, segments=segments)
             context = replace(context, exposures=exposures)
-        # The test account cause of `zero_exposures` on a rule needs the calls that the rule answered.
+        # On a rule, `zero_exposures` names most causes from the flag's calls by SDK version. The scan comes before the
+        # count without the test account filter, which `zero_exposures` asks for only once the calls show that the
+        # rule answered them.
         if ExperimentHealthCheckKey.ZERO_EXPOSURES in runs and reads_flag_calls_by_library(context):
             exposures = replace(exposures, flag_calls_by_library=self._flag_calls_by_library())
             context = replace(context, exposures=exposures)
@@ -601,20 +603,36 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         if cached is not None:
             return None if cached["calls"] is None else tuple(LibraryFlagCalls(**row) for row in cached["calls"])
         flag_calls = FlagCalls.of(self.team)
+        # A call carries the rule ID of whichever rule answered it, and none when no rule did, so the config version
+        # and the reason code also mark an SDK version that reads flags with rules. The SDK versions that read rules
+        # sort first, so that the limit never drops the calls that rule out the SDK cause.
         query = parse_select(
             """
             SELECT
-                ifNull(toString(properties.$lib), '') AS library,
-                ifNull(toString(properties.$lib_version), '') AS version,
+                library,
+                version,
                 count() AS calls,
-                countIf(lower(ifNull(toString(properties.$feature_flag_rule_id), '')) = {rule_id}) AS rule_calls
-            FROM {table}
-            WHERE {only_calls}
-                AND {flag_key_field} = {flag_key}
-                AND timestamp >= {window_start} AND timestamp < {window_end}
+                countIf(config_version != '' OR rule_id != '' OR reason_code != '') AS calls_reading_rules,
+                countIf(rule_id = {rule_id}) AS rule_calls,
+                countIf(rule_id = {rule_id} AND reason_code = 'experiment_paused') AS rule_paused_calls,
+                countIf(
+                    rule_id = {rule_id} AND reason_code IN ('experiment_paused', 'holdout', 'rollout_miss')
+                ) AS rule_calls_without_variant
+            FROM (
+                SELECT
+                    ifNull(toString(properties.$lib), '') AS library,
+                    ifNull(toString(properties.$lib_version), '') AS version,
+                    ifNull(toString(properties.$feature_flag_config_version), '') AS config_version,
+                    lower(ifNull(toString(properties.$feature_flag_rule_id), '')) AS rule_id,
+                    ifNull(toString(properties.$feature_flag_reason_code), '') AS reason_code
+                FROM {table}
+                WHERE {only_calls}
+                    AND {flag_key_field} = {flag_key}
+                    AND timestamp >= {window_start} AND timestamp < {window_end}
+            )
             GROUP BY library, version
-            ORDER BY calls DESC
-            LIMIT 10
+            ORDER BY calls_reading_rules > 0 DESC, calls DESC
+            LIMIT 100
             """,
             placeholders={
                 "table": ast.Field(chain=list(flag_calls.table)),
@@ -632,7 +650,15 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             None
             if rows is None
             else tuple(
-                LibraryFlagCalls(library=row[0], version=row[1], calls=int(row[2]), rule_calls=int(row[3]))
+                LibraryFlagCalls(
+                    library=row[0],
+                    version=row[1],
+                    calls=int(row[2]),
+                    calls_reading_rules=int(row[3]),
+                    rule_calls=int(row[4]),
+                    rule_paused_calls=int(row[5]),
+                    rule_calls_without_variant=int(row[6]),
+                )
                 for row in rows
             )
         )
