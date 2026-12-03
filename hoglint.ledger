@@ -2248,7 +2248,7 @@ get-model	apps.get_model	posthog.api.file_system.deletion	unresolved-model-label
 get-model	apps.get_model	posthog.api.file_system.file_system	unresolved-model-label	3
 get-model	apps.get_model	posthog.management.commands.background_delete_model	unresolved-model-label	1
 get-model	apps.get_model	posthog.management.migration_analysis.operations	unresolved-model-label	3
-get-model	apps.get_model	posthog.models.tagged_item_registry	unresolved-model-label	2
+get-model	apps.get_model	posthog.models.tagged_item_registry	unresolved-model-label	1
 get-model	apps.get_model	posthog.tasks.tasks	unresolved-model-label	1
 get-model	apps.get_model	products.access_control.backend.facade.object_names	unresolved-model-label	1
 get-model	products.data_modeling.backend.models.datawarehouse_saved_query.DataWarehouseSavedQuery	products.customer_analytics.backend.facade.api	get_model	5
@@ -2682,16 +2682,13 @@ model-crossings	products.error_tracking.backend.models.ErrorTrackingIssueFingerp
 model-crossings	products.error_tracking.backend.models.ErrorTrackingIssueFingerprintV2	posthog.management.commands.sync_exceptions_to_clickhouse	instance-single	1
 model-crossings	products.error_tracking.backend.models.ErrorTrackingIssueFingerprintV2	posthog.management.commands.sync_exceptions_to_clickhouse	other(Assign)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	ee.api.ee_event_definition	write(create)	1
-model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	ee.models.event_definition	other(base)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	drf-model-serializer	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	instance-many(all)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	instance-many(exclude)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	instance-many(filter)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	instance-single	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	lock	1
-model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	other(Return)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	passed-as-class(content_type_for)	1
-model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	passed-as-class(definition_list_select_column)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition	write(update)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_definition_generators.base	instance-many(order_by)	1
 model-crossings	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.api.event_schema	drf-field-queryset	1
@@ -2724,7 +2721,6 @@ model-crossings	products.event_definitions.backend.models.property_definition.Pr
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	ee.hogai.chat_agent.query_planner.toolkit	instance-single	2
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	ee.hogai.chat_agent.taxonomy.toolkit	instance-many(filter)	3
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	ee.hogai.chat_agent.taxonomy.virtual_properties	isinstance	1
-model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	ee.models.property_definition	other(base)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.api.materialized_column_slot	drf-model-serializer	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.api.materialized_column_slot	instance-many(order_by)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.api.materialized_column_slot	instance-single	1
@@ -2738,9 +2734,7 @@ model-crossings	products.event_definitions.backend.models.property_definition.Pr
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	drf-model-serializer	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	instance-many(alias)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	instance-many(all)	2
-model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	other(Return)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	passed-as-class(content_type_for)	1
-model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.taxonomy.property_definition_api	passed-as-class(definition_list_select_column)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.temporal.cleanup_property_definitions.activities	instance-many(filter)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	products.access_control.backend.facade.api	instance-many(alias)	1
 model-crossings	products.event_definitions.backend.models.property_definition.PropertyDefinition	products.access_control.backend.facade.api	instance-many(filter)	1
@@ -4234,9 +4228,7 @@ reverse-accessor	products.batch_exports.backend.models.batch_export.BatchExport	
 reverse-accessor	products.cohorts.backend.models.cohort.Cohort	products.experiments.backend.models.experiment.Experiment	exposure_cohort	experiment_set	1
 reverse-accessor	products.customer_analytics.backend.models.account.Account	products.notebooks.backend.models.ResourceNotebook	account	notebooks	1
 reverse-accessor	products.dashboards.backend.models.dashboard.Dashboard	posthog.models.sharing_configuration.SharingConfiguration	dashboard	sharingconfiguration_set	1
-reverse-accessor	products.event_definitions.backend.models.event_definition.EventDefinition	ee.models.event_definition.EnterpriseEventDefinition	eventdefinition_ptr	enterpriseeventdefinition	1
 reverse-accessor	products.event_definitions.backend.models.event_definition.EventDefinition	posthog.models.object_media_preview.ObjectMediaPreview	event_definition	media_previews	1
-reverse-accessor	products.event_definitions.backend.models.property_definition.PropertyDefinition	ee.models.property_definition.EnterprisePropertyDefinition	propertydefinition_ptr	enterprisepropertydefinition	1
 reverse-accessor	products.event_definitions.backend.models.property_definition.PropertyDefinition	posthog.models.materialized_column_slots.MaterializedColumnSlot	property_definition	materialized_column_slots	1
 reverse-accessor	products.exports.backend.models.exported_asset.ExportedAsset	posthog.models.object_media_preview.ObjectMediaPreview	exported_asset	object_previews	1
 reverse-accessor	products.feature_flags.backend.models.feature_flag.FeatureFlag	products.early_access_features.backend.models.EarlyAccessFeature	feature_flag	features	1
