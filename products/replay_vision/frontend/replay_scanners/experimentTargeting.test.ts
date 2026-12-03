@@ -102,6 +102,32 @@ describe('buildExperimentScope', () => {
             variants_source: 'user',
         })
     })
+
+    it('keeps the stored source when an edit lands before the experiment loads', () => {
+        // Saved as `user`, the launch receiver stops extending it when a variant is added.
+        const stored = {
+            kind: 'experiment' as const,
+            experiment_id: 7,
+            variants: ['control', 'test'],
+            variants_source: 'all_at_creation' as const,
+        }
+        expect(buildExperimentScope({ experimentId: 7, variants: ['control', 'test'] }, null, stored)).toEqual(stored)
+    })
+
+    it('recomputes the source once the variants actually change', () => {
+        const stored = {
+            kind: 'experiment' as const,
+            experiment_id: 7,
+            variants: ['control', 'test'],
+            variants_source: 'all_at_creation' as const,
+        }
+        expect(buildExperimentScope({ experimentId: 7, variants: ['control'] }, experiment, stored)).toEqual({
+            kind: 'experiment',
+            experiment_id: 7,
+            variants: ['control'],
+            variants_source: 'user',
+        })
+    })
 })
 
 describe('scopeDraftOf', () => {

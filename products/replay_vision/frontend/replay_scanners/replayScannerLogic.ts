@@ -149,7 +149,8 @@ function withExperimentScope(
             balance: draft.balance,
             startOnLaunch: draft.start_on_launch,
         },
-        experiment
+        experiment,
+        original?.scope ?? null
     )
     if (!scope) {
         return withoutScope()
@@ -500,9 +501,10 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 // "All variants" is expanded from the loaded experiment, so with none loaded there
                 // is nothing to expand and the API refuses a scope naming none. Blocking the save
                 // beats dropping the scope, which would sweep every session the filters match.
-                // Only a changed scope: an unchanged one is left out of the payload anyway.
+                // A create sends whatever it holds, prefill included, so it is always checked.
                 const scopeDraft = scanner.scope
-                const scopeChanged = !objectsEqual(scopeDraft ?? null, values.originalScanner?.scope ?? null)
+                const scopeChanged =
+                    props.id === 'new' || !objectsEqual(scopeDraft ?? null, values.originalScanner?.scope ?? null)
                 const scopeNeedsVariants =
                     scannerScopeEnabled() &&
                     scopeChanged &&
@@ -991,6 +993,14 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 }
                 actions.setScannerValues({ scanner_config: { experiment_id: experimentId, variants: null } })
                 actions.rebuildExperimentContext()
+            },
+
+            // kea-forms re-runs the validator on form changes only, so the variants error raised
+            // while the experiment was in flight would stick until another field is touched.
+            setExperimentContext: ({ context }) => {
+                if (context && values.showScannerErrors) {
+                    actions.setScannerValue('scope', values.scanner?.scope ?? null)
+                }
             },
 
             // Clearing the context alone would leave the persisted targeting silently filtering to

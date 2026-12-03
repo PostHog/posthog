@@ -266,6 +266,25 @@ describe('replayScannerLogic', () => {
             expect(body().scope).toMatchObject({ kind: 'experiment', experiment_id: 42, variants: ['control'] })
         })
 
+        it('blocks the save when a prefilled scope cannot name its variants', async () => {
+            // The prefill becomes the original, so the unchanged-scope check has nothing to say.
+            const body = captureCreate()
+            const prefilled = {
+                ...logic.values.scanner,
+                name: 'Test scanner',
+                scanner_config: { prompt: 'Q?' },
+                scope: { kind: 'experiment', experiment_id: 42, variants: null },
+                experiment_targeting: null,
+            }
+            logic.actions.loadScannerSuccess(prefilled as any)
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+
+            expect(createSpy).not.toHaveBeenCalled()
+            expect(body().scope).toBeUndefined()
+        })
+
         it('blocks the save when the experiment option is chosen but none is picked', async () => {
             // The card shows its picker before an experiment is picked, so without this the scope
             // stays null and the scanner saves watching every session the filters match.

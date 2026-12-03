@@ -1,5 +1,6 @@
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { objectsEqual } from 'lib/utils/objects'
 
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
@@ -203,7 +204,8 @@ export interface ScopeDraft {
  */
 export function buildExperimentScope(
     draft: ScopeDraft,
-    experiment: Experiment | null
+    experiment: Experiment | null,
+    stored: ScannerExperimentScopeApi | null = null
 ): ScannerExperimentScopeApi | null {
     if (!draft.experimentId) {
         return null
@@ -211,10 +213,17 @@ export function buildExperimentScope(
     const scope: ScannerExperimentScopeApi = { kind: 'experiment', experiment_id: draft.experimentId }
     const all = experiment ? getExperimentVariants(experiment).map((variant) => variant.key) : []
     const picked = draft.variants?.length ? draft.variants : null
+    // Recomputing needs the experiment's own variants. Edited before it loads, `all` is empty and
+    // every list reads as a subset, so an `all_at_creation` scope would save as `user` and the
+    // launch receiver would stop extending it. Unchanged variants keep whatever was stored.
+    const keptSource =
+        stored?.experiment_id === draft.experimentId && objectsEqual(stored?.variants ?? null, picked)
+            ? stored?.variants_source
+            : undefined
     if (picked) {
         scope.variants = picked
         const watchesEvery = all.length > 0 && all.every((key) => picked.includes(key))
-        scope.variants_source = watchesEvery ? 'all_at_creation' : 'user'
+        scope.variants_source = keptSource ?? (watchesEvery ? 'all_at_creation' : 'user')
     } else if (all.length) {
         // An empty picker means every variant, which the scope has to name: it has no wildcard, and
         // a variant added to the experiment later is not watched until the receiver adds it.

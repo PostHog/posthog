@@ -27,7 +27,7 @@ type ScopeKindChoice = 'all' | 'experiment'
  */
 export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.Element | null {
     const logic = replayScannerLogic({ id: scannerId })
-    const { scanner, isNew, experimentContext } = useValues(logic)
+    const { scanner, isNew, experimentContext, originalScanner } = useValues(logic)
     const { setScannerScopeExperiment, setScopeWantsExperiment } = useActions(logic)
     const { experimentOptions, experimentOptionsLoading, search } = useValues(experimentScannerPickerLogic)
     const { ensureOptionsLoaded, setSearch } = useActions(experimentScannerPickerLogic)
@@ -38,6 +38,10 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
     // scope whose experiment is still null, so the card and the save agree on what is owed.
     const showsExperiment = scope?.kind === 'experiment'
     const experiment = experimentContext?.experiment.id === experimentId ? experimentContext.experiment : null
+    // Saved, not live: the live value locks the card on the first pick, with no way back.
+    const savedScope = originalScanner?.scope ?? null
+    const savedExperimentId = savedScope?.kind === 'experiment' ? (savedScope.experiment_id ?? null) : null
+    const experimentIsFixed = !isNew && !!savedExperimentId
 
     const experimentSelectOptions = useMemo((): LemonInputSelectOption[] => {
         const options = experimentOptions.map((option) => ({ key: String(option.id), label: option.name }))
@@ -74,9 +78,9 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
                         { value: 'experiment', label: 'An experiment' },
                     ]}
                     disabledReason={
-                        isNew || !experimentId
-                            ? undefined
-                            : 'The experiment is fixed after creation. Create a new scanner to watch another experiment.'
+                        experimentIsFixed
+                            ? 'The experiment is fixed after creation. Create a new scanner to watch another experiment.'
+                            : undefined
                     }
                     data-attr="vision-scanner-scope-kind"
                 />
@@ -105,11 +109,11 @@ export function ScannerScopeField({ scannerId }: ScannerScopeFieldProps): JSX.El
                             mode="single"
                             placeholder="Select a running experiment"
                             loading={experimentOptionsLoading}
-                            disabled={!isNew && !!experimentId}
+                            disabled={experimentIsFixed}
                             disabledReason={
-                                isNew || !experimentId
-                                    ? undefined
-                                    : 'The experiment is fixed after creation. Create a new scanner to watch another experiment.'
+                                experimentIsFixed
+                                    ? 'The experiment is fixed after creation. Create a new scanner to watch another experiment.'
+                                    : undefined
                             }
                             disableFiltering
                             value={experimentId ? [String(experimentId)] : []}
