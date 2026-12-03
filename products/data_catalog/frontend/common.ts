@@ -20,6 +20,8 @@ export const METRIC_NAME_REGEX = /^[A-Za-z][A-Za-z0-9_]*$/
 
 export const HOGQL_METRIC_DEFINITION_KIND = 'HogQLQuery'
 
+export const CATALOG_LAYOUT = 'restructured'
+
 /** Values typed in the new metric modal, carried into the SQL editor's "Save as metric" dialog. */
 export interface MetricFormPrefill {
     name?: string

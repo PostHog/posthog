@@ -199,19 +199,6 @@ describe('dataQualityOverviewLogic', () => {
         ])
     })
 
-    it.each([
-        ['failing', 'failing'],
-        ['unknown', 'all'],
-    ])('reads the status filter from the url when it is %s', async (status, expected) => {
-        initKeaTests()
-        router.actions.push('/models', { tab: 'data-quality', status })
-        logic = dataQualityOverviewLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.filters.status).toEqual(expected)
-    })
-
     it('opens only the subjects that need attention, once', async () => {
         await mountLogic()
 

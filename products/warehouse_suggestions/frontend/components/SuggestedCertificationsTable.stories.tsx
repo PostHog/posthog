@@ -195,7 +195,7 @@ export const DeleteDialog: Story = {
 
 const catalogDialogSnapshot = (width: number): Story['parameters'] => ({
     ...dialogSnapshot(width),
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
     testOptions: { viewport: { width, height: 900 }, snapshotBrowsers: [] },
 })
 

@@ -2869,7 +2869,6 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
             {
                 name: 'Tables & views',
                 href: urls.dataCatalog('tables'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: [
                     'models',
                     'materialized views',
@@ -2879,28 +2878,22 @@ export const getTreeItemsProducts = (): FileSystemImport[] => [
                     'saved queries',
                 ],
             },
-            {
-                name: 'Lineage',
-                href: urls.dataCatalog('lineage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
-                searchKeywords: ['dag', 'dependencies'],
-            },
+            { name: 'Lineage', href: urls.dataCatalog('lineage'), searchKeywords: ['dag', 'dependencies'] },
             {
                 name: 'Data quality',
                 href: urls.dataCatalog('data-quality'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
                 searchKeywords: ['data tests', 'checks', 'freshness'],
             },
             {
                 name: 'Usage',
                 href: urls.dataCatalog('usage'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_MODELING_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_MODELING_USAGE],
                 searchKeywords: ['bytes read', 'cpu'],
             },
             {
                 name: 'Governance',
                 href: urls.dataCatalog('governance'),
-                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE],
+                requiredFlags: [FEATURE_FLAGS.DATA_CATALOG_USAGE],
                 searchKeywords: ['agent topics', 'proposed metrics', 'metric usage'],
             },
             { name: 'Relationships', href: urls.dataCatalog('relationships') },
@@ -3818,32 +3811,6 @@ export const getTreeItemsMetadata = (): FileSystemImport[] => [
             'WarehouseDestinations',
             'WarehouseDestinationConnect',
         ],
-    },
-    {
-        path: 'Models',
-        category: 'Data',
-        type: 'sql',
-        iconType: 'data_modeling',
-        iconColor: ['var(--color-product-models-light)', 'var(--color-product-models-dark)'],
-        href: urls.models(),
-        searchKeywords: ['materialized views', 'materialization', 'data modeling', 'sql views', 'saved queries'],
-        searchTabs: [
-            {
-                name: 'Usage',
-                href: urls.models('usage'),
-                flag: FEATURE_FLAGS.DATA_MODELING_USAGE,
-                searchKeywords: ['bytes read', 'cpu'],
-            },
-            { name: 'Lineage', href: urls.models('lineage'), searchKeywords: ['dag', 'dependencies'] },
-            {
-                name: 'Data quality',
-                href: urls.models('data-quality'),
-                searchKeywords: ['data tests', 'checks', 'freshness'],
-            },
-        ],
-        sceneKey: 'Models',
-        sceneKeys: ['Models'],
-        hiddenWhenFlags: [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
     },
     {
         path: 'Property definitions',

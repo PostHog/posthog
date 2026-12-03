@@ -1,8 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { dataWarehouseViewsLogic } from 'scenes/data-warehouse/saved_queries/dataWarehouseViewsLogic'
 
 import { useMocks } from '~/mocks/jest'
@@ -88,7 +86,6 @@ describe('modelsSceneLogic', () => {
             },
         })
         initKeaTests()
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_MODELING_USAGE]: true })
     })
 
     afterEach(() => {
@@ -96,50 +93,16 @@ describe('modelsSceneLogic', () => {
     })
 
     it.each([
-        ['/models', 'overview'],
-        ['/models?tab=models', 'models'],
-        ['/models?tab=lineage', 'lineage'],
-        ['/models?tab=nope', 'overview'],
-        ['/models?tab=data-quality', 'data-quality'],
-        ['/models?tab=usage', 'usage'],
-    ])('%s opens the %s tab', async (path, tab) => {
-        await mount(path)
-        expect(logic.values.activeTab).toEqual(tab)
-        expect(logic.values.lineageTabVisited).toBe(tab === 'lineage')
-    })
-
-    it.each([
         ['/models', {}],
         ['/models?tab=lineage&search=%2Borders%2B&node_id=n1', { tab: 'lineage', search: '+orders+', node_id: 'n1' }],
-        ['/models?tab=data-quality', { tab: 'data-quality' }],
+        ['/models?tab=data-quality&status=failing', { tab: 'data-quality', status: 'failing' }],
         ['/models?tab=models', { tab: 'tables' }],
-    ])('with the catalog restructure on, %s opens the data catalog with %j', async (path, searchParams) => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE]: true })
-
+        ['/models?tab=nope', {}],
+    ])('%s opens the data catalog with %j', async (path, searchParams) => {
         await mount(path)
 
         expect(router.values.location.pathname.endsWith('/data-catalog')).toBe(true)
         expect(router.values.searchParams).toEqual(searchParams)
-    })
-
-    it('falls back to overview when the usage tab is disabled', async () => {
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.DATA_MODELING_USAGE]: false })
-
-        await mount('/models?tab=usage')
-
-        expect(logic.values.activeTab).toEqual('overview')
-    })
-
-    it('remembers that the lineage tab was visited after the user leaves it', async () => {
-        await mount('/models')
-        expect(logic.values.lineageTabVisited).toBe(false)
-
-        router.actions.push('/models?tab=lineage')
-        expect(logic.values.lineageTabVisited).toBe(true)
-
-        router.actions.push('/models')
-        expect(logic.values.activeTab).toEqual('overview')
-        expect(logic.values.lineageTabVisited).toBe(true)
     })
 
     it('counts models whose last run failed and models that are suspended', async () => {

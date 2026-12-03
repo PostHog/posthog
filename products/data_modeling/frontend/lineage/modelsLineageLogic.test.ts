@@ -55,7 +55,7 @@ describe('modelsLineageLogic', () => {
 
         await expectLogic(logic, () => {
             router.actions.push(
-                combineUrl(urls.models('lineage'), {
+                combineUrl(urls.dataCatalog('lineage'), {
                     search: '+website_leads+',
                     ...(useNodeId ? { node_id: selectedNode.id } : {}),
                 }).url
@@ -74,7 +74,7 @@ describe('modelsLineageLogic', () => {
         }).toMatchValues({ searchAnchorNodeId: null, lineageSearchAnchor: NODES[3] })
 
         await expectLogic(logic, () => {
-            router.actions.push(urls.models('lineage'))
+            router.actions.push(urls.dataCatalog('lineage'))
         }).toMatchValues({
             searchTerm: '',
             visibleNodes: nodes,

@@ -386,7 +386,6 @@ export const CatalogDateFilter: Story = {
             FEATURE_FLAGS.DATA_MODELING_USAGE,
             FEATURE_FLAGS.MANAGED_TRINO_QUERY,
             FEATURE_FLAGS.TODAY_RAIL_NAV,
-            FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE,
         ],
         testOptions: { snapshotBrowsers: [] },
     },

@@ -83,7 +83,6 @@ export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
         visitedTabs,
         dataQualitySubject,
         modelMetadata,
-        modelListUrl,
     } = useValues(nodeDetailSceneLogic({ id }))
 
     if (!userHasAccess(AccessControlResourceType.WarehouseObjects, AccessControlLevel.Viewer)) {
@@ -112,7 +111,7 @@ export function QuillNodeDetailScene({ id }: { id: string }): JSX.Element {
                 caption={
                     <>
                         This model was deleted. Go back to{' '}
-                        <Button variant="link" size="inline" render={<LinkPrimitive to={modelListUrl} />}>
+                        <Button variant="link" size="inline" render={<LinkPrimitive to={urls.dataCatalog('tables')} />}>
                             Tables & views
                         </Button>
                         .

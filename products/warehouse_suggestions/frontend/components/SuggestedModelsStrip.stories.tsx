@@ -300,7 +300,7 @@ export const DeprecateDialog: Story = {
 
 const CATALOG_DIALOG_SNAPSHOT: Story['parameters'] = {
     ...DIALOG_SNAPSHOT,
-    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV],
     testOptions: { ...DIALOG_SNAPSHOT.testOptions, snapshotBrowsers: [] },
 }
 

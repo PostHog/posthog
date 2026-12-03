@@ -112,7 +112,6 @@ export const modelsLineageLogic = kea<modelsLineageLogicType>([
             actions.setSearchAnchorNodeId(typeof searchParams.node_id === 'string' ? searchParams.node_id : null)
         }
         return {
-            [urls.models()]: openLineage,
             [urls.dataCatalog()]: openLineage,
         }
     }),

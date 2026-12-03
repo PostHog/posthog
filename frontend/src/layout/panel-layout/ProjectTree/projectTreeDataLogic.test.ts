@@ -138,20 +138,17 @@ describe('projectTreeDataLogic', () => {
     )
 
     it.each<[string, string[], string[]]>([
-        ['its flag is off', [], ['Models', 'SQL editor']],
-        ['its flag is on', [FEATURE_FLAGS.WAREHOUSE_MULTI_DESTINATION], ['ELT', 'Models', 'SQL editor']],
-        ['the catalog restructure hides Models', [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE], ['SQL editor']],
-        ['the rail nav alone keeps Models', [FEATURE_FLAGS.TODAY_RAIL_NAV], ['Models', 'SQL editor']],
+        ['its flag is off', [], ['SQL editor']],
+        ['its flag is on', [FEATURE_FLAGS.WAREHOUSE_MULTI_DESTINATION], ['ELT', 'SQL editor']],
     ])('shows starred products by their flags when %s', (_case, enabledFlags, expectedNames) => {
         featureFlagLogic.actions.setFeatureFlags([], Object.fromEntries(enabledFlags.map((flag) => [flag, true])))
         logic.actions.loadShortcutsSuccess([
             { id: 'star-elt', path: 'ELT', type: 'product', href: urls.etlOverview() },
-            { id: 'star-models', path: 'Models', type: 'product', href: urls.models() },
             { id: 'star-sql', path: 'SQL editor', type: 'product', href: urls.sqlEditor() },
         ])
 
         expect(logic.values.getShortcutTreeItems('', false).map((item) => item.name)).toEqual(expectedNames)
-        expect(logic.values.shortcutData).toHaveLength(3)
+        expect(logic.values.shortcutData).toHaveLength(2)
     })
 
     it.each<[OrganizationMembershipLevel | null, boolean, boolean]>([

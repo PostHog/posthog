@@ -44,24 +44,11 @@ describe('dataCatalogSceneLogic', () => {
         jest.restoreAllMocks()
     })
 
-    it('keeps the certifications tab when the catalog restructure is off', async () => {
-        router.actions.push('/data-catalog?tab=certifications')
-        logic = dataCatalogSceneLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.activeTab).toEqual('certifications')
-    })
-
     it.each([
         ['/data-catalog?tab=certifications', 'proposed', ''],
         ['/data-catalog?tab=certifications&table=orders', 'any', 'orders'],
         ['/data-catalog?tab=tables&filter=proposed', 'proposed', ''],
     ])('the Tables tab opened from %s shows the %s trust filter', async (path, expectedTrust, expectedSearch) => {
-        featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.TODAY_RAIL_NAV]: true,
-            [FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE]: true,
-        })
         router.actions.push(path)
         logic = dataCatalogSceneLogic()
         logic.mount()
@@ -76,13 +63,12 @@ describe('dataCatalogSceneLogic', () => {
         expect(router.values.searchParams).toEqual({ tab: 'tables' })
     })
 
-    const RESTRUCTURE = [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE]
-
     it.each([
-        ['usage', [FEATURE_FLAGS.DATA_CATALOG_USAGE], 'usage'],
-        ['usage', [], 'metrics'],
-        ['governance', [...RESTRUCTURE, FEATURE_FLAGS.DATA_CATALOG_USAGE], 'governance'],
-        ['governance', RESTRUCTURE, 'overview'],
+        ['usage', [FEATURE_FLAGS.DATA_MODELING_USAGE], 'usage'],
+        ['usage', [], 'overview'],
+        ['governance', [FEATURE_FLAGS.DATA_CATALOG_USAGE], 'governance'],
+        ['governance', [], 'overview'],
+        ['suggestions', [FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS], 'suggestions'],
     ])(
         'opens a %s link that arrives before the flags only when its flags are on (flags: %j)',
         async (tab, flags, expectedTab) => {
@@ -91,7 +77,7 @@ describe('dataCatalogSceneLogic', () => {
             logic.mount()
             router.actions.push(urls.dataCatalog(tab))
             await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.activeTab).toBe('metrics')
+            expect(logic.values.activeTab).toBe('overview')
 
             featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
             await expectLogic(logic).toFinishAllListeners()
@@ -99,37 +85,10 @@ describe('dataCatalogSceneLogic', () => {
         }
     )
 
-    it('opens a suggestions link on certifications in the classic layout, and on suggestions once the restructure flag arrives', async () => {
-        featureFlagLogic.actions.setFeatureFlags([], {})
-        router.actions.push(urls.dataCatalog('suggestions'))
-        logic = dataCatalogSceneLogic()
-        logic.mount()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.activeTab).toBe('certifications')
-        expect(router.values.searchParams.tab).toBe('suggestions')
-
-        const flags = [...RESTRUCTURE, FEATURE_FLAGS.WAREHOUSE_SUGGESTIONS]
-        featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(logic.values.activeTab).toBe('suggestions')
-    })
-
     it.each([
         [
-            'classic layout',
+            'flags before the URL',
             [],
-            ['/data-catalog', '/data-catalog?tab=relationships', '/data-catalog?tab=relationships&page=2'],
-            null,
-            [
-                ['metrics', 'classic'],
-                ['relationships', 'classic'],
-            ],
-        ],
-        [
-            'restructured layout',
-            RESTRUCTURE,
             ['/data-catalog', '/data-catalog?tab=tables', '/data-catalog?tab=tables&filter=proposed'],
             null,
             [
@@ -137,18 +96,8 @@ describe('dataCatalogSceneLogic', () => {
                 ['tables', 'restructured'],
             ],
         ],
-        ['flags that arrive after the URL', null, ['/data-catalog'], RESTRUCTURE, [['overview', 'restructured']]],
-        [
-            'a layout switch on a section both layouts show',
-            RESTRUCTURE,
-            ['/data-catalog?tab=relationships'],
-            [],
-            [
-                ['relationships', 'restructured'],
-                ['relationships', 'classic'],
-            ],
-        ],
-    ])('reports each section view once, with its layout (%s)', async (_, flagsBefore, paths, flagsAfter, expected) => {
+        ['flags that arrive after the URL', null, ['/data-catalog'], [], [['overview', 'restructured']]],
+    ])('reports each section view once (%s)', async (_, flagsBefore, paths, flagsAfter, expected) => {
         const capture = jest.spyOn(posthog, 'capture').mockImplementation()
         const setFlags = (flags: string[]): void =>
             featureFlagLogic.actions.setFeatureFlags(flags, Object.fromEntries(flags.map((flag) => [flag, true])))
