@@ -3,7 +3,7 @@ name: creating-feature-flags
 metadata:
   audience: customer
   feature_flag: feature-flags-mcp-launch
-description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking it with test evaluation, and reporting what is set and what comes next. Also covers kill switches and \"is my flag live?\".\nTRIGGER when: the user asks to create a feature flag, a kill switch or a percentage rollout in PostHog, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add flag checks to their code (use instrument-feature-flags), to clean up stale flags, or to change an existing flag."
+description: "Guides agents through creating a PostHog feature flag: reading whether the person is new to flags, picking the flag type and where it evaluates, creating it off with the rollout they want, checking who it reaches, and reporting what is set and what comes next. Also covers kill switches.\nTRIGGER when: the user asks to create a feature flag, a kill switch or a percentage rollout in PostHog, OR when you are about to call create-feature-flag.\nDO NOT TRIGGER when: the user asks to add checks for a flag that already exists (use instrument-feature-flags), to clean up stale flags, or to change an existing flag. When instrument-feature-flags needs a new flag, use this skill for that step."
 ---
 
 # Creating feature flags
@@ -16,13 +16,14 @@ Adding the flag to the person's code is a separate job. `instrument-feature-flag
 An experiment answers which version works better. A feature flag on its own controls who gets a change.
 Create an experiment when the person is unsure which version works better, or wants to see a change move a metric.
 When they have already decided what to ship and only want to control who gets it, such as a gradual release, a beta for some users or a kill switch, a feature flag fits. Say why in one line.
+This replaces the experiment question in the `create-feature-flag` description. Don't ask it when the person has already decided.
 Load `creating-experiments` for an experiment.
 
 ## Step 1: Read who you're working with
 
 Find out whether the person has made flags before, without asking them.
 
-1. Get their user id with `user-get`.
+1. Call `user-get` with `@me` and take the integer `id`.
 2. Count their flags with `execute-sql`: `SELECT count() FROM system.feature_flags WHERE created_by_id = <id> AND deleted = 0`.
 
 No flags means they're new to feature flags in this project.
@@ -51,7 +52,6 @@ Say why you picked it, in one line.
 
 - On/off, to turn a feature on for some people.
 - Multivariate, to serve two or more versions.
-- An experiment instead of a flag, when the person sounds unsure which version works better. See "Flag or experiment?" above.
 
 ## Step 3: Pick where the flag evaluates
 
@@ -64,15 +64,20 @@ Pick from where the code checks the flag, and say why in one line:
 When you can't see the code, read which of the project's SDKs send flag calls from `experiment-setup-context`.
 Use that tool only if it's in your tool list or `search setup-context` returns it. Don't `info` or `call` it to check.
 Don't mention the tool, or that it's missing, to the person.
-Without it, pick `all`.
+It counts multivariate flag calls only, so an empty `libs` list says nothing about where this flag gets checked.
+Without the tool, or with no SDKs in `libs`, pick `all`.
+Without the code, the runtime is a guess, so list it under "Best guess, please check".
 
 ## Step 4: Create the flag off
 
-Check the key is free with `feature-flag-get-all` and a `search` for it.
-Then create the flag with `active: false` and the conditions and rollout the person wants already set.
+Check the key is free with `feature-flag-get-definition-by-key`. `found: false` means it's free, archived flags included.
+If a flag already has the key, tell the person and suggest another key, or ask whether they meant that flag.
+Then create the flag with `active: false` and the conditions and rollout the person asked for.
+When they named no rollout for a new release, start at 5 to 10% and list it under "Best guess, please check".
+When they asked for everyone on a new release, set that and mention the 5 to 10% practice in the report.
 A flag that's off serves nobody, whatever its rollout, so turning it on is the launch and the person decides when.
 
-The exception is a feature that's already live.
+The exception is a feature that's already live, such as a kill switch around existing code.
 Its flag starts on for the people who have the feature today, usually everyone, so wrapping the code in it takes nothing away.
 
 Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/best-practices):
@@ -84,8 +89,9 @@ Follow the [feature flag best practices](https://posthog.com/docs/feature-flags/
 
 ## Step 5: Check it works
 
-- Use `feature-flags-test-evaluation-create` to see what one person gets, with the reason and the matched condition.
-- Use `feature-flags-user-blast-radius-create` to count how many people a condition reaches.
+- For a flag that's off, count how many people match each release condition with `feature-flags-user-blast-radius-create`. It reads the condition, not the flag, so it works while the flag is off. It ignores the rollout percentage, so multiply `affected` by it for the real reach.
+- `feature-flags-test-evaluation-create` shows what one person gets, with the reason and the matched condition, but only on a flag that's on. On a flag that's off it returns `flag_not_found`. Use it right away for a flag that starts on, or once the person turns the flag on.
+- Test evaluation runs from PostHog's servers, so it also returns `flag_not_found` for a flag set to `client`. For one of those, rely on blast radius.
 
 Never call the live `/flags` API to check a flag.
 Those requests count toward the person's usage, and they add test traffic to the flag.
@@ -98,19 +104,21 @@ Report in three groups, so the person can review it quickly:
 - **Best guess, please check**: the choice, the fact, and what would change it.
 - **Not decided**: what is missing and how to decide it.
 
+The one-line reasons from Steps 2 and 3 go in these groups, so the person reads each one once.
 Always show the flag's link. The `create-feature-flag` response includes it in `_posthogUrl`.
-Say the flag is off and serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
+For a flag you created off, say it serves nobody until it's turned on, and what else has to happen first, for example "once this code ships".
 Recommend turning it on as the next step, and wait for the person to confirm before you do.
-If you turned flags on in the app's PostHog setup, say this adds one flag request per page load or app launch.
+For a flag you created on, say who it serves now, and that turning it off is how they pull the feature back.
+If you also changed the app's PostHog SDK setup so it requests flags, say this adds one flag request per page load or app launch.
 
 ## After creation
 
 - When someone asks how to do something the MCP can do, offer to do it instead of listing steps for the PostHog app.
-- When someone asks whether a flag is live, call `feature-flags-status-retrieve`. Right after creation, no evaluations prove nothing, because the code may not have shipped.
-- A flag at 100% with no targeting has done its job. `cleaning-up-stale-feature-flags` finds it and removes it.
+- When someone asks whether a flag is live, read its `active` field with `feature-flag-get-definition-by-key` first. `feature-flags-status-retrieve` reports `status: "active"` for a flag that's off, so use its `reason` only to see whether a flag that's on has been called. Right after creation, no calls prove nothing, because the code may not have shipped.
+- A release flag at 100% with no targeting has usually done its job. A kill switch, or a flag for a feature that was already live, has not. `cleaning-up-stale-feature-flags` removes a finished flag's checks from the code.
 
 ## Related skills
 
 - **`instrument-feature-flags`**: adds the flag to the person's code.
 - **`creating-experiments`**: when the person wants to know which version works better.
-- **`cleaning-up-stale-feature-flags`**: removes flags that have done their job.
+- **`cleaning-up-stale-feature-flags`**: removes the code for a release flag that has done its job.
