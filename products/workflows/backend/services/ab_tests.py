@@ -118,26 +118,32 @@ def _draft_from_experiment(
     ]
     metric = definition.primary_metric or {}
     series = (metric.get("series") or [{}])[0]
-    if series.get("event") == _CLICK_EVENT:
+    properties = series.get("properties") or []
+    # The clicks metric filters its event to the workflow alone, so a click with any other filter is a goal.
+    if series.get("event") == _CLICK_EVENT and all(prop.get("key") == "$workflow_id" for prop in properties):
         return {"arms": arms, "metric": HogFlowABTestMetric.CLICKS}
-    target = (
-        {"id": series.get("id"), "type": "actions", "properties": series.get("properties") or []}
-        if series.get("kind") == "ActionsNode"
-        else {
-            "id": series.get("event"),
-            "name": series.get("event"),
-            "type": "events",
-            "properties": series.get("properties") or [],
-        }
-    )
     # The experiment keeps only the judging window, which covers the goal window and the arm waits.
-    window = f"{metric.get('conversion_window') or 7}{(metric.get('conversion_window_unit') or 'day')[0]}"
-    kind = "actions" if target["type"] == "actions" else "events"
-    return {
-        "arms": arms,
-        "metric": HogFlowABTestMetric.CONVERSION,
-        "goal": {"events": [{"filters": {kind: [target]}}], "window": window},
-    }
+    seconds = (metric.get("conversion_window") or 7) * _WINDOW_UNIT_SECONDS.get(
+        metric.get("conversion_window_unit") or "day", 86400
+    )
+    goal: dict[str, Any] = {"window": f"{min(_MAX_GOAL_DAYS, max(1, math.ceil(seconds / 86400)))}d"}
+    if metric.get("metric_type") == "funnel" and series.get("kind") == "ActionsNode" and series.get("id"):
+        goal["events"] = [{"filters": {"actions": [{"id": series["id"], "type": "actions", "properties": properties}]}}]
+    elif metric.get("metric_type") == "funnel" and series.get("kind") == "EventsNode" and series.get("event"):
+        event = {"id": series["event"], "name": series["event"], "type": "events", "properties": properties}
+        goal["events"] = [{"filters": {"events": [event]}}]
+    elif metric.get("metric_type") == "funnel" and series.get("kind") == "EventsNode" and properties:
+        goal["filters"] = properties
+    else:
+        raise serializers.ValidationError(
+            {
+                "config": {
+                    "experiment_id": "This experiment's primary metric isn't one event, action or set of properties, "
+                    "so an A/B test step can't take it."
+                }
+            }
+        )
+    return {"arms": arms, "metric": HogFlowABTestMetric.CONVERSION, "goal": goal}
 
 
 def validate_ab_test_step(
@@ -232,6 +238,8 @@ def validate_ab_test_flow(
 AB_TEST_ASSIGNED_EVENT: Final = "$workflows_ab_test_assigned"
 _CLICK_EVENT: Final = "$workflows_email_link_clicked"
 _CLICK_WINDOW_SECONDS: Final = 86400
+_WINDOW_UNIT_SECONDS: Final = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}
+_MAX_GOAL_DAYS: Final = 365
 # Unsubscribes are no guardrail: no event records them.
 _GUARDRAIL_EVENTS: Final = (
     ("$workflows_email_bounced", "Bounces"),
@@ -396,6 +404,7 @@ def _arm_actions(actions: list[dict[str, Any]], edges: list[dict[str, Any]], ste
 
 
 def _tracks_clicks(email: dict[str, Any]) -> bool:
+    # Keep in sync with isClickTrackingEnabled in nodejs/src/cdp/services/hogflows/hogflow-sensitivity.ts.
     config = email.get("config") or {}
     if config.get("tracking_enabled") is False:
         return False
@@ -417,7 +426,9 @@ def _refuse_go_live(actions: list[dict[str, Any]], edges: list[dict[str, Any]], 
         arm_actions = _arm_actions(actions, edges, step, index)
         if arm.get("holdout"):
             _refuse_holdout_sends(arm_actions, step)
-        if any(action.get("type") == "function_email" and not _tracks_clicks(action) for action in arm_actions):
+        if config["metric"] == "clicks" and any(
+            action.get("type") == "function_email" and not _tracks_clicks(action) for action in arm_actions
+        ):
             raise serializers.ValidationError(
                 {
                     "actions": f"An email in an arm of '{step['id']}' has click tracking off. Turn it on to start the test."

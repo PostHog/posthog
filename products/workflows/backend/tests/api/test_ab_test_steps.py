@@ -98,6 +98,23 @@ def _with(change) -> dict[str, Any]:
     return graph
 
 
+_CLICK_GOAL = {
+    "events": [
+        {
+            "filters": {
+                "events": [
+                    {
+                        "id": "$workflows_email_link_clicked",
+                        "name": "$workflows_email_link_clicked",
+                        "type": "events",
+                        "properties": [{"key": "url", "value": "https://example.com/pricing", "operator": "exact"}],
+                    }
+                ]
+            }
+        }
+    ],
+    "window": "3d",
+}
 _GOAL = {
     "events": [{"filters": {"events": [{"id": "signed_up", "name": "signed_up", "type": "events"}]}}],
     "window": "3d",
@@ -649,6 +666,12 @@ class TestABTestSteps(APIBaseTest):
             ("conversion", {"metric": "conversion", "goal": _GOAL}, {"metric": "conversion", "goal": _GOAL}, False),
             ("clicks", {}, {"metric": "clicks"}, False),
             ("clicks after a ship", {}, {"metric": "clicks"}, True),
+            (
+                "a goal on a filtered link click",
+                {"metric": "conversion", "goal": _CLICK_GOAL},
+                {"metric": "conversion", "goal": _CLICK_GOAL},
+                False,
+            ),
         ]
     )
     def test_a_copied_workflow_gets_the_test_definition_without_the_experiment(
@@ -672,8 +695,32 @@ class TestABTestSteps(APIBaseTest):
         assert config["arms"] == [{"key": "control", "weight": 50}, {"key": "test", "weight": 50}]
         assert config["metric"] == expected["metric"]
         if "goal" in expected:
-            assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == "signed_up"
+            event = expected["goal"]["events"][0]["filters"]["events"][0]["id"]
+            assert config["goal"]["events"][0]["filters"]["events"][0]["id"] == event
             assert config["goal"]["window"] == "3d"
+
+    @parameterized.expand(
+        [
+            ("a window in months", {"conversion_window": 2, "conversion_window_unit": "month"}, "60d"),
+            ("a window past a year", {"conversion_window": 400}, "365d"),
+            ("a mean metric", {"metric_type": "mean"}, None),
+        ]
+    )
+    def test_copying_a_test_whose_metric_changed_in_experiments(self, _name: str, edit: dict, window: str | None):
+        flow_id, _ = self._publish(_with(lambda g, c: c.update(metric="conversion", goal=_GOAL)))
+        published = HogFlow.objects.get(id=flow_id)
+        experiment = Experiment.objects.get(id=published.actions[1]["config"]["experiment_id"])
+        experiment.metrics = [{**(experiment.metrics or [{}])[0], **edit}]
+        experiment.save()
+
+        with _flag(True):
+            response = self._create({"actions": published.actions, "edges": published.edges})
+
+        if window is None:
+            assert response.status_code == 400 and "can't take it" in str(response.json())
+        else:
+            assert response.status_code == 201, response.json()
+            assert HogFlow.objects.get(id=response.json()["id"]).actions[1]["config"]["goal"]["window"] == window
 
     @parameterized.expand([("a key without experiment:read", "key"), ("no view access to experiments", "access")])
     def test_copying_refuses_a_caller_who_cannot_see_the_experiment(self, _name: str, missing: str):
@@ -738,6 +785,14 @@ class TestABTestSteps(APIBaseTest):
                 "click tracking off",
             ),
             ("sensitive_email", lambda g, c: g["actions"][3]["config"].update(sensitive=True), "click tracking off"),
+            (
+                "untracked_email_in_a_conversion_test",
+                lambda g, c: (
+                    c.update(metric="conversion", goal=_GOAL),
+                    g["actions"][3]["config"].update(click_tracking_enabled=False),
+                ),
+                None,
+            ),
         ]
     )
     def test_going_live_refuses_a_test_it_could_not_judge(self, _name: str, change, error: str | None):
