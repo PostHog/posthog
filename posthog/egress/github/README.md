@@ -8,6 +8,7 @@ Every GitHub API call in the codebase goes through it.
 The GitHub App **installation id**, because GitHub meters the rate limit per installation.
 Several PostHog integration rows can share one installation, and they all draw on its one budget.
 The limiter keys are `github:installation:<id>`, `github_search:installation:<id>`, and `github_code_search:installation:<id>`.
+PostHog's own shared token (`settings.GITHUB_TOKEN`) has no installation, so a caller that budgets it passes `POSTHOG_SHARED_TOKEN_SCOPE_ID` from `limiter.py` in place of an installation id.
 
 ## Budget
 
@@ -49,6 +50,7 @@ Its merge base read (compare) stays on `CRITICAL`, because the review checkout n
 Its Broadcast request card refreshes read the pull request and its reviews on `NORMAL`, and a shed refresh retries later.
 The knowledge writer merge check (source `knowledge_writer`) reads each master merge's pull request and diff on `NORMAL`, because a merge whose reads are shed on all three attempts, one and then two minutes apart, is recorded as failed and never checked. Its search of the docs repository for a pull request that already covers the merge runs on `BATCH` and reads at most ten pull request file or comment lists. A shed read retries with the check; on the final attempt, or past a cap, the search stops and marks the verdict low confidence instead of failing the check. Its replay CLI sends the same reads through `github_request` with a personal token, so they record volume only.
 The Tasks infrastructure admin reads the sandbox version pin and recent image build runs on `NORMAL`, using a regional cache. When the GitHub App is configured, it discovers the `PostHog/posthog` installation and mints an ephemeral token restricted to that repository with Contents and Actions read permissions. Calls share the installation budget. Deployments without App credentials retain the shared-token behavior.
+Error tracking resolves a stack frame's source file link (source `error_tracking`) with one code search on `NORMAL`, because a person waits on the issue page. It searches with PostHog's shared token first, budgeted under `POSTHOG_SHARED_TOKEN_SCOPE_ID`, so lookups from one project cannot spend the shared code search quota for every other project. A shed or failed shared-token search falls through to the project's own installation, also on `NORMAL`, and a shed search there returns not found.
 Self-driving PR browsing (`signals_pr_browser`) searches the caller’s authored PRs on `NORMAL` (cached for one minute) and refreshes stale installation repository caches in the background on `BATCH`. Budget exhaustion returns a retryable unavailable response. PR monitoring (`signals_monitor_pr`) verifies the requested PR on `NORMAL`.
 
 The `BATCH` floor on the `core` resource is **demand-responsive**, because a reserve is only worth holding against traffic that exists.
@@ -88,7 +90,7 @@ The `github-api-calls-go-through-egress` semgrep rule reads the URL argument onl
 ## Identity-blind callers and the PAT scope decision
 
 Some callers have no installation in scope.
-The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (error tracking's public-repo path is the other).
+The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (PostHog's shared token is the other; its callers stay identity-blind unless they pass `POSTHOG_SHARED_TOKEN_SCOPE_ID`).
 These record the counter only, under an empty `installation_id`, and skip both the limiter and the gauges.
 `GitHubClient` sets `unscoped_calls_skip_gate` for them; a gated client without it refuses a call with no scope.
 The counter still sums correctly, but identity-blind callers are **not distinguishable from one another**: every PAT lands on the same empty series, and writing headroom to a shared empty gauge would let unrelated tokens clobber each other.

@@ -10,8 +10,10 @@ import requests
 from parameterized import parameterized
 from requests.structures import CaseInsensitiveDict
 
+from posthog.egress.github.limiter import POSTHOG_SHARED_TOKEN_SCOPE_ID
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted
 from posthog.egress.limiter.policies import Priority
+from posthog.models.integration import Integration
 
 from products.error_tracking.backend.presentation.views.git_provider_file_link_resolver import (
     _PUBLIC_TOKEN_CIRCUIT_OPEN_KEY,
@@ -93,6 +95,34 @@ class TestGitProviderFileLinksResolveGithub(APIBaseTest):
 
         assert outcome.url is None
         assert outcome.status_code is None
+
+    def test_shed_shared_token_search_falls_through_to_integration(self) -> None:
+        # The shared token's search must draw on its own budget on a sheddable lane: unscoped or
+        # CRITICAL, the denied search below would still reach GitHub and answer with the public URL.
+        Integration.objects.create(
+            team=self.team,
+            kind="github",
+            integration_id="98765",
+            config={},
+            sensitive_config={"access_token": "installation-token"},
+        )
+
+        def search_response(method, url, headers, **kwargs) -> requests.Response:
+            if headers["Authorization"] == "token public-pat":
+                return _response(200, {"items": [{"html_url": "https://github.com/o/r/public.py"}]})
+            return _response(200, {"items": [{"html_url": "https://github.com/o/r/private.py"}]})
+
+        with (
+            patch(
+                "posthog.egress.github.transport.consume_github_installation_sync",
+                side_effect=lambda scope, **kwargs: scope != POSTHOG_SHARED_TOKEN_SCOPE_ID,
+            ),
+            patch("posthog.egress.transport.transport.requests.request", side_effect=search_response),
+        ):
+            response = self.client.get(self._url(), self._query())
+
+        assert response.status_code == 200
+        assert response.json() == {"found": True, "url": "https://github.com/o/r/private.py"}
 
     def test_malformed_success_body_degrades_to_not_found(self) -> None:
         # A 200 with a non-JSON body must not escape as a 500 — parsing lives inside the guard.

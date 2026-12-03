@@ -13,6 +13,7 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.utils import action
+from posthog.egress.github.limiter import POSTHOG_SHARED_TOKEN_SCOPE_ID
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, github_request
 from posthog.egress.limiter.policies import Priority
 from posthog.integrations import IntegrationManager, IntegrationRecord
@@ -138,10 +139,10 @@ def search_github_file(
     """Search GitHub code using the Code Search API. Returns the first match's URL and the request's
     status code so callers can feed the public-token circuit breaker.
 
-    ``installation_id`` is set on the integration-token path (private repos) so the installation's
-    rate-limit gauges are recorded; the public PostHog-token path leaves it None (no installation).
-    ``priority`` lets the integration path yield to our egress limiter (NORMAL) instead of forcing
-    the call through (CRITICAL) — a shed search degrades to not-found, which the endpoint tolerates."""
+    ``installation_id`` is the budget owner: the installation on the integration-token path (private
+    repos), or ``POSTHOG_SHARED_TOKEN_SCOPE_ID`` on the public PostHog-token path, so one project's
+    lookups cannot spend the shared token's code-search quota unmetered. On a sheddable ``priority``
+    a shed search degrades to not-found, which the endpoint tolerates."""
     code_query = prepare_github_search_query(code_sample)
     search_query = f"{code_query} repo:{owner}/{repository} filename:{file_name}"
     encoded_query = urllib.parse.quote(search_query)
@@ -167,9 +168,9 @@ def search_github_file(
             # not-found like any other failure, not escape as a 500.
             items = response.json().get("items", [])
             return GitHubSearchOutcome(url=items[0].get("html_url") if items else None, status_code=200)
-        if response.status_code != 401 or installation_id is not None:
-            # The public-token path (no installation) logs its own distinct error for 401s — a
-            # second generic warning per request would double the noise without adding signal.
+        if response.status_code != 401 or installation_id != POSTHOG_SHARED_TOKEN_SCOPE_ID:
+            # The public-token path logs its own distinct error for 401s — a second generic warning
+            # per request would double the noise without adding signal.
             logger.warning("github_code_search_failed", status_code=response.status_code)
         return GitHubSearchOutcome(url=None, status_code=response.status_code)
     except GitHubEgressBudgetExhausted:
@@ -284,7 +285,8 @@ class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         circuit = PublicGitHubTokenCircuit()
 
         # Try with PostHog's token first (public repos). Skip while the circuit is open — a dead PAT
-        # would otherwise keep spamming 401s. Skipping is identical to GITHUB_TOKEN being unset.
+        # would otherwise keep spamming 401s. Skipping is identical to GITHUB_TOKEN being unset, and so
+        # is a search the limiter sheds: it has no status code, so the circuit ignores it.
         if settings.GITHUB_TOKEN and not circuit.is_open():
             outcome = search_github_file(
                 code_sample=code_sample,
@@ -292,6 +294,8 @@ class GitProviderFileLinksViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 owner=owner,
                 repository=repository,
                 file_name=file_name,
+                installation_id=POSTHOG_SHARED_TOKEN_SCOPE_ID,
+                priority=Priority.NORMAL,
             )
             if outcome.status_code == 401:
                 circuit.record_unauthorized()

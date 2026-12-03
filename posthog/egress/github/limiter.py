@@ -34,6 +34,12 @@ GITHUB_DOMAIN = "github"
 GITHUB_SEARCH_DOMAIN = "github_search"
 GITHUB_CODE_SEARCH_DOMAIN = "github_code_search"
 
+# Budget scope for PostHog's own shared token (``settings.GITHUB_TOKEN``), which has no installation.
+# GitHub meters a token's search resources per account at the same fixed rates as an installation's,
+# so the static search budgets below fit it unchanged. Its core limit is 5,000/hour, below the
+# installation default, so a core caller adopting this scope must account for that.
+POSTHOG_SHARED_TOKEN_SCOPE_ID = "posthog_shared_token"
+
 
 class GitHubRateResource(Enum):
     """A GitHub REST rate-limit resource — each metered on its own per-installation counter."""
