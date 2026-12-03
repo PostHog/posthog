@@ -304,6 +304,14 @@
             "GET https://example.com/?cookie=fake-cookie-1;page=2 for sessionId: 0190f00d-0000-7000-8000-000000000001. Retrying",
             "GET https://example.com/?cookie=[REDACTED];page=2 for sessionId: 0190f00d-0000-7000-8000-000000000001. Retrying"
         ],
+        ["Cookie: theme=fake-light; prefs=\"fake-compact\"; sid=fake-opaque-1 sent", "Cookie: [REDACTED] sent"],
+        ["Cookie: a=fake&1#x; sid=fake-opaque-2 sent", "Cookie: [REDACTED] sent"],
+        [
+            "{\"cookie\":\"a=fake-1; prefs=\\\"fake-2\\\"; sid=fake-3\",\"next\":\"kept\"}",
+            "{\"cookie\":\"[REDACTED]\",\"next\":\"kept\"}"
+        ],
+        ["X-Trace=1;Cookie: session=fake-1; JSESSIONID=fake-2 sent", "X-Trace=1;Cookie: [REDACTED] sent"],
+        ["'Cookie: a=fake-1; sid=fake-2', retrying", "'Cookie: [REDACTED]', retrying"],
         ["Set-Cookie: sessionid=fakesessionkey0000000000000001; Path=/; HttpOnly", "Set-Cookie: [REDACTED]; HttpOnly"],
         [
             "login sessionid=fakesessionkey0000000000000001 expired, sessionId=0190F00D-0000-7000-8000-000000000001 kept",
