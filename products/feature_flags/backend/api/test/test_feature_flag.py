@@ -5426,6 +5426,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             ("clear_conditions_with_list_operator", "clear_conditions_with_list_operator", True, 200),
             ("clear_conditions_with_list_aggregation", "clear_conditions_with_list_aggregation", True, 200),
             ("resend_alias_operator", "resend_alias_operator", True, 200, False),
+            # The evaluator rejects a boolean index, so `false` and 0 differ even though Python hashes them alike.
+            ("fix_boolean_aggregation", "fix_boolean_aggregation", True, 400, False),
             ("viewable_create", "create", False, 201),
             ("viewable_add_group", "add_group", False, 200),
         ]
@@ -5456,6 +5458,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         }
         if save == "clear_conditions_with_list_aggregation":
             cohort_group["aggregation_group_type_index"] = [0]
+        if save == "fix_boolean_aggregation":
+            cohort_group["aggregation_group_type_index"] = False
         if save.startswith("resend_legacy"):
             # Validation turns the "min" alias into "gte" and can drop the unknown key, so the resent group
             # differs from the stored one.
@@ -5503,6 +5507,10 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
             # The error names the cohort that the save adds.
             cohort = other_hidden
+        elif save == "fix_boolean_aggregation":
+            filters = {"groups": [{**cohort_group, "aggregation_group_type_index": 0}, other_group]}
+            with override_settings(FEATURE_FLAG_FILTERS_ENFORCED_RULES=set()):
+                response = self.client.patch(flag_url, {"filters": filters}, format="json")
         elif save == "fix_empty_operator":
             filters = with_cohort_condition({**cohort_condition, "operator": "in"})
             response = self.client.patch(flag_url, {"filters": filters}, format="json")
@@ -5650,6 +5658,42 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         assert response.status_code == 200, response.json()
         flag.refresh_from_db()
         assert (flag.name, flag.filters) == ("Renamed", unrelated_filters)
+
+    def test_unversioned_save_cannot_borrow_a_reference_from_its_original_flag(self) -> None:
+        hidden = self._cohort_of_another_member()
+        # An event-based cohort fails a later validation step, so that step's error would answer first.
+        hidden.filters = {
+            "properties": {
+                "type": "AND",
+                "values": [
+                    {
+                        "key": "$pageview",
+                        "event_type": "events",
+                        "time_value": 2,
+                        "time_interval": "week",
+                        "value": "performed_event_first_time",
+                        "type": "behavioral",
+                    }
+                ],
+            }
+        }
+        hidden.save()
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            created_by=self.user,
+            key="unversioned-flag",
+            filters={"groups": [{"properties": [], "rollout_percentage": 100}]},
+        )
+        hidden_filters = {"groups": [{"properties": [{"key": "id", "type": "cohort", "value": hidden.pk}]}]}
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"filters": hidden_filters, "original_flag": {"filters": hidden_filters}},
+            format="json",
+        )
+
+        assert response.status_code == 400, response.json()
+        assert response.json()["code"] == "cohort_access_denied"
 
     @parameterized.expand([("unchanged_group",), ("dependency",)])
     def test_event_based_cohort_error_hides_name_of_cohort_the_member_cannot_view(self, reached_through: str) -> None:

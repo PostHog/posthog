@@ -1346,6 +1346,14 @@ def _cohort_operator_effect(operator: Any) -> str:
     return "not_in" if operator == "not_in" else "matches_nobody"
 
 
+def _key_part(value: Any, expected: type) -> Any:
+    # An ORM write can store a value of another type, which the evaluator rejects. Python hashes False like 0
+    # and can't hash a list. Such a value becomes a string that equals no valid value.
+    if value is None or type(value) is expected:
+        return value
+    return f"invalid:{json.dumps(value, sort_keys=True, default=str)}"
+
+
 def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
     """Count the cohort conditions in `filters`.
 
@@ -1360,12 +1368,9 @@ def _cohort_references(filters: Mapping[str, Any]) -> collections.Counter:
         cohort_id = _condition_cohort_id(prop.get("value"))
         if prop.get("type") != "cohort" or cohort_id is None:
             continue
-        aggregation: Any = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
-        if aggregation is not None and not isinstance(aggregation, int):
-            # An ORM write can store a value that can't be a Counter key.
-            aggregation = json.dumps(aggregation, sort_keys=True, default=str)
+        aggregation = flag_filters.condition_aggregation(groups[located.group_index], flag_aggregation)
         operator = _cohort_operator_effect(prop.get("operator"))
-        references[(cohort_id, operator, bool(prop.get("negation")), aggregation)] += 1
+        references[(cohort_id, operator, _key_part(prop.get("negation"), bool), _key_part(aggregation, int))] += 1
     return references
 
 
@@ -2781,7 +2786,9 @@ class FeatureFlagSerializer(
         self._cohort_viewable.update({pk: pk in viewable_ids for pk in cohorts_by_id})
         # A stale save does not write filters that equal its `original_flag`. The references there count as kept.
         # update() checks the filters it writes against the locked row.
-        original_flag = self.initial_data.get("original_flag") if self.instance is not None else None
+        version = self.initial_data.get("version")
+        stale = self.instance is not None and version not in (None, -1, self.instance.version)
+        original_flag = self.initial_data.get("original_flag") if stale else None
         original_filters = original_flag.get("filters") if isinstance(original_flag, dict) else None
         baselines = [stored_filters, *([original_filters] if isinstance(original_filters, dict) else [])]
         added = self._added_hidden_cohort(merged, *baselines)
