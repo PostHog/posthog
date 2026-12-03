@@ -64,7 +64,7 @@ function contextLines(out: Output, result: SetupResult): string[][] {
 
     return [
         token && apiHost ? [`Project token: ${escapeControls(token)}`, `Host for the SDK: ${apiHost}`] : [],
-        events?.count != null && events.count > 0 ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
+        events?.status === 'found' ? [`${plural(events.count, 'event')} since ${events.since}`] : [],
         finished
             ? [
                   out.style('What else PostHog can do:', 'bold'),
@@ -126,7 +126,7 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
     const warnings = [
         ...(result.status === 'connected' && !context.loggedIn ? ['Not logged in'] : []),
         ...context.warnings.map(escapeControls),
-        ...(context.events?.count === 0 ? [`No events since ${context.events.since}`] : []),
+        ...(context.events?.status === 'none' ? [`No events since ${context.events.since}`] : []),
     ]
     const notes = joinBlocks([...contextLines(out, result), nextBlock(out, result)])
 

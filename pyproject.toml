@@ -19,7 +19,7 @@ dependencies = [
     "beautifulsoup4==4.12.3",
     "boto3==1.40.61",
     "brotli==1.2.1",
-    "celery==5.7.0",
+    "celery==5.6.3",
     "celery-redbeat==2.4.2",
     "certifi==2026.11.20",
     "clickhouse-connect==0.10.0",
@@ -77,7 +77,7 @@ dependencies = [
     "ipython~=9.19.1",
     "jsonref==1.1.0",
     "kafka-python==2.3.3",
-    "kombu==5.7.0",
+    "kombu==5.6.2",
     "jsonpatch~=1.38",
     "langchain~=0.3.30",
     "langchain-community~=0.3.31",
@@ -86,7 +86,7 @@ dependencies = [
     "langchain-anthropic~=0.3.22",
     "langgraph==0.4.10",
     "langgraph-checkpoint==4.2.0",
-    "lxml==6.1.3",
+    "lxml==6.0.2",
     "lzstring==1.0.4",
     "markdown-it-py~=3.0.0",
     "mcp~=1.29.1",
@@ -105,10 +105,10 @@ dependencies = [
     "paramiko~=3.5.1",
     "pillow==13.0.0",
     "protobuf~=6.33.6",
-    "posthoganalytics==8.11.0",
+    "posthoganalytics==8.11.1",
     "polars==1.44.2",
     "psycopg2-binary==2.9.13",
-    "psycopg[binary]==3.3.9",
+    "psycopg[binary]==3.2.13",
     "pyarrow==26.0.1",
     "pydantic~=2.14.2",
     "pypdf==7.2.0",
@@ -116,7 +116,7 @@ dependencies = [
     "pyjwt~=2.15.1",
     "pymssql==2.4.6",
     "pymysql==1.1.1",
-    "pymongo==4.20.2",
+    "pymongo==4.17.0",
     "pyroscope-io~=1.4.0",
     "croniter~=6.0.0",
     "python-dateutil~=2.9.0",
@@ -125,7 +125,7 @@ dependencies = [
     "python3-saml==1.16.0",
     # clickhouse-driver converts DateTime results with pytz. Keep it on the IANA release that
     # production ClickHouse ships, or trends day labels shift for zones whose rules differ.
-    "pytz==2026.6",
+    "pytz==2026.4",
     "rapidfuzz==3.14.6",
     "redis==5.3.1",
     "requests~=2.33.1",
@@ -135,7 +135,7 @@ dependencies = [
     "scipy~=1.18.1",
     "semantic-version==2.10.0",
     "simple-salesforce~=1.12.10",
-    "slack-sdk==3.48.0",
+    "slack-sdk==3.46.0",
     "snowflake-connector-python==4.7.5",
     "social-auth-app-django~=5.9.0",
     "social-auth-core~=4.9.0",
@@ -149,7 +149,7 @@ dependencies = [
     "tenacity==9.1.4",
     "tiktoken==0.14.*",
     "tldextract~=5.4",
-    "trafilatura==2.4.0",
+    "trafilatura==2.0.0",
     "trino==0.340.0",
     "types-cachetools==7.0.0.20260713",
     "css-inline==0.23.1",
@@ -232,11 +232,11 @@ dependencies = [
 dev = [
     { include-group = "proto-codegen" },
     "aioresponses==0.7.9",
-    "autoevals==0.5.0",
+    "autoevals==0.2.0",
     "boto3-stubs[s3]==1.40.61",
     "browser-cookie3~=0.20",
-    "braintrust==0.53.0",
-    "braintrust-langchain==0.3.0",
+    "braintrust==0.2.9",
+    "braintrust-langchain==0.0.5",
     "dagster-dg-cli~=1.12.11",
     "datamodel-code-generator~=0.103.0",
     "debugpy~=1.8.22",
@@ -247,12 +247,12 @@ dev = [
     # that models a different Django. Hold it on the line django-stubs is on.
     "django-stubs-ext~=6.1.2",
     # Releases after 3.16.7 report hundreds of new errors in our serializers and viewsets.
-    "djangorestframework-stubs==3.18.2",
+    "djangorestframework-stubs==3.16.7",
     "faker==17.6.0",
     "fakeredis[lua]==2.34.1",
     "flameprof~=0.4",
     "hoglint==0.3.3",
-    "hypothesis~=6.170.17",
+    "hypothesis~=6.151.14",
     "pyinstrument~=5.1",
     # 16.6.1 and later write a retried failure to JUnit as an extra passing <testcase>, which reads as pass-on-retry.
     "pytest-rerunfailures==16.6",
@@ -294,7 +294,7 @@ dev = [
     "types-paramiko==3.5.0.20250801",
     "types-pymysql==1.2.4.20261122",
     "types-python-dateutil~=2.9.0",
-    "types-pytz==2026.6.0.20261122",
+    "types-pytz==2026.4.0.20260926",
     "types-pyyaml==6.0.12.20261122",
     "types-redis==4.6.0.20241004",
     # >= 2.31.0.7 versions of types-requests require urllib>=2, which is incompatible with our dependencies
@@ -310,20 +310,20 @@ dev = [
 ]
 sentiment = [
     "optimum[onnxruntime]~=1.25.3",
-    "torch~=2.15.0",
+    "torch~=2.10.0",
 ]
 # Only Dockerfile.aeo installs this, next to `sentiment`. The AI visibility aspect sentiment model ships only a
 # SentencePiece vocabulary, and the image bake converts it to a fast tokenizer. Later releases need protobuf 7, which
 # the lock does not allow, and 0.2.0 has no Python 3.14 wheel, so the image builds it from source.
 aeo-sentiment = [
-    "sentencepiece==0.2.3",
+    "sentencepiece==0.2.0",
 ]
 # The inbox ranking multi-head network (products/signals/dags/inbox_ranking/multihead/). Only
 # Dockerfile.dagster-ml installs it. torch comes from the CPU wheel index, see [tool.uv.sources].
 inbox-ranking = [
     "onnx~=1.23.2",
     "onnxruntime~=1.32.0",
-    "torch~=2.15.0",
+    "torch~=2.10.0",
 ]
 hogql-parser-parity = [
     "shrinkray==26.4.14.0",
