@@ -16,6 +16,7 @@ import { z } from 'zod'
 
 import { EXIT_FAILURE, EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { contentHash, SymbolDataType } from '@/error-tracking/container'
+import { NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING } from '@/error-tracking/run'
 import { deriveBaseName } from '@/error-tracking/symbols'
 import { Worker } from '@/error-tracking/worker'
 import { runHog, TEST_CREDENTIALS } from '@/testing'
@@ -38,6 +39,36 @@ const UploadOutput = z.looseObject({
     skipped: z.array(z.object({ path: z.string(), reason: z.string() })).default([]),
     release: z.unknown(),
 })
+
+const CHUNK_ID = '0b9f3c55-6a1e-4f43-9d9a-3a1f2c7e8b10'
+const HERMES_COMPOSED_MAP = JSON.stringify({
+    version: 3,
+    sources: ['a.ts'],
+    names: [],
+    mappings: 'AAAA',
+    chunk_id: CHUNK_ID,
+    x_hermes_function_offsets: { '0': [0] },
+})
+
+const EXAMPLE_APP_GIT = {
+    branch: 'main',
+    commit_id: 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00',
+    remote_url: 'https://github.com/PostHog/example-app.git',
+    repo_name: 'example-app',
+}
+const OTHER_APP_GIT = {
+    branch: 'release',
+    commit_id: 'feedface00feedface00feedface00feedface00',
+    remote_url: 'https://github.com/PostHog/other-app.git',
+    repo_name: 'other-app',
+}
+const OTHER_APP_REPO: Record<string, string> = {
+    '.git/HEAD': `ref: refs/heads/${OTHER_APP_GIT.branch}\n`,
+    [`.git/refs/heads/${OTHER_APP_GIT.branch}`]: `${OTHER_APP_GIT.commit_id}\n`,
+    '.git/config': `[remote "origin"]\n\turl = ${OTHER_APP_GIT.remote_url}\n`,
+}
+const CREATED_RELEASE = { id: 'release-1', hash_id: 'hash-1', version: 'version-1', project: 'project-1' }
+const ReleaseBody = z.object({ metadata: z.object({ git: z.unknown() }) })
 
 describe('hog error-tracking upload', () => {
     test('release without git or complete coordinates returns null without a request', async () => {
@@ -456,6 +487,35 @@ describe('hog error-tracking upload', () => {
         expect(result.error()).toMatchObject({ code: 'no_hermes_maps' })
     })
 
+    test('a dry-run Hermes upload after a dry-run clone passes, and a real upload still needs the chunk ID', async () => {
+        const packager = 'android/index.android.bundle.map'
+        const composed = 'android/hbc/index.android.bundle.hbc.composed.map'
+        const folder = project({
+            ...HERMES_BUILD,
+            [packager]: HERMES_BUILD[packager]!.replace('{', `{"chunk_id":"${CHUNK_ID}",`),
+        })
+        const run = (args: string[]): ReturnType<typeof runHog> =>
+            runHog(['et', ...args], { env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' }, cwd: folder, useDisk: true })
+
+        const cloned = await run(['clone', packager, composed, '--dry-run'])
+        const dryRun = await run(['upload', 'android/hbc', '--kind', 'hermes', '--dry-run'])
+
+        expect(cloned.exitCode).toBe(EXIT_SUCCESS)
+        expect(dryRun.exitCode).toBe(EXIT_SUCCESS)
+        expect(dryRun.json(UploadOutput)).toMatchObject({
+            symbolSets: [],
+            skipped: [{ path: composed, reason: expect.stringContaining('no chunk ID') }],
+            warnings: expect.arrayContaining([NO_HERMES_CHUNK_IDS_DRY_RUN_WARNING]),
+        })
+        expect([...cloned.requests, ...dryRun.requests]).toEqual([])
+        expect(readFileSync(join(folder, composed), 'utf8')).toBe(HERMES_BUILD[composed]!)
+
+        const real = await run(['upload', 'android/hbc', '--kind', 'hermes'])
+
+        expect(real.exitCode).toBe(EXIT_FAILURE)
+        expect(real.error()).toMatchObject({ code: 'no_hermes_chunk_ids' })
+    })
+
     const NATIVE = join(import.meta.dir, '../../../test/parity/native/bin')
     const TRUNCATED_ELF = Buffer.concat([Buffer.from([0x7f]), Buffer.from('ELF and nothing an ELF header holds')])
 
@@ -636,6 +696,39 @@ describe('hog error-tracking upload', () => {
             version: 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00',
             id: null,
         })
+    })
+
+    test.each([
+        ['maps outside a repository take the git metadata of the working folder', {}, GIT_REPO, [EXAMPLE_APP_GIT]],
+        ['maps inside a repository keep its git metadata', OTHER_APP_REPO, GIT_REPO, [OTHER_APP_GIT]],
+        ['no repository anywhere creates no release', {}, {}, []],
+    ])('upload: %s', async (_name, mapsRepository, workingRepository, expectedGit) => {
+        const maps = project({ ...mapsRepository, 'build/main.jsbundle.hbc.composed.map': HERMES_COMPOSED_MAP })
+        const working = project(workingRepository)
+
+        const result = await runHog(['et', 'upload', join(maps, 'build')], {
+            env: { ...TEST_CREDENTIALS, CLAUDECODE: '1' },
+            cwd: working,
+            useDisk: true,
+            respond: (url) => {
+                if (url.includes('/error_tracking/releases/hash/')) {
+                    return { status: 404, body: { detail: 'Not found.' } }
+                }
+                if (url.includes('/error_tracking/releases')) {
+                    return { status: 201, body: CREATED_RELEASE }
+                }
+                if (url.endsWith('/bulk_check_upload')) {
+                    return { status: 200, body: { chunk_ids_to_upload: [] } }
+                }
+                return { status: 404, body: { detail: 'Not found.' } }
+            },
+        })
+
+        expect(result.exitCode).toBe(EXIT_SUCCESS)
+        const createdGit = result.requests
+            .filter(({ method, url }) => method === 'POST' && url.includes('/error_tracking/releases'))
+            .map(({ body }) => ReleaseBody.parse(body).metadata.git)
+        expect(createdGit).toEqual(expectedGit)
     })
 
     test.each([

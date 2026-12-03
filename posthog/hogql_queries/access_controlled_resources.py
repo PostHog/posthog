@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import field
@@ -86,6 +86,12 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     "system._insight_alert_rows": frozenset({"insight"}),
     "system._platform_insight_alerts": frozenset({"insight"}),
     "system._platform_insight_alert_instances": frozenset({"insight"}),
+    "system.alert_checks": frozenset({"insight"}),
+    # A ClickHouse table with no scope of its own, which reads only the checks of `system._platform_insight_alerts`.
+    "system._platform_insight_alert_events": frozenset({"alert", "insight"}),
+    "system.alert_investigations": frozenset({"insight"}),
+    "system._insight_alert_investigation_rows": frozenset({"insight"}),
+    "system._alert_investigation_notebooks": frozenset({"insight"}),
 }
 
 
@@ -214,6 +220,47 @@ def shared_warehouse_lookups() -> Iterator[None]:
         yield
     finally:
         _shared_catalogs.reset(token)
+
+
+def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> None:
+    """Look up every name the given queries read, and every name the views they read go on to read, in
+    one round trip per level of view nesting. Does nothing outside `shared_warehouse_lookups`.
+
+    The shared catalog otherwise looks a name up the first time a query reads it, so a dashboard whose
+    tiles read different views and tables still spends a round trip per tile."""
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
+    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    shared = _shared_catalogs.get()
+    if shared is None:
+        return
+    catalog = shared.setdefault(team_id, _WarehouseCatalog(team_id=team_id))
+    system_names = {f"system.{name}" for name in access_controlled_system_tables()}
+
+    def names_read_by(sql_queries: Iterable[object]) -> set[str]:
+        names: set[str] = set()
+        for sql in sql_queries:
+            if not isinstance(sql, str):
+                continue
+            try:
+                names |= set(get_table_names(parse_select(sql)))
+            # Broad on purpose: the parser can raise ValueError or RecursionError, and this runs outside the
+            # per-tile error handling. The tile's own fingerprint reports the failure as an error tile.
+            except Exception:
+                continue
+        return names - system_names
+
+    names = names_read_by(hogql_queries)
+    if names:
+        catalog.has_table(names)
+    walked: set[str] = set()
+    while names:
+        views = [(name, query) for name, query in catalog.get_views(names) if name not in walked]
+        walked |= {name for name, _ in views}
+        names = names_read_by(query.get("query") if isinstance(query, dict) else None for _, query in views)
+        names -= catalog.looked_up_names
 
 
 def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:

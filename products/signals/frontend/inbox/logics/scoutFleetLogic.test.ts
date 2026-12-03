@@ -85,6 +85,10 @@ const BASE_CONFIG: SignalScoutConfigApi = {
     write_scopes: [],
     report_actions: [],
     max_report_actions_per_day: 3,
+    max_messages_per_day: null,
+    message_cap: 5,
+    message_cap_default: 5,
+    message_cap_ceiling: 24,
     allowed_mcp_tools: null,
     tool_preset: null,
     last_run_at: null,
@@ -117,6 +121,7 @@ const OWNER: UserBasicApi = {
     last_name: 'Ellis',
     email: 'ada@example.com',
     is_email_verified: true,
+    type: 'human',
     hedgehog_config: null,
 }
 
@@ -138,6 +143,7 @@ function makeRun(overrides: Partial<SignalScoutRunSummary> = {}): SignalScoutRun
         summary_lead: '',
         emitted_count: 0,
         emitted_finding_ids: [],
+        sent_message_count: 0,
         emitted_report_ids: [],
         edited_report_ids: [],
         ...overrides,

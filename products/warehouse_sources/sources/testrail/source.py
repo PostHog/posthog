@@ -20,6 +20,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.testrail._config import TestrailSourceConfig
 from products.warehouse_sources.sources.testrail.settings import ENDPOINTS, INCREMENTAL_FIELDS, TESTRAIL_ENDPOINTS
 from products.warehouse_sources.sources.testrail.testrail import (
+    CASE_STATUSES_UNAVAILABLE,
     TestrailResumeConfig,
     testrail_source,
     validate_credentials as validate_testrail_credentials,
@@ -101,6 +102,7 @@ Generate an API key under **My Settings → API keys** in TestRail, and make sur
             # Retrying can never fix a credential/permission problem, so fail the sync.
             "401 Client Error: Unauthorized": "Your TestRail email or API key is invalid or has been revoked. Generate a new key under My Settings → API keys, then reconnect.",
             "403 Client Error: Forbidden": "TestRail rejected the request. Check that the API is enabled (Administration → Site Settings → API) and that your account can read this data, then reconnect.",
+            CASE_STATUSES_UNAVAILABLE: "The case_statuses table needs TestRail Enterprise 7.3 or later. Turn off this table to sync the other tables.",
         }
 
     def get_schemas(

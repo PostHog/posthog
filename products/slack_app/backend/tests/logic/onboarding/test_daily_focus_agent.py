@@ -152,6 +152,32 @@ def test_the_agent_answer_keeps_only_what_is_new_to_the_person() -> None:
     ]
 
 
+def test_a_labeled_mention_in_the_agent_answer_renders_as_a_live_mention() -> None:
+    # The Slack MCP shows people as `<@U…|name>`, and the agent copies that form into its answer.
+    output = DailyFocusAgentOutput(
+        intro="👋 Hi <@U0ANA|Ana Smith>.",
+        summary=[_item("<@U0ANA|Ana Smith> asked you about the pricing page", kind="for_you")],
+        suggestions=[
+            AgentSuggestion(
+                offer="Want me to answer <@U0BEN|ben>?",
+                request="Answer it.",
+                source_permalink=LINK,
+                source_author_id="U0BEN",
+                resolved=False,
+                has_reaction=False,
+            )
+        ],
+    )
+
+    shown = all_block_text(
+        work_focus_blocks(MagicMock(id=1), to_work_focus(output, SLACK_USER_ID, workspace_host=HOST), SLACK_USER_ID)
+    )
+
+    assert "<@U0ANA> asked you about the pricing page" in shown
+    assert "Hi <@U0ANA>." in shown and "Want me to answer <@U0BEN>?" in shown
+    assert "&lt;@" not in shown and "|Ana Smith" not in shown
+
+
 @pytest.mark.parametrize("agent", [True, False], ids=["agent DM", "pipeline DM"])
 def test_only_the_agent_dm_shows_its_summary_in_two_sections(agent: bool) -> None:
     def item(text: str, section: Literal["for_you", "news"]) -> WorkFocusSummaryItem:
@@ -256,15 +282,21 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
 
     assert first == expected
     dispatch_state = start.call_args.kwargs["before_task_dispatch"]("run-id")
-    # Only the Slack MCP, on a small box instead of the default 4 CPU / 16 GB.
+    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor.
     assert dispatch_state == {
         "config_snapshot": {"connectors": {"mcp_installation_ids": ["slack-installation"]}},
         "sandbox_cpu_cores": 2,
         "sandbox_memory_gb": 4,
+        "slack_actor_user_id": user.id,
     }
     context = start.call_args.kwargs["context"]
-    # Slack messages steer the run, so it never holds the person's GitHub credential.
-    assert (context.model, context.github_access) == ("zai-org/glm-5.3-flash", GithubAccess.NONE)
+    # Slack messages steer the run, so it never holds the person's GitHub credential. Without the Slack origin the AI
+    # gateway refuses to fund the run.
+    assert (context.model, context.github_access, context.interaction_origin) == (
+        "zai-org/glm-5.3-flash",
+        GithubAccess.NONE,
+        "slack",
+    )
     posts = bot.return_value.client.chat_postMessage.call_args_list
     if expected == "sent":
         assert retry == "already_sent" and start.call_count == 1 and len(posts) == 1

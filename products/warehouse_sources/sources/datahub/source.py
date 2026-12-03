@@ -3,6 +3,7 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.datahub._config import DatahubSourceConfig
 from products.warehouse_sources.sources.datahub.datahub import (
     MIN_TIMESERIES_SCROLL_VERSION,
+    ROW_TOO_LARGE_ERROR,
     TIMESERIES_SCROLL_UNSUPPORTED_ERROR,
     DatahubResumeConfig,
     check_endpoint_permissions,
@@ -117,6 +118,10 @@ The token is a [personal access token](https://docs.datahub.com/docs/authenticat
                 f"Your DataHub instance is older than {MIN_TIMESERIES_SCROLL_VERSION}, whose timeseries API cannot "
                 "paginate. Upgrade the instance to sync the run event, profile, usage and operation tables, or turn "
                 "those tables off."
+            ),
+            ROW_TOO_LARGE_ERROR: (
+                "A single DataHub entity in this table is larger than PostHog can read in one response. "
+                "Turn this table off, or remove the oversized entity in DataHub, then sync again."
             ),
         }
 

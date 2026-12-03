@@ -7,10 +7,12 @@ with `gh api` and fetching artifacts with `gh run download`.
 
     depot_backend_runs.py find --trigger schedule --matrix full --prefix timing_data- --min-artifacts 38 --limit 5
     depot_backend_runs.py download <run-id> --pattern 'timing_data-Core-*' --dir timing
+    depot_backend_runs.py find --trigger push --prefix hoglint-facts --job ci-backend.yml:repo-checks
     depot_backend_runs.py gate-runs --trigger push --limit 40 --out runs.json
 
 `find` prints one `<run-id> <sha>` line per run of the trigger with the artifacts, newest first;
 it lists successful runs unless `--status` says otherwise.
+`--job` on `find` and `download` counts only the artifacts that one job uploaded, by Depot job key.
 `--matrix` keeps the scheduled runs of one cron: `full` for the 3-hourly full matrix, `core-only` for
 the hourly runs in between. Depot does not record which cron fired a run, so the run's creation time
 tells them apart: a run that starts late still belongs to the tick before it.
@@ -36,7 +38,7 @@ from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import NotRequired, TypedDict, cast
 
 REPO = "PostHog/posthog"
 WORKFLOW_NAME = "Backend CI on Depot"
@@ -72,6 +74,7 @@ class Artifact(TypedDict):
     artifact_id: str
     name: str
     created_at: str
+    job_key: NotRequired[str]
 
 
 class Job(TypedDict, total=False):
@@ -192,9 +195,12 @@ def show(workflow_id: str) -> ShownWorkflow:
     return cast(ShownWorkflow, json.loads(depot_read("workflow", "show", workflow_id)))
 
 
-def artifacts(run_id: str) -> list[Artifact]:
+def artifacts(run_id: str, job_key: str | None = None) -> list[Artifact]:
     listed = json.loads(depot_read("artifacts", "list", run_id) or "null") or {}
-    return cast(list[Artifact], listed.get("artifacts") or [])
+    run_artifacts = cast(list[Artifact], listed.get("artifacts") or [])
+    if job_key is None:
+        return run_artifacts
+    return [artifact for artifact in run_artifacts if artifact.get("job_key") == job_key]
 
 
 def newest_per_name(run_artifacts: list[Artifact]) -> list[Artifact]:
@@ -214,6 +220,7 @@ def find(
     trigger: str,
     statuses: list[str],
     matrix: str | None = None,
+    job_key: str | None = None,
 ) -> list[ListedWorkflow]:
     cutoff = (datetime.now(UTC) - timedelta(days=max_age_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
     found: list[ListedWorkflow] = []
@@ -221,7 +228,7 @@ def find(
         if workflow["created_at"] < cutoff:
             break
         try:
-            names = {a["name"] for a in artifacts(workflow["run_id"]) if a["name"].startswith(prefix)}
+            names = {a["name"] for a in artifacts(workflow["run_id"], job_key) if a["name"].startswith(prefix)}
             sys.stderr.write(f"Run {workflow['run_id']} has {len(names)} {prefix}* artifacts\n")
         except (subprocess.SubprocessError, json.JSONDecodeError) as error:
             sys.stderr.write(f"Run {workflow['run_id']}: could not read it, skipping it: {error!r}\n")
@@ -233,9 +240,11 @@ def find(
     return found
 
 
-def download(run_id: str, patterns: list[str], directory: Path) -> int:
+def download(run_id: str, patterns: list[str], directory: Path, job_key: str | None = None) -> int:
     matching = [
-        a for a in newest_per_name(artifacts(run_id)) if any(fnmatch.fnmatchcase(a["name"], p) for p in patterns)
+        a
+        for a in newest_per_name(artifacts(run_id, job_key))
+        if any(fnmatch.fnmatchcase(a["name"], p) for p in patterns)
     ]
     with tempfile.TemporaryDirectory() as scratch:
 
@@ -317,10 +326,12 @@ def main() -> int:
     # A run whose unrelated job failed after the upload still carries the artifact.
     find_parser.add_argument("--status", action="append", choices=sorted(ENDED), default=None)
     find_parser.add_argument("--matrix", choices=MATRICES)
+    find_parser.add_argument("--job", help="a Depot job key, such as ci-backend.yml:repo-checks")
     download_parser = commands.add_parser("download")
     download_parser.add_argument("run_id")
     download_parser.add_argument("--pattern", action="append", required=True)
     download_parser.add_argument("--dir", type=Path, required=True)
+    download_parser.add_argument("--job", help="a Depot job key, such as ci-backend.yml:repo-checks")
     gate_parser = commands.add_parser("gate-runs")
     gate_parser.add_argument("--trigger", choices=TRIGGERS, required=True)
     gate_parser.add_argument("--limit", type=int, required=True)
@@ -337,6 +348,7 @@ def main() -> int:
             trigger=args.trigger,
             statuses=args.status or ["finished"],
             matrix=args.matrix,
+            job_key=args.job,
         ):
             sys.stdout.write(f"{workflow['run_id']} {workflow['sha']}\n")
         return 0
@@ -346,7 +358,7 @@ def main() -> int:
         partial.write_text(json.dumps(gate_runs(args.trigger, args.limit, args.matrix)))
         partial.replace(args.out)
         return 0
-    count = download(args.run_id, args.pattern, args.dir)
+    count = download(args.run_id, args.pattern, args.dir, args.job)
     sys.stderr.write(f"Downloaded {count} artifacts matching {args.pattern} from run {args.run_id}\n")
     # `gh run download` fails when nothing matches, and the callers rely on that.
     return 0 if count else 1

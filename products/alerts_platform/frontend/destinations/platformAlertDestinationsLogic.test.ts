@@ -6,6 +6,7 @@ import { initKeaTests } from '~/test/init'
 
 import { platformAlertsDestinationsCreate, platformAlertsDestinationsList } from '../generated/api'
 import { PlatformAlertDestinationTypeEnumApi } from '../generated/api.schemas'
+import { platformAlertsLogic } from '../platformAlertsLogic'
 import { AlertDestinationEntry, MAX_DESTINATIONS_PER_ALERT } from './platformAlertDestinations'
 import { platformAlertDestinationsLogic } from './platformAlertDestinationsLogic'
 
@@ -131,6 +132,24 @@ describe('platformAlertDestinationsLogic', () => {
         resumeKeaLoadersErrors()
 
         expect(saved.values).toMatchObject({ destinations: [], destinationsLoadFailed: true })
+    })
+
+    it('reloads the mounted alerts list after a destination is removed', async () => {
+        const list = platformAlertsLogic()
+        list.mount()
+        const destination = { id: 'row-1', type: PlatformAlertDestinationTypeEnumApi.Slack, enabled: true }
+        const saved = platformAlertDestinationsLogic({
+            alertId: 'alert-1',
+            sourceKind: 'metrics',
+            api: { list: jest.fn().mockResolvedValue([destination]), create: jest.fn(), remove: jest.fn() },
+        })
+        saved.mount()
+        await expectLogic(list).toDispatchActions(['loadConfigurations'])
+        await expectLogic(saved).toFinishAllListeners()
+
+        await expectLogic(list, () => {
+            saved.actions.deleteDestination(destination as AlertDestinationEntry)
+        }).toDispatchActions(['loadConfigurations'])
     })
 
     it.each([
