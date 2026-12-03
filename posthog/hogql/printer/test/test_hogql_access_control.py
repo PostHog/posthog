@@ -781,6 +781,15 @@ class TestDeniedTableError(BaseTest):
                 resource="ticket",
                 denied=True,
             ),
+            # Its rows are filtered through the account links, so they follow account access too.
+            param(
+                "system_table_filtered_by_another_resource",
+                "none",
+                "SELECT subject AS name FROM system._account_email_threads",
+                # Account access follows the Customer analytics rules.
+                resource="customer_analytics",
+                denied=True,
+            ),
             # The lazy field joins the tickets, though the definition names only the accounts.
             param(
                 "system_table_through_a_lazy_field",

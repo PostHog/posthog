@@ -1709,10 +1709,25 @@ class TestSQLV2RunResult(APIBaseTest):
                 403,
                 "select key from <HogQLQuery query='select key from system.feature_flags' />",
             ),
+            # A deleted producer can't show what it could read, so the run is held to every system table.
+            (
+                "before_system_reads_inside_a_query_tag_deleted_producer_none",
+                False,
+                "none",
+                403,
+                "select key from <HogQLQuery query='select key from system.feature_flags' />",
+                True,
+            ),
         ]
     )
     def test_a_run_recorded_before_system_reads_is_gated_on_its_query(
-        self, _name, system_reads_recorded, access_level, expected, code="select key from system.feature_flags"
+        self,
+        _name,
+        system_reads_recorded,
+        access_level,
+        expected,
+        code="select key from system.feature_flags",
+        producer_deleted=False,
     ):
         from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 
@@ -1732,6 +1747,8 @@ class TestSQLV2RunResult(APIBaseTest):
             self.organization, "producer@posthog.com", None, level=OrganizationMembership.Level.ADMIN
         )
         NotebookNodeRun.objects.for_team(self.team.id).filter(id=run.id).update(code=code, user=producer)
+        if producer_deleted:
+            producer.delete()
         self.assertEqual(self.client.get(self._url(str(run.id))).status_code, expected)
 
     @parameterized.expand([("none", 403), ("viewer", 200)])

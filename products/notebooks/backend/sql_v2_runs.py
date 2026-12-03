@@ -165,15 +165,18 @@ def running_kernel_read_scopes(notebook: Notebook, user: User | None) -> list[st
 def system_table_reads_open_to(team_id: int, user_id: int | None) -> set[str]:
     """The `system.*` reads a run as this user could have made.
 
-    A kernel queries as its user, so a table that user can't query live never fed its rows. With no user to
-    judge by, this names none, as before system reads were recorded: every table would include ones that no
-    member can read, denying every member the output.
+    A kernel queries as its user, so a table that user can't query live never fed its rows. A run with no user
+    names none, as before system reads were recorded: every table would include ones that no member can read,
+    denying every member the output.
     """
-    user = User.objects.filter(id=user_id).first() if user_id is not None else None
-    team = Team.objects.filter(id=team_id).first() if user is not None else None
-    if user is None or team is None:
+    if user_id is None:
         return set()
     reads = all_system_table_reads()
+    user = User.objects.filter(id=user_id).first()
+    team = Team.objects.filter(id=team_id).first()
+    if user is None or team is None:
+        # A user deleted since the run can no longer show what they could read, so the run is held to every table.
+        return reads
     # Bare names are the `system.*` tables; qualified ones are product tables.
     denied = {f"{SYSTEM_TABLE_READ_PREFIX}{name}" for name in system_table_denials(team, user) if "." not in name}
     return reads - denied

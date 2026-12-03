@@ -72,6 +72,9 @@ _TRANSITIVE_SYSTEM_TABLE_SCOPES: dict[str, frozenset[str]] = {
     # Keep row filtering on the parent so its creator exemption also applies to junction rows.
     "system._account_tagged_items": frozenset({"account"}),
     "system._account_resource_notebooks": frozenset({"account"}),
+    # Thread rows are kept only when a link reaches an account the reader can see.
+    "system._account_email_threads": frozenset({"account"}),
+    "system._account_email_thread_links": frozenset({"account"}),
     "system._ticket_tagged_items": frozenset({"ticket"}),
     "system._ticket_assignments": frozenset({"ticket"}),
     "system._ticket_assignee_roles": frozenset({"ticket"}),
