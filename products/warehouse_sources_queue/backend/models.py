@@ -11,6 +11,19 @@ class SourceBatch(UUIDModel):
         APPEND = "append", "append"
         CDC = "cdc", "cdc"
 
+    class Destination(models.TextChoices):
+        # Values match `ExternalDataDestination.Type`, spelled out so the queue does not import the
+        # warehouse_sources product.
+        POSTHOG_WAREHOUSE = "PostHogWarehouse", "PostHogWarehouse"
+        REDSHIFT = "Redshift", "Redshift"
+        SNOWFLAKE = "Snowflake", "Snowflake"
+        BIGQUERY = "BigQuery", "BigQuery"
+        POSTGRES = "Postgres", "Postgres"
+        DATABRICKS = "Databricks", "Databricks"
+        AZURE_BLOB = "AzureBlob", "AzureBlob"
+        S3 = "S3", "S3"
+        MOTHERDUCK = "MotherDuck", "MotherDuck"
+
     class LatestState(models.TextChoices):
         # 'pending' means "no status row yet" — deliberately distinct from
         # SourceBatchStatus.State.WAITING, which claim semantics treat differently.
@@ -58,6 +71,16 @@ class SourceBatch(UUIDModel):
         blank=True,
         db_default=[],
         help_text="ExternalDataDestination ids this batch is delivered to. Empty means the PostHog warehouse only.",
+    )
+
+    # db_default matters for the same reason as on destination_ids: the raw-SQL batch inserts
+    # do not list this column, so without a Postgres-level default they would violate NOT NULL.
+    destination = models.CharField(
+        max_length=32,
+        choices=Destination.choices,
+        default=Destination.POSTHOG_WAREHOUSE,
+        db_default=Destination.POSTHOG_WAREHOUSE,
+        help_text="Destination type this row is loaded into.",
     )
 
     # Denormalized mirror of the latest sourcebatchstatus row, maintained by the
