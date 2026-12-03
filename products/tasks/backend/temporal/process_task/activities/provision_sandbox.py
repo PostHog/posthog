@@ -658,7 +658,8 @@ def _build_environment_variables(
     }
 
     sandbox_environment = None
-    if ctx.sandbox_environment_id:
+    profile = task.stored_profile
+    if ctx.sandbox_environment_id and not (profile and profile.network.picked_environment_network_only):
         sandbox_environment = ctx.get_sandbox_environment()
         if sandbox_environment and sandbox_environment.environment_variables:
             safe_vars, skipped_keys = filter_user_sandbox_env_vars(sandbox_environment.environment_variables)
@@ -1725,6 +1726,6 @@ def invalidate_resume_snapshot(input: InvalidateResumeSnapshotInput) -> None:
     ):
         TaskRun.update_state_atomic(
             input.run_id,
-            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path"],
+            remove_keys=["snapshot_external_id", "snapshot_kind", "snapshot_mount_path", "snapshot_expires_at"],
         )
         emit_agent_log(input.run_id, "debug", "Previous session snapshot could not be restored; discarded it")

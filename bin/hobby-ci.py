@@ -32,7 +32,7 @@ FALLBACK_SIZE = "g-8vcpu-32gb"
 # smoke test has passed. Hobby has to fit on a small host. Each Python service loads the whole app,
 # so one more process or one more import at startup costs hundreds of MiB. A change that needs more
 # memory raises this number in the same pull request and says why in its description.
-HOBBY_MEMORY_BUDGET_MIB = 10000
+HOBBY_MEMORY_BUDGET_MIB = 11000
 # A total below this means the measurement failed, because no working install is this small.
 HOBBY_MEMORY_FLOOR_MIB = 2000
 
@@ -56,11 +56,19 @@ HOBBY_REQUIRED_SERVICES = (
     "kafka",
     "capture",
     "plugins",
-    "ingestion-general",
+    "ingestion-analytics-processor",
+    "ingestion-heatmaps-processor",
+    "ingestion-clientwarnings-processor",
+    "ingestion-analytics-main-consumer",
+    "ingestion-analytics-historical-consumer",
+    "ingestion-analytics-overflow-consumer",
+    "ingestion-heatmaps-consumer",
+    "ingestion-clientwarnings-consumer",
+    "ingestion-ai",
     "ingestion-error-tracking",
     "cymbal",
 )
-HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-analytics-processor", "ingestion-ai", "ingestion-error-tracking")
 # GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"

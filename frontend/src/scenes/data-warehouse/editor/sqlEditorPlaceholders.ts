@@ -2,11 +2,15 @@
 export interface SQLEditorPlaceholder {
     name: string
     description: string
-    /** Stands in for the real value whenever the editor runs or checks the query. */
-    previewValue: string
+    /** Stands in for the real value whenever the editor runs or checks the query, with the same type. */
+    previewValue: SQLEditorPlaceholderValue
 }
 
-export function placeholderPreviewValues(placeholders: SQLEditorPlaceholder[]): Record<string, string> | null {
+export type SQLEditorPlaceholderValue = string | number | boolean
+
+export function placeholderPreviewValues(
+    placeholders: SQLEditorPlaceholder[]
+): Record<string, SQLEditorPlaceholderValue> | null {
     if (placeholders.length === 0) {
         return null
     }
