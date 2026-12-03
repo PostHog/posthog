@@ -182,6 +182,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     const CHANGELOG_PRODUCE_SIZE_BUCKETS_BYTES: &[f64] = &[
         256.0, 1024.0, 4096.0, 16384.0, 65536.0, 262144.0, 524288.0, 1048576.0, 2097152.0,
     ];
+    const POOL_ACQUIRES_IN_FLIGHT_BUCKETS: &[f64] = &[
+        1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0,
+    ];
     const PG_LOAD_AGE_BUCKETS_SECONDS: &[f64] = &[
         60.0, 300.0, 900.0, 3600.0, 14400.0, 43200.0, 86400.0, 259200.0, 604800.0, 2592000.0,
         7776000.0, 31536000.0,
@@ -233,6 +236,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             (
                 Matcher::Full("personhog_leader_pg_fallback_duration_ms".into()),
                 WRITE_PATH_LATENCY_BUCKETS_MS,
+            ),
+            (
+                Matcher::Full("personhog_leader_pg_fallback_query_ms".into()),
+                WRITE_PATH_LATENCY_BUCKETS_MS,
+            ),
+            (
+                Matcher::Full("personhog_leader_fallback_pool_acquires_in_flight".into()),
+                POOL_ACQUIRES_IN_FLIGHT_BUCKETS,
             ),
             (
                 Matcher::Full("personhog_leader_fenced_producer_window_ms".into()),
