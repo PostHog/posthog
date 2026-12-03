@@ -7,11 +7,16 @@ from django.http import HttpRequest
 import structlog
 from prometheus_client import Counter
 
+from posthog.dataclasses import frozen
 from posthog.models import User
+from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, log_activity
 from posthog.session.dbsc.decisions import Action
 from posthog.session.dbsc.rollout import Mode
+from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
+
+REFUSED_ACTIVITY = "session_refused_unbound"
 
 RefusalReason = Literal["missing", "expired", "bad_signature", "wrong_session", "invalid_proof"]
 
@@ -35,6 +40,14 @@ REFUSALS_COUNTER = Counter(
     "Bound sessions that arrived without a valid bound cookie, by mode, reason and action",
     labelnames=["mode", "reason", "action", "skipped", "cross_site"],
 )
+
+
+# The activity log encoder writes a context out through __dict__, which slots would remove.
+@frozen(slots=False)
+class SessionRefusedContext(ActivityContextBase):
+    reason: RefusalReason
+    ip_address: str
+    user_agent: str
 
 
 def record_registration(outcome: str, *, user_id: int | None) -> None:
@@ -92,3 +105,23 @@ def record_refusal(
             user_id=user.id,
             path=request.path,
         )
+    # An impersonated session carries the staff member's binding, which never belongs in the customer's log.
+    if action != Action.END_SESSION or impersonated or user.current_organization_id is None:
+        return
+    log_activity(
+        organization_id=user.current_organization_id,
+        team_id=None,
+        user=user,
+        item_id=str(user.id),
+        scope="User",
+        activity=REFUSED_ACTIVITY,
+        detail=Detail(
+            name=user.email,
+            context=SessionRefusedContext(
+                reason=reason,
+                ip_address=get_ip_address(request),
+                user_agent=get_short_user_agent(request),
+            ),
+        ),
+        was_impersonated=False,
+    )

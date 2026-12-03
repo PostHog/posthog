@@ -332,6 +332,7 @@ class TestDeviceBoundSessionFlow(APIBaseTest):
             assert response.json() == DjangoClient().get(path).json()
         assert Session.objects.filter(session_key=session_key).exists() == session_survives
         ended = not session_survives
+        assert ActivityLog.objects.filter(activity="session_refused_unbound", user=self.user).exists() == ended
         assert ActivityLog.objects.filter(activity="logged_out", user=self.user).exists() == ended
 
     def test_a_refresh_while_the_session_waits_for_its_device_keeps_the_session(self):
@@ -453,6 +454,8 @@ class TestDeviceBoundSessionFlow(APIBaseTest):
                 self.client.cookies.pop(BOUNCE_COOKIE, None)
 
         assert Session.objects.filter(session_key=session_key).exists() == session_survives
+        ended = not session_survives
+        assert ActivityLog.objects.filter(activity="session_refused_unbound", user=self.user).exists() == ended
 
     def _refresh(self, binding_id: str) -> HttpResponse:
         session_header = {protocol.SESSION_ID_HEADER: f'"{binding_id}"'}
