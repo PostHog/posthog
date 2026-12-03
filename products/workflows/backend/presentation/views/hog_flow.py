@@ -3177,7 +3177,13 @@ class HogFlowConversionSerializer(serializers.Serializer):
         # event-based goal as an object in 'filters' (e.g. {"events": [...], "source": "events"}).
         # That belongs in 'events' — relocate it before field validation so the old shape is still
         # accepted and compiled (filters only takes an array of property conditions) instead of 400ing.
-        if isinstance(data, dict) and isinstance(data.get("filters"), dict) and data["filters"].get("events"):
+        # A non-list 'events' is left in place for the field to refuse with a 400.
+        if (
+            isinstance(data, dict)
+            and isinstance(data.get("filters"), dict)
+            and data["filters"].get("events")
+            and isinstance(data.get("events") or [], list)
+        ):
             data = {**data, "events": [*(data.get("events") or []), {"filters": data["filters"]}], "filters": []}
         return super().to_internal_value(data)
 
