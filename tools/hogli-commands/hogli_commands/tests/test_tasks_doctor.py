@@ -56,6 +56,7 @@ class Stack:
     forward: str | None = "box"
     worker_pids: list[int] = field(default_factory=list)
     worker_environ: dict[str, str] | None = None
+    worker_started: datetime | None = None
     open_ports: set[int] = field(default_factory=lambda: {28011, 28012})
     box: dict[str, str] | None = None
     boxes: list[tuple[str, str | None]] = field(default_factory=list)
@@ -112,6 +113,7 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(doctor, "forward_target", lambda: stack.forward)
     monkeypatch.setattr(doctor, "worker_pids", lambda: stack.worker_pids)
     monkeypatch.setattr(doctor, "worker_environ", lambda pid: stack.worker_environ)
+    monkeypatch.setattr(doctor, "worker_started", lambda pids: stack.worker_started)
     monkeypatch.setattr(_shared, "port_open", lambda port: port in stack.open_ports)
     monkeypatch.setattr(doctor, "_box_results", box_results)
     monkeypatch.setattr(_shared, "resolve_devbox", lambda target: "box" if target == "label" else target)
@@ -276,6 +278,23 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("worker", _worker(_STALE_WORKER), "fail", doctor.RESTART_FIX),
         ("worker", _worker(None), "skip", None),
         ("worker", _attr("platform", "darwin"), "skip", None),
+        ("worker", _all(_attr("platform", "darwin"), _worker(None)), "skip", None),
+        (
+            "worker",
+            _all(
+                _attr("platform", "darwin"), _worker(None), _attr("worker_started", datetime.now() + timedelta(hours=1))
+            ),
+            "pass",
+            None,
+        ),
+        (
+            "worker",
+            _all(
+                _attr("platform", "darwin"), _worker(None), _attr("worker_started", datetime.now() - timedelta(days=1))
+            ),
+            "warn",
+            doctor.RESTART_FIX,
+        ),
         (
             "worker",
             _all(
@@ -481,6 +500,31 @@ def test_worker_pids(monkeypatch: pytest.MonkeyPatch, ps_output: str, expected: 
         lambda *args, **kwargs: doctor.subprocess.CompletedProcess(args, 0, ps_output),
     )
     assert doctor.worker_pids() == expected
+
+
+@pytest.mark.parametrize(
+    "ps_output,expected",
+    [
+        ("Wed Dec  3 10:00:00 2026\nTue Dec  2 09:30:00 2026\n", datetime(2026, 12, 2, 9, 30)),
+        ("not a date\n", None),
+        ("", None),
+    ],
+)
+def test_worker_started_reads_the_oldest_start(
+    monkeypatch: pytest.MonkeyPatch, ps_output: str, expected: datetime | None
+) -> None:
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda *args, **kwargs: doctor.subprocess.CompletedProcess(args, 0, ps_output),
+    )
+    assert doctor.worker_started([101, 102]) == expected
+
+
+def test_worker_age_names_the_newest_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(doctor, "worker_started", lambda pids: datetime(2026, 12, 2, 10))
+    changes = {".env": datetime(2026, 12, 2, 11), ".env.local": datetime(2026, 12, 2, 12)}
+    assert doctor.check_worker_age([101], doctor.RESTART_FIX, changes).summary == "worker older than .env.local"
 
 
 def test_worker_environ_splits_proc_entries(monkeypatch: pytest.MonkeyPatch) -> None:

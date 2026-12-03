@@ -78,6 +78,7 @@ TAILSCALE_TIMEOUT_SECONDS = 3.0
 MODAL_TIMEOUT_SECONDS = 8.0
 REMOTE_TIMEOUT_SECONDS = 90
 PS_TIMEOUT_SECONDS = 3.0
+PS_START_FORMAT = "%a %b %d %H:%M:%S %Y"
 BUDGET_WARN_USD = 2.0
 WORKER_MARKERS = ("start_temporal_worker", "development-task-queue")
 MODAL_REJECTED_EXIT_CODE = 3
@@ -234,7 +235,7 @@ def run_checks(
             *_env_checks(env, funnel_fix, restart_fix),
             ("funnel_public", lambda: check_funnel_public(env, _tailscale_dns(), funnel_fix)),
             ("shell", lambda: check_shell(env)),
-            ("worker", lambda: check_worker(env, restart_fix)),
+            ("worker", lambda: check_worker(env, restart_fix, env_changes(root))),
             ("devbox", lambda: check_on_box(env, on_box, funnel_host)),
         ]
     )
@@ -483,12 +484,12 @@ def _funnel_status(name: FunnelCheck, spec: FunnelProbe, url: str, *, authorized
     return _shared.probe(check, timeout_seconds=HTTP_TIMEOUT_SECONDS).status
 
 
-def check_worker(env: Env, restart_fix: str) -> CheckResult:
-    if sys.platform != "linux":
-        return CheckResult("worker", CheckStatus.SKIP, f"unreadable on {sys.platform}")
+def check_worker(env: Env, restart_fix: str, changes: Mapping[str, datetime]) -> CheckResult:
     pids = worker_pids()
     if not pids:
         return CheckResult("worker", CheckStatus.SKIP, "not running")
+    if sys.platform != "linux":
+        return check_worker_age(pids, restart_fix, changes)
     environs = [environ for environ in map(worker_environ, pids) if environ is not None]
     if not environs:
         return CheckResult("worker", CheckStatus.SKIP, "unreadable")
@@ -503,6 +504,41 @@ def check_worker(env: Env, restart_fix: str) -> CheckResult:
     if not stale:
         return CheckResult("worker", CheckStatus.OK, "matches env files")
     return CheckResult("worker", CheckStatus.ERROR, f"stale: {', '.join(stale)}", restart_fix)
+
+
+def check_worker_age(pids: list[int], restart_fix: str, changes: Mapping[str, datetime]) -> CheckResult:
+    started = worker_started(pids)
+    if started is None:
+        return CheckResult("worker", CheckStatus.SKIP, "start time unreadable")
+    if not changes:
+        return CheckResult("worker", CheckStatus.SKIP, "no env files")
+    name, changed = max(changes.items(), key=lambda change: change[1])
+    if started < changed:
+        return CheckResult("worker", CheckStatus.WARNING, f"worker older than {name}", restart_fix)
+    return CheckResult("worker", CheckStatus.OK, "started after env change")
+
+
+def env_changes(root: Path) -> dict[str, datetime]:
+    changes: dict[str, datetime] = {}
+    for name in (ENV, ENV_LOCAL):
+        with contextlib.suppress(OSError):
+            changes[name] = datetime.fromtimestamp((root / name).stat().st_mtime)
+    return changes
+
+
+def worker_started(pids: list[int]) -> datetime | None:
+    completed = _run(
+        ["ps", "-o", "lstart=", "-p", ",".join(map(str, pids))],
+        timeout_seconds=PS_TIMEOUT_SECONDS,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if completed is None or completed.returncode != 0:
+        return None
+    try:
+        starts = [datetime.strptime(" ".join(line.split()), PS_START_FORMAT) for line in completed.stdout.splitlines()]
+    except ValueError:
+        return None
+    return min(starts, default=None)
 
 
 def worker_pids() -> list[int]:
