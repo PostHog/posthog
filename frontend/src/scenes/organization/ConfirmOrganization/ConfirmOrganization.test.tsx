@@ -21,7 +21,7 @@ describe('ConfirmOrganization', () => {
         window.POSTHOG_APP_CONTEXT = { current_user: null } as any
         initKeaTests()
         // The social signup redirect fills in everything except the organization name
-        router.actions.push('/organization/confirm-creation', { email: 'spike@spike.com', first_name: 'Spike' })
+        router.actions.push('/organization/confirm-creation', { email: 'spike@example.com', first_name: 'Spike' })
         render(
             <Provider>
                 <ConfirmOrganization />
@@ -33,15 +33,22 @@ describe('ConfirmOrganization', () => {
         cleanup()
     })
 
-    it.each(['Your name', 'Organization name'])(
-        'starts the example in the empty %s field with "e.g.", so it cannot pass for a filled-in value',
-        async (label) => {
-            const input = screen.getByLabelText(label)
-            await userEvent.clear(input)
+    it('shows the signup email as private text outside the editable fields', () => {
+        const email = screen.getByText(/spike@example\.com/)
 
-            expect(input).toHaveAttribute('placeholder', expect.stringMatching(/^e\.g\. \S/))
-        }
-    )
+        expect(email).toBeVisible()
+        expect(email.closest('.ph-no-capture')).not.toBeNull()
+        expect(email.closest('.ph-replay-block')).not.toBeNull()
+        expect(screen.queryByRole('textbox', { name: 'Email' })).not.toBeInTheDocument()
+    })
+
+    it('keeps the organization name example outside the empty field', () => {
+        const input = screen.getByRole('textbox', { name: 'Organization name' })
+
+        expect(input).toHaveValue('')
+        expect(input).not.toHaveAttribute('placeholder')
+        expect(input).toHaveAccessibleDescription(/Hogflix Movies/)
+    })
 
     it('points a failed submit at the organization name input', async () => {
         await userEvent.click(screen.getByText('Create organization'))

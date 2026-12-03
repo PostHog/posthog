@@ -64,9 +64,12 @@ export function ConfirmOrganization(): JSX.Element {
                     enableFormOnSubmit
                     className="flex flex-col gap-4"
                 >
-                    <LemonField name="email" label="Email">
-                        <LemonInput className="ph-ignore-input" value={email} disabled fullWidth />
-                    </LemonField>
+                    {email && (
+                        <p className="m-0 break-words text-sm text-secondary">
+                            Continuing as{' '}
+                            <strong className="ph-no-capture ph-replay-block text-primary">{email}</strong>
+                        </p>
+                    )}
 
                     <LemonField name="first_name" label="Your name">
                         <LemonInput className="ph-ignore-input" placeholder="e.g. Jane Doe" fullWidth />
@@ -75,9 +78,13 @@ export function ConfirmOrganization(): JSX.Element {
                     <LemonField
                         name="organization_name"
                         label="Organization name"
-                        help="You can always rename your organization later"
+                        help={
+                            <span id="organization-name-hint">
+                                For example, Hogflix Movies. You can rename your organization later.
+                            </span>
+                        }
                     >
-                        <LemonInput className="ph-ignore-input" placeholder="e.g. Hogflix Movies" fullWidth />
+                        <LemonInput className="ph-ignore-input" aria-describedby="organization-name-hint" fullWidth />
                     </LemonField>
 
                     <SignupRoleSelect />
