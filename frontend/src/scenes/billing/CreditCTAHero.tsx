@@ -5,7 +5,7 @@ import { IconX } from '@posthog/icons'
 import { LemonButton, LemonDivider, LemonSkeleton } from '@posthog/lemon-ui'
 
 import { pngHoggie } from 'lib/brand/hoggies'
-import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { billingLogic, creditPurchasePhase } from 'lib/logic/billing/billingLogic'
 
 import { PurchaseCreditsModal } from './PurchaseCreditsModal'
 
@@ -15,14 +15,24 @@ export const CreditCTAHero = (): JSX.Element | null => {
     const {
         billing,
         creditOverview,
+        creditPurchaseRetrying,
         isPurchaseCreditsModalOpen,
         isCreditCTAHeroDismissed,
         computedDiscount,
         showCreditCTAHero,
         isExternallyBilled,
     } = useValues(billingLogic)
-    const { showPurchaseCreditsModal, toggleCreditCTAHeroDismissed } = useActions(billingLogic)
+    const { showPurchaseCreditsModal, toggleCreditCTAHeroDismissed, retryCreditPurchase } = useActions(billingLogic)
     const { estimatedMonthlyCreditAmountUsd } = useValues(billingLogic)
+    const purchase = creditOverview.purchase
+    const phase = creditPurchasePhase(purchase?.status)
+    const purchaseHeading = {
+        preparing: 'Preparing your credit invoice',
+        retryable: 'Your credit purchase needs attention',
+        attention: 'Your credit purchase needs attention',
+        closed: 'Your credit invoice was closed',
+        ready: null,
+    }[phase ?? 'ready']
     const creditInvoiceUrl = isExternallyBilled
         ? billing?.external_billing_provider_invoices_url
         : creditOverview.invoice_url
@@ -63,9 +73,30 @@ export const CreditCTAHero = (): JSX.Element | null => {
             <div className="@container p-4 relative">
                 <div className="flex gap-6 mb-4">
                     <div className="flex-1">
-                        {creditOverview.status === 'pending' && (
+                        {creditOverview.status === 'pending' && purchaseHeading && (
                             <>
-                                <h1 className="mb-0">We're applying your credits</h1>
+                                <h2 className="mb-0">{purchaseHeading}</h2>
+                                <p className="mt-2 mb-0">
+                                    {purchase?.message ||
+                                        (phase === 'closed'
+                                            ? 'Refresh billing to check whether you can start another purchase.'
+                                            : 'You can leave this page. Your invoice will appear here when it is ready.')}
+                                </p>
+                                {phase === 'retryable' && (
+                                    <LemonButton
+                                        className="mt-4"
+                                        type="secondary"
+                                        loading={creditPurchaseRetrying}
+                                        onClick={retryCreditPurchase}
+                                    >
+                                        Retry purchase
+                                    </LemonButton>
+                                )}
+                            </>
+                        )}
+                        {creditOverview.status === 'pending' && !purchaseHeading && (
+                            <>
+                                <h1 className="mb-0">Your credit invoice is ready</h1>
                                 <p className="mt-2 mb-0">
                                     Your credits will be ready within 24 hours of payment.{' '}
                                     {creditOverview.collection_method === 'send_invoice' ? (

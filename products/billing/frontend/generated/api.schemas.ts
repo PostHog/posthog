@@ -194,6 +194,86 @@ export interface BillingCreditBracketApi {
     discount: number
 }
 
+/**
+ * * `creating` - Creating
+ * * `processing` - Processing
+ * * `balance_blocked` - Balance Blocked
+ * * `amount_blocked` - Amount Blocked
+ * * `ready` - Ready
+ * * `closed` - Closed
+ * * `attention_required` - Attention Required
+ */
+export type CreditPurchaseStatusEnumApi = (typeof CreditPurchaseStatusEnumApi)[keyof typeof CreditPurchaseStatusEnumApi]
+
+export const CreditPurchaseStatusEnumApi = {
+    Creating: 'creating',
+    Processing: 'processing',
+    BalanceBlocked: 'balance_blocked',
+    AmountBlocked: 'amount_blocked',
+    Ready: 'ready',
+    Closed: 'closed',
+    AttentionRequired: 'attention_required',
+} as const
+
+/**
+ * * `charge_automatically` - Card
+ * * `send_invoice` - Invoice
+ */
+export type CreditPurchaseCollectionMethodEnumApi =
+    (typeof CreditPurchaseCollectionMethodEnumApi)[keyof typeof CreditPurchaseCollectionMethodEnumApi]
+
+export const CreditPurchaseCollectionMethodEnumApi = {
+    ChargeAutomatically: 'charge_automatically',
+    SendInvoice: 'send_invoice',
+} as const
+
+export interface CreditPurchaseSelectionApi {
+    /**
+     * Annual credits in USD before the purchase discount.
+     * @minimum 3333
+     */
+    annual_credit_amount_usd: number
+    /** Charge the card on file or send an invoice for payment.
+     *
+     * * `charge_automatically` - Card
+     * * `send_invoice` - Invoice */
+    collection_method: CreditPurchaseCollectionMethodEnumApi
+}
+
+export interface CreditPurchaseProgressApi {
+    /** The saved purchase in billing. */
+    purchase_id: number
+    /** Current invoice preparation state.
+     *
+     * * `creating` - Creating
+     * * `processing` - Processing
+     * * `balance_blocked` - Balance Blocked
+     * * `amount_blocked` - Amount Blocked
+     * * `ready` - Ready
+     * * `closed` - Closed
+     * * `attention_required` - Attention Required */
+    status: CreditPurchaseStatusEnumApi
+    /** Original selection to reuse for an explicit retry. */
+    selection: CreditPurchaseSelectionApi
+    /**
+     * Invoice identity, once creation has completed.
+     * @nullable
+     */
+    stripe_invoice_id: string | null
+    /**
+     * Hosted invoice, once ready for payment.
+     * @nullable
+     */
+    invoice_url: string | null
+    /** Whether payment has been confirmed for this purchase. */
+    paid: boolean
+    /**
+     * Explanation of a refusal or a purchase needing support.
+     * @nullable
+     */
+    message: string | null
+}
+
 export interface BillingCreditsOverviewResponseApi {
     /** Whether the organization can buy prepaid credits at a discount. */
     eligible?: boolean
@@ -226,13 +306,30 @@ export interface BillingCreditsOverviewResponseApi {
     email?: string | null
     /** Discount for each range of annual credit amounts. */
     credit_brackets?: BillingCreditBracketApi[]
+    /** Progress of an accepted purchase, including preparation before an invoice exists. */
+    purchase?: CreditPurchaseProgressApi
 }
 
 export interface BillingCreditsPurchaseRequestApi {
-    /** Amount of credits in USD to buy for one year. */
+    /**
+     * Annual credits in USD before the purchase discount.
+     * @minimum 3333
+     */
     annual_credit_amount_usd: number
-    /** How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice. */
-    collection_method: string
+    /** Charge the card on file or send an invoice for payment.
+     *
+     * * `charge_automatically` - Card
+     * * `send_invoice` - Invoice */
+    collection_method: CreditPurchaseCollectionMethodEnumApi
+    /** Reuse this identity when retrying the same purchase. */
+    request_id?: string
+}
+
+export interface CreditPurchaseResponseApi {
+    /** Whether the purchase request was accepted. */
+    success: boolean
+    /** Saved purchase progress when available. */
+    purchase?: CreditPurchaseProgressApi
 }
 
 export interface BillingDeactivateRequestApi {

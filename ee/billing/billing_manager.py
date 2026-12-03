@@ -1286,14 +1286,14 @@ class BillingManager:
 
         return res.json()
 
-    def purchase_credits(self, organization: Organization, data: dict[str, Any]):
+    def purchase_credits(self, organization: Organization, data: dict[str, Any]) -> dict[str, Any]:
         res = http_session.post(
             f"{BILLING_SERVICE_URL}/api/credits/purchase",
             headers=self.get_auth_headers(organization),
             json=data,
         )
 
-        handle_billing_service_error(res)
+        handle_billing_service_error(res, valid_codes=(200, 201, 202, 404, 401))
 
         return res.json()
 

@@ -49,11 +49,20 @@ export const BillingCouponsClaimCreateBody = /* @__PURE__ */ zod.object({
         ),
 })
 
+export const billingCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin = 3333
+
 export const BillingCreditsPurchaseCreateBody = /* @__PURE__ */ zod.object({
-    annual_credit_amount_usd: zod.number().describe('Amount of credits in USD to buy for one year.'),
+    annual_credit_amount_usd: zod
+        .number()
+        .min(billingCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin)
+        .describe('Annual credits in USD before the purchase discount.'),
     collection_method: zod
-        .string()
-        .describe('How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice.'),
+        .enum(['charge_automatically', 'send_invoice'])
+        .describe('\* `charge_automatically` - Card\n\* `send_invoice` - Invoice')
+        .describe(
+            'Charge the card on file or send an invoice for payment.\n\n\* `charge_automatically` - Card\n\* `send_invoice` - Invoice'
+        ),
+    request_id: zod.uuid().optional().describe('Reuse this identity when retrying the same purchase.'),
 })
 
 export const BillingDeactivateCreateBody = /* @__PURE__ */ zod.object({
@@ -446,11 +455,20 @@ export const BillingOrganizationCouponsClaimCreateBody = /* @__PURE__ */ zod.obj
  * It shares that prefix with OrganizationBillingViewSet, which serves usage, spend and their exports at the same
  * paths in its own shapes, so this viewset leaves those reads to it.
  */
+export const billingOrganizationCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin = 3333
+
 export const BillingOrganizationCreditsPurchaseCreateBody = /* @__PURE__ */ zod.object({
-    annual_credit_amount_usd: zod.number().describe('Amount of credits in USD to buy for one year.'),
+    annual_credit_amount_usd: zod
+        .number()
+        .min(billingOrganizationCreditsPurchaseCreateBodyAnnualCreditAmountUsdMin)
+        .describe('Annual credits in USD before the purchase discount.'),
     collection_method: zod
-        .string()
-        .describe('How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice.'),
+        .enum(['charge_automatically', 'send_invoice'])
+        .describe('\* `charge_automatically` - Card\n\* `send_invoice` - Invoice')
+        .describe(
+            'Charge the card on file or send an invoice for payment.\n\n\* `charge_automatically` - Card\n\* `send_invoice` - Invoice'
+        ),
+    request_id: zod.uuid().optional().describe('Reuse this identity when retrying the same purchase.'),
 })
 
 /**

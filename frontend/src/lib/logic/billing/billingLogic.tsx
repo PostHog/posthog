@@ -49,6 +49,10 @@ import {
     billingOrganizationSubscriptionSwitchPlanCreate,
 } from 'products/billing/frontend/generated/api'
 import type {
+    CreditPurchaseProgressApi,
+    CreditPurchaseSelectionApi,
+} from 'products/billing/frontend/generated/api.schemas'
+import type {
     BillingCreditsOverviewResponseApi,
     BillingOverviewResponseApi,
 } from 'products/billing/frontend/generated/api.schemas'
@@ -80,6 +84,37 @@ const NO_CREDIT_OVERVIEW: BillingCreditsOverviewResponseApi = {
     cc_last_four: null,
     email: null,
     credit_brackets: [],
+}
+
+export function creditPurchasePhase(
+    status: CreditPurchaseProgressApi['status'] | undefined
+): 'preparing' | 'retryable' | 'attention' | 'ready' | 'closed' | null {
+    switch (status) {
+        case 'creating':
+        case 'processing':
+            return 'preparing'
+        case 'balance_blocked':
+        case 'amount_blocked':
+            return 'retryable'
+        case 'attention_required':
+            return 'attention'
+        default:
+            return status ?? null
+    }
+}
+
+function withPurchaseProgress(
+    overview: BillingCreditsOverviewResponseApi,
+    purchase: CreditPurchaseProgressApi
+): BillingCreditsOverviewResponseApi {
+    return {
+        ...overview,
+        eligible: true,
+        status: purchase.paid ? 'paid' : 'pending',
+        purchase,
+        collection_method: purchase.selection.collection_method,
+        invoice_url: purchase.invoice_url,
+    }
 }
 
 // in sync with GRANDFATHERED_EVENTS_RETENTION_PLAN in billing
@@ -362,6 +397,7 @@ export interface billingLogicValues {
     >
     creditOverview: BillingCreditsOverviewResponseApi
     creditOverviewLoading: boolean
+    creditPurchaseRetrying: boolean
     currentEventsRetentionMonths: number | null
     currentPlatformAddon: BillingProductV2AddonType | null
     currentPlatformAddonPlan: BillingPlanType | null
@@ -565,6 +601,9 @@ export interface billingLogicActions {
     resetUnsubscribeError: () => {
         value: true
     }
+    retryCreditPurchase: () => {
+        value: true
+    }
     scrollToProduct: (productType: string) => {
         productType: string
     }
@@ -616,6 +655,9 @@ export interface billingLogicActions {
             collectionMethod: string
             creditInput: string
         }>
+    }
+    setCreditPurchaseRetrying: (retrying: boolean) => {
+        retrying: boolean
     }
     setIsOnboarding: (isOnboarding: boolean) => {
         isOnboarding: boolean
@@ -855,6 +897,8 @@ export const billingLogic = kea<billingLogicType>([
         reportCreditsModalShown: true,
         reportBillingShown: true,
         registerInstrumentationProps: true,
+        retryCreditPurchase: true,
+        setCreditPurchaseRetrying: (retrying: boolean) => ({ retrying }),
         reportCreditsCTAShown: (creditOverview: any) => ({ creditOverview }),
         setRedirectPath: (redirectPath: string) => ({ redirectPath }),
         setIsOnboarding: (isOnboarding: boolean) => ({ isOnboarding }),
@@ -899,6 +943,7 @@ export const billingLogic = kea<billingLogicType>([
         ],
     })),
     reducers({
+        creditPurchaseRetrying: [false, { setCreditPurchaseRetrying: (_, { retrying }) => retrying }],
         billingAlert: [
             null as BillingAlertConfig | null,
             {
@@ -1521,20 +1566,8 @@ export const billingLogic = kea<billingLogicType>([
         ],
         showCreditCTAHero: [
             (s) => [s.creditOverview, s.isBillingManagedByPartner],
-            (
-                creditOverview: {
-                    cc_last_four: null
-                    collection_method: null
-                    credit_brackets: never[]
-                    eligible: false
-                    email: null
-                    estimated_monthly_credit_amount_usd: null
-                    invoice_url: null
-                    status: string
-                },
-                isBillingManagedByPartner: boolean
-            ): boolean => {
-                const isEligible = creditOverview.eligible
+            (creditOverview: BillingCreditsOverviewResponseApi, isBillingManagedByPartner: boolean): boolean => {
+                const isEligible = creditOverview.eligible === true
                 return !isBillingManagedByPartner && isEligible && creditOverview.status !== 'paid'
             },
         ],
@@ -1613,16 +1646,7 @@ export const billingLogic = kea<billingLogicType>([
         ],
         estimatedMonthlyCreditAmountUsd: [
             (s) => [s.creditOverview],
-            (creditOverview: {
-                cc_last_four: null
-                collection_method: null
-                credit_brackets: never[]
-                eligible: false
-                email: null
-                estimated_monthly_credit_amount_usd: null
-                invoice_url: null
-                status: string
-            }): number | null => {
+            (creditOverview: BillingCreditsOverviewResponseApi): number | null => {
                 if (creditOverview === null) {
                     return null
                 }
@@ -1638,7 +1662,7 @@ export const billingLogic = kea<billingLogicType>([
             },
         ],
     }),
-    forms(({ actions, values }) => ({
+    forms(({ actions, values, cache }) => ({
         activateLicense: {
             defaults: { license: '' } as { license: string },
             errors: ({ license }) => ({
@@ -1672,14 +1696,47 @@ export const billingLogic = kea<billingLogicType>([
                 collectionMethod: 'charge_automatically',
             },
             submit: async ({ creditInput, collectionMethod }) => {
-                await billingOrganizationCreditsPurchaseCreate(billingOrganizationId(values.currentOrganization), {
+                const selection: CreditPurchaseSelectionApi = {
                     annual_credit_amount_usd: +creditInput,
-                    collection_method: collectionMethod,
-                })
+                    collection_method: collectionMethod as CreditPurchaseSelectionApi['collection_method'],
+                }
+                const key = JSON.stringify([values.currentOrganizationId, selection])
+                if (cache.creditPurchaseRequest?.key !== key) {
+                    cache.creditPurchaseRequest = { key, id: crypto.randomUUID() }
+                }
+                const purchaseRequest = cache.creditPurchaseRequest
+                const response = await billingOrganizationCreditsPurchaseCreate(
+                    billingOrganizationId(values.currentOrganization),
+                    {
+                        ...selection,
+                        request_id: purchaseRequest.id,
+                    }
+                )
+                purchaseRequest.confirmed = true
 
                 actions.showPurchaseCreditsModal(false)
+                if (response.purchase) {
+                    actions.loadCreditOverviewSuccess(withPurchaseProgress(values.creditOverview, response.purchase))
+                }
                 actions.loadCreditOverview()
                 actions.reportCreditsFormSubmitted(+creditInput)
+
+                if (response.purchase && response.purchase.status !== 'ready') {
+                    LemonDialog.open({
+                        title:
+                            creditPurchasePhase(response.purchase.status) === 'preparing'
+                                ? 'Your credit purchase is being prepared'
+                                : response.purchase.status === 'closed'
+                                  ? 'Your credit invoice was closed'
+                                  : 'Your credit purchase needs attention',
+                        content:
+                            response.purchase.message ||
+                            (creditPurchasePhase(response.purchase.status) === 'preparing'
+                                ? 'You can leave this page. Your invoice will appear here when it is ready.'
+                                : 'Refresh billing to view your purchase. Contact support if you need help.'),
+                    })
+                    return
+                }
 
                 const billingUrl = values.isExternallyBilled
                     ? values.billing?.external_billing_provider_invoices_url
@@ -1762,6 +1819,37 @@ export const billingLogic = kea<billingLogicType>([
                 actions.loadUncollectibleInvoices()
             }
         },
+        loadCreditOverviewSuccess: ({ creditOverview }) => {
+            cache.disposables.dispose('creditPurchaseProgress')
+            if (creditPurchasePhase(creditOverview.purchase?.status) === 'preparing') {
+                cache.disposables.add(() => {
+                    const timer = window.setTimeout(() => actions.loadCreditOverview(), 3000)
+                    return () => window.clearTimeout(timer)
+                }, 'creditPurchaseProgress')
+            }
+        },
+        retryCreditPurchase: async () => {
+            const purchase = values.creditOverview.purchase
+            if (!purchase || creditPurchasePhase(purchase.status) !== 'retryable' || values.creditPurchaseRetrying) {
+                return
+            }
+            actions.setCreditPurchaseRetrying(true)
+            try {
+                const response = await billingOrganizationCreditsPurchaseCreate(
+                    billingOrganizationId(values.currentOrganization),
+                    purchase.selection
+                )
+                if (response.purchase) {
+                    actions.loadCreditOverviewSuccess(withPurchaseProgress(values.creditOverview, response.purchase))
+                }
+            } catch {
+                lemonToast.error('Could not retry the purchase. Refresh this page and try again.')
+            } finally {
+                actions.setCreditPurchaseRetrying(false)
+            }
+            actions.loadCreditOverview()
+        },
+
         reportBillingShown: () => {
             posthog.capture('billing v2 shown')
         },
@@ -2097,6 +2185,9 @@ export const billingLogic = kea<billingLogicType>([
         },
         showPurchaseCreditsModal: ({ isOpen }) => {
             if (isOpen) {
+                if (values.creditOverview.status === 'none' && cache.creditPurchaseRequest?.confirmed) {
+                    delete cache.creditPurchaseRequest
+                }
                 actions.reportCreditsModalShown()
             }
         },

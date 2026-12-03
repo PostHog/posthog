@@ -68,6 +68,7 @@ import type {
     BillingUsageSummaryApi,
     BillingUsageTimeseriesRetrieveParams,
     ClaimCouponApi,
+    CreditPurchaseResponseApi,
     PaginatedBillingAlertConfigurationListApi,
     PaginatedBillingAlertEventListApi,
     PaginatedBillingSpendTimeSeriesListApi,
@@ -232,8 +233,8 @@ export const getBillingCreditsPurchaseCreateUrl = () => {
 export const billingCreditsPurchaseCreate = async (
     billingCreditsPurchaseRequestApi: BillingCreditsPurchaseRequestApi,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getBillingCreditsPurchaseCreateUrl(), {
+): Promise<CreditPurchaseResponseApi> => {
+    return apiMutator<CreditPurchaseResponseApi>(getBillingCreditsPurchaseCreateUrl(), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
@@ -939,8 +940,8 @@ export const billingOrganizationCreditsPurchaseCreate = async (
     organizationId: string,
     billingCreditsPurchaseRequestApi: BillingCreditsPurchaseRequestApi,
     options?: RequestInit
-): Promise<void> => {
-    return apiMutator<void>(getBillingOrganizationCreditsPurchaseCreateUrl(organizationId), {
+): Promise<CreditPurchaseResponseApi> => {
+    return apiMutator<CreditPurchaseResponseApi>(getBillingOrganizationCreditsPurchaseCreateUrl(organizationId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },

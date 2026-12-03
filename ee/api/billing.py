@@ -8,6 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.db.models import TextChoices
 from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
@@ -368,6 +369,52 @@ def _find_privileged_authorizer(organization: Organization) -> Optional[User]:
         if user_has_billing_access(membership.user, organization):
             return membership.user
     return None
+
+
+class CreditPurchaseCollectionMethod(TextChoices):
+    CARD = "charge_automatically"
+    INVOICE = "send_invoice"
+
+
+class CreditPurchaseStatus(TextChoices):
+    CREATING = "creating"
+    PROCESSING = "processing"
+    BALANCE_BLOCKED = "balance_blocked"
+    AMOUNT_BLOCKED = "amount_blocked"
+    READY = "ready"
+    CLOSED = "closed"
+    ATTENTION_REQUIRED = "attention_required"
+
+
+class CreditPurchaseSelectionSerializer(serializers.Serializer):
+    annual_credit_amount_usd = serializers.IntegerField(
+        min_value=3333, help_text="Annual credits in USD before the purchase discount."
+    )
+    collection_method = serializers.ChoiceField(
+        choices=CreditPurchaseCollectionMethod.choices,
+        help_text="Charge the card on file or send an invoice for payment.",
+    )
+
+
+class CreditPurchaseProgressSerializer(serializers.Serializer):
+    purchase_id = serializers.IntegerField(help_text="The saved purchase in billing.")
+    status = serializers.ChoiceField(
+        choices=CreditPurchaseStatus.choices, help_text="Current invoice preparation state."
+    )
+    selection = CreditPurchaseSelectionSerializer(help_text="Original selection to reuse for an explicit retry.")
+    stripe_invoice_id = serializers.CharField(
+        allow_null=True, help_text="Invoice identity, once creation has completed."
+    )
+    invoice_url = serializers.URLField(allow_null=True, help_text="Hosted invoice, once ready for payment.")
+    paid = serializers.BooleanField(help_text="Whether payment has been confirmed for this purchase.")
+    message = serializers.CharField(
+        allow_null=True, help_text="Explanation of a refusal or a purchase needing support."
+    )
+
+
+class CreditPurchaseResponseSerializer(serializers.Serializer):
+    success = serializers.BooleanField(help_text="Whether the purchase request was accepted.")
+    purchase = CreditPurchaseProgressSerializer(required=False, help_text="Saved purchase progress when available.")
 
 
 class BillingSerializer(serializers.Serializer):
@@ -784,12 +831,13 @@ class BillingCreditsOverviewResponseSerializer(serializers.Serializer):
         many=True, required=False, help_text="Discount for each range of annual credit amounts."
     )
 
-
-class BillingCreditsPurchaseRequestSerializer(serializers.Serializer):
-    annual_credit_amount_usd = serializers.FloatField(help_text="Amount of credits in USD to buy for one year.")
-    collection_method = serializers.CharField(
-        help_text="How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice."
+    purchase = CreditPurchaseProgressSerializer(
+        required=False, help_text="Progress of an accepted purchase, including preparation before an invoice exists."
     )
+
+
+class BillingCreditsPurchaseRequestSerializer(CreditPurchaseSelectionSerializer):
+    request_id = serializers.UUIDField(required=False, help_text="Reuse this identity when retrying the same purchase.")
 
 
 class BillingSwitchPlanRequestSerializer(serializers.Serializer):
@@ -1223,7 +1271,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.credits_overview(organization)
         return Response(res, status=status.HTTP_200_OK)
 
-    @extend_schema(request=BillingCreditsPurchaseRequestSerializer)
+    @extend_schema(request=BillingCreditsPurchaseRequestSerializer, responses={200: CreditPurchaseResponseSerializer})
     @action(
         methods=["POST"],
         detail=False,
