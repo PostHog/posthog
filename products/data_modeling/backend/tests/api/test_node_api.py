@@ -16,8 +16,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from posthog.models import Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 
-from products.access_control.backend.facade.testing import set_member_property_access
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.node_frequency import (
     get_declared_pin,
@@ -45,7 +44,6 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.datawarehouse_saved_query_column_annotation import (
     DataWarehouseSavedQueryColumnAnnotation,
 )
-from products.event_definitions.backend.models import PropertyDefinition
 from products.warehouse_sources.backend.facade.models import (
     DataWarehouseTable,
     ExternalDataSchema,
@@ -448,15 +446,7 @@ class TestNodeViewSet(APIBaseTest):
             access="restricted" if rule == "team_rule" else "granted",
         )
         if rule == "own_rule":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         self.saved_query.query = {"query": "SELECT event FROM events", "kind": "HogQLQuery"}
         self.saved_query.save()
         self._suspend(self.view_node)

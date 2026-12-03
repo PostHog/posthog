@@ -36,9 +36,8 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.scoping import team_scope
 from posthog.rate_limit import ModelRenameBurstRateThrottle
 
-from products.access_control.backend.facade.testing import set_member_property_access
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.data_modeling.backend.facade.api import (
     TRINO_INCREMENTAL_SCOPE,
     ModelRenameBlocked,
@@ -86,7 +85,6 @@ from products.data_warehouse.backend.presentation.views.saved_query.viewset impo
     SavedQueryResumeSchedulesRequestSerializer,
     SavedQueryRunSerializer,
 )
-from products.event_definitions.backend.models import PropertyDefinition
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import DataWarehouseManagedViewSetKind
 
@@ -379,15 +377,7 @@ class TestSavedQuery(APIBaseTest):
             access="restricted" if rule == "team_rule" else "granted",
         )
         if rule == "own_rule":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         url = f"/api/environments/{self.team.id}/warehouse_saved_queries/"
         if change == "create":
             response = self.client.post(
@@ -419,15 +409,7 @@ class TestSavedQuery(APIBaseTest):
             access="restricted" if rule == "team_rule" else "granted",
         )
         if rule == "own_rule":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         view = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="event_names",
@@ -3861,15 +3843,7 @@ class TestSavedQuery(APIBaseTest):
             access="restricted" if rule == "team_rule" else "granted",
         )
         if rule == "own_rule":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         saved_query = DataWarehouseSavedQuery.objects.create(
             team=self.team,
             name="suspended_events",

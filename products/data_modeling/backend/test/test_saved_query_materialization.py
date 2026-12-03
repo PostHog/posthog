@@ -12,9 +12,8 @@ from posthog.constants import AvailableFeature
 from posthog.models import ActivityLog, User
 from posthog.models.organization import OrganizationMembership
 
-from products.access_control.backend.facade.testing import set_member_property_access
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.access_control.backend.models.access_control import AccessControl
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
 from products.data_modeling.backend.facade import api
 from products.data_modeling.backend.facade.contracts import (
     IncrementalConfig,
@@ -28,7 +27,6 @@ from products.data_modeling.backend.models.datawarehouse_saved_query import Data
 from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.node import Node, NodeType
 from products.data_modeling.backend.test.helpers import warehouse_source_node
-from products.event_definitions.backend.models import PropertyDefinition
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 GET_V2_DAG_IDS = "products.data_modeling.backend.schedule.get_v2_scheduled_dag_ids"
@@ -301,15 +299,7 @@ class TestReadAccessCheckOnPropertyRules(BaseTest):
             access="restricted" if rule == "team_default" else "granted",
         )
         if rule == "member_only":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         saved_query = DataWarehouseSavedQuery(
             team_id=self.team.id, name="copy", query={"kind": "HogQLQuery", "query": f"SELECT 1 FROM {table}"}
         )

@@ -26,8 +26,7 @@ from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team_revenue_analytics_config import TeamRevenueAnalyticsConfig
 from posthog.sync import database_sync_to_async
 
-from products.access_control.backend.facade.testing import set_member_property_access
-from products.access_control.backend.models.property_access_control import PropertyAccessControl
+from products.access_control.backend.facade.testing import hide_event_property_from_member, set_member_property_access
 from products.data_modeling.backend.facade.api import (
     UnsatisfiableFrequencyError,
     clamp_dag_targets_to_plan_floor,
@@ -46,7 +45,6 @@ from products.endpoints.backend.materialization_transforms import Materializatio
 from products.endpoints.backend.models import Endpoint, EndpointVersion
 from products.endpoints.backend.rate_limit import is_endpoint_materialization_ready, set_endpoint_materialization_ready
 from products.endpoints.backend.tests.conftest import create_endpoint_with_version
-from products.event_definitions.backend.models import PropertyDefinition
 from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
 pytestmark = [pytest.mark.django_db]
@@ -138,15 +136,7 @@ class TestEndpointMaterialization(ClickhouseTestMixin, APIBaseTest):
             access="restricted" if rule == "team_rule" else "granted",
         )
         if rule == "own_rule":
-            definition = PropertyDefinition.objects.create(
-                team=self.team, name="member_note", type=PropertyDefinition.Type.EVENT
-            )
-            PropertyAccessControl.objects.create(
-                team=self.team,
-                property_definition=definition,
-                organization_member=self.organization_membership,
-                access_level="none",
-            )
+            hide_event_property_from_member(team=self.team, membership=self.organization_membership, name="member_note")
         endpoint = create_endpoint_with_version(
             name="property_rules_endpoint",
             team=self.team,
