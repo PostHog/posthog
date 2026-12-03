@@ -1,3 +1,5 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import '@testing-library/jest-dom'
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -40,6 +42,7 @@ describe('the transactional email wizard without a verified sender', () => {
     let sandboxStatusReply: () => Reply
     let suspensionStatusReply: () => Reply
     let emailSendingSuspended: boolean
+    let inSecondEnvironment: boolean
 
     beforeEach(() => {
         createdTemplates = []
@@ -47,6 +50,7 @@ describe('the transactional email wizard without a verified sender', () => {
         integrationsReply = () => [200, { results: [UNVERIFIED_SENDER] }]
         sandboxStatusReply = () => [200, ADOPTABLE_TEST_SENDER]
         emailSendingSuspended = false
+        inSecondEnvironment = false
         suspensionStatusReply = () => [
             200,
             { email_sending_suspended: emailSendingSuspended, email_sending_suspension_reason: '' },
@@ -71,7 +75,10 @@ describe('the transactional email wizard without a verified sender', () => {
     })
 
     const openSenderStep = async (): Promise<void> => {
-        initKeaTests()
+        initKeaTests(
+            true,
+            inSecondEnvironment ? { ...MOCK_DEFAULT_TEAM, id: MOCK_DEFAULT_TEAM.id + 1 } : MOCK_DEFAULT_TEAM
+        )
         router.actions.push('/transactional/new')
         logic = transactionalEmailWizardLogic()
         logic.mount()
@@ -135,6 +142,7 @@ describe('the transactional email wizard without a verified sender', () => {
         ],
         ['email sending is suspended', () => (emailSendingSuspended = true)],
         ['the senders could not be loaded', () => (integrationsReply = () => [500, { detail: 'Server error' }])],
+        ["the environment is not the project's first one", () => (inSecondEnvironment = true)],
     ])('does not offer the PostHog test sender when %s', async (_, setUp) => {
         setUp()
         await openSenderStep()
