@@ -20,8 +20,8 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arr
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
     TransientObjectStoreError,
-    is_transient_delta_log_listing_race,
     is_transient_object_store_error,
+    is_transient_parent_snapshot_log_race,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.maintenance import VACUUM_RETENTION
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
@@ -652,13 +652,10 @@ def iter_parent_pages_with_positions(
                 exc_info=True,
             )
             raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from e
-        if is_transient_delta_log_listing_race(e):
-            # The re-open above (`DeltaTable(table.uri, version=table.version, ...)`) can lose the
-            # same reset-vs-concurrent-read race `is_transient_delta_log_listing_race` already names
-            # for every other reader of a table mid full-refresh: the parent schema's own sync can
-            # purge and rewrite `_delta_log` between the pin above and this read, leaving the pinned
-            # version's log segment with zero readable commits for the moment before the rewrite's
-            # first commit lands.
+        if is_transient_parent_snapshot_log_race(e):
+            # Classified separately from is_transient_delta_log_listing_race (see errors.py) so
+            # this message keeps triggering DeltaTableRef's own wipe-and-resync for a genuinely
+            # orphaned table instead of racing it to a TransientObjectStoreError first.
             logger.warning(
                 "data_imports.fanout_parent_scan_transient",
                 schema=schema_name,
