@@ -1,17 +1,24 @@
 from typing import Any
 
+import pytest
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
+from celery.exceptions import Retry
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.constants import AvailableFeature
 from posthog.models.organization import OrganizationMembership
+from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.team.team import Team
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 
+from products.access_control.backend.models.access_control import AccessControl
 from products.cohorts.backend.models.cohort import Cohort
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
+from products.feature_flags.backend.tasks import sync_feature_flag_replicas
 
 
 def _condition(key: str, value: Any, rollout: int | None = 100) -> dict[str, Any]:
@@ -171,6 +178,82 @@ class TestFlagReplication(APIBaseTest):
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert self._replica().name == "Checkout v2"
+
+    def test_creating_a_flag_that_replicates_creates_the_replica(self, _enabled: Any) -> None:
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/feature_flags/",
+                {"key": "signup", "filters": {"groups": [EMAIL]}, "replicate_to": [self.production.id]},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_201_CREATED, response.json()
+        replica = FeatureFlag.objects.get(team=self.production, key="signup")
+        assert replica.replica_of_id == response.json()["id"]
+
+    def test_key_scoped_to_the_source_project_cannot_reach_a_target(self, _enabled: Any) -> None:
+        key_value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="Scoped key",
+            user=self.user,
+            secure_value=hash_key_value(key_value),
+            scopes=["*"],
+            scoped_teams=[self.team.id],
+        )
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key_value}")
+
+        response = self._patch(self.source, {"replicate_to": [self.production.id]})
+        preview = self.client.get(
+            f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/replication_preview/"
+            f"?project_id={self.production.id}"
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not FeatureFlag.objects.filter(team=self.production).exists()
+        assert preview.status_code == status.HTTP_404_NOT_FOUND
+
+    @parameterized.expand([("adding the project",), ("sync now",)])
+    def test_user_who_cannot_write_flags_in_the_target_is_refused(self, _enabled: Any, case: str) -> None:
+        if case == "sync now":
+            self._patch(self.source, {"replicate_to": [self.production.id]})
+            # The sync created the replica as this user, and a creator can always edit their own flag.
+            FeatureFlag.objects.filter(team=self.production).update(created_by=None)
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+            {"key": AvailableFeature.ROLE_BASED_ACCESS, "name": AvailableFeature.ROLE_BASED_ACCESS},
+        ]
+        self.organization.save()
+        AccessControl.objects.create(
+            resource="feature_flag", resource_id=None, team=self.production, access_level="viewer"
+        )
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        if case == "sync now":
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(
+                    f"/api/projects/{self.team.id}/feature_flags/{self.source.id}/sync_replicas/"
+                )
+            assert FeatureFlagReplica.objects.unscoped().get().status == "synced"
+        else:
+            response = self._patch(self.source, {"replicate_to": [self.production.id]})
+            assert not FeatureFlag.objects.filter(team=self.production).exists()
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+
+    def test_a_retried_sync_keeps_the_flag_and_the_acting_user(self, _enabled: Any) -> None:
+        with (
+            patch("products.feature_flags.backend.tasks.sync_replicas", return_value=[7]),
+            pytest.raises(Retry) as retry,
+        ):
+            sync_feature_flag_replicas.apply(args=(self.source.pk,), kwargs={"acting_user_id": self.user.pk})
+
+        # The worker runs the retry from this signature, so it must call the task without a duplicate argument.
+        with patch("products.feature_flags.backend.tasks.sync_replicas", return_value=[]) as sync:
+            sync_feature_flag_replicas.apply(args=retry.value.sig.args, kwargs=retry.value.sig.kwargs).get()
+
+        sync.assert_called_once_with(self.source.pk, acting_user_id=self.user.pk, replica_ids=[7], final_attempt=False)
 
     def test_preview_needs_a_link_to_the_project(self, _enabled: Any) -> None:
         unlinked = Team.objects.create(organization=self.organization, name="EU")
