@@ -20,7 +20,7 @@
     {% endfor %}
     {% if unlisted_count %}
         <!-- prettier-ignore -->
-        <p>And {{ unlisted_count }} more {% if unlisted_count == 1 %}workflow{% else %}workflows{% endif %}. Open {% if unlisted_count == 1 %}it{% else %}them{% endif %} from <a href="{% absolute_uri workflows_path %}">Workflows</a> or <a href="{% absolute_uri broadcasts_path %}">Broadcasts</a>.</p>
+        <p>And {{ unlisted_count }} more {% if unlisted_count == 1 %}workflow{% else %}workflows{% endif %}. Open {% if unlisted_count == 1 %}it{% else %}them{% endif %} from <a href="{% absolute_uri workflows_path %}">Workflows</a>, <a href="{% absolute_uri broadcasts_path %}">Broadcasts</a> or <a href="{% absolute_uri transactional_path %}">Transactional</a>.</p>
     {% endif %}
     <p><b>How to fix it</b></p>
     <ul>

@@ -1103,6 +1103,7 @@ def _send_workflow_email_sender_unusable(
             "unlisted_count": len(workflows) - len(listed),
             "workflows_path": f"/project/{team.id}/workflows",
             "broadcasts_path": f"/project/{team.id}/broadcasts",
+            "transactional_path": f"/project/{team.id}/transactional",
             "channels_path": f"/project/{team.id}/workflows/channels",
         },
     )

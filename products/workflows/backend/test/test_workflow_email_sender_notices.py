@@ -295,14 +295,21 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
 
     @parameterized.expand(
         [
-            ("too_many_workflows", 26, 1, 25, 25, "found. And 1 more workflow. Open it from Workflows or Broadcasts ."),
+            (
+                "too_many_workflows",
+                26,
+                1,
+                25,
+                25,
+                "found. And 1 more workflow. Open it from Workflows , Broadcasts or Transactional .",
+            ),
             (
                 "too_many_steps",
                 3,
                 60,
                 2,
                 100,
-                "found. And 20 more steps. Open the workflow to see them. And 1 more workflow. Open it from Workflows or Broadcasts .",
+                "found. And 20 more steps. Open the workflow to see them. And 1 more workflow. Open it from Workflows , Broadcasts or Transactional .",
             ),
             (
                 "one_workflow_with_too_many_steps",
@@ -333,7 +340,7 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         assert listed_workflows(message) == [str(flow.id) for flow in flows[:shown]]
         assert text.count("A sender can't be found.") == shown_steps
         assert more in text
-        for unlisted_path in ("workflows", "broadcasts"):
+        for unlisted_path in ("workflows", "broadcasts", "transactional"):
             assert (f'/project/{self.team.id}/{unlisted_path}"' in body) is (shown < workflow_count)
 
         last = flows[-1]
@@ -348,8 +355,16 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
                 *[email_step(f"step_{step}", "Welcome email", self.deleted) for step in range(step_count)],
             )
             notify_unusable_workflow_email_senders()
-
         assert len(mail.outbox) == 1
+
+        if shown < workflow_count:
+            self.workflow("Another", email_step("step_0", "Welcome email", self.deleted))
+        else:
+            last.actions = [*last.actions, email_step(f"step_{step_count}", "Welcome email", self.deleted)]
+            last.save()
+        notify_unusable_workflow_email_senders()
+
+        assert len(mail.outbox) == 2
 
     def test_one_email_fits_the_workflows_transport_however_its_names_grow(self) -> None:
         # NFKC turns this one character into 18, so a name within its limit can grow after sanitizing.
@@ -362,8 +377,9 @@ class TestWorkflowEmailSenderNotices(EmailDomainApiTestCase):
         [message] = mail.outbox
         assert isinstance(message, EmailMultiAlternatives)
         content = {"subject": message.subject, "html": message.alternatives[0][0], "text": message.body}
-        # The Workflows intake refuses a message over 1.5 MiB (INTAKE_MESSAGE_MAX_BYTES in nodejs/src/cdp/intake).
-        assert len(json.dumps(content, ensure_ascii=False).encode()) < 1.5 * 1024 * 1024
+        # The Workflows intake refuses a job over 1.5 MiB (INTAKE_MESSAGE_MAX_BYTES in nodejs/src/cdp/intake), and the
+        # job carries more fields than the content, so the content keeps well under it.
+        assert len(json.dumps(content, ensure_ascii=False).encode()) < 1024 * 1024
 
     @parameterized.expand(
         [
