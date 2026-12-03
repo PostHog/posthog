@@ -15,5 +15,5 @@ rules:
           - '/unit/scout-list-tools-size.test.ts'
       owners: team-self-driving
     - match:
-          - '/hono/guidance-send-from-code.test.ts'
+          - '/hono/guidance-messaging.test.ts'
       owners: team-workflows

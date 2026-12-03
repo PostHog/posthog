@@ -35,7 +35,7 @@ const rules: GuidanceRule[] = [
         },
     },
     {
-        id: 'workflows-send-from-code',
+        id: 'workflows-test-send-to-server-code',
         flag: MCP_GUIDANCE_SEND_FROM_CODE_FLAG,
         trigger: { tool: 'workflows-send-email*', outcome: 'success', presets: ['user'] },
         threshold: 1,
