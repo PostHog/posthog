@@ -44,7 +44,7 @@ export class PersonContext {
         /** The personhog identity service publishes the merge verdict warnings it settles, so this consumer must not. */
         public readonly identityEmitsMergeWarnings: boolean = false,
         /** Per-batch wall-clock budget for re-sending merges the backend refused before they ran; 0 escalates at once. */
-        public readonly mergeNotAppliedWaitMs: number = 0
+        public readonly mergeResendWaitMs: number = 0
     ) {
         this.eventProperties = event.properties!
     }

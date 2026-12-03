@@ -480,7 +480,7 @@ export class PersonMergeService {
         const store = this.context.personStore
         let deadline = batchResendDeadlines.get(store)
         if (deadline === undefined) {
-            deadline = Date.now() + this.context.mergeNotAppliedWaitMs
+            deadline = Date.now() + this.context.mergeResendWaitMs
             batchResendDeadlines.set(store, deadline)
         }
         return deadline

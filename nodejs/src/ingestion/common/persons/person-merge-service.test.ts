@@ -64,7 +64,7 @@ describe('PersonMergeService store-owned merges', () => {
         eventName = '$identify',
         mergeFoldPlan?: MergeFoldPlan,
         identityEmitsMergeWarnings = false,
-        mergeNotAppliedWaitMs = 0
+        mergeResendWaitMs = 0
     ) => {
         const event = {
             event: eventName,
@@ -92,7 +92,7 @@ describe('PersonMergeService store-owned merges', () => {
             false,
             mergeFoldPlan,
             identityEmitsMergeWarnings,
-            mergeNotAppliedWaitMs
+            mergeResendWaitMs
         )
         return new PersonMergeService(context)
     }
