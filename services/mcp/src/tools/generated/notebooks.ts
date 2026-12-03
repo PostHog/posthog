@@ -59,6 +59,7 @@ const NotebooksAppUpdateSchema = () => {
                 deleted: true,
                 variables: true,
                 restore_previous_app_release: true,
+                app_published: true,
                 _create_in_folder: true,
             }).shape
         )
@@ -81,9 +82,6 @@ const notebooksAppUpdate = (): ToolBase<
         const body: Record<string, unknown> = {}
         if (params.app_draft !== undefined) {
             body['app_draft'] = params.app_draft
-        }
-        if (params.app_published !== undefined) {
-            body['app_published'] = params.app_published
         }
         if (params.app_revision !== undefined) {
             body['app_revision'] = params.app_revision
