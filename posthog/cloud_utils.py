@@ -35,7 +35,8 @@ def is_cloud() -> bool:
 
 def cloud_region() -> str | None:
     """`US` or `EU` when running on PostHog Cloud, else None."""
-    return settings.CLOUD_DEPLOYMENT if settings.CLOUD_DEPLOYMENT in ("US", "EU") else None
+    mode = _run_mode()
+    return mode.value if mode.is_prod_cloud else None
 
 
 def is_dev_mode() -> bool:

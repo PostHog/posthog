@@ -128,7 +128,7 @@ class TestTokenGeneration:
                 ("access", generate_random_oauth_access_token, "pha_"),
                 ("refresh", generate_random_oauth_refresh_token, "phr_"),
             )
-            for cloud_deployment, tag in (("US", "us"), ("EU", "eu"), ("DEV", ""))
+            for cloud_deployment, tag in (("US", "us"), ("EU", "eu"), ("eu", "eu"), ("DEV", ""))
         ]
     )
     def test_oauth_token_carries_cloud_region_tag(
