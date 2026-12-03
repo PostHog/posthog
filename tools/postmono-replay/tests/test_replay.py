@@ -59,8 +59,16 @@ def one_case(tmp_path: Path, name: str) -> list[Case]:
             ["django:core:*", "django:temporal:*"],
             ["llm_analytics:*"],
         ),
+        (
+            {
+                "django": {"verdict": "run", "variants": {"core": {"run": "subset", "files": ["*"]}}},
+                "llm_analytics": {"verdict": "run"},
+            },
+            ["django:core:*"],
+            ["llm_analytics:*"],
+        ),
     ],
-    ids=["runs-nothing", "runs-a-subset-of-a-full-variant"],
+    ids=["runs-nothing", "runs-a-subset-of-a-full-variant", "subset-file-named-like-the-whole-marker"],
 )
 def test_replay_reports_old_items_the_candidate_drops(
     tmp_path: Path, targets: dict[str, Any], dropped: list[str], kept: list[str]
@@ -118,6 +126,7 @@ def test_fixture_cases_never_run_less_than_the_old_planner() -> None:
     ]
     assert problems == []
     assert [case["id"] for case in report["cases"] if not case["compared_runs"]] == []
+    assert {case["id"]: case["floor"] for case in report["cases"] if case["floor"]} == {}
 
 
 @pytest.mark.parametrize(

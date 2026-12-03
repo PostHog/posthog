@@ -34,7 +34,19 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from record import DJANGO_VARIANT_FILES, FIXED_DATE, GIT, SCHEMA_TRIGGERS, Checkout, DiscoverLog, EvidenceBuilder, run
+from record import (
+    DJANGO_VARIANT_FILES,
+    FIXED_DATE,
+    GIT,
+    SCHEMA_TRIGGERS,
+    UPSTREAM_URL,
+    Checkout,
+    DiscoverLog,
+    EvidenceBuilder,
+    refuse_untrusted_revision,
+    run,
+    run_z,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TURBO = REPO_ROOT / "node_modules" / ".bin" / "turbo"
@@ -218,14 +230,14 @@ class Mutation:
 class ScratchTree(Checkout):
     """A detached worktree at the base commit. Each case mutates it, commits, and checks the base out again."""
 
-    def __init__(self, workdir: Path, base: str) -> None:
-        super().__init__(workdir)
+    def __init__(self, workdir: Path, base: str, repo_root: Path = REPO_ROOT, upstream_url: str = UPSTREAM_URL) -> None:
+        super().__init__(workdir, repo_root, upstream_url)
         self.base = base
 
     def ensure(self) -> None:
         if not self.path.exists():
-            run([*GIT, "worktree", "add", "--detach", str(self.path), self.base], cwd=REPO_ROOT)
-        # A plain directory inside another checkout would make the reset below run on that checkout.
+            run([*GIT, "worktree", "add", "--detach", str(self.path), self.base], cwd=self.repo_root)
+        # Another checkout at this path would take the reset and clean below.
         self._refuse_foreign_worktree()
         # turbo-discover.js prefers ./node_modules/.bin/turbo over the caching shim on PATH. An earlier `git worktree
         # add` with hooks on could have installed one, so it goes before every simulation.
@@ -247,7 +259,7 @@ class ScratchTree(Checkout):
         """Tracked files, without symlinks. A modify writes through a file symlink to its target, so the link
         itself never shows in the diff, and a directory symlink cannot be written at all."""
         files: list[str] = []
-        for entry in run(["git", "ls-files", "-s", "-z"], cwd=self.path).split("\0")[:-1]:
+        for entry in run_z(["git", "ls-files", "-s", "-z"], cwd=self.path):
             info, path = entry.split("\t", 1)
             if info.split(" ", 1)[0] != "120000":
                 files.append(path)
@@ -844,10 +856,21 @@ class LibImporters:
 class CaseBuilder:
     """Builds a `generated` case: the same tree, diff, facts and evidence for the old selector and PostMono."""
 
-    def __init__(self, workdir: Path, base: str, stages: list[str]) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        base: str,
+        stages: list[str],
+        trusted_revisions: list[str],
+        repo_root: Path = REPO_ROOT,
+        upstream_url: str = UPSTREAM_URL,
+    ) -> None:
         self.workdir = workdir
         self.stages = stages
-        self.tree = ScratchTree(workdir, base)
+        self.tree = ScratchTree(workdir, base, repo_root, upstream_url)
+        # SelectorRules loads the base's selector module into this process, and turbo-discover.js and Hoglint run from
+        # the base tree, so the base's code runs as the operator.
+        refuse_untrusted_revision(self.tree, base, trusted_revisions)
         self.tree.ensure()
         self.hoglint = HoglintAnswers(workdir, base)
         self.old_selector = OldSelector(workdir, self.tree.path)

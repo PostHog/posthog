@@ -28,6 +28,11 @@ never counts as compared or clean, so a case cannot pass on fallback runs alone.
 
 The replay fails when no case loads, or when the `original` or `generated` tier has no case.
 
+The comparison covers the units and the four Django variants. It does not cover the Django leg that runs against the
+native JSON events table (`json-targets` jobs): record.py and oracle.py leave that leg out of the old side, because the
+scheduler, not PostMono, decides it. So a clean replay says nothing about that leg, and the scheduler that replaces
+turbo-discover.js must be checked against it on its own.
+
 Tiers: `original` cases come from a run whose old side turbo-discover.js reproduced, `rebuilt` cases from a run
 it did not, `generated` cases from running turbo-discover.js on a generated diff (oracle.py), and `simulated` cases
 are written by hand from reading turbo-discover.js. Only `original` cases come from real CI runs; `generated` cases
@@ -63,7 +68,9 @@ DEFAULT_CANDIDATE = [sys.executable, str(REPO_ROOT / "tools" / "postmono" / "run
 TIERS = ("original", "rebuilt", "generated", "simulated")
 # Recorded CI runs and turbo-discover.js answers for generated diffs: without both, the gate has nothing to stand on.
 GATE_TIERS = ("original", "generated")
-WHOLE = "*"
+# How an item that stands for a whole unit or variant is labelled. Items mark it with file=None, so a planned file
+# named "*" stays one file.
+WHOLE_LABEL = "*"
 # tools/postmono/postmono/cli.py writes no plan and exits with this code when it refuses its inputs.
 EXIT_NO_PLAN = 2
 TRACEBACK = "Traceback (most recent call last)"
@@ -76,10 +83,12 @@ EVIDENCE_DIR = "evidence"
 class Item:
     target: str
     variant: str
-    file: str
+    # None for the whole unit or variant.
+    file: str | None
 
     def label(self) -> str:
-        parts = [self.target, self.variant, self.file] if self.variant else [self.target, self.file]
+        file = WHOLE_LABEL if self.file is None else self.file
+        parts = [self.target, self.variant, file] if self.variant else [self.target, file]
         return ":".join(parts)
 
 
@@ -96,28 +105,28 @@ class ExecutedSet:
             if entry["verdict"] != "run":
                 continue
             if "variants" not in entry:
-                items.add(Item(target, "", WHOLE))
+                items.add(Item(target, "", None))
                 continue
             for variant, decision in entry["variants"].items():
                 if decision["run"] == "full":
-                    items.add(Item(target, variant, WHOLE))
+                    items.add(Item(target, variant, None))
                 elif decision["run"] == "subset":
                     items.update(Item(target, variant, file) for file in decision["files"])
         return cls(items)
 
     @classmethod
     def from_old(cls, old: dict[str, Any]) -> "ExecutedSet":
-        items = {Item(unit, "", WHOLE) for unit in old.get("units", [])}
+        items = {Item(unit, "", None) for unit in old.get("units", [])}
         for suite, variants in old.get("suites", {}).items():
             for variant, run in variants.items():
                 if run == "full":
-                    items.add(Item(suite, variant, WHOLE))
+                    items.add(Item(suite, variant, None))
                 elif isinstance(run, list):
                     items.update(Item(suite, variant, file) for file in run)
         return cls(items)
 
     def covers(self, item: Item) -> bool:
-        return item in self.items or Item(item.target, item.variant, WHOLE) in self.items
+        return item in self.items or Item(item.target, item.variant, None) in self.items
 
 
 @dataclass(frozen=True)

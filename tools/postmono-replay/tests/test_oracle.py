@@ -9,6 +9,7 @@ import pytest
 from oracle import (
     REPO_ROOT,
     UV_SHIM,
+    CaseBuilder,
     ChangedFilters,
     LibImporters,
     Mutation,
@@ -159,10 +160,25 @@ def test_scratch_tree_refuses_to_reuse_a_directory_inside_another_repo(scratch: 
     (scratch.path / "nested" / "wt").mkdir(parents=True)
     tree = ScratchTree(scratch.path / "nested", scratch.base)
 
-    with pytest.raises(RecordError, match="is not a worktree of its own"):
+    with pytest.raises(RecordError, match="is not a worktree this tool added to"):
         tree.ensure()
     assert (scratch.path / "products/alpha/backend/logic.py").read_text() == "an edit of the enclosing repo\n"
     assert (scratch.path / "products/alpha/keep.py").exists()
+
+
+def test_case_builder_refuses_an_unreviewed_base_before_any_checkout(tmp_path: Path) -> None:
+    upstream = tmp_path / "upstream"
+    upstream.mkdir()
+    commit = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-qm"]
+    git(upstream, "init", "--quiet", "-b", "master")
+    git(upstream, *commit, "master", "--allow-empty")
+    git(upstream, "checkout", "--quiet", "-b", "pr")
+    git(upstream, *commit, "pr", "--allow-empty")
+    unreviewed = git(upstream, "rev-parse", "HEAD").strip()
+
+    with pytest.raises(RecordError, match=f"revision {unreviewed} is not on the first-parent line"):
+        CaseBuilder(tmp_path / "work", unreviewed, ["ready"], [], repo_root=upstream, upstream_url=str(upstream))
+    assert not (tmp_path / "work" / "wt").exists()
 
 
 def test_tracked_files_leave_out_symlinks(scratch: ScratchTree) -> None:

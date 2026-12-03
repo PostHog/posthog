@@ -35,9 +35,10 @@ class ChangeReader:
     def from_git(self, root: Path, base: str, head: str) -> ChangeSet:
         command = ["git", "diff", "--name-status", "--no-renames", "-z", base, head]
         try:
-            output = subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout
+            # Read as bytes: text mode would turn a carriage return in a path into a line feed.
+            output = subprocess.run(command, cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
         except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            # A ValueError is a path that is not text in the locale's encoding.
+            # A ValueError is a path that is not UTF-8.
             raise InputError(f"cannot diff {base}..{head}: {error}") from error
         fields = [item for item in output.split("\0") if item]
         if len(fields) % 2 != 0:
@@ -418,22 +419,24 @@ class EvidenceReader:
             return None, f"{file} resolves to {path}, inside --root {root}"
         return path, ""
 
-    def _stamp_problem(self, file: str, data: dict[str, Any]) -> str:
+    def _stamp_problem(self, file: str, data: dict[str, Any], reads_base: bool) -> str:
         """Why the file's base or head stamp rules it out, or "" when the stamps fit this run.
 
-        Only a head stamp can be required: every producer reads the head tree, but not every one knows the base.
+        Every producer reads the head tree, so a required stamp is always the head. A producer that also reads the
+        base, such as a selector or a reach, answers for one diff only, so it needs a base stamp too. The graph and the
+        links describe the head tree alone, and Hoglint writes no base stamp.
         """
         for key, expected in (("base", self.revisions.base), ("head", self.revisions.head)):
             stamp = data.get(key)
             if stamp is None:
-                if key == "head" and self.require_stamps:
-                    return f"{file} has no head stamp"
+                if self.require_stamps and (key == "head" or reads_base):
+                    return f"{file} has no {key} stamp"
                 continue
             if expected is not None and stamp != expected:
                 return f"{file} describes {key} {stamp}, not {expected}"
         return ""
 
-    def _load(self, file: str) -> tuple[dict[str, Any] | None, str]:
+    def _load(self, file: str, reads_base: bool = False) -> tuple[dict[str, Any] | None, str]:
         path, reason = self._path(file)
         if path is None:
             return None, reason
@@ -450,7 +453,7 @@ class EvidenceReader:
             return None, f"{file} is unreadable: {error}"
         if not isinstance(data, dict) or data.get("format") != self.FORMAT:
             return None, f"{file} is not format {self.FORMAT}"
-        reason = self._stamp_problem(file, data)
+        reason = self._stamp_problem(file, data, reads_base)
         if reason:
             return None, reason
         return data, ""
@@ -501,7 +504,7 @@ class EvidenceReader:
         )
 
     def _selector(self, file: str, variants: frozenset[str]) -> SelectorEvidence:
-        data, reason = self._load(file)
+        data, reason = self._load(file, reads_base=True)
         if data is None:
             return SelectorEvidence(False, "not_run", reason, (), False, {}, frozenset())
         status = data.get("status")
@@ -529,6 +532,11 @@ class EvidenceReader:
                 fields.require("full_run")
                 fields.require("units")
             subset = {variant: tuple(sorted(files)) for variant, files in fields.string_lists("subset").items()}
+            # A name that is no repo path, such as "", still counts as a selected test, so a suite would run a subset
+            # with no runnable file where an empty selection widens.
+            unusable = sorted({repr(name) for files in subset.values() for name in files if not is_repo_path(name)})
+            if unusable:
+                raise MalformedEvidence(f"{file} subset names {', '.join(unusable)}, which is no test path")
             # No suite runs the tests listed under a variant it does not configure. Trusting such an answer would let
             # its files stand in for a cascade while every configured variant defers, so the suite would run nothing.
             unknown = sorted(set(subset) - variants)
@@ -547,7 +555,7 @@ class EvidenceReader:
             return SelectorEvidence(True, "failed", f"malformed: {error}", (), False, {}, frozenset())
 
     def _reach(self, file: str) -> ReachEvidence:
-        data, reason = self._load(file)
+        data, reason = self._load(file, reads_base=True)
         if data is None:
             return ReachEvidence(False, False, reason, frozenset())
         try:

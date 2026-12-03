@@ -90,6 +90,7 @@ paths = [
   "postmono.toml", "tools/postmono/**", "hoglint.toml", "tools/hoglint/**", "pyproject.toml", "uv.lock",
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js", ".github/scripts/hoglint_run.py",
   ".github/scripts/backend-full-run-state.js", ".github/scripts/lib-importers.js", ".github/scripts/postmono_links.py",
+  ".github/scripts/schema_usage_scan.py",
 ]
 # No code in these trees reads Markdown, and the backend filter in .depot/workflows/ci-backend.yml starts no tests
 # for it. Hoglint's owners provider reads PostMono's owners file, but only to name the owners of a finding, and the

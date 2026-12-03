@@ -57,7 +57,8 @@ class LinkReader:
 
     def links(self, under: list[str]) -> list[str]:
         command = ["git", "ls-files", "-s", "-z", "--", *under]
-        listing = subprocess.run(command, cwd=self.root, capture_output=True, text=True, check=True).stdout
+        # Read as bytes: text mode would turn a carriage return in a path into a line feed.
+        listing = subprocess.run(command, cwd=self.root, capture_output=True, check=True).stdout.decode("utf-8")
         links: list[str] = []
         for entry in listing.split("\0"):
             info, _, path = entry.partition("\t")

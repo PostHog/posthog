@@ -87,7 +87,8 @@ When the evidence directory, or the resolved path of an evidence file, lies insi
 With `--base` and `--head`, `pick` resolves both with `git rev-parse`, and a stamp that differs makes its file read as missing (`<file> describes head <sha>, not <sha>`).
 A file without stamps is read without this check.
 With `--require-stamps`, a file without a `head` stamp reads as missing too.
-Only `head` can be required, since a producer that reads the head tree may not know the diff's base.
+A selector or reach file also needs a `base` stamp then, since its answer holds for one diff only.
+The graph and links files describe the head tree alone, so they need only `head`.
 A diff file names no revision, so with `--diff-file` stamps are not compared, and `--require-stamps` is refused.
 
 ## Files
@@ -144,6 +145,7 @@ An `ok` answer needs `subset`, `full_run` and `units`, each empty when it names 
 
 A list field that is not a list of strings makes the whole file unknown, so the plan widens as if it were missing.
 So does a `subset` key that is no variant of a suite whose `subset_from` names this selector.
+So does a `subset` entry that is no repo path, such as an empty name, since it would stand for a selected test that does not exist.
 A trusted answer whose `units` names a unit with no directory reads as `failed`, since it may have meant a unit it left out.
 A suite counts only the files under its own variants, so a selector that several suites share can leave one of them with an empty selection.
 

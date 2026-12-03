@@ -64,6 +64,16 @@ def test_evidence_names_every_path_a_link_runs_through(tmp_path: Path) -> None:
     }
 
 
+def test_a_carriage_return_in_a_link_name_is_kept(tmp_path: Path) -> None:
+    make_repo(tmp_path)
+    os.symlink("AGENTS.md", tmp_path / "products/alpha/GUIDE\r.md")
+    subprocess.run(["git", "add", "--all"], cwd=tmp_path, check=True)
+
+    links = postmono_links.LinkReader(tmp_path).links(["products/alpha/"])
+
+    assert "products/alpha/GUIDE\r.md" in links
+
+
 def test_evidence_is_stamped_with_the_checked_out_commit(tmp_path: Path) -> None:
     make_repo(tmp_path)
     git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]

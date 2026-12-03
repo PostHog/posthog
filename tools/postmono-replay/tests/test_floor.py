@@ -78,6 +78,25 @@ def floor_violations(
             "policy and evidence producers (.github/scripts/postmono_links.py): unit signals does not run",
         ),
         (
+            ["M\t.github/scripts/schema_usage_scan.py"],
+            {"ready": plan({"surveys": {"verdict": "run"}, "django": FULL_DJANGO})},
+            {},
+            "policy and evidence producers (.github/scripts/schema_usage_scan.py): unit signals does not run",
+        ),
+        (
+            ["M\tposthog/templates/llms_txt.md"],
+            {
+                "ready": plan(
+                    {
+                        **EVERYTHING,
+                        "django": {"verdict": "run", "variants": {"core": {"run": "subset", "files": []}}},
+                    }
+                )
+            },
+            {},
+            "ready full_pass=false: llms.txt template (posthog/templates/llms_txt.md): django does not run",
+        ),
+        (
             ["M\tproducts/replay_vision/skills/exploring-replay-vision-observations/SKILL.md"],
             {
                 "ready": plan(
@@ -222,6 +241,8 @@ def floor_violations(
         "policy-change-runs-a-subset",
         "planner-change-runs-a-subset",
         "links-reader-change-runs-a-subset",
+        "schema-scanner-change-runs-a-subset",
+        "runtime-template-runs-an-empty-subset",
         "seeded-skill-skips-its-reader",
         "floor-stage-missing-from-the-plans",
         "suite-with-no-variants",

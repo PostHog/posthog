@@ -139,7 +139,12 @@ class PlanView:
         if target not in self.suites:
             return True
         variants = entry.get("variants", {})
-        return any(variants.get(variant, {}).get("run") in ("full", "subset") for variant in self.suites[target])
+        return any(self._variant_runs(variants.get(variant, {})) for variant in self.suites[target])
+
+    @staticmethod
+    def _variant_runs(decision: dict[str, Any]) -> bool:
+        # A subset without files starts the variant's job but runs no test in it.
+        return decision.get("run") == "full" or (decision.get("run") == "subset" and bool(decision.get("files")))
 
     def runs_in_full(self, target: str) -> bool:
         if self._skipped_by_operator(target):

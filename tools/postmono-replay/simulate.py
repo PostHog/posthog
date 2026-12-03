@@ -35,6 +35,11 @@ left master. The replay then compares them. A case that misses an old item or br
 --failures as a permanent replay case. Those cases go to postmono/oracle/ in the corpus checkout ($CORPUS), not
 to this repo. Every extra item is listed with the obligation that made PostMono run it.
 
+The scratch worktree is no sandbox. The simulator loads the base's selector module into its own process and runs the
+base's turbo-discover.js and Hoglint as the operator, so it builds cases only from a reviewed base: a commit on the
+first-parent line of PostHog/posthog's master, as record.py checks. A base with the PostMono tooling on top is not
+on that line, so read its diff against master and pass --trust-revision with its full SHA.
+
 Run it with the repo's dependencies installed (node_modules for turbo, js-yaml and picomatch) and uv on PATH:
 
     uv run --no-project tools/postmono-replay/simulate.py targeted --workdir ~/.cache/postmono-sim --sample 20 \
@@ -78,7 +83,7 @@ from oracle import (
     SelectorScenario,
     imported_module,
 )
-from record import GRAPH_SCRIPT, run
+from record import GRAPH_SCRIPT, REPO, full_sha, run
 from replay import DEFAULT_CANDIDATE, Candidate, Case, Replay
 
 SIM_NAME = "postmono_sim_added"
@@ -1561,6 +1566,14 @@ def select(specs: list[DiffSpec], args: argparse.Namespace) -> list[DiffSpec]:
 def add_common_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workdir", type=Path, required=True, help="holds the scratch worktree and caches")
     parser.add_argument("--base", default="HEAD", help="the commit every diff starts from (default: HEAD)")
+    parser.add_argument(
+        "--trust-revision",
+        action="append",
+        default=[],
+        type=full_sha,
+        metavar="SHA",
+        help=f"run the base although it is not on {REPO}'s master; read its diff first. Repeat for more",
+    )
     parser.add_argument("--config", type=Path, default=REPO_ROOT / "postmono.toml", help="the policy file")
     parser.add_argument(
         "--failures",
@@ -1595,7 +1608,7 @@ def main() -> None:
     base = run(["git", "rev-parse", args.base], cwd=REPO_ROOT).strip()
     stages = [stage["name"] for stage in tomllib.loads(args.config.read_text())["stages"]]
     workdir = args.workdir.expanduser().resolve()
-    builder = CaseBuilder(workdir, base, stages)
+    builder = CaseBuilder(workdir, base, stages, args.trust_revision)
     replay = Replay(args.config, Candidate(DEFAULT_CANDIDATE))
     tree = BaseTree.load(builder)
     if args.command == "targeted":

@@ -31,6 +31,8 @@ paths = [
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
   ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
   ".github/scripts/hoglint_run.py", ".github/scripts/postmono_links.py",
+  # schema-impact.js runs this scanner for the importers it names.
+  ".github/scripts/schema_usage_scan.py",
   # Files that other jobs of the workflow run. See start_only.
   "tools/hogli/**", "hogli.yaml", "tools/hogli-commands/hogli_commands/db_schema.py",
   "tools/hogli-commands/hogli_commands/prechecks.py", "tools/hogli-commands/hogli_commands/telemetry_props.py",
@@ -135,6 +137,8 @@ paths = [
   "tools/snob_backend_test_selection_shadow.py", ".github/scripts/schema-impact.js",
   ".github/scripts/lib-importers.js", ".github/scripts/backend-full-run-state.js",
   ".github/scripts/hoglint_run.py", ".github/scripts/postmono_links.py",
+  # schema-impact.js runs this scanner for the importers it names.
+  ".github/scripts/schema_usage_scan.py",
   # Every product's turbo.json backend:test task takes ../../common/**/*.py as an input.
   "common/**/*.py",
   # An input of ai_observability's turbo.json. That product is not isolated, so everything runs.

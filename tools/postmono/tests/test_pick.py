@@ -396,22 +396,38 @@ def test_evidence_without_a_directory_or_from_inside_root_reads_as_missing(
 
 
 @pytest.mark.parametrize(
-    "stamps,require,reason",
+    "stamps,require,source,reason",
     [
-        ({"base": "BASE", "head": "HEAD"}, True, ""),
-        ({}, False, ""),
-        ({"head": "0" * 40}, False, "graph.json describes head 0000000000000000000000000000000000000000, not HEAD"),
+        ({"base": "BASE", "head": "HEAD"}, True, "imports", ""),
+        ({}, False, "imports", ""),
+        (
+            {"head": "0" * 40},
+            False,
+            "imports",
+            "graph.json describes head 0000000000000000000000000000000000000000, not HEAD",
+        ),
         (
             {"base": "0" * 40, "head": "HEAD"},
             False,
+            "imports",
             "graph.json describes base 0000000000000000000000000000000000000000",
         ),
-        ({"base": "BASE"}, True, "graph.json has no head stamp"),
+        ({"base": "BASE"}, True, "imports", "graph.json has no head stamp"),
+        ({"head": "HEAD"}, True, "imports", ""),
+        ({"head": "HEAD"}, True, "chooser", "chooser.json has no base stamp"),
     ],
-    ids=["stamps-match", "no-stamp", "head-differs", "base-differs", "no-head-stamp-required"],
+    ids=[
+        "stamps-match",
+        "no-stamp",
+        "head-differs",
+        "base-differs",
+        "no-head-stamp-required",
+        "graph-needs-no-base-stamp",
+        "selector-needs-a-base-stamp",
+    ],
 )
 def test_a_stamp_for_another_revision_reads_as_missing(
-    stamps: dict[str, str], require: bool, reason: str, tmp_path: Path
+    stamps: dict[str, str], require: bool, source: str, reason: str, tmp_path: Path
 ) -> None:
     root = tmp_path / "repo"
     shutil.copytree(MODEL_REPO, root)
@@ -428,10 +444,14 @@ def test_a_stamp_for_another_revision_reads_as_missing(
     argv = ["pick", "--root", str(root), "--evidence-dir", str(tmp_path / "evidence"), "--base", "HEAD~1"]
     argv += ["--head", "HEAD", "--stage", "review", "--out", str(out)]
     assert Cli().run([*argv, "--require-stamps"] if require else argv) == 0
-    graph = json.loads(out.read_text())["evidence"]["imports"]
-    assert graph["present"] is (reason == "")
-    assert graph["reason"].startswith(reason.replace("HEAD", head))
-    assert graph["sha256"] == hashlib.sha256((tmp_path / "evidence" / "graph.json").read_bytes()).hexdigest()
+    evidence = json.loads(out.read_text())["evidence"][source]
+    if source == "imports":
+        assert evidence["present"] is (reason == "")
+    else:
+        assert evidence["status"] == ("ok" if reason == "" else "not_run")
+    assert evidence["reason"].startswith(reason.replace("HEAD", head))
+    file = "graph.json" if source == "imports" else "chooser.json"
+    assert evidence["sha256"] == hashlib.sha256((tmp_path / "evidence" / file).read_bytes()).hexdigest()
 
 
 def test_evidence_nested_too_deep_reads_as_unreadable(tmp_path: Path) -> None:
@@ -485,6 +505,23 @@ def test_require_stamps_with_a_diff_file_writes_no_plan(tmp_path: Path) -> None:
     argv += ["--stage", "review", "--require-stamps", "--out", str(out)]
     assert Cli().run(argv) == EXIT_NO_PLAN
     assert not out.exists()
+
+
+def test_git_mode_and_a_diff_file_read_a_carriage_return_in_a_path_alike(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "--quiet")
+    git(root, "commit", "--quiet", "--allow-empty", "-m", "base")
+    (root / "a\rb.py").write_text("changed\n")
+    git(root, "add", ".")
+    git(root, "commit", "--quiet", "-m", "head")
+    diff = tmp_path / "diff.txt"
+    diff.write_text(git(root, "diff", "--name-status", "--no-renames", "HEAD~1", "HEAD") + "\n")
+
+    from_git = ChangeReader().from_git(root, "HEAD~1", "HEAD")
+
+    assert from_git == ChangeReader().from_file(diff)
+    assert from_git.files == ("a\rb.py",)
 
 
 def test_diff_file_reads_git_quoted_paths(tmp_path: Path) -> None:

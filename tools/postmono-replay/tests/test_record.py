@@ -357,9 +357,11 @@ def revisions(upstream: Path) -> dict[str, str]:
     return {"on-master": on_master, "pr": pr, "other": other, "merged-side": merged_side}
 
 
-def attempt_record(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local: Path, sha: str, trusted: list[str]) -> bool:
+def attempt_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local: Path, sha: str, trusted: list[str], upstream: Path
+) -> bool:
     monkeypatch.setattr(record, "run", FakeDepotRun(sha, {}))
-    recorder = Recorder(tmp_path / "work", tmp_path / "out", trusted, repo_root=local)
+    recorder = Recorder(tmp_path / "work", tmp_path / "out", trusted, repo_root=local, upstream_url=str(upstream))
     try:
         recorder.record("run")
     except RecordError as error:
@@ -394,7 +396,9 @@ def test_recorder_checks_out_only_a_revision_on_master_or_one_the_operator_trust
     refused: bool,
 ) -> None:
     trusted_revisions = [revisions[name] for name in trusted]
-    checked_out = attempt_record(monkeypatch, tmp_path, clone(upstream), revisions[revision], trusted_revisions)
+    checked_out = attempt_record(
+        monkeypatch, tmp_path, clone(upstream), revisions[revision], trusted_revisions, upstream
+    )
 
     assert checked_out != refused
 
@@ -405,7 +409,17 @@ def test_a_tag_named_origin_master_does_not_make_a_revision_reviewed(
     local = clone(upstream)
     git(local, "tag", "origin/master", revisions["pr"])
 
-    assert not attempt_record(monkeypatch, tmp_path, local, revisions["pr"], [])
+    assert not attempt_record(monkeypatch, tmp_path, local, revisions["pr"], [], upstream)
+
+
+def test_a_fork_master_does_not_make_a_revision_reviewed(
+    monkeypatch: pytest.MonkeyPatch, upstream: Path, tmp_path: Path
+) -> None:
+    fork = upstream.parent / "fork"
+    git(upstream.parent, "clone", "-q", str(upstream), str(fork))
+    on_fork_master = commit(fork, {".github/scripts/turbo-discover.js": "fork"})
+
+    assert not attempt_record(monkeypatch, tmp_path, clone(fork), on_fork_master, [], upstream)
 
 
 def test_a_master_revision_that_landed_after_the_clone_is_reviewed(
@@ -414,7 +428,7 @@ def test_a_master_revision_that_landed_after_the_clone_is_reviewed(
     local = clone(upstream)
     landed = commit(upstream, {"posthog/a.py": "2"})
 
-    assert attempt_record(monkeypatch, tmp_path, local, landed, [])
+    assert attempt_record(monkeypatch, tmp_path, local, landed, [], upstream)
 
 
 @pytest.mark.parametrize(
@@ -436,7 +450,7 @@ def test_recorder_refuses_run_records_it_cannot_trust_before_any_checkout(
 ) -> None:
     sha = depot_sha or git(upstream, "rev-parse", "HEAD")
     monkeypatch.setattr(record, "run", FakeDepotRun(sha, telemetry))
-    recorder = Recorder(tmp_path / "work", tmp_path / "out", [], repo_root=clone(upstream))
+    recorder = Recorder(tmp_path / "work", tmp_path / "out", [], repo_root=clone(upstream), upstream_url=str(upstream))
 
     with pytest.raises(RecordError, match=refusal):
         recorder.record("run")
@@ -487,16 +501,36 @@ def test_checkout_removes_files_an_earlier_run_left(upstream: Path, tmp_path: Pa
     assert not (checkout.path / leftover).exists()
 
 
-def test_checkout_refuses_to_reuse_a_directory_inside_another_repo(upstream: Path, tmp_path: Path) -> None:
-    local = clone(upstream)
-    base = git(local, "rev-parse", "HEAD")
-    (local / "nested" / "wt").mkdir(parents=True)
-    (local / "keep.txt").write_text("the enclosing repo's untracked file")
-    checkout = Checkout(local / "nested", repo_root=local)
+@pytest.mark.parametrize("layout", ["inside-another-repo", "separate-clone", "main-worktree"])
+def test_checkout_refuses_to_reuse_a_checkout_it_did_not_add(upstream: Path, tmp_path: Path, layout: str) -> None:
+    base = git(upstream, "rev-parse", "HEAD")
+    if layout == "inside-another-repo":
+        local = clone(upstream)
+        (local / "nested" / "wt").mkdir(parents=True)
+        workdir, other = local / "nested", local
+    elif layout == "separate-clone":
+        local = clone(upstream)
+        workdir, other = tmp_path / "work", tmp_path / "work" / "wt"
+        git(upstream.parent, "clone", "-q", str(upstream), str(other))
+    else:
+        workdir = tmp_path / "work"
+        local = other = workdir / "wt"
+        git(upstream.parent, "clone", "-q", str(upstream), str(local))
+    (other / "keep.txt").write_text("the other checkout's untracked file")
+    checkout = Checkout(workdir, repo_root=local)
 
-    with pytest.raises(RecordError, match="is not a worktree of its own"):
+    with pytest.raises(RecordError, match="is not a worktree this tool added to"):
         checkout.at(base)
-    assert (local / "keep.txt").exists()
+    assert (other / "keep.txt").exists()
+
+
+def test_checkout_diff_keeps_a_carriage_return_in_a_path(upstream: Path, tmp_path: Path) -> None:
+    base = git(upstream, "rev-parse", "HEAD")
+    head = commit(upstream, {"posthog/a\rb.py": "1"})
+    checkout = Checkout(tmp_path / "work", repo_root=clone(upstream))
+    checkout.at(head)
+
+    assert checkout.diff(base, head) == ["A\tposthog/a\rb.py"]
 
 
 def test_checkout_refuses_a_revision_that_commits_a_durations_file_as_a_directory(

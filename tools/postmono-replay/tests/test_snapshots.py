@@ -22,6 +22,19 @@ def test_a_packed_graph_comes_back_unchanged(tmp_path: Path) -> None:
     assert [path.name for path in tmp_path.iterdir()] == [f"{reference['snapshot']}.json"]
 
 
+def test_pack_writes_nothing_through_a_dangling_symlink(tmp_path: Path) -> None:
+    graph = inline_graph()
+    snapshot = {**graph, "units": {unit: {**entry, "watched": []} for unit, entry in graph["units"].items()}}
+    snapshots = tmp_path / "snapshots"
+    snapshots.mkdir()
+    outside = tmp_path / "outside.json"
+    (snapshots / f"{GraphSnapshots.digest(snapshot)}.json").symlink_to(outside)
+
+    with pytest.raises(SnapshotError, match="is a symlink"):
+        GraphSnapshots(snapshots).pack(graph)
+    assert not outside.exists()
+
+
 @pytest.mark.parametrize("damage", ["edited", "deleted", "watched"])
 def test_a_case_with_a_damaged_snapshot_does_not_load(tmp_path: Path, damage: str) -> None:
     snapshots = GraphSnapshots(tmp_path / "snapshots")

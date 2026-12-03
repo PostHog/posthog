@@ -107,12 +107,18 @@ def test_faults_fail_when_no_case_runs(tmp_path: Path, monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("status", ["M", "D"])
-@pytest.mark.parametrize("escape", ["relative", "absolute"])
+@pytest.mark.parametrize("escape", ["relative", "absolute", "windows-drive", "windows-separator"])
 def test_case_history_writes_nothing_outside_its_repo(tmp_path: Path, status: str, escape: str) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("keep\n")
-    file = "../outside.txt" if escape == "relative" else str(outside)
+    file = {
+        "relative": "../outside.txt",
+        "absolute": str(outside),
+        # On Windows a join reads these as a drive and as `..` segments, so they would leave the repo there.
+        "windows-drive": "c:outside.txt",
+        "windows-separator": "sub\\..\\..\\outside.txt",
+    }[escape]
     assert CaseHistory().commit(repo, [f"{status}\t{file}"]) is None
     assert outside.read_text() == "keep\n"

@@ -102,9 +102,17 @@ class GraphSnapshots:
             entry["watched"] = []
         digest = self.digest(snapshot)
         path = self.directory / f"{digest}.json"
+        # The snapshot directory comes from a corpus checkout. A symlink entry there could point a write anywhere the
+        # operator can write, and exists() is False for a dangling one.
+        if path.is_symlink():
+            raise SnapshotError(f"graph snapshot {path} is a symlink, so pack does not write or reuse it")
         if not path.exists():
             self.directory.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(snapshot, indent=4, ensure_ascii=False) + "\n")
+            try:
+                with path.open("x") as file:
+                    file.write(json.dumps(snapshot, indent=4, ensure_ascii=False) + "\n")
+            except FileExistsError as error:
+                raise SnapshotError(f"graph snapshot {path} appeared while pack wrote it") from error
         reference = {
             "snapshot": digest,
             "watched": {unit: entry["watched"] for unit, entry in units.items() if entry["watched"]},

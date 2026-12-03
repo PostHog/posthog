@@ -11,10 +11,11 @@ django_shards, run_legacy and selection, the case is `original`; otherwise it is
 that differ.
 
 Recording runs the revision's code as the operator, so it records only reviewed revisions: those on the first-parent
-line of origin's master, which the recorder fetches into refs/postmono-record/master before each check. A commit that
-reached master only through a merge's second parent does not count. A run of any other revision, such as a PR's merge
-commit, is refused before the recorder checks it out. Read that revision's diff against its merge-base with master,
-then pass --trust-revision with its full SHA to record it.
+line of PostHog/posthog's master, which the recorder fetches from the canonical URL into refs/postmono-record/master
+before each check. A remote named origin can be a fork, so its master proves no review. A commit that reached master
+only through a merge's second parent does not count. A run of any other revision, such as a PR's merge commit, is
+refused before the recorder checks it out. Read that revision's diff against its merge-base with master, then pass
+--trust-revision with its full SHA to record it.
 
 The revision's code runs with only the variables in PASSED_VARIABLES of the operator's environment. That keeps tokens
 held in environment variables, such as GITHUB_TOKEN, away from it, and nothing more. The code still runs as the
@@ -49,6 +50,8 @@ from case_paths import is_plain_name
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REPO = "PostHog/posthog"
+# Reviewed revisions are the first parents of this repository's master, whatever the checkout's remotes point at.
+UPSTREAM_URL = f"https://github.com/{REPO}.git"
 WORKFLOW = "ci-backend.yml"
 DISCOVER = "turbo-discover.js"
 SELF_CHECK_FIELDS = ("matrix", "run_legacy", "run_legacy_reason", "django_shards", "selection")
@@ -62,8 +65,9 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # same name, which any fetch from a fork remote can bring in.
 MASTER_REF = "refs/postmono-record/master"
 # The repo sets core.hooksPath to the relative .husky, which git reads from the worktree it runs in. With hooks on, a
-# git command in the checkout would run the revision's hooks.
-GIT = ("git", "-c", "core.hooksPath=/dev/null")
+# git command in the checkout would run the revision's hooks. A replace ref could make a reviewed SHA stand for other
+# content, so git reads no replace refs.
+GIT = ("git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null")
 # The only variables of the operator's environment that code from the checkout gets, so that it cannot read tokens
 # held in environment variables. It still runs as the operator, so files under HOME stay readable to it. LC_*
 # variables pass too.
@@ -142,6 +146,15 @@ def run(command: list[str], cwd: Path | None = None, env: dict[str, str] | None 
     if result.returncode != 0:
         raise RuntimeError(f"{' '.join(command[:4])} failed: {result.stderr.strip()[:500]}")
     return result.stdout
+
+
+def run_z(command: list[str], cwd: Path) -> list[str]:
+    """The NUL-separated fields a `-z` command prints. Text mode would turn a carriage return in a path into a line
+    feed, so the output is read as bytes."""
+    result = subprocess.run(command, cwd=cwd, capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"{' '.join(command[:4])} failed: {result.stderr.decode(errors='replace').strip()[:500]}")
+    return [field for field in result.stdout.decode().split("\0") if field]
 
 
 class RecordError(Exception):
@@ -337,24 +350,42 @@ class PullRequestLabels:
 class Checkout:
     """A detached worktree of this repo at the run's merge commit, reused across runs."""
 
-    def __init__(self, workdir: Path, repo_root: Path = REPO_ROOT) -> None:
+    def __init__(self, workdir: Path, repo_root: Path = REPO_ROOT, upstream_url: str = UPSTREAM_URL) -> None:
         self.path = workdir / "wt"
         self.repo_root = repo_root
+        self.upstream_url = upstream_url
 
     def is_on_master(self, sha: str) -> bool:
         """Whether the revision is on master's first-parent line, the commits that landed on master one by one."""
-        run([*GIT, "fetch", "--no-tags", "origin", f"+refs/heads/master:{MASTER_REF}"], cwd=self.repo_root)
+        run([*GIT, "fetch", "--no-tags", self.upstream_url, f"+refs/heads/master:{MASTER_REF}"], cwd=self.repo_root)
         first_parents = run([*GIT, "rev-list", "--first-parent", MASTER_REF, "--"], cwd=self.repo_root)
         return sha in first_parents.split()
 
-    def _refuse_foreign_worktree(self) -> None:
-        """Refuses a path that is not the top of its own worktree.
+    def _git_dirs(self, directory: Path) -> list[Path] | None:
+        """The top level, git directory and common git directory of `directory`, or None outside a repo."""
+        command = [*GIT, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"]
+        shown = subprocess.run(command, cwd=directory, capture_output=True, text=True)
+        if shown.returncode != 0:
+            return None
+        return [Path(line).resolve() for line in shown.stdout.splitlines()]
 
-        Without that, git would find an enclosing repo, and the forced checkout and clean would run on that repo.
+    def _refuse_foreign_worktree(self) -> None:
+        """Refuses a path that is not a linked worktree of repo_root with its top level at this path.
+
+        The forced checkout and clean that follow would otherwise run on another checkout: an enclosing repo, a
+        separate clone placed at this path, or the main worktree of repo_root.
         """
-        shown = subprocess.run([*GIT, "rev-parse", "--show-toplevel"], cwd=self.path, capture_output=True, text=True)
-        if shown.returncode != 0 or Path(shown.stdout.strip()).resolve() != self.path.resolve():
-            raise RecordError(f"{self.path} is not a worktree of its own, so the recorder does not reuse it")
+        shown = self._git_dirs(self.path)
+        source = self._git_dirs(self.repo_root)
+        ours = (
+            shown is not None
+            and source is not None
+            and shown[0] == self.path.resolve()
+            and shown[2] == source[2]
+            and shown[1] != shown[2]
+        )
+        if not ours:
+            raise RecordError(f"{self.path} is not a worktree this tool added to {self.repo_root}, so it is not reused")
 
     def _remove_node_modules(self) -> None:
         """Removes a node_modules that the revision commits, as a directory or as a symlink.
@@ -386,8 +417,7 @@ class Checkout:
             path.unlink(missing_ok=True)
 
     def diff(self, base: str, head: str) -> list[str]:
-        output = run([*GIT, "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
-        fields = [item for item in output.split("\0") if item]
+        fields = run_z([*GIT, "diff", "--name-status", "--no-renames", "-z", base, head], cwd=self.path)
         return [f"{status}\t{file}" for status, file in zip(fields[0::2], fields[1::2])]
 
     def units(self) -> list[str]:
@@ -715,18 +745,25 @@ def refuse_untrusted_revision(checkout: Checkout, sha: str, trusted_revisions: l
     if checkout.is_on_master(sha):
         return
     raise RecordError(
-        f"revision {sha} is not on the first-parent line of {MASTER_REF}, origin's master as just fetched, and "
-        f"recording it runs its code as you. Read its diff with `git fetch origin {sha} && "
+        f"revision {sha} is not on the first-parent line of {MASTER_REF}, {REPO}'s master as just fetched, and "
+        f"the tool runs its code as you. Read its diff with `git fetch origin {sha} && "
         f"git diff $(git merge-base {MASTER_REF} {sha}) {sha}`, then pass --trust-revision {sha} to record it"
     )
 
 
 class Recorder:
-    def __init__(self, workdir: Path, out: Path, trusted_revisions: list[str], repo_root: Path = REPO_ROOT) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        out: Path,
+        trusted_revisions: list[str],
+        repo_root: Path = REPO_ROOT,
+        upstream_url: str = UPSTREAM_URL,
+    ) -> None:
         self.workdir = workdir
         self.out = out
         self.trusted_revisions = trusted_revisions
-        self.checkout = Checkout(workdir, repo_root)
+        self.checkout = Checkout(workdir, repo_root, upstream_url)
         self.reproduction = Reproduction(workdir, self.checkout)
 
     def record(self, run_id: str) -> Path:
@@ -838,7 +875,7 @@ def main() -> None:
         default=[],
         type=full_sha,
         metavar="SHA",
-        help="record this revision although it is not on origin/master; read its diff first. Repeat for more",
+        help=f"record this revision although it is not on {REPO}'s master; read its diff first. Repeat for more",
     )
     args = parser.parse_args()
     recorder = Recorder(args.workdir.expanduser().resolve(), args.out, args.trust_revision)
