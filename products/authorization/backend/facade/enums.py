@@ -156,6 +156,7 @@ class ResourceType(StrEnum):
     LOOP = "loop"
     MCP_BUILTIN_AGENT = "mcp_builtin_agent"
     MCP_REGISTRY = "mcp_registry"
+    MESSAGING = "messaging"
     MESSAGING_PREFERENCE = "messaging_preference"
     OFFLINE_EVALUATION_INGESTION = "offline_evaluation_ingestion"
     ORGANIZATION_INTEGRATION = "organization_integration"

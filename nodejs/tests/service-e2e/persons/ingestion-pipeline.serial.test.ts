@@ -1,5 +1,6 @@
-// Serial: resets shared Postgres and relies on the reset-created default team.
-import { mockProducer, mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
+// Serial: one PersonHog stack for the file. Each test makes its own organization and teams and nothing
+// resets the database, because the stack holds person state per team that a reset would pull from under it.
+import { mockProducerObserver } from '~/tests/helpers/mocks/producer.mock'
 
 import { DecodedKafkaMessage } from '~/tests/helpers/mocks/producer.spy'
 
@@ -7,11 +8,10 @@ import { DateTime } from 'luxon'
 import { Message } from 'node-rdkafka'
 
 import { insertHogFunction as _insertHogFunction } from '~/cdp/_tests/fixtures'
-import { createHogTransformerService } from '~/cdp/hog-transformations/hog-transformer.service'
 import { template as geoipTemplate } from '~/cdp/templates/_transformations/geoip/geoip.template'
 import { compileHog } from '~/cdp/templates/compiler'
 import { HogFunctionType } from '~/cdp/types'
-import { ClickhouseGroupRepository } from '~/common/groups/repositories/clickhouse-group-repository'
+import { defaultConfig } from '~/common/config/config'
 import { COOKIELESS_SENTINEL_VALUE } from '~/common/persons/person-utils'
 import { UsageIngestionClient, UsageRecordInput } from '~/common/usage-ingestion/client'
 import { PostgresUse } from '~/common/utils/db/postgres'
@@ -19,18 +19,20 @@ import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
 import { UUIDT } from '~/common/utils/utils'
 import { COOKIELESS_MODE_FLAG_PROPERTY } from '~/ingestion/common/cookieless/cookieless-manager'
-import { BatchWritingPersonsStore } from '~/ingestion/common/persons/batch-writing-person-store'
+import { BatchWritingGroupStore } from '~/ingestion/common/groups/batch-writing-group-store'
+import { PersonhogPersonsStore } from '~/ingestion/common/persons/personhog-persons-store'
 import { createPrepareEventStep } from '~/ingestion/common/steps/event-processing/prepare-event-step'
 import { createProcessGroupsStep } from '~/ingestion/common/steps/event-processing/process-groups-step'
+import { IngestionApiServerConfig } from '~/servers/ingestion-api-server'
+import { AnalyticsTestIngester } from '~/tests/helpers/analytics-test-ingester'
+import { waitForExpect } from '~/tests/helpers/expectations'
 import { IngestionTestInfra, createIngestionTestInfra } from '~/tests/helpers/ingestion-e2e'
-import { createTestIngestionOutputs, createTestMonitoringOutputs } from '~/tests/helpers/ingestion-outputs'
+import { PersonhogTestStack, startPersonhogTestStack } from '~/tests/helpers/personhog-stack'
 import { forSnapshot } from '~/tests/helpers/snapshots'
-import { createTeam, fetchPostgresPersons, getFirstTeam, getTeam, resetTestDatabase } from '~/tests/helpers/sql'
+import { createOrganization, createTeam, fetchPostgresPersons, getTeam, uniqueTestId } from '~/tests/helpers/sql'
 import { CookielessServerHashMode, PipelineEvent, Team } from '~/types'
 
-import { IngestionConsumer, latestOffsetTimestampGauge } from './ingestion-consumer'
-
-const DEFAULT_TEST_TIMEOUT = 5000
+const DEFAULT_TEST_TIMEOUT = 60_000
 jest.setTimeout(DEFAULT_TEST_TIMEOUT)
 
 jest.mock('~/common/utils/posthog', () => {
@@ -102,39 +104,33 @@ const createKafkaMessage = (event: PipelineEvent, token: string): Message => {
     }
 }
 
-describe('IngestionConsumer', () => {
-    let ingester: IngestionConsumer
+describe('analytics ingestion pipeline', () => {
+    let ingester: AnalyticsTestIngester
+    let ingesters: AnalyticsTestIngester[] = []
+    let stack: PersonhogTestStack
     let infra: IngestionTestInfra
     let team: Team
     let team2: Team
+    let organizationId: string
     let fixedTime: DateTime
+    // Restored after every test, so a failed assertion cannot leave a clock or a store method replaced.
+    let spies: jest.SpyInstance[] = []
+    const tracked = <T extends jest.SpyInstance>(spy: T): T => {
+        spies.push(spy)
+        return spy
+    }
+    const restoreSpies = (): void => {
+        spies.forEach((spy) => spy.mockRestore())
+        spies = []
+    }
 
-    const createIngestionConsumer = async (
-        infra: IngestionTestInfra,
-        overrides?: ConstructorParameters<typeof IngestionConsumer>[2]
-    ) => {
-        const outputs = createTestIngestionOutputs(mockProducer)
-        const ingester = new IngestionConsumer(
-            infra.config,
-            {
-                ...infra,
-                outputs,
-                clickhouseGroupRepository: new ClickhouseGroupRepository(outputs),
-                hogTransformer: createHogTransformerService(infra.config, {
-                    ...infra,
-                    monitoringOutputs: createTestMonitoringOutputs(mockProducer),
-                }),
-            },
-            overrides
-        )
-        // NOTE: We don't actually use kafka so we skip instantiation for faster tests
-        ingester['kafkaConsumer'] = {
-            connect: jest.fn(),
-            disconnect: jest.fn(),
-            isHealthy: jest.fn(),
-        } as any
-        await ingester.start()
-        return ingester
+    const createIngester = async (
+        overrides: Partial<IngestionApiServerConfig> = {}
+    ): Promise<AnalyticsTestIngester> => {
+        const created = new AnalyticsTestIngester({ ...infra.config, ...stack.config, ...overrides })
+        ingesters.push(created)
+        await created.start()
+        return created
     }
 
     const createEvent = (event?: Partial<PipelineEvent>): PipelineEvent => ({
@@ -174,19 +170,68 @@ describe('IngestionConsumer', () => {
         return events.map((event) => createKafkaMessage(event, token ?? team.api_token))
     }
 
+    const createTestTeam = async (label: string): Promise<Team> => {
+        const teamId = await createTeam(infra.postgres, organizationId, `${label}-${uniqueTestId()}`, {
+            cookieless_server_hash_mode: CookielessServerHashMode.Stateful,
+        })
+        return (await getTeam(infra.postgres, teamId))!
+    }
+
+    // The ids and tokens of the per-test teams differ on every run, so a snapshot holds fixed ones.
+    const forTeamSnapshot = (value: unknown): unknown => {
+        const fixed = [
+            { created: team, id: 2 },
+            { created: team2, id: 3 },
+        ]
+        const idKeys = new Set(['team_id', 'project_id'])
+        const replace = (node: any, key?: string): any => {
+            if (Array.isArray(node)) {
+                return node.map((item) => replace(item))
+            }
+            if (node && typeof node === 'object') {
+                return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, replace(v, k)]))
+            }
+            for (const { created, id } of fixed) {
+                if (key && idKeys.has(key) && String(node) === String(created.id)) {
+                    return typeof node === 'number' ? id : String(id)
+                }
+                if (typeof node === 'string') {
+                    node = node
+                        .replaceAll(created.api_token, `THIS IS NOT A TOKEN FOR TEAM ${id}`)
+                        .replace(new RegExp(`((?:team_id|project_id)\\\\*":)${created.id}\\b`, 'g'), `$1${id}`)
+                }
+            }
+            return node
+        }
+        return replace(forSnapshot(value))
+    }
+
+    beforeAll(async () => {
+        stack = await startPersonhogTestStack({
+            personsDatabaseUrl: defaultConfig.PERSONS_DATABASE_URL,
+            kafkaHosts: defaultConfig.KAFKA_HOSTS,
+        })
+    }, 300_000)
+
+    // Longer than the stack's own stop grace.
+    afterAll(async () => {
+        await stack?.stop()
+    }, 120_000)
+
     beforeEach(async () => {
-        fixedTime = DateTime.fromObject({ year: 2025, month: 1, day: 1 }, { zone: 'UTC' })
-        jest.spyOn(Date, 'now').mockReturnValue(fixedTime.toMillis())
-        jest.spyOn(Date.prototype, 'toISOString').mockReturnValue(fixedTime.toISO()!)
-
+        stack.assertRunning()
         offsetIncrementer = 0
-        await resetTestDatabase()
-        infra = await createIngestionTestInfra()
 
-        // mockProducer = mockProducer
-        team = await getFirstTeam(infra.postgres)
-        const team2Id = await createTeam(infra.postgres, team.organization_id, 'THIS IS NOT A TOKEN FOR TEAM 3')
-        team2 = (await getTeam(infra.postgres, team2Id))!
+        fixedTime = DateTime.fromObject({ year: 2025, month: 1, day: 1 }, { zone: 'UTC' })
+        tracked(jest.spyOn(Date, 'now')).mockReturnValue(fixedTime.toMillis())
+        tracked(jest.spyOn(Date.prototype, 'toISOString')).mockReturnValue(fixedTime.toISO()!)
+
+        infra = await createIngestionTestInfra()
+        ingesters = []
+
+        organizationId = await createOrganization(infra.postgres)
+        team = await createTestTeam('team-a')
+        team2 = await createTestTeam('team-b')
 
         jest.mocked(createPrepareEventStep).mockImplementation((...args) => {
             const original = jest.requireActual('~/ingestion/common/steps/event-processing/prepare-event-step')
@@ -198,50 +243,30 @@ describe('IngestionConsumer', () => {
             return original.createProcessGroupsStep(...args)
         })
 
-        ingester = await createIngestionConsumer(infra)
+        ingester = await createIngester()
     })
 
     afterEach(async () => {
-        await ingester.stop()
-        await infra.close()
-    })
-
-    afterAll(() => {
-        jest.useRealTimers()
+        restoreSpies()
+        const stops = await Promise.allSettled(ingesters.map((created) => created.stop()))
+        await infra?.close()
+        const failed = stops.find((stop) => stop.status === 'rejected')
+        if (failed) {
+            throw failed.reason
+        }
     })
 
     describe('general', () => {
-        it('should have the correct config', () => {
-            expect(ingester['name']).toMatchInlineSnapshot(`"ingestion-consumer-events_plugin_ingestion_test"`)
-            expect(ingester['groupId']).toMatchInlineSnapshot(`"events-ingestion-consumer"`)
-            expect(ingester['topic']).toMatchInlineSnapshot(`"events_plugin_ingestion_test"`)
-        })
-
         it('should process a standard event', async () => {
             await ingester.handleKafkaBatch(createKafkaMessages([createEvent()]))
 
-            expect(forSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
-        })
-
-        it('should stop exporting the processed timestamp of revoked partitions', async () => {
-            latestOffsetTimestampGauge.reset()
-            const messages = createKafkaMessages([createEvent(), createEvent()])
-            messages[1].partition = 2
-            await ingester.handleKafkaBatch(messages)
-
-            const onPartitionsRevoked = jest.mocked(ingester['kafkaConsumer'].connect).mock.calls[0][1]!
-            await onPartitionsRevoked([{ topic: 'test', partition: 1 }])
-
-            const { values } = await latestOffsetTimestampGauge.get()
-            expect(values.filter((v) => v.labels.groupId === ingester['groupId'])).toEqual([
-                expect.objectContaining({ labels: expect.objectContaining({ topic: 'test', partition: 2 }) }),
-            ])
+            expect(forTeamSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
         })
 
         it('should process a cookieless event', async () => {
             await ingester.handleKafkaBatch(createKafkaMessages([createCookielessEvent()]))
 
-            expect(forSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
+            expect(forTeamSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
         })
 
         it('should drop a cookieless event if the team has cookieless disabled', async () => {
@@ -302,37 +327,38 @@ describe('IngestionConsumer', () => {
                     parseJSON(m.value.person_properties as any)?.b
             )
             expect(eventsA[0].value.person_id).not.toEqual(eventsB[0].value.person_id)
-            expect(forSnapshot(eventsA)).toMatchSnapshot()
-            expect(forSnapshot(eventsB)).toMatchSnapshot()
+            expect(forTeamSnapshot(eventsA)).toMatchSnapshot()
+            expect(forTeamSnapshot(eventsB)).toMatchSnapshot()
         })
 
         describe('overflow', () => {
-            const now = () => DateTime.now().toMillis()
-            beforeEach(async () => {
-                // Just to make it easy to see what is configured
-                expect(infra.config.EVENT_OVERFLOW_BUCKET_CAPACITY).toEqual(1000)
-                // Overflow is now gated on explicit mode; the main lane redirects.
+            beforeEach(() => {
+                // Overflow is gated on explicit mode; the main lane redirects.
                 infra.config.INGESTION_OVERFLOW_MODE = 'redirect'
-                await ingester.stop()
-                ingester = await createIngestionConsumer(infra)
             })
 
             it('should emit to overflow if token and distinct_id are overflowed', async () => {
-                ;(ingester['overflowRedirectService'] as any)['strategies'][0]['limiter'].consume(
-                    `${team.api_token}:overflow-distinct-id`,
-                    1000,
-                    now()
+                // One token per key: the key's first event spends it, so only that key's next event is over the limit.
+                ingester = await createIngester({ EVENT_OVERFLOW_BUCKET_CAPACITY: 1 })
+                await ingester.handleKafkaBatch(
+                    createKafkaMessages([createEvent({ distinct_id: 'overflow-distinct-id' })])
                 )
-                const overflowMessages = createKafkaMessages([createEvent({ distinct_id: 'overflow-distinct-id' })])
-                await ingester.handleKafkaBatch(overflowMessages)
+                await ingester.handleKafkaBatch(
+                    createKafkaMessages([
+                        createEvent({ distinct_id: 'overflow-distinct-id' }),
+                        createEvent({ distinct_id: 'other-distinct-id' }),
+                    ])
+                )
                 expect(
-                    mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_events_json_test')
-                ).toHaveLength(0)
+                    mockProducerObserver
+                        .getProducedKafkaMessagesForTopic('clickhouse_events_json_test')
+                        .map((message) => message.value.distinct_id)
+                ).toEqual(['overflow-distinct-id', 'other-distinct-id'])
                 expect(
                     mockProducerObserver.getProducedKafkaMessagesForTopic('events_plugin_ingestion_overflow_test')
                 ).toHaveLength(1)
                 expect(
-                    forSnapshot(
+                    forTeamSnapshot(
                         mockProducerObserver.getProducedKafkaMessagesForTopic('events_plugin_ingestion_overflow_test')
                     )
                 ).toMatchSnapshot()
@@ -341,13 +367,8 @@ describe('IngestionConsumer', () => {
             it('does not overflow if it is consuming from the overflow topic', async () => {
                 // Overflow lane consumes the overflow topic; it never redirects back.
                 infra.config.INGESTION_OVERFLOW_MODE = 'consume'
-                const overflowIngester = await createIngestionConsumer(infra, {
-                    INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_overflow_test',
-                })
-
-                // Overflow consumer doesn't have overflowRedirectService (overflowEnabled() returns false)
-                // so events are never redirected back to overflow
-                expect(overflowIngester['overflowRedirectService']).toBeUndefined()
+                // An empty bucket, so the event would overflow in the lane that redirects.
+                const overflowIngester = await createIngester({ EVENT_OVERFLOW_BUCKET_CAPACITY: 0 })
 
                 const overflowMessages = createKafkaMessages([createEvent({ distinct_id: 'overflow-distinct-id' })])
                 await overflowIngester.handleKafkaBatch(overflowMessages)
@@ -358,8 +379,6 @@ describe('IngestionConsumer', () => {
                 expect(
                     mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_events_json_test')
                 ).toHaveLength(1)
-
-                await overflowIngester.stop()
             })
 
             describe('stateful overflow redirect', () => {
@@ -368,34 +387,24 @@ describe('IngestionConsumer', () => {
                     infra.config.INGESTION_LANE = 'overflow'
                     infra.config.INGESTION_OVERFLOW_MODE = 'consume'
 
-                    // Create overflow lane consumer
-                    const overflowIngester = await createIngestionConsumer(infra, {
-                        INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_overflow_test',
-                    })
-
-                    // Verify TTL refresh service is created
-                    expect(overflowIngester['overflowLaneTTLRefreshService']).toBeDefined()
+                    const overflowIngester = await createIngester()
 
                     // Pre-seed Redis with overflow flags (simulating main lane has flagged these keys)
                     const redis = await infra.redisPool.acquire()
                     const redisKey = `@posthog/stateful-overflow/events:${team.api_token}:overflow-user`
-                    await redis.set(redisKey, '1', 'EX', 300)
-
-                    // Get initial TTL
-                    const initialTTL = await redis.ttl(redisKey)
-                    expect(initialTTL).toBeGreaterThan(0)
-                    expect(initialTTL).toBeLessThanOrEqual(300)
+                    // A shorter expiry than the configured one, so only a refresh can raise it.
+                    await redis.set(redisKey, '1', 'EX', 100)
+                    expect(await redis.ttl(redisKey)).toBeLessThanOrEqual(100)
 
                     // Process an event in the overflow lane
                     const overflowMessages = createKafkaMessages([createEvent({ distinct_id: 'overflow-user' })])
-                    await overflowIngester.handleKafkaBatch(overflowMessages)
+                    const { backgroundTask } = await overflowIngester.handleKafkaBatch(overflowMessages)
+                    // The refresh is a side effect of the batch.
+                    await backgroundTask
 
-                    // Verify TTL was refreshed (should be back to ~300 seconds)
                     const refreshedTTL = await redis.ttl(redisKey)
-                    expect(refreshedTTL).toBeGreaterThan(0)
+                    expect(refreshedTTL).toBeGreaterThan(100)
                     expect(refreshedTTL).toBeLessThanOrEqual(300)
-                    // The TTL should be close to the configured value after refresh
-                    expect(refreshedTTL).toBeGreaterThanOrEqual(298) // Allow for some time to pass
 
                     // Verify the event was still processed normally
                     expect(
@@ -403,7 +412,6 @@ describe('IngestionConsumer', () => {
                     ).toHaveLength(1)
 
                     await infra.redisPool.release(redis)
-                    await overflowIngester.stop()
                 })
 
                 it('does not create keys when refreshing TTL for non-existent keys', async () => {
@@ -411,10 +419,7 @@ describe('IngestionConsumer', () => {
                     infra.config.INGESTION_LANE = 'overflow'
                     infra.config.INGESTION_OVERFLOW_MODE = 'consume'
 
-                    // Create overflow lane consumer
-                    const overflowIngester = await createIngestionConsumer(infra, {
-                        INGESTION_CONSUMER_CONSUME_TOPIC: 'events_plugin_ingestion_overflow_test',
-                    })
+                    const overflowIngester = await createIngester()
 
                     const redis = await infra.redisPool.acquire()
                     const redisKey = `@posthog/stateful-overflow/events:${team.api_token}:new-user`
@@ -435,20 +440,15 @@ describe('IngestionConsumer', () => {
                     ).toHaveLength(1)
 
                     await infra.redisPool.release(redis)
-                    await overflowIngester.stop()
                 })
             })
 
             describe('force overflow', () => {
-                let ingester: IngestionConsumer
-
-                afterEach(async () => {
-                    await ingester.stop()
-                })
+                let ingester: AnalyticsTestIngester
 
                 it('should force events with matching token:distinct_id to overflow', async () => {
                     infra.config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID = `${team.api_token}:team1-user`
-                    ingester = await createIngestionConsumer(infra)
+                    ingester = await createIngester()
 
                     const messages = [
                         createKafkaMessage(createEvent({ distinct_id: 'team1-user' }), team.api_token), // should overflow
@@ -478,12 +478,12 @@ describe('IngestionConsumer', () => {
                     expect(normalMessages.map((m) => m.value.distinct_id).sort()).toEqual(['team1-other', 'team1-user'])
 
                     // Add snapshot for the overflow messages
-                    expect(forSnapshot(overflowMessages)).toMatchSnapshot('force overflow messages')
+                    expect(forTeamSnapshot(overflowMessages)).toMatchSnapshot('force overflow messages')
                 })
 
                 it('should handle multiple token:distinct_id pairs in force overflow setting', async () => {
                     infra.config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID = `${team.api_token}:user1,${team2.api_token}:user2`
-                    ingester = await createIngestionConsumer(infra)
+                    ingester = await createIngester()
 
                     const messages = [
                         createKafkaMessage(createEvent({ distinct_id: 'user1' }), team.api_token), // should overflow
@@ -521,7 +521,7 @@ describe('IngestionConsumer', () => {
                     expect(normalMessages.map((m) => m.value.distinct_id).sort()).toEqual(['other', 'other'])
 
                     // Add snapshot for the overflow messages
-                    expect(forSnapshot(sortedOverflowMessages)).toMatchSnapshot(
+                    expect(forTeamSnapshot(sortedOverflowMessages)).toMatchSnapshot(
                         'force overflow messages multiple pairs'
                     )
                 })
@@ -529,7 +529,7 @@ describe('IngestionConsumer', () => {
                 describe('via headers (preprocessing)', () => {
                     it('forces overflow using headers even if payload token/distinct_id differ', async () => {
                         infra.config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID = `forced-token:forced-id`
-                        ingester = await createIngestionConsumer(infra)
+                        ingester = await createIngester()
 
                         const event = createEvent({ distinct_id: 'not-forced' })
                         const [message] = createKafkaMessages([event])
@@ -556,7 +556,7 @@ describe('IngestionConsumer', () => {
                         infra.config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID = `forced-token:forced-id`
                         infra.config.SKIP_PERSONS_PROCESSING_BY_TOKEN_DISTINCT_ID = ''
                         infra.config.INGESTION_OVERFLOW_PRESERVE_PARTITION_LOCALITY = true
-                        ingester = await createIngestionConsumer(infra)
+                        ingester = await createIngester()
 
                         const eventA = createEvent({ distinct_id: 'not-forced' })
                         const [messageA] = createKafkaMessages([eventA])
@@ -576,11 +576,10 @@ describe('IngestionConsumer', () => {
                         mockProducerObserver.resetKafkaProducer()
 
                         // Skipping person -> key dropped when preserve locality disabled by config
-                        await ingester.stop()
                         infra.config.INGESTION_FORCE_OVERFLOW_BY_TOKEN_DISTINCT_ID = `forced-token:forced-id`
                         infra.config.SKIP_PERSONS_PROCESSING_BY_TOKEN_DISTINCT_ID = `forced-token:forced-id`
                         infra.config.INGESTION_OVERFLOW_PRESERVE_PARTITION_LOCALITY = false
-                        ingester = await createIngestionConsumer(infra)
+                        ingester = await createIngester()
 
                         const eventB = createEvent({ distinct_id: 'not-forced' })
                         const [messageB] = createKafkaMessages([eventB])
@@ -684,13 +683,13 @@ describe('IngestionConsumer', () => {
             }
 
             beforeEach(() => {
-                jest.spyOn(logger, 'debug')
+                tracked(jest.spyOn(logger, 'debug'))
             })
 
             describe('with DROP_EVENTS_BY_TOKEN_DISTINCT_ID drops events with matching token:distinct_id when only event keys are listed', () => {
                 beforeEach(async () => {
                     infra.config.DROP_EVENTS_BY_TOKEN_DISTINCT_ID = `${team.api_token}:distinct-id-to-ignore,phc_other:distinct-id-to-ignore`
-                    ingester = await createIngestionConsumer(infra)
+                    ingester = await createIngester()
                 })
                 it('should drop events with matching token and distinct_id', async () => {
                     const messages = createKafkaMessages([
@@ -739,7 +738,7 @@ describe('IngestionConsumer', () => {
                 beforeEach(async () => {
                     const distinct_id_to_drop = 'team1_user_to_drop'
                     infra.config.DROP_EVENTS_BY_TOKEN_DISTINCT_ID = `${team.api_token}:${distinct_id_to_drop},${team2.api_token}`
-                    ingester = await createIngestionConsumer(infra)
+                    ingester = await createIngester()
                 })
 
                 it('should still drop events with matching token and distinct_id (event key)', async () => {
@@ -798,19 +797,18 @@ describe('IngestionConsumer', () => {
     })
 
     describe('usage records', () => {
-        let usageIngester: IngestionConsumer | undefined
+        let usageIngester: AnalyticsTestIngester | undefined
         let ingest: jest.SpyInstance<Promise<UsageRecordInput[]>, [UsageRecordInput[]]> | undefined
 
-        afterEach(async () => {
+        afterEach(() => {
             ingest?.mockRestore()
-            await usageIngester?.stop()
             usageIngester = undefined
         })
 
         it('bills a flagged migration under the migration keys and an unflagged late event as usual', async () => {
             infra.config.USAGE_INGESTION_ADDR = 'localhost:1'
             infra.config.USAGE_INGESTION_REPORT_TEAMS = '*'
-            usageIngester = await createIngestionConsumer(infra)
+            usageIngester = await createIngester()
             const ingestSpy = jest
                 .spyOn(UsageIngestionClient.prototype, 'ingest')
                 .mockImplementation((records) => Promise.resolve(records))
@@ -857,7 +855,7 @@ describe('IngestionConsumer', () => {
         beforeEach(() => {
             // Simulate some sort of error happening by mocking out the prepare event step
             messages = createKafkaMessages([createEvent()])
-            jest.spyOn(logger, 'error').mockImplementation(() => {})
+            tracked(jest.spyOn(logger, 'error')).mockImplementation(() => {})
         })
 
         it('should handle explicitly non retriable errors by sending to DLQ', async () => {
@@ -873,7 +871,7 @@ describe('IngestionConsumer', () => {
                 }
             })
 
-            const ingester = await createIngestionConsumer(infra)
+            const ingester = await createIngester()
             await ingester.handleKafkaBatch(messages)
 
             expect(jest.mocked(logger.error)).toHaveBeenCalledWith(
@@ -882,7 +880,7 @@ describe('IngestionConsumer', () => {
                 expect.any(Object)
             )
 
-            expect(forSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
+            expect(forTeamSnapshot(mockProducerObserver.getProducedKafkaMessages())).toMatchSnapshot()
         })
 
         it.each([undefined, true])('should throw if isRetriable is set to %s', async (isRetriable) => {
@@ -896,7 +894,7 @@ describe('IngestionConsumer', () => {
                 }
             })
 
-            const ingester = await createIngestionConsumer(infra)
+            const ingester = await createIngester()
             await expect(ingester.handleKafkaBatch(messages)).rejects.toThrow()
         })
 
@@ -913,7 +911,7 @@ describe('IngestionConsumer', () => {
                 }
             })
 
-            const ingester = await createIngestionConsumer(infra)
+            const ingester = await createIngester()
             await expect(ingester.handleKafkaBatch(messages)).rejects.toThrow()
         })
 
@@ -929,7 +927,7 @@ describe('IngestionConsumer', () => {
                 }
             })
 
-            const ingester = await createIngestionConsumer(infra)
+            const ingester = await createIngester()
             await ingester.handleKafkaBatch(messages)
 
             // Should not produce to clickhouse
@@ -952,7 +950,7 @@ describe('IngestionConsumer', () => {
          */
 
         beforeEach(async () => {
-            ingester = await createIngestionConsumer(infra)
+            ingester = await createIngester()
         })
 
         const eventTests: [string, () => PipelineEvent[]][] = [
@@ -1105,39 +1103,10 @@ describe('IngestionConsumer', () => {
                     }),
                 ],
             ],
-            [
-                'person property merging via alias',
-                () => {
-                    const anonId1 = new UUIDT().toString()
-                    const anonId2 = new UUIDT().toString()
-                    return [
-                        createEvent({
-                            distinct_id: anonId1,
-                            event: 'custom event',
-                            properties: { $set: { k: 'v' } },
-                        }),
-                        createEvent({
-                            distinct_id: anonId2,
-                            event: 'custom event',
-                            properties: { $set: { j: 'w' } },
-                        }),
-                        // final event should have k, j, l
-                        createEvent({
-                            distinct_id: anonId2,
-                            event: '$create_alias',
-                            properties: { alias: anonId1, $set: { l: 'x' } },
-                        }),
-                    ]
-                },
-            ],
         ]
 
-        it.each(eventTests)('%s', async (_, createEvents) => {
-            const messages = createKafkaMessages(createEvents())
-            await ingester.handleKafkaBatch(messages)
-
-            // Tricky due to some parallel processing race conditions order isn't deterministic
-            // So we sort by specific properties to make it deterministic
+        // Keys in one batch are processed concurrently, so the produced order is not fixed.
+        const expectProducedMessagesToMatchSnapshot = (): void => {
             const sortingKey = (message: DecodedKafkaMessage) => {
                 const value = message.value
                 return `${value.topic}:${value.team_id}:${value.distinct_id}:${value.properties}`
@@ -1147,21 +1116,42 @@ describe('IngestionConsumer', () => {
                 .getProducedKafkaMessages()
                 .sort((a, b) => sortingKey(a).localeCompare(sortingKey(b)))
 
-            expect(forSnapshot(sortedMessages)).toMatchSnapshot()
+            expect(forTeamSnapshot(sortedMessages)).toMatchSnapshot()
+        }
+
+        it.each(eventTests)('%s', async (_, createEvents) => {
+            await ingester.handleKafkaBatch(createKafkaMessages(createEvents()))
+
+            expectProducedMessagesToMatchSnapshot()
+        })
+
+        it('person property merging via alias', async () => {
+            const anonId1 = new UUIDT().toString()
+            const anonId2 = new UUIDT().toString()
+            await ingester.handleKafkaBatch(
+                createKafkaMessages([
+                    createEvent({ distinct_id: anonId1, event: 'custom event', properties: { $set: { k: 'v' } } }),
+                    createEvent({ distinct_id: anonId2, event: 'custom event', properties: { $set: { j: 'w' } } }),
+                ])
+            )
+            // Its own batch: in one batch the alias could reach PersonHog before the other id's person exists.
+            await ingester.handleKafkaBatch(
+                createKafkaMessages([
+                    // final event should have k, j, l
+                    createEvent({
+                        distinct_id: anonId2,
+                        event: '$create_alias',
+                        properties: { alias: anonId1, $set: { l: 'x' } },
+                    }),
+                ])
+            )
+
+            expectProducedMessagesToMatchSnapshot()
         })
     })
 
     describe('transformations', () => {
         let transformationFunction: HogFunctionType
-        const TRANSFORMATION_TEST_TIMEOUT = 30000
-
-        beforeAll(() => {
-            jest.setTimeout(TRANSFORMATION_TEST_TIMEOUT)
-        })
-
-        afterAll(() => {
-            jest.setTimeout(DEFAULT_TEST_TIMEOUT)
-        })
 
         const insertHogFunction = async (hogFunction: Partial<HogFunctionType>) => {
             const { hog, bytecode, name } = hogFunction
@@ -1183,149 +1173,141 @@ describe('IngestionConsumer', () => {
                 bytecode: hogByteCode,
             })
 
-            ingester = await createIngestionConsumer(infra)
+            ingester = await createIngester()
         })
 
-        it(
-            'should invoke transformation for matching team with error case',
-            async () => {
-                // make the geoip lookup fail
-                const event = createEvent({
-                    ip: '256.256.256.256',
-                    properties: { $ip: '256.256.256.256' },
-                })
-                const messages = createKafkaMessages([event])
+        it('should invoke transformation for matching team with error case', async () => {
+            // make the geoip lookup fail
+            const event = createEvent({
+                ip: '256.256.256.256',
+                properties: { $ip: '256.256.256.256' },
+            })
+            const messages = createKafkaMessages([event])
 
-                const result = await ingester.handleKafkaBatch(messages)
-                await result.backgroundTask
+            const result = await ingester.handleKafkaBatch(messages)
+            await result.backgroundTask
 
-                // Verify metrics were published
-                const metricsMessages =
-                    mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
-                expect(metricsMessages).toEqual([
-                    {
-                        headers: undefined,
-                        key: null,
-                        topic: 'clickhouse_app_metrics2_test',
-                        value: {
-                            app_source: 'hog_function',
-                            app_source_id: transformationFunction.id,
-                            count: 1,
-                            instance_id: '',
-                            metric_kind: 'success',
-                            metric_name: 'succeeded',
-                            team_id: team.id,
-                            timestamp: '2025-01-01 00:00:00.000',
-                        },
+            // Verify metrics were published
+            const metricsMessages =
+                mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+            expect(metricsMessages).toEqual([
+                {
+                    headers: undefined,
+                    key: null,
+                    topic: 'clickhouse_app_metrics2_test',
+                    value: {
+                        app_source: 'hog_function',
+                        app_source_id: transformationFunction.id,
+                        count: 1,
+                        instance_id: '',
+                        metric_kind: 'success',
+                        metric_name: 'succeeded',
+                        team_id: team.id,
+                        timestamp: '2025-01-01 00:00:00.000',
                     },
-                ])
+                },
+            ])
 
-                // Verify log entries were published
-                const logMessages = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
-                expect(logMessages).toEqual([
-                    {
-                        key: null,
-                        topic: 'log_entries_test',
-                        value: {
-                            instance_id: expect.any(String),
-                            level: 'info',
-                            log_source: 'hog_function',
-                            log_source_id: transformationFunction.id,
-                            message: 'geoip lookup failed for ip, 256.256.256.256',
-                            team_id: team.id,
-                            timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
-                        },
+            // Verify log entries were published
+            const logMessages = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
+            expect(logMessages).toEqual([
+                {
+                    key: null,
+                    topic: 'log_entries_test',
+                    value: {
+                        instance_id: expect.any(String),
+                        level: 'info',
+                        log_source: 'hog_function',
+                        log_source_id: transformationFunction.id,
+                        message: 'geoip lookup failed for ip, 256.256.256.256',
+                        team_id: team.id,
+                        timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
                     },
-                    {
-                        key: null,
-                        topic: 'log_entries_test',
-                        value: {
-                            instance_id: expect.any(String),
-                            level: 'debug',
-                            log_source: 'hog_function',
-                            log_source_id: transformationFunction.id,
-                            message: expect.stringMatching(/^Function completed in/),
-                            team_id: team.id,
-                            timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
-                        },
+                },
+                {
+                    key: null,
+                    topic: 'log_entries_test',
+                    value: {
+                        instance_id: expect.any(String),
+                        level: 'debug',
+                        log_source: 'hog_function',
+                        log_source_id: transformationFunction.id,
+                        message: expect.stringMatching(/^Function completed in/),
+                        team_id: team.id,
+                        timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
                     },
-                ])
-            },
-            TRANSFORMATION_TEST_TIMEOUT
-        )
+                },
+            ])
+        })
 
-        it(
-            'should invoke transformation for matching team with success case',
-            async () => {
-                const event = createEvent({
-                    ip: '89.160.20.129',
-                    properties: { $ip: '89.160.20.129' },
-                })
-                const messages = createKafkaMessages([event])
+        it('should invoke transformation for matching team with success case', async () => {
+            const event = createEvent({
+                ip: '89.160.20.129',
+                properties: { $ip: '89.160.20.129' },
+            })
+            const messages = createKafkaMessages([event])
 
-                const result = await ingester.handleKafkaBatch(messages)
-                await result.backgroundTask
+            const result = await ingester.handleKafkaBatch(messages)
+            await result.backgroundTask
 
-                // Verify metrics were published
-                const metricsMessages =
-                    mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
-                expect(metricsMessages).toEqual([
-                    {
-                        headers: undefined,
-                        key: null,
-                        topic: 'clickhouse_app_metrics2_test',
-                        value: {
-                            app_source: 'hog_function',
-                            app_source_id: transformationFunction.id,
-                            count: 1,
-                            instance_id: '',
-                            metric_kind: 'success',
-                            metric_name: 'succeeded',
-                            team_id: team.id,
-                            timestamp: '2025-01-01 00:00:00.000',
-                        },
+            // Verify metrics were published
+            const metricsMessages =
+                mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_app_metrics2_test')
+            expect(metricsMessages).toEqual([
+                {
+                    headers: undefined,
+                    key: null,
+                    topic: 'clickhouse_app_metrics2_test',
+                    value: {
+                        app_source: 'hog_function',
+                        app_source_id: transformationFunction.id,
+                        count: 1,
+                        instance_id: '',
+                        metric_kind: 'success',
+                        metric_name: 'succeeded',
+                        team_id: team.id,
+                        timestamp: '2025-01-01 00:00:00.000',
                     },
-                ])
+                },
+            ])
 
-                // Verify log entries were published
-                const logMessages = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
-                expect(logMessages).toEqual([
-                    {
-                        key: null,
-                        topic: 'log_entries_test',
-                        value: {
-                            instance_id: expect.any(String),
-                            level: 'info',
-                            log_source: 'hog_function',
-                            log_source_id: transformationFunction.id,
-                            message: expect.stringContaining('geoip location data for ip:'),
-                            team_id: team.id,
-                            timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
-                        },
+            // Verify log entries were published
+            const logMessages = mockProducerObserver.getProducedKafkaMessagesForTopic('log_entries_test')
+            expect(logMessages).toEqual([
+                {
+                    key: null,
+                    topic: 'log_entries_test',
+                    value: {
+                        instance_id: expect.any(String),
+                        level: 'info',
+                        log_source: 'hog_function',
+                        log_source_id: transformationFunction.id,
+                        message: expect.stringContaining('geoip location data for ip:'),
+                        team_id: team.id,
+                        timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
                     },
-                    {
-                        key: null,
-                        topic: 'log_entries_test',
-                        value: {
-                            instance_id: expect.any(String),
-                            level: 'debug',
-                            log_source: 'hog_function',
-                            log_source_id: transformationFunction.id,
-                            message: expect.stringMatching(/^Function completed in/),
-                            team_id: team.id,
-                            timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
-                        },
+                },
+                {
+                    key: null,
+                    topic: 'log_entries_test',
+                    value: {
+                        instance_id: expect.any(String),
+                        level: 'debug',
+                        log_source: 'hog_function',
+                        log_source_id: transformationFunction.id,
+                        message: expect.stringMatching(/^Function completed in/),
+                        team_id: team.id,
+                        timestamp: expect.stringMatching(/2025-01-01 00:00:00\.\d{3}/),
                     },
-                ])
-            },
-            TRANSFORMATION_TEST_TIMEOUT
-        )
+                },
+            ])
+        })
     })
 
     describe('store flush behavior', () => {
         it('should flush stores exactly once per batch regardless of number of events', async () => {
-            const flushSpy = jest.spyOn(ingester['personsStore'], 'flush')
-            const groupFlushSpy = jest.spyOn(ingester['groupStore'], 'flush')
+            const flushSpy = tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'flush'))
+            const groupFlushSpy = tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'flush'))
 
             const events: PipelineEvent[] = [
                 {
@@ -1369,19 +1351,16 @@ describe('IngestionConsumer', () => {
 
             expect(flushSpy).toHaveBeenCalledTimes(1)
             expect(groupFlushSpy).toHaveBeenCalledTimes(1)
-
-            flushSpy.mockRestore()
-            groupFlushSpy.mockRestore()
         })
 
         it('should flush persons and group stores for each batch', async () => {
             const callOrder: string[] = []
 
-            const flushSpy = jest.spyOn(ingester['personsStore'], 'flush').mockImplementation(() => {
+            tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'flush')).mockImplementation(() => {
                 callOrder.push('personsFlush')
                 return Promise.resolve([])
             })
-            const groupFlushSpy = jest.spyOn(ingester['groupStore'], 'flush').mockImplementation(() => {
+            tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'flush')).mockImplementation(() => {
                 callOrder.push('groupFlush')
                 return Promise.resolve([])
             })
@@ -1404,61 +1383,48 @@ describe('IngestionConsumer', () => {
 
             expect(callOrder).toContain('personsFlush')
             expect(callOrder).toContain('groupFlush')
-
-            flushSpy.mockRestore()
-            groupFlushSpy.mockRestore()
         })
     })
 
-    describe('multi-batch cache eviction and ordering', () => {
+    describe('multi-batch ordering', () => {
         it('person properties from batch 1 are visible in batch 2', async () => {
             await ingester.handleKafkaBatch(
                 createKafkaMessages([createEvent({ properties: { $set: { name: 'Alice' } } })])
             )
+            // The waits below time out on the real clock.
+            restoreSpies()
 
-            const personsAfterBatch1 = await fetchPostgresPersons(infra.postgres, team.id)
-            expect(personsAfterBatch1).toHaveLength(1)
-            expect(personsAfterBatch1[0].properties).toMatchObject({ name: 'Alice' })
+            await waitForExpect(async () => {
+                const personsAfterBatch1 = await fetchPostgresPersons(infra.postgres, team.id)
+                expect(personsAfterBatch1).toHaveLength(1)
+                expect(personsAfterBatch1[0].properties).toMatchObject({ name: 'Alice' })
+            })
 
             await ingester.handleKafkaBatch(
                 createKafkaMessages([createEvent({ properties: { $set: { email: 'alice@example.com' } } })])
             )
 
-            const personsAfterBatch2 = await fetchPostgresPersons(infra.postgres, team.id)
-            expect(personsAfterBatch2).toHaveLength(1)
-            expect(personsAfterBatch2[0].properties).toMatchObject({
+            const batch2Event = mockProducerObserver.getProducedKafkaMessagesForTopic('clickhouse_events_json_test')[1]
+            expect(parseJSON(batch2Event.value.person_properties as string)).toMatchObject({
                 name: 'Alice',
                 email: 'alice@example.com',
             })
-        })
 
-        it('cache entries are evicted after each batch completes', async () => {
-            const personsStore = ingester['personsStore'] as BatchWritingPersonsStore
-
-            await ingester.handleKafkaBatch(createKafkaMessages([createEvent()]))
-
-            const batchDistinctKeys = (personsStore as any)['batchDistinctKeys'] as Map<number, Set<string>>
-            expect(batchDistinctKeys.size).toBe(0)
-            expect(personsStore.getCheckCache().size).toBe(0)
-        })
-
-        it('cache does not grow unboundedly across many sequential batches', async () => {
-            const personsStore = ingester['personsStore'] as BatchWritingPersonsStore
-
-            for (let i = 0; i < 5; i++) {
-                await ingester.handleKafkaBatch(createKafkaMessages([createEvent({ distinct_id: `user-${i}` })]))
-            }
-
-            const batchDistinctKeys = (personsStore as any)['batchDistinctKeys'] as Map<number, Set<string>>
-            expect(batchDistinctKeys.size).toBe(0)
-            expect(personsStore.getCheckCache().size).toBe(0)
+            await waitForExpect(async () => {
+                const personsAfterBatch2 = await fetchPostgresPersons(infra.postgres, team.id)
+                expect(personsAfterBatch2).toHaveLength(1)
+                expect(personsAfterBatch2[0].properties).toMatchObject({
+                    name: 'Alice',
+                    email: 'alice@example.com',
+                })
+            })
         })
     })
 
     describe('stop()', () => {
         it('calls shutdown() on persons and group stores', async () => {
-            const personShutdownSpy = jest.spyOn(ingester['personsStore'], 'shutdown')
-            const groupShutdownSpy = jest.spyOn(ingester['groupStore'], 'shutdown')
+            const personShutdownSpy = tracked(jest.spyOn(PersonhogPersonsStore.prototype, 'shutdown'))
+            const groupShutdownSpy = tracked(jest.spyOn(BatchWritingGroupStore.prototype, 'shutdown'))
 
             await ingester.stop()
 

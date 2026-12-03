@@ -2320,6 +2320,7 @@ export namespace Schemas {
      * * `marketing_analytics` - marketing_analytics
      * * `mcp_analytics` - mcp_analytics
      * * `mcp_registry` - mcp_registry
+     * * `messaging` - messaging
      * * `messaging_preference` - messaging_preference
      * * `metrics` - metrics
      * * `notebook` - notebook
@@ -2448,6 +2449,7 @@ export namespace Schemas {
       MarketingAnalytics: 'marketing_analytics',
       McpAnalytics: 'mcp_analytics',
       McpRegistry: 'mcp_registry',
+      Messaging: 'messaging',
       MessagingPreference: 'messaging_preference',
       Metrics: 'metrics',
       Notebook: 'notebook',
@@ -2576,6 +2578,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -2827,6 +2830,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -3250,6 +3254,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
@@ -60170,6 +60175,8 @@ export namespace Schemas {
     export interface FileSystemMoveRequest {
       /** Full new path for the entry, including its own name as the last segment, such as 'Experiments/Q4/Weekly signups'. Missing parent folders are created. Escape a '/' inside a name as '\/'. */
       new_path: string;
+      /** Set to true to rename a folder without merging. When another folder already has the new path, the move returns 409 with the code 'folder_exists' and changes nothing. By default, the moved folder merges into the folder at the new path. */
+      reject_merge?: boolean;
     }
 
     export interface FileSystemRankedSearchItem {
@@ -79069,6 +79076,7 @@ export namespace Schemas {
        * * `marketing_analytics` - marketing_analytics
        * * `mcp_analytics` - mcp_analytics
        * * `mcp_registry` - mcp_registry
+       * * `messaging` - messaging
        * * `messaging_preference` - messaging_preference
        * * `metrics` - metrics
        * * `notebook` - notebook
