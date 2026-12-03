@@ -326,6 +326,7 @@ def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> 
     outcomes: list[RowOutcome] = []
     if not copies:
         return outcomes
+    check_revertible(team, copies)
     team_ids = [team.pk]
     # A copy's address ends in its id, so one address can't be the start of another.
     pattern = re.compile("|".join(re.escape(url) for url in sorted(copies, key=len, reverse=True)))
@@ -350,7 +351,9 @@ def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> 
 
     with defer_hog_flow_reloads():
         for target in TARGETS:
-            for row_id in find_row_ids(target, media_base_url(), team_ids=team_ids):
+            # Only rows holding one of these copies are locked and rewritten, not every row with any upload.
+            row_ids = sorted({row_id for copy in copies for row_id in find_row_ids(target, copy, team_ids=team_ids)})
+            for row_id in row_ids:
                 outcome = RowOutcome(target=target, row_id=str(row_id), status="unchanged")
                 try:
                     outcome.rewritten = rewrite_row(target, row_id, restore, team_ids=team_ids, dry_run=dry_run)
@@ -364,6 +367,33 @@ def revert_team_images(team: Team, copies: dict[str, str], *, dry_run: bool) -> 
                     outcome.status = "would_rewrite" if dry_run else "rewritten"
                 outcomes.append(outcome)
     return outcomes
+
+
+class NotACopy(ValueError):
+    pass
+
+
+def check_revertible(team: Team, copies: dict[str, str]) -> None:
+    """A report is a file anyone could edit, so each entry must name a copy this command made of that Unlayer file."""
+    base = media_base_url()
+    for copy, source in copies.items():
+        keys = find_source_keys(source)
+        media_id = copy.removeprefix(base + "/") if copy.startswith(base + "/") else ""
+        try:
+            UUID(media_id)
+        except ValueError:
+            raise NotACopy(f"{copy} isn't a media library address")
+        if (
+            len(keys) != 1
+            or not UploadedMedia.objects.filter(
+                team_id=team.pk,
+                pk=media_id,
+                created_by__isnull=True,
+                purpose=MEDIA_PURPOSE_EMAIL,
+                file_name=_file_name(keys[0]),
+            ).exists()
+        ):
+            raise NotACopy(f"{copy} isn't this command's copy of {source} for team {team.pk}")
 
 
 def _copy(

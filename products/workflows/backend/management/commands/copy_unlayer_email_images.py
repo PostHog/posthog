@@ -10,10 +10,11 @@ from posthog.models import Team
 from products.workflows.backend.services.unlayer_images import (
     DEFAULT_MAX_BYTES,
     DEFAULT_MAX_IMAGES_PER_TEAM,
+    NotACopy,
     RateLimiter,
     TeamReport,
+    check_revertible,
     copy_team_images,
-    find_source_keys,
     media_base_url,
     revert_team_images,
     team_ids_with_unlayer_images,
@@ -131,7 +132,7 @@ class Command(BaseCommand):
                 totals["left"] += sum(row.left_on_unlayer for row in report.rows)
                 self.stdout.write(_summary(report))
                 if report_file is not None:
-                    _write_report(report_file, report)
+                    _write_report(report_file, report, dry_run=dry_run)
                     report_file.flush()
         finally:
             if report_file is not None:
@@ -152,29 +153,46 @@ class Command(BaseCommand):
     def _revert(self, report_path: str, *, team_ids: list[int] | None, dry_run: bool) -> None:
         copies_by_team: dict[int, dict[str, str]] = {}
         with open(report_path) as report_file:
-            for line in report_file:
-                entry = json.loads(line)
-                if entry.get("kind") != "image" or entry.get("status") not in ("copied", "reused"):
+            for number, line in enumerate(report_file, start=1):
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    raise CommandError(f"{report_path} line {number} isn't a report entry, so nothing was reverted")
+                # A dry run's entries describe copies an earlier real run made, which that run's report covers.
+                if (
+                    entry.get("dry_run")
+                    or entry.get("kind") != "image"
+                    or entry.get("status") not in ("copied", "reused")
+                ):
                     continue
                 if team_ids and entry["team_id"] not in team_ids:
                     continue
-                source, copy = entry.get("source") or "", entry.get("media_url") or ""
-                # A report is a plain file anyone could edit, so only an Unlayer address goes back into emails.
-                if find_source_keys(source) != [source] or not copy.startswith(media_base_url() + "/"):
-                    raise CommandError(f"{report_path} has an image entry that isn't a copy of an Unlayer image")
-                copies_by_team.setdefault(entry["team_id"], {})[copy] = source
+                source = entry.get("source") or ""
+                # Unlayer refuses some files at their normal address, so those go back to the one that served them.
+                if entry.get("via_double_slash"):
+                    source = source.replace("/projects/", "//projects/", 1)
+                copies_by_team.setdefault(entry["team_id"], {})[entry.get("media_url") or ""] = source
+        if team_ids and not copies_by_team:
+            raise CommandError(f"{report_path} has no copied images for team(s) {team_ids}")
+
+        teams = {team.pk: team for team in Team.objects.filter(pk__in=copies_by_team)}
+        # Every entry is checked before any email changes, so a bad report reverts nothing.
+        for team_id, copies in copies_by_team.items():
+            if team_id not in teams:
+                raise CommandError(f"team {team_id} in {report_path} doesn't exist, so nothing was reverted")
+            try:
+                check_revertible(teams[team_id], copies)
+            except NotACopy as error:
+                raise CommandError(f"{report_path}: {error}, so nothing was reverted")
 
         if dry_run:
             self.stdout.write(self.style.WARNING("DRY RUN - nothing is reverted"))
         self.stdout.write(f"{len(copies_by_team)} team(s) to revert")
         failures = 0
         for team_id, copies in sorted(copies_by_team.items()):
-            team = Team.objects.filter(pk=team_id).first()
-            if team is None:
-                self.stdout.write(self.style.ERROR(f"team {team_id}: not found"))
-                failures += 1
-                continue
-            rows = revert_team_images(team, copies, dry_run=dry_run)
+            rows = revert_team_images(teams[team_id], copies, dry_run=dry_run)
             failures += sum(1 for row in rows if row.status == "error")
             changed = [row for row in rows if row.rewritten]
             self.stdout.write(
@@ -206,10 +224,10 @@ def _counts(counts: dict[str, int]) -> str:
     return ", ".join(f"{status} {count}" for status, count in sorted(counts.items())) or "none"
 
 
-def _write_report(file: IO[str], report: TeamReport) -> None:
+def _write_report(file: IO[str], report: TeamReport, *, dry_run: bool) -> None:
     if report.skipped is not None:
         file.write(json.dumps({"team_id": report.team_id, "kind": "team", "skipped": report.skipped}) + "\n")
     for image in report.images:
-        file.write(json.dumps({"team_id": report.team_id, "kind": "image", **asdict(image)}) + "\n")
+        file.write(json.dumps({"team_id": report.team_id, "kind": "image", "dry_run": dry_run, **asdict(image)}) + "\n")
     for row in report.rows:
         file.write(json.dumps({"team_id": report.team_id, "kind": "row", **asdict(row)}) + "\n")
