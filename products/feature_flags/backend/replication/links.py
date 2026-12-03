@@ -49,6 +49,7 @@ def link_of_team(team_id: int, link_id: int) -> FeatureFlagReplicationLink | Non
     """The link where the project sends or receives, or None when it belongs to other projects."""
     # unscoped: the receiving project reads the link too.
     return (
+        # nosemgrep: idor-lookup-without-team -- the Q filter keeps only links where this team sends or receives.
         FeatureFlagReplicationLink.objects.unscoped()
         .filter(Q(team_id=team_id) | Q(target_team_id=team_id), pk=link_id)
         .select_related("team", "target_team")
