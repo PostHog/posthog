@@ -1,0 +1,60 @@
+{
+    "id": "test_utils_alone",
+    "tier": "simulated",
+    "description": "backend/test/utils.py is no test module, so a non-isolated product cascades in full.",
+    "source": "Derived by reading turbo-discover.js on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": ["M\tproducts/llm_analytics/backend/test/utils.py"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass"
+        }
+    },
+    "graph_evidence": {
+        "snapshot": "4329a76f01e9132be8cd6dbaa45e4d3bd82ec76c173d45c2f617387cd678c954",
+        "watched": { "surveys": ["products/surveys/backend/facade/api.py"] }
+    },
+    "evidence": {
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "sees_cascades": true,
+            "subset": { "core": ["posthog/api/test/test_llm_analytics.py"] }
+        },
+        "links.json": { "format": 1, "links": [] }
+    },
+    "old": {
+        "ready": {
+            "units": [
+                "context_layer",
+                "llm_analytics",
+                "posthog_ai",
+                "replay_vision",
+                "review_hog",
+                "signals",
+                "skills",
+                "surveys",
+                "tasks"
+            ],
+            "suites": { "django": { "core": "full", "temporal": "full", "poe": "full", "compat": "full" } }
+        }
+    }
+}

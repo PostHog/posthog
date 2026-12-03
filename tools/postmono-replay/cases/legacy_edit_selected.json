@@ -1,0 +1,59 @@
+{
+    "id": "legacy_edit_selected",
+    "tier": "simulated",
+    "description": "A trusted legacy edit runs the selected Django files and the products the selector reached.",
+    "source": "Derived by reading turbo-discover.js on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": ["M\tposthog/api/insight.py"],
+    "facts": {
+        "stage": "ready",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "pull_request",
+        "recorded": {
+            "event": "pull_request",
+            "draft": false,
+            "labels": [],
+            "kill_switch": false,
+            "history": "no full pass"
+        }
+    },
+    "graph_evidence": {
+        "snapshot": "4329a76f01e9132be8cd6dbaa45e4d3bd82ec76c173d45c2f617387cd678c954",
+        "watched": { "surveys": ["products/surveys/backend/facade/api.py"] }
+    },
+    "evidence": {
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "ok",
+            "sees_cascades": true,
+            "units": ["posthog_ai"],
+            "subset": {
+                "core": ["posthog/api/test/test_insight.py"],
+                "temporal": ["posthog/temporal/tests/test_insight_cache.py"]
+            }
+        },
+        "links.json": { "format": 1, "links": [] }
+    },
+    "old": {
+        "ready": {
+            "units": ["posthog_ai"],
+            "suites": {
+                "django": {
+                    "core": ["posthog/api/test/test_insight.py"],
+                    "temporal": ["posthog/temporal/tests/test_insight_cache.py"]
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,54 @@
+{
+    "id": "cron_schedule",
+    "tier": "simulated",
+    "description": "The nightly schedule runs every product and every variant.",
+    "source": "Derived by reading turbo-discover.js on origin/master at 57951a028fc1; not recorded from a run.",
+    "units": [
+        "context_layer",
+        "llm_analytics",
+        "posthog_ai",
+        "replay_vision",
+        "review_hog",
+        "signals",
+        "skills",
+        "surveys",
+        "tasks"
+    ],
+    "diff": [],
+    "facts": {
+        "stage": "master",
+        "full_pass": false,
+        "skips": {},
+        "stage_source": "schedule",
+        "recorded": { "event": "schedule" }
+    },
+    "graph_evidence": {
+        "snapshot": "4329a76f01e9132be8cd6dbaa45e4d3bd82ec76c173d45c2f617387cd678c954",
+        "watched": { "surveys": ["products/surveys/backend/facade/api.py"] }
+    },
+    "evidence": {
+        "selection.postmono.json": {
+            "format": 1,
+            "status": "not_run",
+            "reason": "no Python file in the diff",
+            "sees_cascades": false
+        },
+        "links.json": { "format": 1, "links": [] }
+    },
+    "old": {
+        "master": {
+            "units": [
+                "context_layer",
+                "llm_analytics",
+                "posthog_ai",
+                "replay_vision",
+                "review_hog",
+                "signals",
+                "skills",
+                "surveys",
+                "tasks"
+            ],
+            "suites": { "django": { "core": "full", "temporal": "full", "poe": "full", "compat": "full" } }
+        }
+    }
+}

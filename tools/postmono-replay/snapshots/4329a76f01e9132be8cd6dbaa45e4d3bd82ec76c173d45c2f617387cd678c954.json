@@ -1,0 +1,47 @@
+{
+    "format": 1,
+    "complete": true,
+    "covers": ["**/*.py"],
+    "units": {
+        "llm_analytics": {
+            "isolated": false,
+            "watched": []
+        },
+        "posthog_ai": {
+            "isolated": false,
+            "watched": []
+        },
+        "signals": {
+            "isolated": false,
+            "watched": []
+        },
+        "surveys": {
+            "isolated": true,
+            "watched": []
+        },
+        "context_layer": {
+            "isolated": true,
+            "watched": []
+        },
+        "review_hog": {
+            "isolated": true,
+            "watched": []
+        },
+        "replay_vision": {
+            "isolated": true,
+            "watched": []
+        },
+        "skills": {
+            "isolated": true,
+            "watched": []
+        },
+        "tasks": {
+            "isolated": true,
+            "watched": []
+        }
+    },
+    "imports": {
+        "posthog_ai": ["llm_analytics", "surveys"],
+        "signals": ["posthog_ai"]
+    }
+}
