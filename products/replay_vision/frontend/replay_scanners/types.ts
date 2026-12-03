@@ -76,8 +76,6 @@ export const OBSERVATION_LIST_URL_PARAM_KEYS = [
 
 export type ObservationsUrlParams = Partial<Record<(typeof OBSERVATION_LIST_URL_PARAM_KEYS)[number], string>>
 
-export type EnabledFilter = 'enabled' | 'disabled'
-
 export type IneligibleKind =
     | 'no_recording'
     | 'no_snapshots'
@@ -288,11 +286,6 @@ export function ineligibleKindLabel(kind: IneligibleKind): string {
 export const DEFAULT_PROVIDER = 'google'
 export const DEFAULT_MODEL: ScannerModelEnumApi = ScannerModelEnumApi.Gemini3FlashPreview
 
-export const ENABLED_OPTIONS: { value: EnabledFilter; label: string }[] = [
-    { value: 'enabled', label: 'Enabled' },
-    { value: 'disabled', label: 'Disabled' },
-]
-
 // The backend bills from the same file, and the picker needs a price per model before anything is saved, so it can't
 // come from a per-instance response.
 export const OBSERVATION_CREDITS_BY_MODEL: Record<ScannerModelEnumApi, number> = {
@@ -397,14 +390,6 @@ export const SUCCEEDED_OUTPUT_LABEL: Record<ScannerType, string> = {
     monitor: 'Verdict',
     scorer: 'Score',
     experiment: 'Summary',
-}
-
-export function createdByLabel(user: ScannerCreatedBy | null): string {
-    if (!user) {
-        return ''
-    }
-    const name = [user.first_name, user.last_name].filter(Boolean).join(' ').trim()
-    return name || user.email || `User ${user.id}`
 }
 
 export const SCANNER_TYPE_OPTIONS: { value: ScannerType; label: string; description: string }[] = [

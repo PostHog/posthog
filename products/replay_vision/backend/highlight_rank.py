@@ -351,6 +351,10 @@ def views_by(viewer_id: int, as_of: datetime) -> QuerySet[ReplayObservationView]
     return ReplayObservationView.objects.filter(user_id=viewer_id, created_at__lte=as_of)
 
 
+# The reason kind a finding gets, as opposed to padding.
+EMBEDDING_PICK = "embedding_pick"
+
+
 def select_embedding_picks(
     window: FeedWindow,
     scanner_ids: Sequence[Any],
@@ -504,7 +508,7 @@ def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[Highlig
     picks: list[tuple[float, Any, Any, HighlightFeedEntry]] = []
     for group, (score, row) in best_in_group.items():
         reason = {
-            "kind": "embedding_pick",
+            "kind": EMBEDDING_PICK,
             "watch_category": row["highlight_category"],
             "similar_count": max(len(group_members[group]), row.get("highlight_group_size") or 0) - 1,
             "affected_people": row.get("highlight_group_people") or 1,

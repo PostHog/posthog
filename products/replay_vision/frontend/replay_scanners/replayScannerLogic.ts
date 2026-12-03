@@ -883,9 +883,12 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                         !values.togglingEnabled &&
                         (cache.statusWrites ?? 0) === writesBefore
                     ) {
+                        const sweptBefore = values.scanner?.last_swept_at
                         actions.scannerStatusRefreshed(scannerFromApi(response))
-                        // The stats poll stops while nothing is in flight, so a first sweep's results need this nudge.
-                        scannerObservationStatsLogic.findMounted({ id: props.id })?.actions.loadObservationStats()
+                        // The stats poll stops while nothing is in flight, so a new sweep's results need this nudge.
+                        if (response.last_swept_at !== sweptBefore) {
+                            scannerObservationStatsLogic.findMounted({ id: props.id })?.actions.loadObservationStats()
+                        }
                     }
                 } catch {
                     // A failed refresh leaves the last status; the next one tries again.

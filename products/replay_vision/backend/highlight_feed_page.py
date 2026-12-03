@@ -1,5 +1,6 @@
 """Assembling one page of the Highlights feed: the window, the scanners it reads, its picks and filler, and the re-fetched rows."""
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
@@ -14,6 +15,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts
 from products.replay_vision.backend.highlight_rank import (
+    EMBEDDING_PICK,
     ISSUE_CATEGORIES,
     feed_window,
     rank_highlight_feed_by_embedding,
@@ -43,9 +45,6 @@ HIGHLIGHT_FEED_MAX_WINDOW_DAYS = 90
 
 # The most picks one load ranks, and the furthest `offset` may reach.
 HIGHLIGHT_FEED_CANDIDATE_CAP = 1000
-
-# The reason kind `rank_highlight_feed_by_embedding` gives a finding, as opposed to padding.
-EMBEDDING_PICK = "embedding_pick"
 
 
 @frozen
@@ -188,21 +187,18 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         row["feed_impressions"] = impressions.get(row["id"], 0)
     ranked = rank_highlight_feed_by_embedding(candidate_rows)
     has_more = len(ranked) > page_end
-    scanner_by_observation = {row["id"]: row.get("scanner_id") for row in candidate_rows}
-    pick_ids = [entry.observation_id for entry in ranked if entry.reason["kind"] == EMBEDDING_PICK]
-    # The rank row can admit a pick its snapshot hides, so the counts take the same snapshot gate as the page rows.
-    readable_pick_ids = set(
-        accessible_observations(
+    highlight_counts_by_scanner: Counter[str] = Counter()
+    # Later pages read the first page's window, so only the first page pays for the count.
+    if query.offset == 0:
+        scanner_by_observation = {row["id"]: row.get("scanner_id") for row in candidate_rows}
+        pick_ids = [entry.observation_id for entry in ranked if entry.reason["kind"] == EMBEDDING_PICK]
+        # The rank row can admit a pick its snapshot hides, so the counts take the same snapshot gate as the page rows.
+        readable_pick_ids = accessible_observations(
             query.access,
             query.team_id,
             ReplayObservation.objects.filter(team_id=query.team_id, id__in=pick_ids),
         ).values_list("id", flat=True)
-    )
-    highlight_counts_by_scanner: dict[str, int] = {}
-    for entry in ranked:
-        if entry.reason["kind"] == EMBEDDING_PICK and entry.observation_id in readable_pick_ids:
-            scanner_key = str(scanner_by_observation[entry.observation_id])
-            highlight_counts_by_scanner[scanner_key] = highlight_counts_by_scanner.get(scanner_key, 0) + 1
+        highlight_counts_by_scanner.update(str(scanner_by_observation[pick_id]) for pick_id in readable_pick_ids)
     ranked = ranked[query.offset : page_end]
     reasons_by_id = {entry.observation_id: entry.reason for entry in ranked}
     rows = {

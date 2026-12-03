@@ -27,8 +27,8 @@ export type ScannerStatus =
 
 export type ScannerStatusFields = Pick<
     ReplayScanner,
-    'status' | 'status_reason' | 'filter_error' | 'sweep_interval_minutes' | 'last_swept_at' | 'sampling_rate'
->
+    'status' | 'status_reason' | 'filter_error' | 'sweep_interval_minutes' | 'last_swept_at'
+> & { sampling_rate?: number }
 
 const OFF_REASONS = [
     'manual',
@@ -92,7 +92,10 @@ export function scannerStatus(scanner: ScannerStatusFields, options: { now?: Day
         case 'no_matches':
             return {
                 kind: 'no_matches',
-                drought: { everScanned: reason === 'no_matches_since_change', samplingRate: scanner.sampling_rate },
+                drought: {
+                    everScanned: reason === 'no_matches_since_change',
+                    samplingRate: scanner.sampling_rate ?? 1,
+                },
             }
         case 'throttled':
             return { kind: 'throttled', intervalMinutes, lastCheckedAt }

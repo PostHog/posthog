@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { LemonButton, LemonDivider } from '@posthog/lemon-ui'
 
+import { readableErrorMessage } from 'lib/api-error'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -34,8 +35,9 @@ export function ScannerPageMoreMenu({
             const response = await visionScannersDuplicateCreate(String(currentTeamId), scannerId)
             lemonToast.success('Scanner duplicated')
             router.actions.push(urls.replayVisionScannerConfigure(response.id))
-        } catch (error: any) {
-            lemonToast.error(`Failed to duplicate scanner${error?.detail ? `: ${error.detail}` : ''}`)
+        } catch (error) {
+            const detail = readableErrorMessage(error)
+            lemonToast.error(`Failed to duplicate scanner${detail ? `: ${detail}` : ''}`)
         } finally {
             setBusy(null)
         }
@@ -49,8 +51,9 @@ export function ScannerPageMoreMenu({
             visionScannersListLogic.findMounted()?.actions.loadScanners()
             refreshVisionQuota()
             router.actions.push(urls.replayVision())
-        } catch (error: any) {
-            lemonToast.error(`Failed to delete scanner${error?.detail ? `: ${error.detail}` : ''}`)
+        } catch (error) {
+            const detail = readableErrorMessage(error)
+            lemonToast.error(`Failed to delete scanner${detail ? `: ${detail}` : ''}`)
             setBusy(null)
         }
     }

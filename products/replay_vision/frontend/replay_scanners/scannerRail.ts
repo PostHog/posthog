@@ -17,8 +17,7 @@ export function scannerRailEntries(
     return scanners
         .map((scanner) => ({
             scanner,
-            // The list API leaves out a default sampling rate, which only feeds wording the rail never shows.
-            status: scannerStatus({ ...scanner, sampling_rate: scanner.sampling_rate ?? 1 }),
+            status: scannerStatus(scanner),
             highlightCount: countsByScanner ? (countsByScanner[scanner.id] ?? 0) : null,
         }))
         .sort((a, b) => b.scanner.created_at.localeCompare(a.scanner.created_at))

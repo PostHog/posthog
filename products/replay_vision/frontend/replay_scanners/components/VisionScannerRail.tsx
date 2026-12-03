@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 
 import { IconChevronDown, IconChevronRight, IconGraph, IconSearch } from '@posthog/icons'
 import { LemonButton, LemonDivider, LemonInput, LemonMenu, LemonMenuItem, LemonSkeleton } from '@posthog/lemon-ui'
@@ -78,8 +78,6 @@ function MoreScannersMenu({ entries }: { entries: ScannerRailEntry[] }): JSX.Ele
     )
 }
 
-;('grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-1')
-
 const RAIL_GRID = 'grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-1'
 
 /** The heading and the list are separate grid items, so the home can line each up with its feed counterpart. */
@@ -93,10 +91,14 @@ export function VisionScannerRail({
     const { scanners, scannersLoading } = useValues(visionScannersListLogic)
     const { highlightCountsByScanner } = useValues(highlightFeedLogic)
 
+    const entries = useMemo(
+        () => scannerRailEntries(scanners, highlightCountsByScanner),
+        [scanners, highlightCountsByScanner]
+    )
+
     if (scanners.length === 0 && !scannersLoading) {
         return null
     }
-    const entries = scannerRailEntries(scanners, highlightCountsByScanner)
     const shown = entries.slice(0, SCANNER_RAIL_LIMIT)
     const overflow = entries.slice(SCANNER_RAIL_LIMIT)
 

@@ -5,6 +5,7 @@ import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
 import { urls } from 'scenes/urls'
 
 import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
+import { formatCreditCount } from '../../utils/credits'
 import { scannerEditUrl } from '../scannerEditorSceneLogic'
 import { isOffForAReason, type ScannerStatus } from '../scannerStatus'
 import { scannerStatusDetail } from '../scannerStatusDetail'
@@ -52,7 +53,7 @@ export function ScannerStatusNote({
             title: 'Turn off free credits only?',
             description:
                 scanner.credit_limit != null
-                    ? `This scanner will keep scanning after free credits run out. Scans past them are billed, up to its limit of ${scanner.credit_limit.toLocaleString('en-US')} credits a month.`
+                    ? `This scanner will keep scanning after free credits run out. Scans past them are billed, up to its limit of ${formatCreditCount(scanner.credit_limit)} a month.`
                     : "This scanner will keep scanning after free credits run out. Scans past them are billed, up to your organization's spend limit.",
             primaryButton: { children: 'Turn off', onClick: () => void turnOffFreeOnly() },
             secondaryButton: { children: 'Cancel' },

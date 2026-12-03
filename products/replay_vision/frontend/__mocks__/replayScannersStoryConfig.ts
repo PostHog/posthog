@@ -24,7 +24,6 @@ import {
     onDemandRecordings,
     paginated,
     quota,
-    rootCauseFormScanner,
     runningExperiments,
     scannerStats,
     scanners,
@@ -151,11 +150,7 @@ export const replayScannersStoryConfig: Pick<Meta, 'parameters' | 'decorators'> 
                 '/api/projects/:team_id/vision/quota/': quota,
                 '/api/projects/:team_id/vision/quota/spend_series/': spendSeries,
                 '/api/projects/:team_id/vision/scanners/:id/': ({ params }) =>
-                    params.id === rootCauseFormScanner.id
-                        ? rootCauseFormScanner
-                        : params.id === monitorOverviewScanner.id
-                          ? monitorOverviewScanner
-                          : summarizerScanner,
+                    params.id === monitorOverviewScanner.id ? monitorOverviewScanner : summarizerScanner,
                 // Rendered by the backend's templates; only the root cause body is full, since only its form is shown.
                 '/api/projects/:team_id/vision/scanners/:scannerId/scouts/templates/': ({ params }) =>
                     (params.scannerId === summarizerScanner.id
@@ -168,9 +163,7 @@ export const replayScannersStoryConfig: Pick<Meta, 'parameters' | 'decorators'> 
                 '/api/projects/:team_id/vision/scanners/:id/self_driving_stats/': noSelfDrivingStats,
                 '/api/projects/:team_id/vision/scanners/:id/observations/': observations,
                 '/api/projects/:team_id/vision/scanners/:id/observations/stats/': ({ params }) =>
-                    params.id === rootCauseFormScanner.id || params.id === monitorOverviewScanner.id
-                        ? monitorOverviewStats
-                        : summarizerStats,
+                    params.id === monitorOverviewScanner.id ? monitorOverviewStats : summarizerStats,
                 '/api/projects/:team_id/vision/observations/:id/': observationDetail,
                 // Real bytes, so the poster in the table and on the detail page renders as a reader sees it.
                 '/api/projects/:team_id/vision/observations/:id/thumbnail/': () => sessionFrameResponse(),

@@ -1,6 +1,7 @@
 import { useValues } from 'kea'
 import { useState } from 'react'
 
+import { readableErrorMessage } from 'lib/api-error'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -28,8 +29,9 @@ export function useScannerSave(scannerId: string, onSaved: () => void): ScannerS
                 refreshVisionQuota()
                 onSaved()
             }
-        } catch (error: any) {
-            lemonToast.error(`${failure}${error?.detail ? `: ${error.detail}` : ''}. Try again from its settings.`)
+        } catch (error) {
+            const detail = readableErrorMessage(error)
+            lemonToast.error(`${failure}${detail ? `: ${detail}` : ''}. Try again from its settings.`)
         } finally {
             setSaving(false)
         }

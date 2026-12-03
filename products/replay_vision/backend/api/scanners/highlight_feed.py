@@ -32,7 +32,7 @@ from products.replay_vision.backend.highlight_feed_page import (
     build_highlight_feed_page,
     resolve_feed_bounds,
 )
-from products.replay_vision.backend.highlight_rank import ISSUE_CATEGORIES
+from products.replay_vision.backend.highlight_rank import EMBEDDING_PICK, ISSUE_CATEGORIES
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids
@@ -55,7 +55,7 @@ class HighlightFeedCategory(models.TextChoices):
 
 
 class HighlightFeedReason(models.TextChoices):
-    EMBEDDING_PICK = "embedding_pick"
+    EMBEDDING_PICK = EMBEDDING_PICK
     UNVIEWED_RECENT = "unviewed_recent"
     RECENT = "recent"
 
@@ -223,12 +223,15 @@ class HighlightFeedResponseSerializer(serializers.Serializer):
     highlight_count = serializers.IntegerField(
         help_text=(
             "How many items across every page carry a finding (`embedding_pick`), so a reader can be told how "
-            "many highlights the window holds. Padding rows are not counted."
+            "many highlights the window holds. Padding rows are not counted. 0 on later pages, which repeat the "
+            "first page's window."
         ),
     )
     highlight_counts_by_scanner = serializers.DictField(
         child=serializers.IntegerField(),
-        help_text="`highlight_count` split by scanner id. A scanner with no highlights is left out.",
+        help_text=(
+            "`highlight_count` split by scanner id. A scanner with no highlights is left out. Empty on later pages."
+        ),
     )
 
 
