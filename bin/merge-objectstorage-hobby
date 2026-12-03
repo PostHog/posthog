@@ -30,6 +30,26 @@ stop_source() {
     docker rm -f "$SOURCE_CONTAINER" >/dev/null 2>&1 || true
 }
 
+# Replaces the marker line, so the value is always the last result. The leading newline keeps the
+# marker off an unterminated last line.
+set_marker() {
+    sed -i "/^$MARKER=/d" .env
+    printf '\n%s=%s\n' "$MARKER" "$1" >> .env
+}
+
+# A failed attempt records `failed`, so bin/upgrade-hobby and the installer can warn on the next
+# upgrade that the old objects are still unavailable. Exits before the merge has work to do, such
+# as when another run holds the lock, record nothing.
+ATTEMPTED=false
+on_exit() {
+    local status=$?
+    stop_source
+    if [ "$status" -ne 0 ] && [ "$ATTEMPTED" = true ]; then
+        set_marker failed
+    fi
+}
+trap on_exit EXIT
+
 if [ ! -f .env ]; then
     echo "❌ No .env here. Run this from the directory that holds your docker-compose.yml." >&2
     exit 1
@@ -70,9 +90,10 @@ VOLUME="${PROJECT}_objectstorage-data"
 VOLUMES=$(docker volume ls -q)
 if ! grep -Fxq "$VOLUME" <<<"$VOLUMES"; then
     # A new install never had a second store.
-    printf '\n%s=done\n' "$MARKER" >> .env
+    set_marker done
     exit 0
 fi
+ATTEMPTED=true
 
 echo "Waiting for objectstorage to register its buckets and keys..."
 for _ in $(seq 1 60); do
@@ -88,7 +109,6 @@ fi
 
 echo "Copying $VOLUME into objectstorage..."
 stop_source
-trap stop_source EXIT
 
 # SeaweedFS does not lock its data directory, so a second server on this volume corrupts it. An
 # objectstorage container from before the upgrade still mounts it.
@@ -177,9 +197,7 @@ for service in general-storage ai-blobs; do
 done
 
 stop_source
-trap - EXIT
-
-printf '\n%s=done\n' "$MARKER" >> .env
+set_marker done
 echo ""
 echo "✅ Object storage now runs on one server."
 echo "Session recordings now need this install's keys. A PostHog version from before this change"

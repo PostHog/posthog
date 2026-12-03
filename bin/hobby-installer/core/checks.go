@@ -58,13 +58,17 @@ func checkObjectStorage() CheckResult {
 		return CheckResult{Passed: true, Detail: "new install"}
 	}
 
-	warning := GetObjectStorageWarning()
-	if warning == "" {
-		return CheckResult{Passed: true, Detail: "SeaweedFS"}
+	if warning := GetObjectStorageWarning(); warning != "" {
+		logger.WriteString("⚠ " + warning + "\n")
+		return CheckResult{Passed: true, Warning: true, Detail: "legacy MinIO objects need copying"}
 	}
 
-	logger.WriteString("⚠ " + warning + "\n")
-	return CheckResult{Passed: true, Warning: true, Detail: "legacy MinIO objects need copying"}
+	if warning := GetObjectStorageMergeWarning(); warning != "" {
+		logger.WriteString("⚠ " + warning + "\n")
+		return CheckResult{Passed: true, Warning: true, Detail: "the last object storage merge did not finish"}
+	}
+
+	return CheckResult{Passed: true, Detail: "SeaweedFS"}
 }
 
 func checkDocker() CheckResult {

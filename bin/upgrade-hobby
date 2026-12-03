@@ -181,10 +181,13 @@ fi
 # Secrets that each get their own random value. A leak of a service-to-service secret from one
 # container cannot yield POSTHOG_SECRET (Django's SECRET_KEY). The object storage keys sign
 # requests that Caddy forwards from the internet to objectstorage, so every install needs keys of
-# its own. Installs from before a secret existed have none, so add it. Keep this list in step with
-# dedicatedSecretKeys in bin/hobby-installer.
+# its own, and the replay and cymbal services get narrower keys of their own. Installs from before
+# a secret existed have none, so add it. Keep this list in step with dedicatedSecretKeys in
+# bin/hobby-installer.
 for key in INTERNAL_REQUEST_TOKEN BROWSERLESS_SECRET RECORDING_API_JWT_SECRET \
-    OBJECT_STORAGE_ACCESS_KEY_ID OBJECT_STORAGE_SECRET_ACCESS_KEY; do
+    OBJECT_STORAGE_ACCESS_KEY_ID OBJECT_STORAGE_SECRET_ACCESS_KEY \
+    OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY \
+    OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY; do
     if ! grep -qE "^$key=.+" .env; then
         echo "$key=$(openssl rand -hex 32)" >> .env
         echo "Added missing $key to .env file"
@@ -339,6 +342,17 @@ if ! grep -q "OBJECT_STORAGE_MINIO_REMOVED" .env; then
   fi
   echo "OBJECT_STORAGE_MINIO_REMOVED=acknowledged" >> .env
   source .env
+fi
+
+# bin/merge-objectstorage-hobby records `failed` when a merge could not finish. The objects on the
+# old volume stay unavailable until a run finishes, and this upgrade runs it again.
+if [ "$(read_env_value OBJECTSTORAGE_MERGED)" = "failed" ]; then
+  echo ""
+  echo "⚠️  The last upgrade could not finish moving data off the old objectstorage-data volume."
+  echo "   Exports, uploaded media, source maps and AI blobs from before that upgrade are"
+  echo "   unavailable until it finishes. This upgrade runs it again. To run it by hand:"
+  echo "     ./posthog/bin/merge-objectstorage-hobby"
+  echo ""
 fi
 
 export POSTHOG_APP_TAG="${POSTHOG_APP_TAG:-latest}"

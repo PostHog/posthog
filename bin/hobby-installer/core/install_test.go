@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -25,4 +26,25 @@ func TestFailedObjectStorageMergeDoesNotFailTheUpgrade(t *testing.T) {
 		return
 	}
 	t.Fatal("no Merge object storage step")
+}
+
+func TestObjectStorageMergeWarningFollowsTheRecordedResult(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		warn bool
+	}{
+		{"OBJECTSTORAGE_MERGED=failed\n", true},
+		{"OBJECTSTORAGE_MERGED=done\n", false},
+		{"DOMAIN=example.com\n", false},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile(".env", []byte(tc.env), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got := GetObjectStorageMergeWarning() != ""; got != tc.warn {
+				t.Fatalf("warning shown = %v, want %v", got, tc.warn)
+			}
+		})
+	}
 }

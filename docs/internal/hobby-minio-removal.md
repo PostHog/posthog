@@ -68,6 +68,7 @@ Hobby now runs only `objectstorage`, and every service signs its requests with t
 - The copy skips objects that already exist, so a failed run continues on the next upgrade. It records `OBJECTSTORAGE_MERGED=done` in `.env` when it finishes, and it never deletes the old volume. It prints the `docker volume rm` command instead.
 - At each start, `objectstorage` also deletes any `anonymous` identity, so none survives from an earlier setup on the volume.
 - The merge runs the copy tool from the `posthog` checkout, because the plugins image an upgrade pulls can be older than the checkout.
+- A merge that fails records `OBJECTSTORAGE_MERGED=failed` in `.env`. While it says so, `bin/upgrade-hobby` and the installer's checks warn that the old objects are still unavailable, and each upgrade runs the merge again.
 - Do not roll back past this change. The old `seaweedfs` server signs with `any`/`any`, and the volume now requires the install's keys, so it cannot read the recordings.
 - Start the stack with `--remove-orphans`, as `bin/upgrade-hobby` and the installer do. A plain `docker compose up -d` leaves the old `seaweedfs-main` container, and Compose then refuses to start `objectstorage` under that name.
 
@@ -121,6 +122,20 @@ Stored objects stay readable.
 Without the keys, Compose refuses to start and reports that `OBJECT_STORAGE_ACCESS_KEY_ID` is missing a value.
 An upgrade that runs `bin/upgrade-hobby` from a checkout older than this change copies the new Compose file before it adds the keys, so that first run stops at `docker-compose pull`.
 Run `bin/upgrade-hobby` again to add the keys and finish the upgrade.
+
+The replay services and cymbal get keys of their own, which `objectstorage` limits to one prefix of the `posthog` bucket:
+
+| Service                                    | Key in `.env`             | Allowed                                                                         |
+| ------------------------------------------ | ------------------------- | ------------------------------------------------------------------------------- |
+| `ingestion-sessionreplay`, `recording-api` | `OBJECT_STORAGE_REPLAY_*` | read, write and list `session_recordings*`                                      |
+| `cymbal`, `cymbal-resolution`              | `OBJECT_STORAGE_CYMBAL_*` | read and write `symbolsets*`, and list the bucket, which cymbal does at startup |
+
+`ingestion-sessionreplay` checks the bucket with `HeadBucket` when it starts.
+SeaweedFS allows that only to a key that can read the whole bucket, so with the replay key it logs `s3_session_batch_writer_healthcheck_error` with a 403 once per start.
+The consumer ignores the result, and recordings are written and played as usual.
+
+The installers and `bin/upgrade-hobby` generate these keys.
+An install whose `.env` lacks them, such as one upgraded by an older upgrade script, signs with the install's keys until the next upgrade adds them.
 
 Tools that used the shared keys against `127.0.0.1:19000` must use the keys in `.env`.
 Use hex only: the keys go through `weed shell`, which splits on spaces.

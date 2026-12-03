@@ -26,12 +26,25 @@ x-hypercache-s3: &hypercache-s3
     AWS_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
     AWS_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
 
-# Session recordings live in the posthog bucket on objectstorage, next to everything else. Every
-# reader and writer signs with the install's keys, because objectstorage rejects any other key.
+# Session recordings live in the posthog bucket on objectstorage, next to everything else.
+# objectstorage rejects every key it did not register. web and worker already hold the install's
+# keys for the rest of the bucket, so they sign recording requests with them too.
 x-recording-storage: &recording-storage
     SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
     SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
     SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+
+# The replay services get a key that objectstorage limits to session_recordings*, so a compromised
+# replay container cannot read exports, uploaded media or symbol sets. An install whose .env does
+# not hold the replay key yet, such as one upgraded by an older upgrade script, falls back to the
+# install's keys. The next upgrade adds the replay key. ingestion-sessionreplay checks the bucket
+# with HeadBucket at startup, and SeaweedFS allows that only to a key that can read the whole
+# bucket. So it logs s3_session_batch_writer_healthcheck_error with a 403 once per start, and the
+# consumer ignores the result and runs.
+x-replay-storage: &replay-storage
+    SESSION_RECORDING_V2_S3_ENDPOINT: http://objectstorage:19000
+    SESSION_RECORDING_V2_S3_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
+    SESSION_RECORDING_V2_S3_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
 
 # Hobby runs one temporal-django-worker, and a worker polls one task queue. The services that
 # start workflows and the worker that runs them collapse every Temporal task queue onto that
@@ -592,7 +605,7 @@ services:
         image: ${NODE_IMAGES_REGISTRY_URL:-ghcr.io/posthog/posthog-node}:${POSTHOG_NODE_TAG:-latest}
         logging: *default-logging
         environment:
-            <<: [*slow-idle-kafka-fetch, *recording-storage]
+            <<: [*slow-idle-kafka-fetch, *replay-storage]
             SESSION_RECORDING_V2_S3_TIMEOUT_MS: 120000
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
         depends_on:
@@ -612,7 +625,7 @@ services:
             # Read side of the session recording V2 blob store. Without these the service falls
             # back to its localhost:8333 default, so every playback request fails with
             # ECONNREFUSED ("We're unable to play this recording").
-            <<: [*slow-idle-kafka-fetch, *recording-storage]
+            <<: [*slow-idle-kafka-fetch, *replay-storage]
             ENCRYPTION_SALT_KEYS: $ENCRYPTION_SALT_KEYS
             # RECORDING_API_JWT_SECRET must resolve to the same value as on the web, worker and
             # temporal-django-worker services. Those services sign a team-scoped token with it, and
@@ -741,6 +754,10 @@ services:
         environment:
             OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
             OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID: ${OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID:-}
+            OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY:-}
+            OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-}
+            OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-}
         entrypoint:
             - /bin/sh
             - -c
@@ -751,10 +768,33 @@ services:
                 done
                 /usr/bin/weed $$BOOTSTRAP -filer &
                 BOOTSTRAP_PID=$$!
+                # A scoped identity exists only while .env holds its own key, and never with the
+                # install's key, which would give it Admin under another name.
+                scoped_commands() {
+                    printf 's3.configure -user=%s -delete -apply\n' "$$1"
+                    if [ -n "$$2" ] && [ "$$2" != "$$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
+                        printf 's3.configure -user=%s -access_key=%s -secret_key=%s -actions=%s -apply\n' "$$1" "$$2" "$$3" "$$4"
+                    fi
+                }
+                scoped_ok() {
+                    SCOPED=$$(echo "s3.configure -user=$$1" | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
+                    if [ -n "$$2" ] && [ "$$2" != "$$OBJECT_STORAGE_ACCESS_KEY_ID" ]; then
+                        [ "$$(echo "$$SCOPED" | grep -c '"accessKey"')" -eq 1 ] \
+                            && echo "$$SCOPED" | grep '"accessKey"' | grep -qF -- "\"$$2\"" \
+                            && ! echo "$$SCOPED" | grep -q '"Admin"'
+                    else
+                        ! echo "$$SCOPED" | grep -q '"accessKey"'
+                    fi
+                }
                 until
-                    printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\ns3.configure -user=anonymous -delete -apply\n' \
-                            "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY" \
-                            | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
+                    {
+                        printf 's3.configure -user=posthog -delete -apply\ns3.configure -access_key=%s -secret_key=%s -user=posthog -actions=Admin -apply\ns3.bucket.create -name posthog\ns3.bucket.create -name ai-blobs\ns3.configure -access_key=object_storage_root_user -user=posthog -delete -apply\ns3.configure -user=anonymous -delete -apply\n' \
+                            "$$OBJECT_STORAGE_ACCESS_KEY_ID" "$$OBJECT_STORAGE_SECRET_ACCESS_KEY"
+                        scoped_commands replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" "$$OBJECT_STORAGE_REPLAY_SECRET_ACCESS_KEY" \
+                            'Read:posthog/session_recordings*,Write:posthog/session_recordings*,List:posthog/session_recordings*'
+                        scoped_commands cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID" "$$OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY" \
+                            'Read:posthog/symbolsets*,Write:posthog/symbolsets*,List:posthog'
+                    } | /usr/bin/weed shell -master=localhost:19001 >/dev/null 2>&1
                     IDENTITY=$$(echo 's3.configure -user=posthog' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                     IDENTITIES=$$(echo 's3.configure' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null || true)
                     echo 's3.bucket.list' | /usr/bin/weed shell -master=localhost:19001 2>/dev/null | grep -q ai-blobs \
@@ -762,7 +802,9 @@ services:
                         && echo "$$IDENTITY" | grep '"accessKey"' | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
                         && ! echo "$$IDENTITY" | grep -q object_storage_root_user \
                         && echo "$$IDENTITIES" | grep -qF -- "\"$$OBJECT_STORAGE_ACCESS_KEY_ID\"" \
-                        && ! echo "$$IDENTITIES" | grep -q '"name": *"anonymous"'
+                        && ! echo "$$IDENTITIES" | grep -q '"name": *"anonymous"' \
+                        && scoped_ok replay "$$OBJECT_STORAGE_REPLAY_ACCESS_KEY_ID" \
+                        && scoped_ok cymbal "$$OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID"
                 do
                     sleep 1
                 done
@@ -1282,8 +1324,11 @@ services:
             KAFKA_HOSTS: 'kafka:9092'
             OBJECT_STORAGE_BUCKET: posthog
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
+            # which cymbal does once at startup. It falls back to the install's keys like the
+            # replay key does.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
             OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             BIND_HOST: '0.0.0.0'
@@ -1326,8 +1371,11 @@ services:
             GRPC_ADDRESS: '0.0.0.0:50061'
             OBJECT_STORAGE_BUCKET: posthog
             # Django stores the symbol sets that posthog-cli uploads on objectstorage.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
+            # objectstorage limits this key to the symbolsets prefix, plus listing the bucket,
+            # which cymbal does once at startup. It falls back to the install's keys like the
+            # replay key does.
+            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_CYMBAL_ACCESS_KEY_ID:-${OBJECT_STORAGE_ACCESS_KEY_ID:?}}
+            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_CYMBAL_SECRET_ACCESS_KEY:-${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}}
             OBJECT_STORAGE_ENDPOINT: 'http://objectstorage:19000'
             OBJECT_STORAGE_FORCE_PATH_STYLE: 'true'
             DATABASE_URL: 'postgres://posthog:posthog@db:5432/posthog'
