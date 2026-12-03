@@ -551,7 +551,7 @@ describe('shared-image publication', () => {
     } finally { diagnostic.mockRestore() }
   })
 
-  test.each(['ordinary', 'seed', 'interrupted copy retry', 'stray tag', 'retry after advancement', 'retry without source', 'unavailable seed', 'missing seed', 'conflict', 'missing historical policy', 'missing fingerprint', 'wrong fingerprint', 'newer seed', 'seed digest from another revision', 'present seed from another revision', 'present seed with historical destination changed'])('bootstrap: %s', async mode => {
+  test.each(['seed', 'interrupted copy retry', 'stray tag', 'retry after advancement', 'retry without source', 'unavailable seed', 'missing seed', 'conflict', 'missing historical policy', 'missing fingerprint', 'wrong fingerprint', 'newer seed', 'seed digest from another revision', 'present seed from another revision', 'present seed with historical destination changed'])('bootstrap: %s', async mode => {
     const entries = tags.get('workers/worker')!
     entries.clear()
     if (mode === 'seed') tags.get('workers/other')!.clear()
@@ -567,7 +567,7 @@ describe('shared-image publication', () => {
       put(POLICY_PATH, policy())
     }
     put('unrelated.txt', 'later build'); commit(); build()
-    if (mode !== 'ordinary') options.bootstrap = {channel: 'posthog-cloud/worker', revision: base, digest: image(base)}
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: base, digest: image(base)}
     if (mode === 'retry after advancement' || mode === 'retry without source') { entries.set(alias(base), image(base)); entries.set(options.alias, options.digest) }
     if (mode === 'retry without source' || mode === 'unavailable seed') external.mockImplementation(async (exe, args, config) => {
       if (mode === 'retry without source' && exe === 'client' && args[2].includes('/posthog-cloud@')) throw new Error('source expired')
@@ -611,7 +611,6 @@ describe('shared-image publication', () => {
     }
     if (mode === 'stray tag') expect(entries.get('latest')).toBe(image(base))
     if (['conflict', 'missing seed', 'unavailable seed'].includes(mode)) expect(result.reason).toContain(mode === 'conflict' ? 'seed digest conflict' : mode === 'missing seed' ? 'seed missing in nonempty destination' : 'seed readback unavailable: Error: seed read failed')
-    if (mode === 'ordinary') expect(result.reason).toContain('empty ordered frontier requires explicit bootstrap')
     if (mode === 'newer seed') expect(result.reason).toContain('seed is newer than the executing revision')
     if (mode === 'wrong fingerprint') expect(result.reason).toContain('must match the reviewed current policy')
     if (mode.startsWith('present seed')) {
@@ -737,12 +736,18 @@ describe('shared-image publication', () => {
   })
 
   test.each([
-    ['is cut off at its deadline', false],
-    ['finishes just after its deadline', true]
-  ])('a seed whose copy %s is blocked at that deadline and gets no receipt', async (_mode, finishes) => {
+    ['a manual', 'is cut off at its deadline', false],
+    ['a manual', 'finishes just after its deadline', true],
+    ['an automatic', 'is cut off at its deadline', false],
+    ['an automatic', 'finishes just after its deadline', true]
+  ])('%s seed whose copy %s is blocked at that deadline and gets no receipt', async (seedKind, _mode, finishes) => {
     for (const entries of tags.values()) entries.clear()
     put('unrelated.txt', 'later build'); commit(); build()
-    options.bootstrap = ['worker', 'other'].map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    const isManual = seedKind === 'a manual'
+    if (isManual) {
+      options.bootstrap = ['worker', 'other'].map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    }
+    const expectedTag = isManual ? alias(base) : options.alias
     Object.assign(options.budgets, {concurrency: 1, channelMs: 10000})
     const copy = latch()
     let copyStartedAt: number | undefined
@@ -764,10 +769,10 @@ describe('shared-image publication', () => {
     copy.release()
     const results = await run
     expect(results).toContainEqual({channel: 'posthog-cloud/worker', decision: 'blocked', reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: channel deadline reached'})
-    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published', tag: alias(base)}))
+    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published', tag: expectedTag}))
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(true)
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
-    expect(tags.get('workers/worker')!.has(alias(base))).toBe(finishes)
+    expect(tags.get('workers/worker')!.has(expectedTag)).toBe(finishes)
   })
 
   test('a receipt that cannot be written blocks its channel and the next seed still runs', async () => {
@@ -1344,5 +1349,250 @@ describe('shared-image publication', () => {
     }
     expect(result).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest', tag: alias(seedRevision), digest: seedDigest})
     expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test.each(['empty destination', 'non-ordered tags'])('automatic first publication seeds a channel without bootstrapPolicyDigest (%s) and then advances normally', async shape => {
+    const before = loadPolicy(policy())
+    delete before.images['posthog-cloud'].channels.worker
+    put(POLICY_PATH, yaml.dump(before))
+    const preChannel = commit()
+    tags.get('workers/other')!.set(alias(preChannel), image(preChannel))
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    if (shape === 'non-ordered tags') {
+      entries.set('latest', image(preChannel))
+      entries.set('r999999999999-ffffff-extra', image(preChannel))
+      untagged.get('workers/worker')!.add(image(preChannel, `https://github.com/${CANONICAL_SOURCE_REPOSITORY}`, 'untagged'))
+    }
+
+    put(POLICY_PATH, policy(['worker/**']))
+    commit()
+    build()
+    const seedRevision = options.revision
+    const seedTag = options.alias
+    const seedDigest = options.digest
+    const firstResults = await publishChannels(options)
+    expect(firstResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest', tag: seedTag, digest: seedDigest}),
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
+    ]))
+    expect(entries.get(seedTag)).toBe(seedDigest)
+    if (shape === 'non-ordered tags') {
+      expect(entries.get('latest')).toBe(image(preChannel))
+      expect(entries.get('r999999999999-ffffff-extra')).toBe(image(preChannel))
+    }
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toEqual({
+      version: 1, sourceRepository: CANONICAL_SOURCE_REPOSITORY, sourceImage: `${options.registry}/${options.repository}`,
+      destination: {registry: options.registry, repository: 'workers/worker'}, policyRevision: seedRevision,
+      policyDigest: policyDigest(['worker/**']), seedRevision, ordinal: Number(seedTag.slice(1, 13)),
+      tag: seedTag, digest: seedDigest, outcome: 'present-at-expected-digest'
+    })
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(false)
+
+    put('unrelated.txt', 'no match')
+    commit()
+    build()
+    const unchangedResults = await publishChannels(options)
+    expect(unchangedResults.find(row => row.channel === 'posthog-cloud/worker')?.decision).toBe('unchanged')
+    expect(entries.has(options.alias)).toBe(false)
+
+    put('worker/run.py', 'matching change')
+    commit()
+    build()
+    const matchingResults = await publishChannels(options)
+    expect(matchingResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'published', outcome: 'present-at-expected-digest', tag: options.alias, digest: options.digest
+    })
+    expect(entries.get(options.alias)).toBe(options.digest)
+
+    put(POLICY_PATH, policy(['worker/**', 'dependency/**']))
+    commit()
+    build()
+    const policyResults = await publishChannels(options)
+    expect(policyResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'published', outcome: 'present-at-expected-digest', tag: options.alias, digest: options.digest
+    })
+    expect(entries.get(options.alias)).toBe(options.digest)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test.each([
+    'wrong revision',
+    'wrong source',
+    'corrupt manifest bytes',
+    'copy absent',
+    'readback mismatch',
+    'receipt write'
+  ])('automatic first publication failure blocks only its channel with no receipt: %s', async mode => {
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    const identityFailure = ['wrong revision', 'wrong source', 'corrupt manifest bytes'].includes(mode)
+    put(identityFailure ? 'unrelated.txt' : 'other/file.py', mode)
+    commit()
+    build()
+    if (mode === 'wrong revision') options.digest = image(base)
+    if (mode === 'wrong source') options.digest = image(options.revision, 'https://example.invalid/wrong')
+    if (mode === 'corrupt manifest bytes') manifests.set(options.digest, JSON.stringify({...JSON.parse(manifests.get(options.digest)!), marker: 'tampered bytes'}))
+    if (mode === 'receipt write') mkdirSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), {recursive: true})
+    if (mode === 'copy absent' || mode === 'readback mismatch') {
+      const outcome = mode === 'copy absent' ? 'absent' : 'integrity-mismatch'
+      external.mockImplementation(async (executable, args, configuration) => {
+        if (executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker') {
+          writeFileSync(configuration.env.GITHUB_OUTPUT ?? '', `outcome=${outcome}\n`)
+          return ''
+        }
+        return invoke(executable, args, configuration)
+      })
+    }
+
+    const results = await publishChannels(options)
+    const workerRow = results.find(row => row.channel === 'posthog-cloud/worker')
+    const otherRow = results.find(row => row.channel === 'posthog-cloud/other')
+    expect(workerRow?.decision).toBe('blocked')
+    if (mode === 'wrong revision') expect(workerRow?.reason).toContain('posthog-cloud/worker: Error: Image revision differs')
+    if (mode === 'wrong source') expect(workerRow?.reason).toContain('posthog-cloud/worker: Error: posthog-cloud: invalid canonical source/revision metadata')
+    if (mode === 'corrupt manifest bytes') expect(workerRow?.reason).toContain('posthog-cloud/worker: Error: Manifest digest mismatch')
+    if (mode === 'copy absent') expect(workerRow).toMatchObject({outcome: 'absent', reason: 'attempt 1 (absent)\nattempt 2 (absent)'})
+    if (mode === 'readback mismatch') expect(workerRow).toMatchObject({outcome: 'integrity-mismatch'})
+    if (mode === 'receipt write') expect(workerRow?.reason).toMatch(/^posthog-cloud\/worker: Error: EISDIR/)
+    expect(otherRow?.decision).toBe(identityFailure ? 'unchanged' : 'published')
+    expect(entries.has(options.alias)).toBe(mode === 'receipt write')
+    if (mode !== 'receipt write') expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual(results)
+  })
+
+  test('force key for an empty destination runs automatic first publication once and writes its receipt', async () => {
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    put('unrelated.txt', 'forced empty')
+    commit()
+    build()
+    options.force = ['posthog-cloud/worker']
+
+    options.digest = image(base)
+    const badResults = await publishChannels(options)
+    expect(badResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'blocked', reason: expect.stringContaining('Image revision differs')
+    })
+    expect(entries.size).toBe(0)
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
+
+    build()
+    external.mockClear()
+    const results = await publishChannels(options)
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest', tag: options.alias, digest: options.digest}),
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
+    ]))
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'helper' && args[1] === 'publish')).toHaveLength(1)
+    expect(entries.get(options.alias)).toBe(options.digest)
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toEqual({
+      version: 1, sourceRepository: CANONICAL_SOURCE_REPOSITORY, sourceImage: `${options.registry}/${options.repository}`,
+      destination: {registry: options.registry, repository: 'workers/worker'}, policyRevision: options.revision,
+      policyDigest: policyDigest(['worker/**']), seedRevision: options.revision, ordinal: Number(options.alias.slice(1, 13)),
+      tag: options.alias, digest: options.digest, outcome: 'present-at-expected-digest'
+    })
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('two builds that both find an empty destination leave both tags and later builds advance from the higher tag', async () => {
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    put('unrelated.txt', 'first build')
+    const first = commit()
+    const firstTag = alias(first)
+    const firstDigest = image(first)
+    put('worker/run.py', 'second build matches worker')
+    const second = commit()
+    const secondTag = alias(second)
+    const secondDigest = image(second)
+
+    const firstRepo = mkdtempSync(path.join(tmpdir(), 'shared-image-first-'))
+    try {
+      execFileSync('git', ['clone', '--quiet', repo, firstRepo], {stdio: ['ignore', 'pipe', 'pipe']})
+      execFileSync('git', ['-C', firstRepo, 'checkout', '--quiet', '--detach', first], {stdio: ['ignore', 'pipe', 'pipe']})
+      const bothListed = latch()
+      let workerListings = 0
+      external.mockImplementation(async (executable, args, configuration) => {
+        if (executable === 'aws' && args[1] === 'list-images' && args[args.indexOf('--repository-name') + 1] === 'workers/worker') {
+          const response = await invoke(executable, args, configuration)
+          workerListings++
+          if (workerListings === 2) bothListed.release()
+          return response
+        }
+        if (executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker') {
+          await bothListed.done
+        }
+        return invoke(executable, args, configuration)
+      })
+
+      const firstOptions: PublisherOptions = {
+        ...options, cwd: firstRepo, revision: first, digest: firstDigest, alias: firstTag,
+        evidence: path.join(firstRepo, 'evidence')
+      }
+      const secondOptions: PublisherOptions = {
+        ...options, revision: second, digest: secondDigest, alias: secondTag
+      }
+      const [firstResults, secondResults] = await Promise.all([publishChannels(firstOptions), publishChannels(secondOptions)])
+      expect(firstResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+        decision: 'published', outcome: 'present-at-expected-digest', tag: firstTag, digest: firstDigest
+      })
+      expect(secondResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+        decision: 'published', outcome: 'present-at-expected-digest', tag: secondTag, digest: secondDigest
+      })
+      expect(entries.get(firstTag)).toBe(firstDigest)
+      expect(entries.get(secondTag)).toBe(secondDigest)
+      expect(JSON.parse(readFileSync(path.join(firstOptions.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toMatchObject({
+        seedRevision: first, tag: firstTag, digest: firstDigest
+      })
+      expect(JSON.parse(readFileSync(path.join(secondOptions.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toMatchObject({
+        seedRevision: second, tag: secondTag, digest: secondDigest
+      })
+    } finally {
+      rmSync(firstRepo, {recursive: true, force: true})
+    }
+
+    external.mockImplementation(invoke)
+    put('unrelated2.txt', 'third build')
+    commit()
+    build()
+    const thirdResults = await publishChannels(options)
+    expect(thirdResults.find(row => row.channel === 'posthog-cloud/worker')?.decision).toBe('unchanged')
+    expect(entries.has(options.alias)).toBe(false)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('re-running an older build against an empty destination seeds that build and the next master build advances from it', async () => {
+    const entries = tags.get('workers/worker')!
+    entries.clear()
+    put('unrelated.txt', 'older build')
+    const older = commit()
+    put('unrelated2.txt', 'master without match')
+    commit()
+
+    git('checkout', '--detach', older)
+    build()
+    const olderTag = options.alias
+    const olderDigest = options.digest
+    const olderResults = await publishChannels(options)
+    expect(olderResults.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'published', outcome: 'present-at-expected-digest', tag: olderTag, digest: olderDigest
+    })
+    expect(entries.get(olderTag)).toBe(olderDigest)
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), 'utf8'))).toMatchObject({
+      seedRevision: older, tag: olderTag, digest: olderDigest, outcome: 'present-at-expected-digest'
+    })
+
+    git('checkout', 'main')
+    build()
+    const masterUnchanged = await publishChannels(options)
+    expect(masterUnchanged.find(row => row.channel === 'posthog-cloud/worker')?.decision).toBe('unchanged')
+    expect(entries.has(options.alias)).toBe(false)
+
+    put('worker/run.py', 'master match')
+    commit()
+    build()
+    const masterPublished = await publishChannels(options)
+    expect(masterPublished.find(row => row.channel === 'posthog-cloud/worker')).toMatchObject({
+      decision: 'published', outcome: 'present-at-expected-digest', tag: options.alias, digest: options.digest
+    })
+    expect(entries.get(options.alias)).toBe(options.digest)
   }, MULTI_PUBLISH_TIMEOUT_MS)
 })
