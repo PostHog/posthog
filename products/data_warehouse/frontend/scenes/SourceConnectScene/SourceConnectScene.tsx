@@ -7,6 +7,7 @@ import { LemonButton, LemonSkeleton, LemonTag, Link, Tooltip } from '@posthog/le
 
 import { LemonBanner } from 'lib/lemon-ui/LemonBanner'
 import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
+import { AuthCardTitle } from 'scenes/authentication/shared/authScene/AuthCardTitle'
 import { AuthSceneCard } from 'scenes/authentication/shared/authScene/AuthScene'
 import { AuthSceneBackdrop } from 'scenes/authentication/shared/authScene/AuthSceneBackdrop'
 import { SceneExport } from 'scenes/sceneTypes'
@@ -14,6 +15,7 @@ import { urls } from 'scenes/urls'
 
 import { SourceFormComponent } from '../../shared/components/forms/SourceForm'
 import { MigrationPrefillConfirm } from '../../shared/components/MigrationPrefillConfirm'
+import { SourceIcon } from '../../shared/components/SourceIcon'
 import { SourceConnectIndex } from './SourceConnectIndex'
 import { sourceConnectSceneLogic } from './sourceConnectSceneLogic'
 
@@ -93,16 +95,23 @@ function SourceConnectForm(): JSX.Element {
                     </LemonButton>
                 </div>
             )}
-            <div>
-                <h1 className="text-xl font-semibold mb-1">Connect {sourceLabel}</h1>
-                {!storedCredential && (
-                    <p className="text-secondary text-sm m-0">
-                        {howToConnect}{' '}
-                        {returnToIndex
-                            ? 'PostHog stores the connection encrypted and creates the source when you save.'
-                            : 'Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone, including the assistant that sent you here.'}
-                    </p>
-                )}
+            <div className="flex flex-col items-center gap-4">
+                <span className="flex items-center justify-center w-14 h-14 rounded-full border border-[color:var(--auth-scene-note-border)] bg-[var(--auth-scene-note-bg)]">
+                    <SourceIcon type={sourceConfig.name} sizePx={36} disableTooltip />
+                </span>
+                <AuthCardTitle
+                    title={`Connect ${sourceLabel}`}
+                    sub={
+                        storedCredential
+                            ? undefined
+                            : `${howToConnect} ${
+                                  returnToIndex
+                                      ? 'PostHog stores the connection encrypted and creates the source when you save.'
+                                      : 'Everything you submit is stored encrypted, kept only until the source is created (at most 24 hours), and never shared with anyone, including the assistant that sent you here.'
+                              }`
+                    }
+                    className="w-full"
+                />
             </div>
             <div>
                 {storedCredential ? (
