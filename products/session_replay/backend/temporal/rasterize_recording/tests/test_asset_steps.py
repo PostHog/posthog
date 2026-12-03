@@ -10,7 +10,7 @@ from temporalio.exceptions import ApplicationError
 from posthog.jwt import PosthogJwtAudience, decode_jwt
 from posthog.session_recordings.recordings.recording_api_jwt import recording_api_signing_keys
 
-from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRender
+from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRender, AssetRenderNotAllowedError
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.session_replay.backend.facade.api import compute_params_fingerprint
 from products.session_replay.backend.facade.contracts import (
@@ -35,7 +35,7 @@ MOCK_SETTINGS.OBJECT_STORAGE_EXPORTS_FOLDER = "exports"
 def reported_events():
     """Keeps the analytics client out of these unit tests, and exposes what would have been reported."""
     with patch(
-        "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.report_asset_render_event"
+        "products.session_replay.backend.temporal.rasterize_recording.activities.asset_steps.report_asset_render_events"
     ) as reporter:
         yield reporter
 
@@ -194,6 +194,13 @@ class TestBuildRasterizationInput:
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             with pytest.raises(ApplicationError, match="no session_recording_id") as excinfo:
                 build_rasterization_input(99)
+        assert excinfo.value.non_retryable
+
+    def test_revoked_authorization_fails_without_retry(self):
+        # A retried render would fail the same way and count against the session's stuck counter.
+        with patch(f"{M}.start_asset_render", side_effect=AssetRenderNotAllowedError("creator is inactive")):
+            with pytest.raises(ApplicationError) as excinfo:
+                build_rasterization_input(42)
         assert excinfo.value.non_retryable
 
     def test_none_export_context_raises(self):
@@ -452,7 +459,9 @@ class TestBuildRasterizationCache:
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             build_rasterization_input(50)
 
-        assert [(call.args[1], call.args[2].get("cached")) for call in reported_events.call_args_list] == [
+        assert [
+            (e.event, e.properties.get("cached")) for call in reported_events.call_args_list for e in call.args[1]
+        ] == [
             ("export started", True),
             ("export succeeded", True),
         ]
@@ -464,7 +473,7 @@ class TestBuildRasterizationCache:
         with patches[0], patches[1], patches[2], patches[3], patches[4]:
             build_rasterization_input(42)
 
-        assert [call.args[1] for call in reported_events.call_args_list] == ["export started"]
+        assert [e.event for call in reported_events.call_args_list for e in call.args[1]] == ["export started"]
 
     def test_cache_miss_when_fingerprint_differs(self):
         asset = _make_asset(
@@ -568,7 +577,10 @@ class TestFinalizeRasterization:
 
         # The activity drops stale connections because it runs in a long-lived worker; here that would
         # close the connection holding the test's transaction open.
-        with patch("products.exports.backend.asset_render.close_old_connections"):
+        with (
+            patch("products.exports.backend.asset_render.close_old_connections"),
+            patch("products.exports.backend.asset_render._report"),
+        ):
             finalize_rasterization(
                 FinalizeRasterizationInput(
                     exported_asset_id=asset.id, result=result, render_fingerprint="abc1234567890def"

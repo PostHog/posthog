@@ -62,6 +62,7 @@ def fail_stuck_video_exports() -> int:
     """
     timeouts = [r.timeout for f in RENDERED_EXPORT_FORMATS if (r := get_asset_renderer(f)) is not None]
     if not timeouts:
+        logger.error("stuck_video_exports_skipped_without_renderer")
         return 0
     cutoff = now() - max(timeouts) - _STUCK_EXPORT_GRACE
     # Cross-team by design: a beat task with no request context, sweeping every team's exports.

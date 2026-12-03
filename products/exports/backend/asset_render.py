@@ -8,7 +8,12 @@ from pydantic import JsonValue
 from posthog.ph_client import ph_background_capture
 
 from products.exports.backend.analytics import capture_export_event
-from products.exports.backend.facade.contracts import RENDERED_EXPORT_FORMATS, AssetRender, AssetRenderNotAllowedError
+from products.exports.backend.facade.contracts import (
+    RENDERED_EXPORT_FORMATS,
+    AssetRender,
+    AssetRenderEvent,
+    AssetRenderNotAllowedError,
+)
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.exports.backend.source_authentication import assert_export_authorization
 from products.exports.backend.tasks.failure_handler import (
@@ -51,8 +56,11 @@ def start_asset_render(asset_id: int) -> AssetRender:
     )
 
 
-def report_asset_render_event(asset_id: int, event: str, properties: dict[str, JsonValue]) -> None:
-    _report(_load(asset_id), event, properties)
+def report_asset_render_events(asset_id: int, events: list[AssetRenderEvent]) -> None:
+    close_old_connections()
+    asset = _load(asset_id)
+    for event in events:
+        _report(asset, event.event, event.properties)
 
 
 def complete_asset_render(
@@ -79,9 +87,8 @@ def complete_asset_render(
         # The URLs a session visited stay on system renders, which the exports API never lists to users.
         if asset.is_system:
             asset.export_context.update(system_export_context_updates)
-        asset.exception = None
-        asset.exception_type = None
-        asset.failure_type = None
+        for failure_field in _FAILURE_FIELDS:
+            setattr(asset, failure_field, None)
         asset.save(update_fields=["content_location", "export_context", *_FAILURE_FIELDS])
 
     _report(asset, "export succeeded", succeeded_properties)

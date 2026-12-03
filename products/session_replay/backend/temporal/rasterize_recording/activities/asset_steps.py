@@ -5,20 +5,21 @@ from datetime import timedelta
 from django.conf import settings
 
 import structlog
+from pydantic import ValidationError
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.session_recordings.recordings.recording_api_jwt import mint_recording_api_token, recording_api_jwt_enabled
 from posthog.storage import object_storage
 
-from products.exports.backend.facade.api import (
+from products.exports.backend.facade.api_renders import (
     complete_asset_render,
     is_valid_session_recording_id,
     record_asset_render_failure,
-    report_asset_render_event,
+    report_asset_render_events,
     start_asset_render,
 )
-from products.exports.backend.facade.contracts import AssetRender, AssetRenderNotAllowedError
+from products.exports.backend.facade.contracts import AssetRender, AssetRenderEvent, AssetRenderNotAllowedError
 from products.session_replay.backend.facade.contracts import (
     RASTERIZE_RENDER_MAX_ATTEMPTS,
     RASTERIZE_RENDER_TIMEOUT,
@@ -100,18 +101,27 @@ def build_rasterization_input(exported_asset_id: int) -> BuildRasterizationResul
         # A cache hit returns straight to the workflow without reaching finalize_rasterization, so
         # this is the only place it can report an outcome. Both events fire so started/succeeded
         # counts stay comparable.
-        report_asset_render_event(asset.asset_id, "export started", {"cached": True})
-        report_asset_render_event(asset.asset_id, "export succeeded", {"cached": True})
+        report_asset_render_events(
+            asset.asset_id,
+            [
+                AssetRenderEvent(event="export started", properties={"cached": True}),
+                AssetRenderEvent(event="export succeeded", properties={"cached": True}),
+            ],
+        )
         return BuildRasterizationResult(cached_output=cached, render_fingerprint=fingerprint)
 
-    report_asset_render_event(
+    report_asset_render_events(
         asset.asset_id,
-        "export started",
-        {
-            "playback_speed": activity_input.playback_speed,
-            "recording_fps": activity_input.recording_fps,
-            "output_format": asset.output_format,
-        },
+        [
+            AssetRenderEvent(
+                event="export started",
+                properties={
+                    "playback_speed": activity_input.playback_speed,
+                    "recording_fps": activity_input.recording_fps,
+                    "output_format": asset.output_format,
+                },
+            )
+        ],
     )
 
     return BuildRasterizationResult(activity_input=activity_input, render_fingerprint=fingerprint)
@@ -141,11 +151,20 @@ def _try_synthesize_cached_output(asset: AssetRender, fingerprint: str) -> Raste
         )
         return None
 
+    try:
+        return _cached_output(asset)
+    except ValidationError:
+        # A malformed cached context is a cache miss, not a reason to fail the render.
+        logger.info("rasterize.cache.export_context_unreadable", asset_id=asset.asset_id)
+        return None
+
+
+def _cached_output(asset: AssetRender) -> RasterizationActivityOutput:
+    ctx = asset.export_context
     raw_periods = ctx.get("inactivity_periods") or []
     inactivity_periods = (
         [InactivityPeriod.model_validate(p) for p in raw_periods] if isinstance(raw_periods, list) else []
     )
-
     return RasterizationActivityOutput.model_validate(
         {
             "s3_uri": f"s3://{settings.OBJECT_STORAGE_BUCKET}/{asset.content_location}",

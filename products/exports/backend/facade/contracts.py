@@ -35,3 +35,11 @@ class AssetRenderRequest:
     team_id: int
     export_context: dict[str, JsonValue]
     workflow_id: str
+
+
+@frozen
+class AssetRenderEvent:
+    """An export lifecycle event a renderer reports, such as "export started"."""
+
+    event: str
+    properties: dict[str, JsonValue]

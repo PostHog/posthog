@@ -205,6 +205,15 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             "session_recording_id"
         )
 
+        if export_format in ExportedAsset.RASTERIZED_FORMATS and get_asset_renderer(export_format) is None:
+            raise ValidationError(
+                {
+                    "export_format": [
+                        "Video export isn't available right now. Try again later, and contact support if it keeps happening."
+                    ]
+                }
+            )
+
         if is_full_video_export:
             # Calculate the start of the current month
             current_time = now()
@@ -362,14 +371,8 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
                     )
 
                 renderer = get_asset_renderer(instance.export_format)
-                if renderer is None:
-                    raise serializers.ValidationError(
-                        {
-                            "export_format": [
-                                "Video export isn't available right now. Try again later, and contact support if it keeps happening."
-                            ]
-                        }
-                    )
+                # validate() rejects a rendered format with no renderer before the asset exists.
+                assert renderer is not None
 
                 logger.info("starting_rasterize_recording_workflow", asset_id=instance.id)
 

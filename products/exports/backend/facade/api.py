@@ -13,7 +13,6 @@ from django.utils.timezone import now
 import structlog
 from asgiref.sync import async_to_sync
 from PIL import Image, UnidentifiedImageError
-from pydantic import JsonValue
 from temporalio.common import WorkflowIDReusePolicy
 
 from posthog.hogql.constants import LimitContext
@@ -26,13 +25,10 @@ from posthog.temporal.exports.workflows import ExportAssetWorkflow, ExportAssetW
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.dashboards.backend.facade import api as dashboards_api
-from products.exports.backend import asset_render
-from products.exports.backend.facade.contracts import AssetRender
 from products.exports.backend.models.exported_asset import (
     DATASET_EXPORT_KIND as DATASET_EXPORT_KIND,
     ExportedAsset,
     get_content_response,
-    is_valid_session_recording_id as _is_valid_session_recording_id,
     save_content as _save_content,
     save_content_from_file as _save_content_from_file,
 )
@@ -460,37 +456,3 @@ def render_png_export(
         asset.save(update_fields=["exception"])
         return asset, None
     return asset, bytes(content)
-
-
-def start_asset_render(asset_id: int) -> AssetRender:
-    """The asset a renderer is about to render, or AssetRenderNotAllowedError when it may no longer be."""
-    return asset_render.start_asset_render(asset_id)
-
-
-def report_asset_render_event(asset_id: int, event: str, properties: dict[str, JsonValue]) -> None:
-    asset_render.report_asset_render_event(asset_id, event, properties)
-
-
-def complete_asset_render(
-    asset_id: int,
-    *,
-    content_location: str,
-    export_context_updates: dict[str, JsonValue],
-    system_export_context_updates: dict[str, JsonValue],
-    succeeded_properties: dict[str, JsonValue],
-) -> None:
-    asset_render.complete_asset_render(
-        asset_id,
-        content_location=content_location,
-        export_context_updates=export_context_updates,
-        system_export_context_updates=system_export_context_updates,
-        succeeded_properties=succeeded_properties,
-    )
-
-
-def record_asset_render_failure(asset_id: int, *, error_code: str, error_message: str) -> None:
-    asset_render.record_asset_render_failure(asset_id, error_code=error_code, error_message=error_message)
-
-
-def is_valid_session_recording_id(session_recording_id: str) -> bool:
-    return _is_valid_session_recording_id(session_recording_id)

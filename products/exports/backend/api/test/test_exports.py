@@ -1709,6 +1709,16 @@ class TestExports(APIBaseTest):
         mock_client.start_workflow.assert_awaited_once()
         mock_client.execute_workflow.assert_not_awaited()
 
+    @patch("products.exports.backend.api.exports.get_asset_renderer", return_value=None)
+    def test_video_export_without_a_renderer_is_rejected_before_the_asset_exists(self, _renderer) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports",
+            {"export_format": "video/mp4", "export_context": {"session_recording_id": "session_abc"}},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(ExportedAsset.objects.filter(team=self.team, export_format="video/mp4").exists())
+
     @patch("products.exports.backend.api.exports.async_to_sync")
     @patch("products.exports.backend.api.exports.async_connect")
     def test_video_export_monthly_limit(self, mock_async_connect, mock_async_to_sync) -> None:
