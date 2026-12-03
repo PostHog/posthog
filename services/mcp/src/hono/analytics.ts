@@ -808,6 +808,7 @@ export async function trackSkillInvoked(state: ResolvedState, invocation: SkillI
                 skill_identifier: `${invocation.source}:${invocation.skill}`,
                 skill_read_kind: invocation.readKind,
                 ...(invocation.path ? { skill_file_path: invocation.path } : {}),
+                ...(invocation.requestedAlias ? { skill_requested_alias: invocation.requestedAlias } : {}),
             },
         })
     } catch {

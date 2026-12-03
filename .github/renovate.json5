@@ -113,6 +113,32 @@
       matchStrings: ['"(?<depName>node|pnpm)": "(?<currentValue>\\d+\\.\\d+\\.\\d+)"'],
       datasourceTemplate: "{{#if (equals depName 'node')}}node-version{{else}}npm{{/if}}",
     },
+    // The next two managers use the docker datasource, so that Renovate also moves a digest that a Dockerfile pins
+    {
+      customType: 'regex',
+      description: 'Update the golang images in the same PR as the Go version that the workflows pin',
+      managerFilePatterns: ['/(^|/)Dockerfile[^/]*$/'],
+      matchStrings: ['golang:(?<currentValue>\\d+\\.\\d+\\.\\d+(?:-[a-z0-9.]+)?)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?'],
+      depNameTemplate: 'go',
+      packageNameTemplate: 'golang',
+      datasourceTemplate: 'docker',
+    },
+    {
+      customType: 'regex',
+      description: 'Update the uv images and installs in the same PR as the uv version that the workflows pin',
+      managerFilePatterns: [
+        '/(^|/)Dockerfile[^/]*$/',
+        '/^products/tasks/backend/logic/services/modal_sandbox\\.py$/',
+        '/^nodejs/tests/scenarios/cloud/host-bootstrap\\.sh$/',
+      ],
+      matchStrings: [
+        'ghcr\\.io/astral-sh/uv:(?<currentValue>\\d+\\.\\d+\\.\\d+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?',
+        'UV_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)',
+      ],
+      depNameTemplate: 'astral-sh/uv',
+      packageNameTemplate: 'ghcr.io/astral-sh/uv',
+      datasourceTemplate: 'docker',
+    },
   ],
   customDatasources: {
     'chrome-for-testing': {
@@ -659,6 +685,8 @@
         '@biomejs/biome',
         // A new release can change a mobile release build
         'eas-cli',
+        // Must match the bun that flox ships, which Renovate cannot update
+        'bun',
         // Must match `requires-python` in `pyproject.toml`
         'python',
         // Must match `rust-version` in the crates and `hog/worker/rust-toolchain.toml`
@@ -666,11 +694,34 @@
       ],
       enabled: false,
     },
-    // A Go minor release is a new language version. Raise this limit to take one
     {
-      matchManagers: ['github-actions'],
+      matchManagers: ['github-actions', 'custom.regex'],
       matchDepNames: ['go'],
-      allowedVersions: '<1.27',
+      // A Go minor release is a new language version. Change the minor version here to take one.
+      // A range fails, because npm semver reads the `-bookworm` in an image tag as a prerelease
+      allowedVersions: '/^1\\.26\\./',
+    },
+    // The sandbox agent builder stays on its own Go minor version
+    {
+      matchFileNames: ['products/tasks/backend/sandbox/images/Dockerfile.sandbox-base'],
+      matchDepNames: ['go'],
+      allowedVersions: '/^1\\.27\\./',
+    },
+    // An image gets a digest only where its Dockerfile already pins one
+    {
+      matchManagers: ['custom.regex'],
+      pinDigests: false,
+    },
+    // The workflow, image and uv install copies of Go and uv move in one PR.
+    // Renovate gets no release dates for the images, so the release age rule does not cover them, and the PR waits for approval.
+    // Approve it once the workflow pins are in it, which happens after their 7-day release age.
+    // It touches Python and Node files, so it needs the label that lets a PR mix merge queue lanes
+    {
+      matchManagers: ['github-actions', 'custom.regex'],
+      matchDepNames: ['go', 'astral-sh/uv'],
+      groupName: 'toolchain',
+      dependencyDashboardApproval: true,
+      addLabels: ['cross-lane-change'],
     },
     // The sandbox images and the Modal slim image rebuild only when this pin changes,
     // so skip the dashboard approval and the weekly schedule, and open the PR as soon as nodesource ships a release

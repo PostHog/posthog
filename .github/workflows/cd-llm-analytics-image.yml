@@ -19,6 +19,8 @@ on:
             # state, so the dispatch below rolls it out too.
             - 'products/aeo/**'
             - 'posthog/temporal/common/**'
+            - 'common/log-scrubbing/credentials.txt'
+            - 'posthog/helpers/url_scrubbing.py'
             - 'posthog/management/commands/start_temporal_worker.py'
             - 'products/*/backend/facade/temporal.py'
             - 'posthog/clickhouse/migrations/**'
@@ -39,6 +41,8 @@ on:
             # state, so the dispatch below rolls it out too.
             - 'products/aeo/**'
             - 'posthog/temporal/common/**'
+            - 'common/log-scrubbing/credentials.txt'
+            - 'posthog/helpers/url_scrubbing.py'
             - 'posthog/management/commands/start_temporal_worker.py'
             - 'products/*/backend/facade/temporal.py'
             - 'posthog/clickhouse/migrations/**'

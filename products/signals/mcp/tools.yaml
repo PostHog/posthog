@@ -188,6 +188,70 @@ tools:
                 description: Always `@me`. The tool changes the settings of the authenticated user and ignores other values.
                 default: '@me'
         hooks: signals/inboxMySettingsHooks
+    inbox-project-settings-get:
+        operation: signals_config_list
+        enabled: true
+        scopes:
+            - inbox:read
+        title: Get Self-driving project settings
+        description: >
+            Read every Self-driving setting of the current project. Automatic pull requests: `autostart_enabled`,
+            `default_autostart_priority`, `autostart_base_branches`, `default_open_pull_request_ready`,
+            `pull_request_label_enabled`, `pull_request_label` and `implementation_repositories`. Daily report limit:
+            `max_reports_per_day`, with `reports_generated_today` and `daily_report_limit_reached`. Report auto-close:
+            `auto_close_inactive_reports_after_days`. Anomaly scoring: `anomaly_scoring_enabled` and
+            `anomaly_scoring_available`. The team Slack channel: `default_slack_notification_channel`,
+            `default_slack_notification_min_priority` and `default_slack_notification_integration`. Tracker issues:
+            `issue_tracking_integration` and `issue_tracking_config`. Comments on GitHub issues:
+            `github_issue_writeback_enabled`. Steering instructions: `research_instructions`,
+            `implementation_instructions` and `scout_instructions`. Default custom sandbox images:
+            `scout_custom_image_id`, `research_custom_image_id` and `implementation_custom_image_id`. These are the
+            project defaults. A person's own overrides are in inbox-my-settings-get.
+    inbox-project-settings-update:
+        operation: signals_config_create
+        enabled: true
+        scopes:
+            - inbox:write
+            - task:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Update Self-driving project settings
+        description: >
+            Change Self-driving settings of the current project, for example "open pull requests only for P1 or higher"
+            (`default_autostart_priority: P1`), "stop opening pull requests automatically" (`autostart_enabled: false`)
+            or "allow at most 10 new reports a day" (`max_reports_per_day: 10`). This is a partial update: only the
+            fields you send change, and the other fields keep their values. Read inbox-project-settings-get first,
+            confirm the change with the user, and check the settings this tool returns. The settings apply to the whole
+            project. To change only one person's overrides, use inbox-my-settings-update. `autostart_enabled` and
+            `default_autostart_priority` interact: on a project that never set `autostart_enabled`, setting it also
+            stores P2 as the threshold, and choosing P4 also sets `autostart_enabled` to true.
+            `auto_close_inactive_reports_after_days` accepts only 0, which keeps inactive reports open, or one of the
+            windows its field description lists. Send steering instructions as the full replacement text, not a diff.
+            Task agents cannot change steering instructions or implementation repositories. When the API refuses a
+            change, tell the user its message, which says what is missing. Default custom sandbox images can only be
+            changed in the app.
+        include_params:
+            - autostart_enabled
+            - default_autostart_priority
+            - autostart_base_branches
+            - default_open_pull_request_ready
+            - pull_request_label_enabled
+            - pull_request_label
+            - github_issue_writeback_enabled
+            - implementation_repositories
+            - max_reports_per_day
+            - auto_close_inactive_reports_after_days
+            - anomaly_scoring_enabled
+            - default_slack_notification_channel
+            - default_slack_notification_min_priority
+            - default_slack_notification_integration
+            - issue_tracking_integration
+            - issue_tracking_config
+            - research_instructions
+            - implementation_instructions
+            - scout_instructions
     inbox-ranking-outcomes-list:
         operation: signals_reports_ranking_outcomes_list
         enabled: true
@@ -1370,6 +1434,16 @@ tools:
             Enabling records who flipped it on and is activity-logged, since running a scout drives spend.
         exclude_params:
             - max_messages_per_day
+        param_overrides:
+            spend_limit_usd:
+                description: Most this scout may spend per window, in USD. Null means no limit. One run can go over it.
+            spend_limit_window:
+                description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
+            lifecycle_locked:
+                description:
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     scout-create:
         operation: signals_scout_create
         enabled: true
@@ -2331,6 +2405,16 @@ tools:
             Call scout-config-update directly with the same arguments.'
         exclude_params:
             - max_messages_per_day
+        param_overrides:
+            spend_limit_usd:
+                description: Most this scout may spend per window, in USD. Null means no limit. One run can go over it.
+            spend_limit_window:
+                description: Rolling window for `spend_limit_usd`. Set both fields, or set both to null.
+            lifecycle_locked:
+                description:
+                    Opt-in guard, off by default. On, only the scout's acting user or a project admin may pause, resume,
+                    delete, switch to dry run, change the spend limit, or change this flag. It never stops an automatic
+                    pause.
     signals-scout-edit-report:
         operation: signals_scout_edit_report
         enabled: true

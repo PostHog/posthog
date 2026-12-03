@@ -154,6 +154,28 @@ class TestFanout:
         assert result.rows == [{"sessionId": "sess_1", "pageId": 1, "method": "Page.navigate"}]
         assert result.urls[1] == f"{BROWSERBASE_BASE_URL}/sessions/sess_1/logs"
 
+    @parameterized.expand(
+        [
+            ("session_logs", None, {"pageId": 1, "method": "Page.navigate", "timestamp": 1}),
+            ("downloads", "downloads", {"id": "download_1", "createdAt": "2026-01-01T00:00:00Z"}),
+        ]
+    )
+    def test_session_fanout_skips_expired_sessions(
+        self, endpoint: str, data_selector: str | None, row: dict[str, Any]
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json=[{"id": "sess_1"}, {"id": "sess_expired"}, {"id": "sess_2"}]),
+                ScriptedResponse(json={data_selector: [dict(row)], "total": 1} if data_selector else [dict(row)]),
+                ScriptedResponse(status=410, body=b"Gone"),
+                ScriptedResponse(json={data_selector: [dict(row)], "total": 1} if data_selector else [dict(row)]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**row, "sessionId": "sess_1"}, {**row, "sessionId": "sess_2"}]
+
     def test_agent_run_messages_fetch_every_message_of_each_run(self) -> None:
         # Without `all`, the API returns only the first 20 messages of a run. Message ids are only
         # unique within a run, so each row must carry the run id for its key.

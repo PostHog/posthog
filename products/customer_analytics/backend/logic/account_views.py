@@ -1,6 +1,5 @@
 import re
 import json
-from collections import Counter
 from collections.abc import Callable, Mapping
 from functools import cache, cached_property
 from time import monotonic
@@ -55,7 +54,6 @@ ACCOUNT_VIEW_ALLOWED_PROPS = {"config", "nodeId", "span", "title"}
 ACCOUNT_VIEW_COMPONENT_TITLE_MAX_LENGTH = 400
 ACCOUNT_VIEW_CONFIG_MAX_BYTES = 16_384
 ACCOUNT_VIEW_MAX_COMPONENTS = 50
-ACCOUNT_VIEW_COMPONENT_LIMITS = {"SqlQuery": 10}
 ACCOUNT_VIEW_SQL_VALIDATION_SECONDS = 5
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_RULES = 20
 ACCOUNT_VIEW_SQL_MAX_FORMATTING_BYTECODE = 256
@@ -504,12 +502,6 @@ def validate_account_view_content(content: dict[str, Any]) -> tuple[dict[str, An
         raise InvalidAccountViewContent(["Add at least one component."])
     if len(components) > ACCOUNT_VIEW_MAX_COMPONENTS:
         raise InvalidAccountViewContent([f"Account views support up to {ACCOUNT_VIEW_MAX_COMPONENTS} components."])
-    component_counts = Counter(component.tag_name for component in components)
-    for tag_name, limit in ACCOUNT_VIEW_COMPONENT_LIMITS.items():
-        if component_counts[tag_name] > limit:
-            raise InvalidAccountViewContent(
-                [f"Account views support up to {limit} {ACCOUNT_VIEW_COMPONENT_LABELS[tag_name]} components."]
-            )
 
     errors: list[str] = []
     node_ids: set[str] = set()

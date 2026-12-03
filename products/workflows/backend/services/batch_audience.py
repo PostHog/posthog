@@ -9,6 +9,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
 from posthog.hogql.parser import parse_expr
 from posthog.hogql.property import property_to_expr
+from posthog.hogql.property_metadata import get_restricted_query_properties
 from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.restricted_properties import key_read_overlaps_restriction
 
@@ -37,10 +38,15 @@ SUPPORTED_DEDUPE_KEYS = (EMAIL_DEDUPE_KEY,)
 
 def can_read_email(user: Optional[User], team_id: int) -> bool:
     """Email dedupe and the audience cards both group people by email, so they need to read it."""
-    restrictions = access_control_api.get_restricted_properties_with_group_type_index_for_team(
-        user=user, team_id=team_id
+    restrictions = (
+        get_restricted_query_properties(team_id=team_id, user=user)
+        if user is not None
+        else access_control_api.get_restricted_properties_with_group_type_index_for_team(user=None, team_id=team_id)
     )
-    return EMAIL_DEDUPE_KEY not in access_control_api.split_restricted_property_names(restrictions).person
+    return (
+        restrictions is not None
+        and EMAIL_DEDUPE_KEY not in access_control_api.split_restricted_property_names(restrictions).person
+    )
 
 
 def person_audience_page_size() -> int:
