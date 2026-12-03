@@ -1,8 +1,4 @@
-"""AST rewriter that transforms `properties.$ai_*` field references to dedicated `ai_events` column names.
-
-Follows the `ExprTransformer` / `CloningVisitor` pattern from
-`posthog/hogql/transforms/preaggregated_table_transformation.py`.
-"""
+"""AST rewriter that transforms `properties.$ai_*` field references to dedicated `ai_events` column names."""
 
 from posthog.hogql import ast
 from posthog.hogql.database.schema.ai_events import AI_PROPERTY_TO_COLUMN

@@ -2,6 +2,7 @@ name: Duplication lint
 
 on:
     pull_request:
+        types: [opened, synchronize, reopened, ready_for_review]
         paths:
             - '**.py'
             - '**.ts'
@@ -24,7 +25,11 @@ permissions:
 jobs:
     duplication:
         name: Duplication lint
-        if: github.event_name != 'pull_request' || !startsWith(github.head_ref, 'trunk-merge/')
+        if: >-
+            github.event_name != 'pull_request' || (
+            !startsWith(github.head_ref, 'trunk-merge/') &&
+            (github.event.pull_request.draft != true || !contains(github.event.pull_request.labels.*.name, 'no-ci'))
+            )
         runs-on: depot-ubuntu-24.04
         timeout-minutes: 10
         steps:

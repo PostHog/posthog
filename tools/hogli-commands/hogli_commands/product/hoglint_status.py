@@ -29,16 +29,20 @@ class IsolatedPasses:
     exists: bool
 
     @staticmethod
-    def read(repo_root: Path) -> IsolatedPasses:
-        ledger = repo_root / LEDGER_FILE
-        if not ledger.is_file():
-            return IsolatedPasses(frozenset(), exists=False)
+    def parse(text: str) -> IsolatedPasses:
         products: set[str] = set()
-        for line in ledger.read_text().splitlines():
+        for line in text.splitlines():
             columns = line.split("\t")
             if len(columns) >= 2 and columns[0] == ISOLATED_LEVEL_RULE:
                 products.add(columns[1])
         return IsolatedPasses(frozenset(products), exists=True)
+
+    @staticmethod
+    def read(repo_root: Path) -> IsolatedPasses:
+        ledger = repo_root / LEDGER_FILE
+        if not ledger.is_file():
+            return IsolatedPasses(frozenset(), exists=False)
+        return IsolatedPasses.parse(ledger.read_text())
 
 
 @dataclass(frozen=True)

@@ -7,6 +7,7 @@ team's Slack credentials directly.
 """
 
 import asyncio
+from collections import defaultdict
 from datetime import datetime
 from typing import Any, Protocol, cast
 from uuid import UUID
@@ -14,7 +15,7 @@ from uuid import UUID
 from django.conf import settings
 from django.db import transaction
 from django.db.models import CharField, Exists, F, OuterRef, Prefetch, Q, QuerySet, Subquery
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, Lower
 
 import structlog
 from slack_sdk.errors import SlackApiError
@@ -55,6 +56,7 @@ from products.conversations.backend.models import (
     EmailThreadParticipant,
     EmailThreadParticipantKind,
     Status,
+    TeamConversationsSlackConfig,
     Ticket,
 )
 from products.conversations.backend.models.constants import WORKFLOW_AUTHOR_TYPE, Channel
@@ -296,6 +298,26 @@ def sync_google_account_email_backfill_batch(
     except GmailSyncError as error:
         raise GoogleAccountEmailSyncError(str(error)) from error
     return GoogleAccountEmailBackfillBatch(next_page_token=next_page_token, fetched=fetched)
+
+
+def slack_thread_is_ticket_thread(
+    *, organization_id: str, slack_workspace_id: str, slack_channel_id: str, slack_thread_ts: str
+) -> bool:
+    """Whether a support ticket owns this Slack thread, a deleted one included.
+
+    Looks in the organization's projects and in the project whose support bot is on the Slack workspace,
+    since two organizations can share one workspace. Callers that post internal content into a thread use
+    this to keep it away from the customer the ticket talks to.
+    """
+    team_ids = {
+        *Team.objects.filter(organization_id=organization_id).values_list("id", flat=True),
+        *TeamConversationsSlackConfig.objects.filter(slack_team_id=slack_workspace_id).values_list(
+            "team_id", flat=True
+        ),
+    }
+    return Ticket.all_objects.filter(
+        team_id__in=team_ids, slack_channel_id=slack_channel_id, slack_thread_ts=slack_thread_ts
+    ).exists()
 
 
 def list_support_bot_channels(team_id: int, *, members_only: bool = False) -> list[SupportChannel]:
@@ -1019,7 +1041,9 @@ def _email_message_summary(
     )
 
 
-def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSummary:
+def _account_email_thread_summary(
+    thread: EmailThread, sender_names_by_email: dict[str, str]
+) -> AccountEmailThreadSummary:
     prefetched_thread = cast(_EmailThreadWithFacadePrefetch, thread)
     participants = [
         _email_thread_participant_summary(participant) for participant in prefetched_thread.facade_participants
@@ -1049,6 +1073,14 @@ def _account_email_thread_summary(thread: EmailThread) -> AccountEmailThreadSumm
         last_message=last_message,
         message_count=thread.message_count,
         participants=participants,
+        senders=[
+            participant_by_email.get(email)
+            # Gmail ingestion never stores the mailbox owner as a participant.
+            or EmailThreadParticipantSummary(
+                email=email, display_name=name, kind=EmailThreadParticipantKind.INTERNAL, person_id=None
+            )
+            for email, name in sorted(sender_names_by_email.items())
+        ],
     )
 
 
@@ -1083,7 +1115,26 @@ def list_account_email_threads(
         .order_by(F("last_message_at").desc(nulls_last=True), "-id")
     )
     count = threads.count()
-    return [_account_email_thread_summary(thread) for thread in threads[offset : offset + limit]], count
+    page = list(threads[offset : offset + limit])
+    sender_names_by_thread = _list_email_thread_sender_names(team_id, [thread.id for thread in page])
+    return [_account_email_thread_summary(thread, sender_names_by_thread[thread.id]) for thread in page], count
+
+
+def _list_email_thread_sender_names(team_id: int, thread_ids: list[UUID]) -> defaultdict[UUID, dict[str, str]]:
+    sender_names_by_thread: defaultdict[UUID, dict[str, str]] = defaultdict(dict)
+    senders = (
+        EmailThreadMessage.objects.for_team(team_id)
+        .filter(thread_id__in=thread_ids)
+        .annotate(normalized_sender_email=Lower("sender_email"))
+        .order_by()
+        .values_list("thread_id", "normalized_sender_email", "sender_name")
+        .distinct()
+    )
+    for thread_id, sender_email, sender_name in senders:
+        sender_names = sender_names_by_thread[thread_id]
+        if sender_name or sender_email not in sender_names:
+            sender_names[sender_email] = sender_name or sender_email
+    return sender_names_by_thread
 
 
 def _email_thread_addresses(value: object) -> list[EmailThreadAddress]:

@@ -15,6 +15,7 @@ from uuid import UUID
 from pydantic import JsonValue
 from pydantic.dataclasses import dataclass
 
+from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
 from products.access_control.backend.facade.contracts import ObjectAccessRef
@@ -294,6 +295,7 @@ class DashboardTemplateWriteRejected(ValueError):
 class DashboardTemplateCreator:
     """The user fields a template response shows for its creator."""
 
+    type: UserType
     id: int
     uuid: UUID
     distinct_id: str | None
@@ -659,6 +661,10 @@ MAX_BOARD_SPEC_BYTES = 1_000_000
 
 class BoardNotFound(Exception):
     """No live board in this team has the uid."""
+
+
+class BoardUidTaken(Exception):
+    """A live board already holds the uid of the deleted board being brought back."""
 
 
 class BoardSpecInvalid(Exception):

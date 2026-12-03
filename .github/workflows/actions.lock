@@ -35,6 +35,16 @@ workflows:
         - 'depot/setup-action@v1.7.2'
         - 'docker/login-action@v4.8.0'
         - 'docker/setup-buildx-action@v4.4.1'
+    '.github/workflows/cd-aeo-image.yml':
+        - 'actions/checkout@v6.0.2'
+        - 'actions/create-github-app-token@v3.1.1'
+        - 'aws-actions/amazon-ecr-login@v2.1.2'
+        - 'aws-actions/configure-aws-credentials@v6.1.0'
+        - 'depot/build-push-action@v1.17.0'
+        - 'depot/setup-action@v1.7.1'
+        - 'docker/metadata-action@v6.0.0'
+        - 'peter-evans/repository-dispatch@v4.0.1'
+        - 'posthog/.github@main'
     '.github/workflows/cd-llm-analytics-image.yml':
         - 'actions/checkout@v6.1.0'
         - 'actions/create-github-app-token@v3.4.0'
@@ -292,11 +302,21 @@ dependencies:
         commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
         owner_id: 44036562
         repo_id: 215566462
+    'actions/checkout@v6.0.2':
+        ref: 'v6.0.2'
+        commit: 'sha1-de0fac2e4500dabe0009e67214ff5f5447ce83dd'
+        owner_id: 44036562
+        repo_id: 197814629
     'actions/checkout@v6.1.0':
         ref: 'v6.1.0'
         commit: 'sha1-d23441a48e516b6c34aea4fa41551a30e30af803'
         owner_id: 44036562
         repo_id: 197814629
+    'actions/create-github-app-token@v3.1.1':
+        ref: 'v3.1.1'
+        commit: 'sha1-1b10c78c7865c340bc4f6099eb2f838309f1e8c3'
+        owner_id: 44036562
+        repo_id: 642580244
     'actions/create-github-app-token@v3.4.0':
         ref: 'v3.4.0'
         commit: 'sha1-f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc'
@@ -342,6 +362,11 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
+    'aws-actions/amazon-ecr-login@v2.1.2':
+        ref: 'v2.1.2'
+        commit: 'sha1-f2e9fc6c2b355c1890b65e6f6f0e2ac3e6e22f78'
+        owner_id: 57468012
+        repo_id: 220389860
     'aws-actions/amazon-ecr-login@v2.2.0':
         ref: 'v2.2.0'
         commit: 'sha1-7290e214a610b32bc0eef81748948b6d466a8783'
@@ -350,6 +375,11 @@ dependencies:
     'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd':
         ref: 'v6.3.0'
         commit: 'sha1-e1253824e5c10ff9df46874f81ed3ec929e19cfd'
+        owner_id: 57468012
+        repo_id: 220391287
+    'aws-actions/configure-aws-credentials@v6.1.0':
+        ref: 'v6.1.0'
+        commit: 'sha1-ec61189d14ec14c8efccab744f656cffd0e33f37'
         owner_id: 57468012
         repo_id: 220391287
     'aws-actions/configure-aws-credentials@v6.3.0':
@@ -371,11 +401,21 @@ dependencies:
             - 'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
             - 'aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd'
             - 'google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093'
+    'depot/build-push-action@v1.17.0':
+        ref: 'v1.17.0'
+        commit: 'sha1-5f3b3c2e5a00f0093de47f657aeaefcedff27d18'
+        owner_id: 68166601
+        repo_id: 496245433
     'depot/build-push-action@v1.19.0':
         ref: 'v1.19.0'
         commit: 'sha1-0f27be7c41d76663a98518dfe68f1c46582242c4'
         owner_id: 68166601
         repo_id: 496245433
+    'depot/setup-action@v1.7.1':
+        ref: 'v1.7.1'
+        commit: 'sha1-15c09a5f77a0840ad4bce955686522a257853461'
+        owner_id: 68166601
+        repo_id: 471762060
     'depot/setup-action@v1.7.2':
         ref: 'v1.7.2'
         commit: 'sha1-91bc8495a33ebfc504ffc89e5674379ccf23c29c'
@@ -387,6 +427,11 @@ dependencies:
         owner_id: 5429470
         repo_id: 287743349
     'docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf':
+        ref: 'v6.0.0'
+        commit: 'sha1-030e881283bb7a6894de51c315a6bfe6a94e05cf'
+        owner_id: 5429470
+        repo_id: 306769011
+    'docker/metadata-action@v6.0.0':
         ref: 'v6.0.0'
         commit: 'sha1-030e881283bb7a6894de51c315a6bfe6a94e05cf'
         owner_id: 5429470

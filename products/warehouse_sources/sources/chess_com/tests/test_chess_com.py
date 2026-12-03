@@ -328,6 +328,37 @@ class TestChessCom:
                     },
                 ],
             ),
+            (
+                "clubs",
+                "/clubs",
+                {
+                    "clubs": [
+                        {
+                            "@id": "https://www.chess.com/club/ada-club",
+                            "name": "Ada Club",
+                            "last_activity": 1791288000,
+                            "icon": "https://images.example.com/ada-club.png",
+                            "url": "https://www.chess.com/club/ada-club",
+                            "joined": 1389043258,
+                        },
+                        {"@id": f"{API}/club/ada-club/", "name": "Ada Club", "joined": 1389043258},
+                        {"url": "https://www.chess.com/club/grace-club", "name": "Grace Club"},
+                        {"name": "Club with no link"},
+                    ]
+                },
+                [
+                    {
+                        "club_key": opaque_key(TEAM_ID, f"{API}/club/ada-club"),
+                        "joined_at": datetime.fromtimestamp(1389043258, tz=UTC),
+                        "last_activity_at": datetime.fromtimestamp(1791288000, tz=UTC),
+                    },
+                    {
+                        "club_key": opaque_key(TEAM_ID, f"{API}/club/grace-club"),
+                        "joined_at": None,
+                        "last_activity_at": None,
+                    },
+                ],
+            ),
         ]
     )
     def test_player_tables_hold_one_row_per_entry_with_no_name_or_link(

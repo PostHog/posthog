@@ -44,6 +44,12 @@ export const ConversationsTicketsListParams = () => zod.object({
 export const conversationsTicketsListQueryLimitMax = 1000
 
 export const ConversationsTicketsListQueryParams = () => zod.object({
+    ai_handoff: zod
+        .string()
+        .optional()
+        .describe(
+            'Return only tickets the AI agent has handed to a teammate: the AI run is finished, the ticket is new or open, and no teammate has replied publicly since the run. Accepts a single reason or a comma-separated list. Valid values: `reply_ready`, `question_ready`, `needs_answer`.'
+        ),
     ai_triage_result: zod
         .string()
         .optional()
@@ -178,6 +184,8 @@ export const ConversationsTicketsPartialUpdateParams = () => zod.object({
         ),
 })
 
+export const conversationsTicketsPartialUpdateBodyTagsItemMax = 255
+
 export const ConversationsTicketsPartialUpdateBody = () => zod
     .object({
         status: zod
@@ -223,10 +231,17 @@ export const ConversationsTicketsPartialUpdateBody = () => zod
             .nullish()
             .describe('Time to reopen the ticket. Pass null to reopen it now.'),
         tags: zod
-            .array(zod.string())
+            .array(zod.string().max(conversationsTicketsPartialUpdateBodyTagsItemMax))
             .optional()
             .describe(
-                "Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags."
+                "Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags."
+            ),
+        tags_mode: zod
+            .enum(['add', 'remove', 'set'])
+            .describe('\* `add` - add\n\* `remove` - remove\n\* `set` - set')
+            .optional()
+            .describe(
+                "How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.\n\n\* `add` - add\n\* `remove` - remove\n\* `set` - set"
             ),
     })
     .describe('Fields accepted when updating a ticket.')

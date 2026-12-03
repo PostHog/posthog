@@ -377,6 +377,8 @@ export const signalsConfigCreateBodyImplementationRepositoriesItemMax = 255
 
 export const signalsConfigCreateBodyImplementationRepositoriesMax = 20
 
+export const signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin = 0
+
 export const SignalsConfigCreateBody = () => zod.object({
     autostart_enabled: zod
         .boolean()
@@ -518,6 +520,13 @@ export const SignalsConfigCreateBody = () => zod.object({
         .optional()
         .describe(
             "Whether anomaly scoring runs while the Product analytics source (analytics \/ anomaly_investigation) is on. Scoring checks this project's active trends insights for anomalies and writes the results as $anomaly_score events, which are not billed. True by default. False stops new scores and keeps alert signals; events written before stay. Turning the source off stops scoring whatever this value is, and turning the source on again keeps this value. Turning it on does not enroll a project that anomaly_scoring_available reports as not covered."
+        ),
+    auto_close_inactive_reports_after_days: zod
+        .number()
+        .min(signalsConfigCreateBodyAutoCloseInactiveReportsAfterDaysMin)
+        .optional()
+        .describe(
+            'Days without activity after which PostHog closes an inbox report. 0 keeps inactive reports open. Accepted values: 0, 14. A report counts as active when a signal joined it, an agent or a person added to its work log, a person opened it, or one of its pull requests changed on GitHub. A closed report moves to the dismissed list with the reason `inactive`, and its open pull requests that PostHog opened are closed with a comment, except pull requests from work a person claimed. The report can be restored. A later signal about the same issue starts a new report. Reports written by a person are never closed this way. 14 by default for projects created on or after 2026-12-01, 0 by default for older projects.'
         ),
 })
 
@@ -3149,6 +3158,9 @@ export const signalsScoutConfigUpdateBodyReportActionsMax = 2
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigUpdateBodySpendLimitUsdMin = 0.01
+export const signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax = 100000000
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3379,6 +3391,23 @@ export const SignalsScoutConfigUpdateBody = () => zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        spend_limit_usd: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodySpendLimitUsdMin)
+            .lt(signalsScoutConfigUpdateBodySpendLimitUsdExclusiveMax)
+            .nullish()
+            .describe(
+                'The most this scout may spend in its window, in USD. Null means no limit. The limit is soft: it is checked before each run starts, so one run can take the scout over it. Set it together with `spend_limit_window`, or set both to null.'
+            ),
+        spend_limit_window: zod
+            .union([
+                zod.enum(['day', 'week', 'month']).describe('\* `day` - Day\n\* `week` - Week\n\* `month` - Month'),
+                zod.null(),
+            ])
+            .optional()
+            .describe(
+                'The rolling window `spend_limit_usd` covers: `day` (the last 24 hours), `week` (the last 7 days), or `month` (the last 30 days). Set it together with `spend_limit_usd`, or set both to null.\n\n\* `day` - Day\n\* `week` - Week\n\* `month` - Month'
             ),
         precheck_query: zod
             .string()
@@ -5995,7 +6024,7 @@ export const SignalsScoutScratchpadForgetBody = () => zod
     .describe('Request body for `forget`.')
 
 /**
- * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about them. By default it reports the problems and requests people raise there; pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
+ * Create a scout that reads the messages of the given Slack channels from the data warehouse and files inbox reports about what its goal asks for: problems and requests by default, highlights, unanswered questions, or a custom focus. Pass `instructions` to set what it reports instead. The scout records the Slack source as its owner, and a scheduled run is skipped when none of the channels has a new message.
  * @summary Create a Slack channel scout
  */
 export const SignalsSlackChannelScoutsCreateParams = () => zod.object({
@@ -6012,6 +6041,7 @@ export const signalsSlackChannelScoutsCreateBodyChannelIdsItemMax = 64
 
 export const signalsSlackChannelScoutsCreateBodyChannelIdsMax = 20
 
+export const signalsSlackChannelScoutsCreateBodyGoalDefault = `problems`
 export const signalsSlackChannelScoutsCreateBodySteerMax = 4000
 
 export const signalsSlackChannelScoutsCreateBodyInstructionsMax = 20000
@@ -6031,12 +6061,21 @@ export const SignalsSlackChannelScoutsCreateBody = () => zod.object({
         .min(1)
         .max(signalsSlackChannelScoutsCreateBodyChannelIdsMax)
         .describe('Ids of the channels to read, at most 20. Every channel must already have synced its message table.'),
+    goal: zod
+        .enum(['problems', 'highlights', 'unanswered_questions', 'custom'])
+        .describe(
+            '\* `problems` - Problems and requests\n\* `highlights` - Highlights and announcements\n\* `unanswered_questions` - Unanswered questions\n\* `custom` - Custom'
+        )
+        .default(signalsSlackChannelScoutsCreateBodyGoalDefault)
+        .describe(
+            "What the scout reports. 'problems': bug reports, repeated requests, and complaints. 'highlights': announcements, decisions, and changes people should know about, where one message can be a report. 'unanswered_questions': questions with no reply after 24 hours, grouped by topic. 'custom': only what `steer` describes, so `steer` is required.\n\n\* `problems` - Problems and requests\n\* `highlights` - Highlights and announcements\n\* `unanswered_questions` - Unanswered questions\n\* `custom` - Custom"
+        ),
     steer: zod
         .string()
         .max(signalsSlackChannelScoutsCreateBodySteerMax)
         .optional()
         .describe(
-            'What the scout looks for in the messages, in plain words. Blank uses a default focus on bug reports, repeated requests, and complaints. Ignored when `instructions` is set.'
+            "What the scout looks for in the messages, in plain words. With a preset goal it narrows the goal, and blank uses the goal's default focus. Required when `goal` is 'custom' and `instructions` is blank. Ignored when `instructions` is set."
         ),
     instructions: zod
         .string()

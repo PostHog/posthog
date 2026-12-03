@@ -14,14 +14,15 @@ use arrow_schema::SchemaRef;
 use deltalake::writer::RecordBatchWriter;
 use deltalite_core::errors::Error;
 use deltalite_core::handle::TableHandle;
-use deltalite_core::history::{HistoryUpsertOptions, KeyBucket, LateRows};
 use deltalite_core::limits::{Budget, ProcessLimits};
+use deltalite_core::pkindex::PkIndexMode;
 use deltalite_core::probecache::ProbeCache;
+use deltalite_core::scd2::{KeyBucket, LateRows, Scd2UpsertOptions};
 use deltalite_core::schema::import_column;
 use deltalite_core::table::{open_table, table_exists, MultipartConfig};
 use deltalite_core::upsert::{PruneStrategy, UpsertOptions};
 use pyo3::create_exception;
-use pyo3::exceptions::PyException;
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use serde_json::Value;
@@ -33,6 +34,11 @@ create_exception!(deltalite, DeltaLiteTableNotFoundError, DeltaLiteError);
 create_exception!(deltalite, DeltaLiteUnsupportedTableError, DeltaLiteError);
 create_exception!(deltalite, DeltaLiteSourceTooLargeError, DeltaLiteError);
 create_exception!(deltalite, DeltaLiteTimeoutError, DeltaLiteError);
+
+/// Parse a `pk_index` argument; a bad value is the caller's mistake (`ValueError`).
+fn pk_index_mode(value: &str) -> PyResult<PkIndexMode> {
+    value.parse::<PkIndexMode>().map_err(PyValueError::new_err)
+}
 
 /// Map a core error onto the matching Python exception class.
 fn to_py_err(e: Error) -> PyErr {
@@ -159,6 +165,10 @@ pub struct UpsertStats {
     pub version: i64,
     #[pyo3(get)]
     pub partitions_touched: usize,
+    /// Partitions rewritten only to remove rows whose key moved to another partition
+    /// (`match_across_partitions`).
+    #[pyo3(get)]
+    pub partitions_matched_only: usize,
     #[pyo3(get)]
     pub files_removed: usize,
     #[pyo3(get)]
@@ -201,6 +211,37 @@ pub struct UpsertStats {
     pub relax_ms: u64,
     #[pyo3(get)]
     pub maintenance_ms: u64,
+    #[pyo3(get)]
+    pub files_index_hit: usize,
+    #[pyo3(get)]
+    pub files_index_skipped: usize,
+    #[pyo3(get)]
+    pub files_index_unknown: usize,
+    #[pyo3(get)]
+    pub pk_index_segments_read: usize,
+    #[pyo3(get)]
+    pub pk_index_requests: usize,
+    #[pyo3(get)]
+    pub pk_index_bytes_read: u64,
+    #[pyo3(get)]
+    pub pk_index_read_ms: u64,
+    #[pyo3(get)]
+    pub pk_index_entries_written: usize,
+    #[pyo3(get)]
+    pub pk_index_learned_entries: usize,
+    #[pyo3(get)]
+    pub pk_index_segment_bytes: usize,
+    #[pyo3(get)]
+    pub pk_index_write_ms: u64,
+    #[pyo3(get)]
+    pub pk_index_write_failed: bool,
+    #[pyo3(get)]
+    pub pk_index_shadow_false_negatives: usize,
+    #[pyo3(get)]
+    pub pk_index_shadow_false_positives: usize,
+    /// Why files were probed or written without an index entry, by reason.
+    #[pyo3(get)]
+    pub pk_index_fallbacks: HashMap<String, usize>,
 }
 
 #[pymethods]
@@ -209,7 +250,10 @@ impl UpsertStats {
         format!(
             "UpsertStats(version={}, partitions_touched={}, files_added={}, files_removed={}, \
              files_carried_over={}, files_probed={}, files_probe_cached={}, rows_updated={}, \
-             rows_inserted={}, rows_copied={})",
+             rows_inserted={}, rows_copied={}, files_index_hit={}, files_index_skipped={}, \
+             files_index_unknown={}, pk_index_segments_read={}, pk_index_entries_written={}, \
+             pk_index_learned_entries={}, pk_index_write_failed={}, \
+             pk_index_shadow_false_negatives={})",
             self.version,
             self.partitions_touched,
             self.files_added,
@@ -219,7 +263,19 @@ impl UpsertStats {
             self.files_probe_cached,
             self.rows_updated,
             self.rows_inserted,
-            self.rows_copied
+            self.rows_copied,
+            self.files_index_hit,
+            self.files_index_skipped,
+            self.files_index_unknown,
+            self.pk_index_segments_read,
+            self.pk_index_entries_written,
+            self.pk_index_learned_entries,
+            if self.pk_index_write_failed {
+                "True"
+            } else {
+                "False"
+            },
+            self.pk_index_shadow_false_negatives
         )
     }
 }
@@ -229,6 +285,7 @@ impl From<deltalite_core::upsert::UpsertStats> for UpsertStats {
         Self {
             version: s.version,
             partitions_touched: s.partitions_touched,
+            partitions_matched_only: s.partitions_matched_only,
             files_removed: s.files_removed,
             files_added: s.files_added,
             files_carried_over: s.files_carried_over,
@@ -250,14 +307,33 @@ impl From<deltalite_core::upsert::UpsertStats> for UpsertStats {
             ingest_ms: s.ingest_ms,
             relax_ms: s.relax_ms,
             maintenance_ms: s.maintenance_ms,
+            files_index_hit: s.files_index_hit,
+            files_index_skipped: s.files_index_skipped,
+            files_index_unknown: s.files_index_unknown,
+            pk_index_segments_read: s.pk_index_segments_read,
+            pk_index_requests: s.pk_index_requests,
+            pk_index_bytes_read: s.pk_index_bytes_read,
+            pk_index_read_ms: s.pk_index_read_ms,
+            pk_index_entries_written: s.pk_index_entries_written,
+            pk_index_learned_entries: s.pk_index_learned_entries,
+            pk_index_segment_bytes: s.pk_index_segment_bytes,
+            pk_index_write_ms: s.pk_index_write_ms,
+            pk_index_write_failed: s.pk_index_write_failed,
+            pk_index_shadow_false_negatives: s.pk_index_shadow_false_negatives,
+            pk_index_shadow_false_positives: s.pk_index_shadow_false_positives,
+            pk_index_fallbacks: s
+                .pk_index_fallbacks
+                .into_iter()
+                .map(|(reason, n)| (reason.to_string(), n))
+                .collect(),
         }
     }
 }
 
-/// Counters describing what one `history_upsert` did.
+/// Counters describing what one `scd2_upsert` did.
 #[pyclass(module = "deltalite", skip_from_py_object)]
 #[derive(Clone, Debug, Default)]
-pub struct HistoryUpsertStats {
+pub struct Scd2UpsertStats {
     #[pyo3(get)]
     pub version: i64,
     #[pyo3(get)]
@@ -323,10 +399,10 @@ pub struct HistoryUpsertStats {
 }
 
 #[pymethods]
-impl HistoryUpsertStats {
+impl Scd2UpsertStats {
     fn __repr__(&self) -> String {
         format!(
-            "HistoryUpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
+            "Scd2UpsertStats(version={}, committed={}, rows_in={}, rows_deduped={}, \
              rows_reread={}, rows_backwards={}, rows_late={}, versions_split={}, \
              rows_redelivered={}, versions_opened={}, versions_closed={}, \
              chain_rows_closed={}, files_added={}, files_removed={})",
@@ -348,8 +424,8 @@ impl HistoryUpsertStats {
     }
 }
 
-impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
-    fn from(s: deltalite_core::history::HistoryUpsertStats) -> Self {
+impl From<deltalite_core::scd2::Scd2UpsertStats> for Scd2UpsertStats {
+    fn from(s: deltalite_core::scd2::Scd2UpsertStats) -> Self {
         Self {
             version: s.version,
             committed: s.committed,
@@ -388,7 +464,7 @@ impl From<deltalite_core::history::HistoryUpsertStats> for HistoryUpsertStats {
 
 #[pyclass(module = "deltalite", skip_from_py_object)]
 #[derive(Clone, Debug, Default)]
-pub struct CloseMissingKeysStats {
+pub struct Scd2CloseMissingKeysStats {
     #[pyo3(get)]
     pub version: i64,
     #[pyo3(get)]
@@ -420,10 +496,10 @@ pub struct CloseMissingKeysStats {
 }
 
 #[pymethods]
-impl CloseMissingKeysStats {
+impl Scd2CloseMissingKeysStats {
     fn __repr__(&self) -> String {
         format!(
-            "CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
+            "Scd2CloseMissingKeysStats(version={}, committed={}, source_keys={}, rows_closed={}, \
              files_added={}, files_removed={})",
             self.version,
             self.committed,
@@ -435,8 +511,8 @@ impl CloseMissingKeysStats {
     }
 }
 
-impl From<deltalite_core::history::CloseMissingKeysStats> for CloseMissingKeysStats {
-    fn from(s: deltalite_core::history::CloseMissingKeysStats) -> Self {
+impl From<deltalite_core::scd2::Scd2CloseMissingKeysStats> for Scd2CloseMissingKeysStats {
+    fn from(s: deltalite_core::scd2::Scd2CloseMissingKeysStats) -> Self {
         Self {
             version: s.version,
             committed: s.committed,
@@ -630,6 +706,14 @@ impl DeltaLiteTable {
     ///
     /// `use_probe_cache=False` makes the probe read every candidate file from storage
     /// instead of using the process-wide probe cache (see `set_probe_cache_max_bytes`).
+    ///
+    /// `pk_index` is the persisted primary-key index mode: `"off"` (the default),
+    /// `"write"`, `"shadow"` or `"on"`. `pk_index_read_concurrency` caps the index
+    /// segments read at once.
+    ///
+    /// `match_across_partitions=True` makes the primary key alone the row identity: a
+    /// source row replaces a stored row with the same key in any partition and is
+    /// written to its own partition. It does not support `order_column`.
     #[pyo3(signature = (
         data,
         primary_keys,
@@ -657,6 +741,9 @@ impl DeltaLiteTable {
         read_ahead_row_groups = false,
         use_probe_cache = true,
         order_column = None,
+        pk_index = "off",
+        pk_index_read_concurrency = 16,
+        match_across_partitions = false,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn upsert(
@@ -687,7 +774,11 @@ impl DeltaLiteTable {
         read_ahead_row_groups: bool,
         use_probe_cache: bool,
         order_column: Option<&Bound<'_, PyAny>>,
+        pk_index: &str,
+        pk_index_read_concurrency: usize,
+        match_across_partitions: bool,
     ) -> PyResult<UpsertStats> {
+        let pk_index = pk_index_mode(pk_index)?;
         let order_columns = match order_column {
             Some(c) => column_names(c, "order_column")?,
             None => Vec::new(),
@@ -730,6 +821,9 @@ impl DeltaLiteTable {
             limits: ProcessLimits::global().clone(),
             probe_cache: use_probe_cache.then(|| ProbeCache::global().clone()),
             order_columns,
+            pk_index,
+            pk_index_read_concurrency: pk_index_read_concurrency.max(1),
+            match_across_partitions,
         };
         let multipart = MultipartConfig::resolve(
             multipart_threshold,
@@ -752,8 +846,8 @@ impl DeltaLiteTable {
         Ok(stats)
     }
 
-    /// Apply a batch of versions to an SCD2 history table in one data commit. See the
-    /// README's "History upsert" section for the rules, refusals and knobs.
+    /// Apply a batch of versions to an SCD2 table in one data commit. See the
+    /// README's "SCD2 upsert" section for the rules, refusals and knobs.
     /// `max_parallel_partitions` is accepted and has no effect.
     #[pyo3(signature = (
         data,
@@ -786,7 +880,7 @@ impl DeltaLiteTable {
         skip_unchanged = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn history_upsert(
+    fn scd2_upsert(
         &mut self,
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
@@ -816,7 +910,7 @@ impl DeltaLiteTable {
         late_rows: &str,
         dedupe_column: Option<String>,
         skip_unchanged: Option<Vec<String>>,
-    ) -> PyResult<HistoryUpsertStats> {
+    ) -> PyResult<Scd2UpsertStats> {
         let _ = max_parallel_partitions;
         let order_columns = column_names(order_column, "order_column")?;
         let late_rows = late_rows.parse::<LateRows>().map_err(to_py_err)?;
@@ -824,7 +918,7 @@ impl DeltaLiteTable {
         let (schema, batches) = read_pyarrow(data)?;
         let ingest_ms = ingest_started.elapsed().as_millis() as u64;
 
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns,
             order_columns,
             valid_from_column,
@@ -860,9 +954,9 @@ impl DeltaLiteTable {
         );
         let handle = &mut self.handle;
         let stats = py
-            .detach(|| runtime().block_on(handle.history_upsert(batches, schema, opts, multipart)))
+            .detach(|| runtime().block_on(handle.scd2_upsert(batches, schema, opts, multipart)))
             .map_err(to_py_err)?;
-        let mut stats: HistoryUpsertStats = stats.into();
+        let mut stats: Scd2UpsertStats = stats.into();
         stats.ingest_ms = ingest_ms;
         Ok(stats)
     }
@@ -894,7 +988,7 @@ impl DeltaLiteTable {
         range_get_concurrency = None,
     ))]
     #[allow(clippy::too_many_arguments)]
-    fn close_missing_keys(
+    fn scd2_close_missing_keys(
         &mut self,
         py: Python<'_>,
         source_keys: &Bound<'_, PyAny>,
@@ -920,7 +1014,7 @@ impl DeltaLiteTable {
         multipart_concurrency: Option<usize>,
         range_get_part_size: Option<usize>,
         range_get_concurrency: Option<usize>,
-    ) -> PyResult<CloseMissingKeysStats> {
+    ) -> PyResult<Scd2CloseMissingKeysStats> {
         let bucket = match (bucket, n_buckets) {
             (None, None) => None,
             (Some(bucket), Some(n_buckets)) => Some(KeyBucket { bucket, n_buckets }),
@@ -936,7 +1030,7 @@ impl DeltaLiteTable {
             .call_method1("array", (vec![close_at.clone()],))?;
         let close_at = arrow_array::make_array(ArrayData::from_pyarrow_bound(&close_at)?);
 
-        let opts = HistoryUpsertOptions {
+        let opts = Scd2UpsertOptions {
             key_columns,
             valid_from_column,
             valid_to_column,
@@ -968,8 +1062,9 @@ impl DeltaLiteTable {
         let handle = &mut self.handle;
         let stats = py
             .detach(|| {
-                runtime()
-                    .block_on(handle.close_missing_keys(batches, close_at, bucket, opts, multipart))
+                runtime().block_on(
+                    handle.scd2_close_missing_keys(batches, close_at, bucket, opts, multipart),
+                )
             })
             .map_err(to_py_err)?;
         Ok(stats.into())
@@ -1008,6 +1103,9 @@ impl DeltaLiteTable {
     /// Returns a dict of deltalite stats plus the count keys delta-rs's `optimize` returns
     /// (`numFilesAdded`, `numFilesRemoved`, `partitionsOptimized`, `numBatches`,
     /// `totalConsideredFiles`, `totalFilesSkipped`).
+    ///
+    /// With `primary_keys` and a `pk_index` mode other than `"off"`, every bin writes a
+    /// primary-key index segment for its output files.
     #[pyo3(signature = (
         *,
         target_file_size = None,
@@ -1031,6 +1129,8 @@ impl DeltaLiteTable {
         multipart_concurrency = None,
         range_get_part_size = None,
         range_get_concurrency = None,
+        primary_keys = None,
+        pk_index = "off",
     ))]
     #[allow(clippy::too_many_arguments)]
     fn compact(
@@ -1057,7 +1157,10 @@ impl DeltaLiteTable {
         multipart_concurrency: Option<usize>,
         range_get_part_size: Option<usize>,
         range_get_concurrency: Option<usize>,
+        primary_keys: Option<Vec<String>>,
+        pk_index: &str,
     ) -> PyResult<Py<PyAny>> {
+        let pk_index = pk_index_mode(pk_index)?;
         let opts = deltalite_core::CompactOptions {
             target_file_size,
             max_parallel_bins,
@@ -1080,6 +1183,9 @@ impl DeltaLiteTable {
             }),
             dry_run,
             limits: ProcessLimits::global().clone(),
+            primary_keys: primary_keys.unwrap_or_default(),
+            pk_index,
+            probe_cache: Some(ProbeCache::global().clone()),
         };
         let multipart = MultipartConfig::resolve(
             multipart_threshold,
@@ -1114,6 +1220,9 @@ impl DeltaLiteTable {
         d.set_item("commit_ms", s.commit_ms)?;
         d.set_item("version", s.version)?;
         d.set_item("dry_run", s.dry_run)?;
+        d.set_item("pk_index_segments_written", s.pk_index_segments_written)?;
+        d.set_item("pk_index_entries_written", s.pk_index_entries_written)?;
+        d.set_item("pk_index_write_failures", s.pk_index_write_failures)?;
         // The keys delta-rs's optimize returns, so a caller can log either result alike.
         d.set_item("numFilesAdded", s.files_added)?;
         d.set_item("numFilesRemoved", s.files_removed)?;
@@ -1121,6 +1230,34 @@ impl DeltaLiteTable {
         d.set_item("numBatches", s.batches_read)?;
         d.set_item("totalConsideredFiles", s.files_considered)?;
         d.set_item("totalFilesSkipped", s.files_skipped)?;
+        Ok(d.into_any().unbind())
+    }
+
+    /// Delete the primary-key index segments that no live file names and that are older
+    /// than `min_age_hours`. The age protects a writer between its segment write and its
+    /// commit. `dry_run=True` reports what it would delete.
+    #[pyo3(signature = (min_age_hours = 24.0, dry_run = false))]
+    fn pk_index_gc(
+        &mut self,
+        py: Python<'_>,
+        min_age_hours: f64,
+        dry_run: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let min_age = std::time::Duration::try_from_secs_f64(min_age_hours * 3600.0)
+            .map_err(|e| PyValueError::new_err(format!("invalid min_age_hours: {e}")))?;
+        let handle = &mut self.handle;
+        let s = py
+            .detach(|| runtime().block_on(handle.pk_index_gc(min_age, dry_run)))
+            .map_err(to_py_err)?;
+        let d = PyDict::new(py);
+        d.set_item("listed", s.listed)?;
+        d.set_item("referenced", s.referenced)?;
+        d.set_item("deleted", s.deleted)?;
+        d.set_item("kept_young", s.kept_young)?;
+        d.set_item("kept_unknown", s.kept_unknown)?;
+        d.set_item("bytes_deleted", s.bytes_deleted)?;
+        d.set_item("errors", s.errors)?;
+        d.set_item("dry_run", dry_run)?;
         Ok(d.into_any().unbind())
     }
 
@@ -1237,8 +1374,8 @@ fn deltalite(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(probe_cache_stats, m)?)?;
     m.add_function(wrap_pyfunction!(limits_snapshot, m)?)?;
     m.add_class::<UpsertStats>()?;
-    m.add_class::<HistoryUpsertStats>()?;
-    m.add_class::<CloseMissingKeysStats>()?;
+    m.add_class::<Scd2UpsertStats>()?;
+    m.add_class::<Scd2CloseMissingKeysStats>()?;
     m.add("DeltaLiteError", m.py().get_type::<DeltaLiteError>())?;
     m.add(
         "DeltaLiteCommitConflictError",

@@ -68,7 +68,7 @@ jobs:
                   token: ${{ github.token }}
 
             # The target script runs .github/scripts/hoglint_run.py under `uv run
-            # --no-project` for `hoglint watched --map`: a changed product's importers,
+            # --no-project` for `hoglint watched`: a changed product's importers,
             # whether it is isolated and its watched files. The script pins Hoglint and
             # Django, so no Python project sync is needed. A missing uv widens those
             # products to every backend lane rather than failing the job.
@@ -151,6 +151,7 @@ jobs:
               env:
                   RESOLVED: ${{ steps.changes.outputs.resolved }}
                   LANE_TELEMETRY_FILE: ${{ runner.temp }}/lane-telemetry.json
+                  LANE_CLAIMS_FILE: ${{ runner.temp }}/lane-claims.json
                   # Empty when the determinator was skipped or failed, which the
                   # script reads as every crate. Its own rebuild-all verdict
                   # needs no special case: it fills `crates` with the whole
@@ -192,6 +193,23 @@ jobs:
                       properties="$(node .github/scripts/trunk-lane-telemetry.js < "$RUNNER_TEMP/changed-files.txt")"
                   fi
                   printf 'properties=%s\n' "$properties" >> "$GITHUB_OUTPUT"
+
+            # Every target the PR claimed and the files behind each claim. The event keeps
+            # only 20 targets, so lane contention and a narrower rule are measured from these
+            # files. PR-controlled code writes them, so a reader treats them as data only.
+            - name: Upload lane claims
+              if: ${{ !cancelled() }}
+              continue-on-error: true
+              uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+              with:
+                  name: lane-claims
+                  path: ${{ runner.temp }}/lane-claims.json
+                  # A re-run uploads under the same name. Without this the upload fails with 409,
+                  # and the artifact keeps the first attempt's claims.
+                  overwrite: true
+                  # Unrebased PRs and runs that never reached the script write no file.
+                  if-no-files-found: ignore
+                  retention-days: 90
 
     upload:
         name: Upload impacted targets to Trunk
