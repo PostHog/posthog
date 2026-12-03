@@ -20,12 +20,19 @@ _MODAL_SECRET = "as-modalsecretsecretvalue2"
 _OLD_TOKEN = "phe_oldtokensecretvalue3"
 _NEW_TOKEN = "phe_newtokensecretvalue4"
 _SECRETS = (_MODAL_ID, _MODAL_SECRET, _OLD_TOKEN, _NEW_TOKEN)
-_EXAMPLE = "SANDBOX_PROVIDER=docker\nSANDBOX_MCP_URL=http://host.docker.internal:8787/mcp\n"
+_EXAMPLE_JWT = "-----BEGIN PRIVATE KEY-----\\nZXhhbXBsZQ==\\n-----END PRIVATE KEY-----"
+_EXAMPLE = (
+    "SANDBOX_PROVIDER=docker\nSANDBOX_MCP_URL=http://host.docker.internal:8787/mcp\n"
+    f'SANDBOX_JWT_PRIVATE_KEY="{_EXAMPLE_JWT}"\n'
+)
+_NEW_JWT = "-----BEGIN PRIVATE KEY-----\\nbmV3a2V5\\n-----END PRIVATE KEY-----"
+_MY_JWT = "-----BEGIN PRIVATE KEY-----\\nbXlrZXk=\\n-----END PRIVATE KEY-----"
 _CONFIGURED = (
     f"SANDBOX_PROVIDER=MODAL_DOCKER\nMODAL_TOKEN_ID={_MODAL_ID}\nMODAL_TOKEN_SECRET={_MODAL_SECRET}\n"
     "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\nSANDBOX_AI_GATEWAY_PRODUCTS=*\n"
     f"SANDBOX_AI_GATEWAY_DEV_TOKEN={_OLD_TOKEN}\nSANDBOX_API_URL=https://{_DNS}\n"
     f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\n"
+    f'SANDBOX_JWT_PRIVATE_KEY="{_MY_JWT}"\n'
 )
 
 
@@ -81,6 +88,7 @@ def sandbox(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
     monkeypatch.setattr(setup, "_terminal", lambda: box.terminal)
     monkeypatch.setattr(_shared, "_today", lambda: "20261127")
     monkeypatch.setattr(_shared, "MODAL_TOML_PATH", tmp_path / "modal.toml")
+    monkeypatch.setattr(setup, "_new_jwt_key", lambda: _NEW_JWT)
     for key in (*_shared.LEGACY_KEYS, "SANDBOX_PROVIDER", "SANDBOX_API_URL"):
         monkeypatch.delenv(key, raising=False)
     return box
@@ -261,7 +269,7 @@ def test_new_keys_are_appended_to_env_local_under_a_header(sandbox: Sandbox) -> 
         f"MODAL_TOKEN_ID={setup.MODAL_OP_ITEM}/MODAL_TOKEN_ID\n"
         f"MODAL_TOKEN_SECRET={setup.MODAL_OP_ITEM}/MODAL_TOKEN_SECRET\n"
         "SANDBOX_AI_GATEWAY_URL=https://ai-gateway.us.posthog.com\n"
-        f"SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_API_URL=https://{_DNS}\n"
+        f'SANDBOX_AI_GATEWAY_PRODUCTS=*\nSANDBOX_JWT_PRIVATE_KEY="{_NEW_JWT}"\nSANDBOX_API_URL=https://{_DNS}\n'
         f"SANDBOX_MCP_URL=https://{_DNS}:10000/mcp\nSANDBOX_AI_GATEWAY_DEV_TOKEN={_NEW_TOKEN}\n"
     )
     assert sandbox.minted == [(50.0, 7 * 24 * 60 * 60)]
@@ -504,9 +512,9 @@ def test_plain_dry_run_output_is_stable_and_free_of_ansi(sandbox: Sandbox) -> No
         "           .env · like production\n"
         "  disable  SANDBOX_LLM_GATEWAY_URL      http://localhost:3308 → (commented out)\n"
         "           .env.local · legacy, retired\n"
-        "  7 unchanged (--verbose to show)\n"
+        "  8 unchanged (--verbose to show)\n"
         "\n"
-        "1 to update · 1 to disable · 7 unchanged\n"
+        "1 to update · 1 to disable · 8 unchanged\n"
         "\n"
         "[DRY-RUN] Nothing changed.\n"
     )
@@ -555,6 +563,27 @@ def test_a_modal_toml_token_needs_no_env_keys(sandbox: Sandbox) -> None:
     assert ("MODAL_TOKEN" in result.stdout, "✗" in result.stdout) == (False, False)
 
 
+@pytest.mark.parametrize("current,kept", [(None, False), (_EXAMPLE_JWT, False), (_MY_JWT, True)])
+def test_the_sandbox_jwt_key_is_per_machine(sandbox: Sandbox, current: str | None, kept: bool) -> None:
+    configured = _CONFIGURED.replace(f'SANDBOX_JWT_PRIVATE_KEY="{_MY_JWT}"\n', "")
+    sandbox.write(".env", configured + (f'SANDBOX_JWT_PRIVATE_KEY="{current}"\n' if current else ""))
+
+    result = sandbox.run("--yes")
+
+    written = env_file.values(sandbox.read(".env") + sandbox.read(".env.local"))["SANDBOX_JWT_PRIVATE_KEY"]
+    assert (written[-1], "PRIVATE KEY" in result.stdout) == (_MY_JWT if kept else _NEW_JWT, False)
+
+
+def test_a_generated_jwt_key_is_a_writable_rsa_key() -> None:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    value = setup._new_jwt_key()
+
+    key = serialization.load_pem_private_key(value.replace("\\n", "\n").encode(), password=None)
+    assert (env_file.is_safe_value(value), isinstance(key, rsa.RSAPrivateKey)) == (True, True)
+
+
 def test_long_keys_keep_a_space_before_their_value(sandbox: Sandbox) -> None:
     sandbox.write(".env", _CONFIGURED + "OBJECT_STORAGE_PUBLIC_ENDPOINT=https://abc.ngrok.app\n")
 
@@ -570,7 +599,7 @@ def test_unchanged_keys_collapse_unless_verbose(sandbox: Sandbox, args: tuple[st
     result = sandbox.run("--dry-run", *args)
 
     assert ("  keep     MODAL_TOKEN_SECRET" in result.stdout) is shows_kept
-    assert ("8 unchanged (--verbose to show)" in result.stdout) is not shows_kept
+    assert ("9 unchanged (--verbose to show)" in result.stdout) is not shows_kept
 
 
 @pytest.mark.parametrize("no_color,has_ansi", [("", True), ("1", False)])

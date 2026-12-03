@@ -8,6 +8,7 @@ from pathlib import Path
 
 _ASSIGNMENT_RE = re.compile(r"^(?P<prefix>\s*(?:export\s+)?)(?P<key>[A-Za-z_][A-Za-z0-9_]*)\s*=(?P<value>.*)$")
 _SAFE_VALUE_RE = re.compile(r"[A-Za-z0-9_\-.:/,@+=*]*")
+_PEM_VALUE_RE = re.compile(r"-----BEGIN PRIVATE KEY-----(?:\\n[A-Za-z0-9+/=]+)+\\n-----END PRIVATE KEY-----")
 _INLINE_COMMENT_RE = re.compile(r"\s+#.*$")
 
 
@@ -47,13 +48,13 @@ def values(text: str) -> dict[str, list[str]]:
 
 
 def is_safe_value(value: str) -> bool:
-    return _SAFE_VALUE_RE.fullmatch(value) is not None
+    return _SAFE_VALUE_RE.fullmatch(value) is not None or _PEM_VALUE_RE.fullmatch(value) is not None
 
 
 def edit(text: str, *, assign: Mapping[str, str], disable: Collection[str], disable_marker: str, header: str) -> str:
     assert not set(assign) & set(disable)
     for value in assign.values():
-        assert is_safe_value(value), "values are written unquoted, so they must not need quoting"
+        assert is_safe_value(value), "values must be plain or an escaped PEM key"
 
     lines = text.splitlines(keepends=True)
     missing = dict(assign)
@@ -65,7 +66,7 @@ def edit(text: str, *, assign: Mapping[str, str], disable: Collection[str], disa
             continue
         key = match.group("key")
         if key in assign:
-            lines[index] = f"{match.group('prefix')}{key}={assign[key]}{ending}"
+            lines[index] = f"{match.group('prefix')}{key}={_render(assign[key])}{ending}"
             missing.pop(key, None)
         elif key in disable:
             lines[index] = f"{disable_marker}{body}{ending}"
@@ -78,8 +79,12 @@ def edit(text: str, *, assign: Mapping[str, str], disable: Collection[str], disa
             if lines and lines[-1].strip():
                 lines.append(newline)
             lines.append(f"{header}{newline}")
-        lines.extend(f"{key}={value}{newline}" for key, value in missing.items())
+        lines.extend(f"{key}={_render(value)}{newline}" for key, value in missing.items())
     return "".join(lines)
+
+
+def _render(value: str) -> str:
+    return value if _SAFE_VALUE_RE.fullmatch(value) else f'"{value}"'
 
 
 def _unquote(raw: str) -> str:
