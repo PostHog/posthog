@@ -36,7 +36,9 @@ class Command(BaseCommand):
         "process runs with a new key prepended (keeping the old one in the list), and before dropping the old key. "
         "The counts cover Django encrypted columns only, not other users of these keys. Rewraps each "
         "Fernet token in place, every nested layer included, and leaves plaintext and tokens no key can open alone. "
-        "Prints rows per field by the oldest key they need. Includes soft-deleted rows. Dry run by default; idempotent."
+        "Prints rows per field by the oldest key they need. Includes soft-deleted rows. Dry run by default; idempotent. "
+        "Raw writes fire no save signals, so after a live run that changes posthog.Integration rows, run "
+        "reconcile_integrations_with_service --repair for each kind to resync the credentials service copies."
     )
 
     def add_arguments(self, parser):
@@ -163,35 +165,41 @@ class Command(BaseCommand):
         return None
 
     @staticmethod
-    def _inner_token(plaintext: bytes) -> str | None:
-        # The plaintext can be any bytes a user saved, so only a UTF-8 token counts as another layer.
+    def _inner(plaintext: bytes):
+        # The plaintext can be any bytes a user saved; only a UTF-8 token, or JSON holding tokens, is another layer.
         try:
             text = plaintext.decode("utf-8")
         except UnicodeDecodeError:
             return None
-        return text if _looks_like_fernet_token(text) else None
+        if _looks_like_fernet_token(text):
+            return text
+        try:
+            parsed = json.loads(text)
+        except ValueError:
+            return None
+        if isinstance(parsed, (dict, list)) and any(_looks_like_fernet_token(leaf) for leaf in _leaves(parsed)):
+            return parsed
+        return None
 
     def _leaf_bucket(self, leaf: str) -> str:
         if leaf in _EMPTY_MARKERS:
             return EMPTY
         if not _looks_like_fernet_token(leaf):
             return PLAINTEXT
-        # A value saved again after a failed decrypt holds a token inside a token, so every layer needs its key.
-        oldest = None
         opened = self._open(leaf)
-        while opened is not None:
-            oldest = max(oldest or 0, opened[0])
-            inner = self._inner_token(opened[1])
-            opened = self._open(inner) if inner else None
-        if oldest is None:
+        if opened is None:
             return UNREADABLE
-        if oldest == 0:
-            return PRIMARY
-        return f"key{oldest}" if oldest < self.salt_key_count else LEGACY
+        index = opened[0]
+        outer = PRIMARY if index == 0 else f"key{index}" if index < self.salt_key_count else LEGACY
+        # A value saved again after a failed decrypt wraps the stored tokens in a new one, so every layer needs its key.
+        inner = self._inner(opened[1])
+        return outer if inner is None else self._oldest({outer, self._row_bucket(inner)})
 
     def _row_bucket(self, value) -> str:
-        # A row counts under the oldest key it needs; an unreadable token only counts when nothing older is left.
-        buckets = {self._leaf_bucket(leaf) for leaf in _leaves(value)}
+        return self._oldest({self._leaf_bucket(leaf) for leaf in _leaves(value)})
+
+    def _oldest(self, buckets: set[str]) -> str:
+        # An unreadable token only counts when nothing on an older key is left to rewrap.
         for bucket in (LEGACY, *reversed(self.older_keys), UNREADABLE, PRIMARY, PLAINTEXT):
             if bucket in buckets:
                 return bucket
@@ -211,9 +219,10 @@ class Command(BaseCommand):
         if opened is None:
             return token
         plaintext = opened[1]
-        inner = self._inner_token(plaintext)
-        if inner:
-            plaintext = self._rewrap_token(inner).encode("utf-8")
+        inner = self._inner(plaintext)
+        if inner is not None:
+            rotated = self._rotate(inner)
+            plaintext = (rotated if isinstance(rotated, str) else json.dumps(rotated)).encode("utf-8")
         return self.fernets[0].encrypt(plaintext).decode("utf-8")
 
     def _format(self, counts: Counter) -> str:

@@ -86,6 +86,9 @@ class TestReencryptEncryptedFields(BaseTest):
                 "binary": _fernet(OLD_KEY).encrypt(_fernet(OLD_KEY).encrypt(b"\xff")).decode("utf-8"),
             }
         )
+        json_wrapped_pk = self._integration(
+            {"access_token": _token(PRIMARY_KEY, json.dumps({"t": _token(OLD_KEY, "j")}))}
+        )
         credential = DataWarehouseCredential.objects.create(team=self.team, access_key="x", access_secret="y")
         self._set_raw(DataWarehouseCredential, "access_key", credential.pk, _token(OLD_KEY, "k"))
 
@@ -101,8 +104,12 @@ class TestReencryptEncryptedFields(BaseTest):
         primary = _fernet(PRIMARY_KEY)
         assert primary.decrypt(primary.decrypt(layered["binary"].encode("utf-8"))) == b"\xff"
         assert _open(PRIMARY_KEY, self._get_raw(DataWarehouseCredential, "access_key", credential.pk)) == "k"
-        assert "before: primary=0 key1=2" in output
-        assert "after: primary=2 key1=0" in output
+        json_wrapped = json.loads(
+            _open(PRIMARY_KEY, self._get_raw(Integration, "sensitive_config", json_wrapped_pk)["access_token"])
+        )
+        assert _open(PRIMARY_KEY, json_wrapped["t"]) == "j"
+        assert "before: primary=0 key1=3" in output
+        assert "after: primary=3 key1=0" in output
 
     def test_live_run_leaves_a_row_on_the_primary_key_untouched(self):
         raw = {"access_token": _token(PRIMARY_KEY)}
@@ -116,13 +123,16 @@ class TestReencryptEncryptedFields(BaseTest):
     def test_live_run_moves_readable_tokens_and_leaves_a_token_no_key_can_open(self):
         unreadable = _token(LOST_KEY)
         pk = self._integration({"readable": _token(OLD_KEY, "r"), "unreadable": unreadable})
+        wrapped = {"access_token": _token(PRIMARY_KEY, unreadable)}
+        wrapped_pk = self._integration(wrapped)
 
         output = self._run("--live-run", "--field", INTEGRATION_FIELD)
 
         raw = self._get_raw(Integration, "sensitive_config", pk)
         assert _open(PRIMARY_KEY, raw["readable"]) == "r"
         assert raw["unreadable"] == unreadable
-        assert "after: primary=0 key1=0 legacy=0 unreadable=1" in output
+        assert self._get_raw(Integration, "sensitive_config", wrapped_pk) == wrapped
+        assert "after: primary=0 key1=0 legacy=0 unreadable=2" in output
 
     @parameterized.expand(
         [
