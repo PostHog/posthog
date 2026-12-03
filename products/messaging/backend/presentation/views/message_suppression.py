@@ -14,6 +14,9 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.pagination import BoundedPageNumberPagination
 from posthog.api.routing import TeamAndOrgViewSetMixin
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.messaging.backend.facade.suppression import (
     SUPPRESSION_SOURCE_CHOICES,
     BulkSuppressionRequest,
@@ -135,7 +138,7 @@ class BulkAddSuppressionsResultSerializer(serializers.Serializer):
     total = serializers.IntegerField(help_text="Number of distinct addresses received, after lowercasing.")
     created = serializers.IntegerField(help_text="Number of addresses added to the suppression list.")
     already_present = serializers.IntegerField(
-        help_text="Number of addresses that already had an entry. Their entry is left unchanged, even when someone removed it from the list."
+        help_text="Number of addresses that already had an entry. A manual entry or a spam complaint keeps its reason. A `bounce` also makes an entry block transactional email, unless someone removed it from the list."
     )
 
 
@@ -176,6 +179,7 @@ def _normalized(identifier: str) -> str:
     return identifier.strip().lower()
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_subscriptions"})
 class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     """
     Per-team email suppression list. Addresses here are skipped before send.
@@ -218,7 +222,9 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # recipient + their SMTP diagnostics) with no per-workflow object, require project-wide
         # hog_flow viewer access — otherwise a member granted access to a single workflow could
         # read the entire team's suppression list.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "viewer"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.VIEW
+        ):
             raise PermissionDenied("You need hog_flow viewer access to view the suppression list.")
 
         suppressions = list_active_suppressions(self.team_id, request.validated_query_data.get("search"))
@@ -259,7 +265,7 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     )
     @action(detail=False, methods=["post"])
     def bulk_add_suppressions(self, request: Request, **kwargs: Any) -> Response:
-        """Suppress every address in the list. Addresses that already have an entry are skipped, so repeating a call is safe."""
+        """Suppress every address in the list. An address that already has an entry keeps it, and a `bounce` also makes that entry block transactional email. Repeating a call is safe."""
         self._require_editor_access()
         serializer = BulkAddSuppressionsRequestSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -311,7 +317,9 @@ class MessageSuppressionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         # Team-wide mutation with no per-workflow object — require project-wide hog_flow editor
         # access. Otherwise an editor grant on one workflow could add arbitrary addresses to the
         # team's suppression list, blocking unrelated (including transactional) delivery.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", "editor"):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id), action=Action.EDIT
+        ):
             raise PermissionDenied("You need hog_flow editor access to modify the suppression list.")
 
     def _remove(self, identifiers: list[str], confirm_complaints: bool) -> RemovedSuppressions:

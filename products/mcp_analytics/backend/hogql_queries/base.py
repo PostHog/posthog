@@ -48,8 +48,12 @@ EFFECTIVE_DESCRIPTION_SQL = (
     f"if(({EFFECTIVE_TOOL_SQL}) = toString(properties.$mcp_tool_name), "
     "toString(properties.$mcp_tool_description), NULL))"
 )
-# One MCP conversation: the SDK's own session id, falling back to the PostHog session id.
-CONVERSATION_ID_SQL = "coalesce(nullIf(toString(properties.$mcp_session_id), ''), toString(properties.$session_id))"
+# One MCP conversation: the id the client sent in `_meta` (the server derives `$session_id` from it),
+# else the SDK's own session id, falling back to the PostHog session id.
+CONVERSATION_ID_SQL = (
+    "if(toString(properties.$mcp_session_source) = 'client_metadata', toString(properties.$session_id), "
+    "coalesce(nullIf(toString(properties.$mcp_session_id), ''), toString(properties.$session_id)))"
+)
 # Marker the posthog-node MCP analytics SDK stamps on the events it sends.
 NEW_SDK_SOURCE = "posthog_mcp_analytics"
 
@@ -121,6 +125,16 @@ def shared_filter_exprs(
     if filter_test_accounts:
         all_properties += team.test_account_filters or []
     return [property_to_expr(all_properties, team)] if all_properties else []
+
+
+def isoformat_timestamp(value: datetime | None) -> str:
+    """An event time as ISO 8601 with its UTC offset, or "" when absent.
+
+    HogQL returns timestamps in the team's timezone. `toString()` in the query drops that offset,
+    so the browser parses the string as its own local time and shows the event shifted by the
+    difference between the two timezones.
+    """
+    return value.isoformat() if value else ""
 
 
 def display_person_properties(*, email: str, name: str) -> str:

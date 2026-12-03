@@ -1,3 +1,4 @@
+import io
 import json
 import uuid
 import random
@@ -10,6 +11,7 @@ from typing import cast
 
 import pytest
 import time_machine
+from unittest.mock import patch
 
 from django.conf import settings
 from django.test import override_settings
@@ -19,6 +21,9 @@ import pytest_asyncio
 import temporalio.testing
 import temporalio.activity
 import temporalio.workflow
+from opentelemetry.sdk._logs import LoggerProvider
+from opentelemetry.sdk._logs.export import InMemoryLogExporter, SimpleLogRecordProcessor
+from opentelemetry.sdk.resources import Resource
 from temporalio.common import RetryPolicy
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
@@ -32,6 +37,7 @@ from posthog.clickhouse.log_entries import (
 )
 from posthog.kafka_client.client import _AsyncKafkaProducer
 from posthog.kafka_client.topics import KAFKA_LOG_ENTRIES
+from posthog.otel_logs import otel_log_mirror_processor, reset_otel_logs_for_tests
 from posthog.temporal.common.logger import BACKGROUND_LOGGER_TASKS, Logger, configure_logger, resolve_log_source
 
 pytestmark = pytest.mark.asyncio
@@ -289,6 +295,80 @@ async def test_logger_formats_positional_args(log_capture):
     info_dict, error_dict = json.loads(info_entry), json.loads(error_entry)
     assert info_dict["msg"] == "Hi! This is an info log with positional arguments"
     assert error_dict["msg"] == "Hi! This is an error log with named positional arguments"
+
+
+async def test_logger_scrubs_credential_urls(log_capture: LogCapture) -> None:
+    logger = structlog.get_logger("test_logger_scrubs_credential_urls")
+    url = "https://user:pw@example.com/a?api_key=abc"
+    scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+    routing = {
+        "team_id": 1,
+        "workflow_type": "external-data-job",
+        "workflow_id": "00000000-0000-0000-0000-000000000000-2026-12-01T00:00:00",
+        "workflow_run_id": "sk-ant-fake-run",
+    }
+
+    with structlog.contextvars.bound_contextvars(**routing):
+        try:
+            raise ValueError(f"404 for url: {url}")
+        except ValueError as error:
+            logger.exception(
+                "Fetching %s",
+                url,
+                request={"url": url, "headers": {"Authorization": "Bearer zyxwvutsrqponmlkjihgfedcba"}},
+                error=error,
+                resource_name=url,
+                password="fake-password-value",
+            )
+
+    (entry,) = log_capture.write_entries
+    entry_dict = json.loads(entry)
+    assert entry_dict["msg"] == f"Fetching {scrubbed}"
+    assert entry_dict["request"] == {"url": scrubbed, "headers": {"Authorization": "[REDACTED]"}}
+    assert entry_dict["password"] == "[REDACTED]"
+    assert entry_dict["error"] == f"404 for url: {scrubbed}"
+    assert entry_dict["exception.message"] == f"404 for url: {scrubbed}"
+    (produced_message,) = log_capture.produce_entries
+    produced = cast(bytes, produced_message).decode()
+    assert scrubbed in json.loads(produced)["message"]
+    assert json.loads(produced)["instance_id"] == "sk-ant-fake-run"
+    assert "api_key=abc" not in produced
+    assert "user:pw" not in produced
+
+
+def test_logger_scrubs_before_the_otel_mirror_and_on_the_console() -> None:
+    reset_otel_logs_for_tests()
+    exporter = InMemoryLogExporter()
+    provider = LoggerProvider(resource=Resource.create({"service.name": "scrub-test"}))
+    provider.add_log_record_processor(SimpleLogRecordProcessor(exporter))
+    console = io.StringIO()
+    with patch("posthog.otel_logs._build_provider", return_value=provider), override_settings(TEST=True):
+        mirror = otel_log_mirror_processor("scrub-test", logger_prefix="", attribute_allowlist={"url", "error"})
+        configure_logger(otel_log_mirror=mirror, file=console, cache_logger_on_first_use=False)
+        url = "https://user:pw@example.com/a?api_key=abc"
+        scrubbed = "https://example.com/a?api_key=[REDACTED]"
+
+        error = ValueError(f"404 for url: {url}")
+        structlog.get_logger("test_logger_scrubs_before_the_otel_mirror").error(
+            "Fetching %s", url, url=url, error=error, exc_info=error
+        )
+    reset_otel_logs_for_tests()
+
+    (record,) = [item.log_record for item in exporter.get_finished_logs()]
+    assert record.body == f"Fetching {scrubbed}"
+    assert record.attributes is not None
+    assert dict(record.attributes) == {
+        "logger": "test_logger_scrubs_before_the_otel_mirror",
+        "url": scrubbed,
+        "exception_type": "ValueError",
+    }
+    output = console.getvalue()
+    assert "\x1b[" in output
+    assert f"ValueError: 404 for url: {scrubbed}" in output
+    assert scrubbed in output
+    assert "api_key=abc" not in output
+    assert "user:pw" not in output
 
 
 @dataclasses.dataclass
@@ -780,6 +860,45 @@ def test_resolve_log_source_unmapped_workflow_type():
     )
 
 
+@pytest.mark.parametrize(
+    "workflow_type,expected_source,expected_source_id",
+    [
+        ("fixture-workflow", "fixture_source", "run-1"),
+        ("external-data-job", "fixture_source", "run-1"),
+        ("other-workflow", "temporal_workflow", "other-workflow"),
+        ("broken-workflow", "temporal_workflow", "broken-workflow"),
+    ],
+)
+def test_log_messages_renderer_asks_declared_resolvers_first(workflow_type, expected_source, expected_source_id):
+    from posthog.temporal.common.logger import Logger, LogMessagesRenderer
+
+    def resolver(workflow_type: str, workflow_id: str) -> tuple[str, str] | None:
+        if workflow_type == "broken-workflow":
+            raise ValueError("broken resolver")
+        if workflow_type in ("fixture-workflow", "external-data-job"):
+            return ("fixture_source", workflow_id)
+        return None
+
+    renderer = LogMessagesRenderer(event_key="msg", log_sources=(resolver,))
+    event_dict = {
+        "msg": "a line",
+        "level": "info",
+        "team_id": 2,
+        "timestamp": "2024-01-01 00:00:00.000000",
+        "workflow_type": workflow_type,
+        "workflow_id": "run-1",
+        "workflow_run_id": "abc-run-id",
+    }
+
+    with patch("posthog.temporal.common.logger.capture_exception") as capture:
+        rendered = renderer(logger=cast(Logger, None), name="info", event_dict=event_dict)
+    assert rendered["produce_message"] is not None
+    assert capture.called == (workflow_type == "broken-workflow")
+
+    payload = json.loads(rendered["produce_message"].decode("utf-8"))
+    assert (payload["log_source"], payload["log_source_id"]) == (expected_source, expected_source_id)
+
+
 def test_resolve_log_source_dwh_cdp_producer_job():
     source, source_id = resolve_log_source(
         "dwh-cdp-producer-job", "dwh-cdp-producer-job-019bdc25-3569-0000-9f32-e7d02775304b"
@@ -789,7 +908,11 @@ def test_resolve_log_source_dwh_cdp_producer_job():
     assert source_id == "019bdc25-3569-0000-9f32-e7d02775304b"
 
 
-def test_log_messages_renderer_event_level_log_source_override():
+@pytest.mark.parametrize(
+    "instance_override,expected_instance_id",
+    [({}, "abc-run-id"), ({"instance_id": "one-send"}, "one-send")],
+)
+def test_log_messages_renderer_event_level_log_source_override(instance_override, expected_instance_id):
     """Per-event log_source_id (and log_source) overrides feed into the produce message.
 
     CDC extraction relies on this so per-schema log lines can route under each schema
@@ -807,6 +930,7 @@ def test_log_messages_renderer_event_level_log_source_override():
         "workflow_id": "cdc-extraction-019bdc25-3569-0000-9f32-e7d02775304b-2026-05-06T18:40:00Z",
         "workflow_run_id": "abc-run-id",
         "log_source_id": "019df430-79ff-0000-4434-e9fc02f7216b",  # per-schema override
+        **instance_override,
     }
 
     # `LogMessagesRenderer.__call__` ignores the logger arg in this branch; cast to satisfy mypy.
@@ -818,7 +942,7 @@ def test_log_messages_renderer_event_level_log_source_override():
     payload = json.loads(rendered["produce_message"].decode("utf-8"))
     assert payload["log_source"] == "external_data_jobs"
     assert payload["log_source_id"] == "019df430-79ff-0000-4434-e9fc02f7216b"
-    assert payload["instance_id"] == "abc-run-id"
+    assert payload["instance_id"] == expected_instance_id
 
 
 def test_log_messages_renderer_keeps_structured_fields_out_of_the_produce_message():

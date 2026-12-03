@@ -22,7 +22,6 @@ export function createMockJobQueue(): jest.Mocked<IdempotentJobQueue> {
         cancelInvocations: jest.fn().mockResolvedValue(undefined),
         heartbeatInvocations: jest.fn().mockResolvedValue(undefined),
         deferInvocations: jest.fn().mockResolvedValue(undefined),
-        stillOwns: jest.fn().mockResolvedValue(true),
         // Inserts through `this`, so a queue that spreads this one and replaces queueInvocations stores keyed runs too.
         queueInvocationsIdempotently: jest.fn(async function (
             this: JobQueue,
@@ -54,10 +53,14 @@ export function createMockJobQueue(): jest.Mocked<IdempotentJobQueue> {
             }
             return outcomes
         }),
-        findIdempotencyKey: jest.fn((id: string) => {
-            const fingerprint = claims.get(id)
-            return Promise.resolve(fingerprint === undefined ? null : { fingerprint })
-        }),
+        findIdempotencyKeys: jest.fn((ids: string[]) =>
+            Promise.resolve(
+                ids.map((id) => {
+                    const fingerprint = claims.get(id)
+                    return fingerprint === undefined ? null : { fingerprint, reply: null }
+                })
+            )
+        ),
     }
     return queue as jest.Mocked<IdempotentJobQueue>
 }

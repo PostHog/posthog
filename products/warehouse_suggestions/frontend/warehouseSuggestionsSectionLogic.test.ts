@@ -10,6 +10,7 @@ import { initKeaTests } from '~/test/init'
 
 import {
     warehouseSuggestionsAcceptCreate,
+    warehouseSuggestionsDismissCreate,
     warehouseSuggestionsList,
     warehouseSuggestionsStatusRetrieve,
 } from './generated/api'
@@ -29,6 +30,7 @@ jest.mock('./generated/api', () => ({
 const mockList = jest.mocked(warehouseSuggestionsList)
 const mockStatus = jest.mocked(warehouseSuggestionsStatusRetrieve)
 const mockAccept = jest.mocked(warehouseSuggestionsAcceptCreate)
+const mockDismiss = jest.mocked(warehouseSuggestionsDismissCreate)
 
 const STATUS: WarehouseSuggestionStatusApi = {
     enabled: true,
@@ -85,6 +87,7 @@ const CERTIFY = suggestion('stripe_charges', 'certify', 'table', {}, CURRENT_USE
 const DEPRECATE_VIEW = suggestion('old_rollup', 'deprecate', 'saved_query', {
     refresh_seconds_per_month: 5400,
     refresh_bytes_per_month: 0,
+    materialized: true,
 })
 const ALL = [MATERIALIZE, CERTIFY, DEPRECATE_VIEW]
 
@@ -137,14 +140,28 @@ describe('warehouseSuggestionsSectionLogic', () => {
         expect(logic.values.assigneeCounts.me).toEqual(0)
     })
 
-    it.each<[string, Parameters<typeof logic.actions.setAcceptChoices>[0], Record<string, unknown>]>([
-        ['each view keeps its suggested interval', {}, { refresh_interval_seconds: 86400 }],
+    it.each<
+        [string, Parameters<typeof logic.actions.setAcceptChoices>[0], Record<string, unknown>, Record<string, unknown>]
+    >([
+        [
+            'each view keeps its suggested interval',
+            { keepMaterialized: true },
+            { refresh_interval_seconds: 86400 },
+            { keep_materialized: true },
+        ],
         [
             'one interval applies to every view',
-            { intervalChoice: 'fixed', interval: '1hour' },
+            { intervalChoice: 'fixed', interval: '1hour', keepMaterialized: true },
             { refresh_interval_seconds: 3600 },
+            { keep_materialized: true },
         ],
-    ])('bulk approve sends the chosen options when %s', async (_name, choices, materializeBody) => {
+        [
+            'unused views stop refreshing without being marked deprecated',
+            { viewsAction: 'unmarked' },
+            { refresh_interval_seconds: 86400 },
+            { mark_deprecated: false },
+        ],
+    ])('bulk approve sends the chosen options when %s', async (_name, choices, materializeBody, deprecateBody) => {
         mockAccept.mockImplementation(async (_project, id) => ({
             ...ALL.find((item) => item.id === id)!,
             status: 'accepted',
@@ -154,7 +171,7 @@ describe('warehouseSuggestionsSectionLogic', () => {
             true
         )
         logic.actions.openBulkAccept()
-        logic.actions.setAcceptChoices({ ...choices, deleteViews: false, keepMaterialized: true })
+        logic.actions.setAcceptChoices(choices)
 
         logic.actions.confirmBulkAccept()
         await expectLogic(logic).toDispatchActions(['setBulkActionRunning', 'setBulkActionRunning'])
@@ -162,9 +179,29 @@ describe('warehouseSuggestionsSectionLogic', () => {
         expect(mockAccept.mock.calls.map(([, id, body]) => [id, body])).toEqual([
             [MATERIALIZE.id, materializeBody],
             [CERTIFY.id, undefined],
-            [DEPRECATE_VIEW.id, { keep_materialized: true }],
+            [DEPRECATE_VIEW.id, deprecateBody],
         ])
         expect(lemonToast.success).toHaveBeenCalledWith('Approved 3 suggestions.')
+    })
+
+    it('bulk dismiss sends the reason and note for every row as one bulk decision', async () => {
+        mockDismiss.mockImplementation(async (_project, id) => ({
+            ...ALL.find((item) => item.id === id)!,
+            status: 'dismissed',
+        }))
+        logic.actions.setSelected([MATERIALIZE.id, CERTIFY.id], true)
+        logic.actions.openBulkDismiss()
+        logic.actions.setDismissReason('already_handled')
+        logic.actions.setDismissNote('Covered by our dbt models')
+
+        logic.actions.confirmBulkDismiss()
+        await expectLogic(logic).toDispatchActions(['setBulkActionRunning', 'setBulkActionRunning'])
+
+        const body = { reason: 'already_handled', note: 'Covered by our dbt models' }
+        expect(mockDismiss.mock.calls.map(([, id, sent, params]) => [id, sent, params])).toEqual([
+            [MATERIALIZE.id, body, { surface: undefined, bulk: true }],
+            [CERTIFY.id, body, { surface: undefined, bulk: true }],
+        ])
     })
 
     it('reserves every queued row before the first request returns and skips a row already being saved', async () => {

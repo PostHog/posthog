@@ -7,6 +7,8 @@ import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { dayjs } from 'lib/dayjs'
+import { lemonToast } from 'lib/lemon-ui/LemonToast'
+import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
 import {
     BillingAPIErrorCodes,
     GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
@@ -93,8 +95,8 @@ describe('billingLogic', () => {
         useMocks({
             get: {
                 '/_preflight': [200, { ...preflightJson, cloud: true }],
-                '/api/billing': () => billingAnswer ?? [200, billingState],
-                '/api/billing/credits/overview': () => creditOverviewAnswer,
+                '/api/organizations/:organization_id/billing/': () => billingAnswer ?? [200, billingState],
+                '/api/organizations/:organization_id/billing/credits/overview': () => creditOverviewAnswer,
             },
         })
         initKeaTests()
@@ -120,6 +122,47 @@ describe('billingLogic', () => {
         expect(billingLogic.values.billing).toEqual(loaded)
     })
 
+    it('reads no billing or invoices before the organization loads, and loads them once it arrives', async () => {
+        const billingReads: string[] = []
+        useMocks({
+            get: {
+                '/api/billing/': () => {
+                    billingReads.push('the current project')
+                    return [200, billingState]
+                },
+                '/api/organizations/:organization_id/billing/': ({ params }) => {
+                    billingReads.push(String(params.organization_id))
+                    return [200, billingState]
+                },
+                '/api/organizations/:organization_id/billing/get_invoices': (req) => {
+                    billingReads.push(`${new URL(req.request.url).searchParams.get('status')} invoices`)
+                    return [200, { count: 1, link: null }]
+                },
+            },
+        })
+        organizationLogic.actions.loadCurrentOrganizationSuccess(null)
+        billingLogic.mount()
+
+        await expectLogic(billingLogic, () => {
+            billingLogic.actions.loadBilling()
+            billingLogic.actions.loadInvoices()
+            billingLogic.actions.loadUncollectibleInvoices()
+        }).toFinishAllListeners()
+
+        expect(billingReads).toEqual([])
+
+        await expectLogic(billingLogic, () =>
+            organizationLogic.actions.loadCurrentOrganizationSuccess(MOCK_DEFAULT_ORGANIZATION)
+        )
+            .toDispatchActions(['loadBillingSuccess', 'loadInvoicesSuccess', 'loadUncollectibleInvoicesSuccess'])
+            .toFinishAllListeners()
+
+        expect(billingReads.sort()).toEqual([MOCK_DEFAULT_ORGANIZATION.id, 'open invoices', 'uncollectible invoices'])
+        expect(billingLogic.values.billing?.products).toEqual(billingState.products)
+        expect(billingLogic.values.openInvoices).toEqual({ count: 1, link: null })
+        expect(billingLogic.values.uncollectibleInvoices).toEqual({ count: 1, link: null })
+    })
+
     it('keeps ambient credit and profile refreshes for an unscoped successful billing load', async () => {
         billingState = { ...billingState, has_active_subscription: true }
         billingLogic.mount()
@@ -133,7 +176,7 @@ describe('billingLogic', () => {
         const ambientOrganization = jest.fn(() => [200, organization])
         useMocks({
             get: {
-                '/api/billing/credits/overview': ambientCredits,
+                '/api/organizations/:organization_id/billing/credits/overview': ambientCredits,
                 '/api/users/@me': ambientUser,
                 '/api/organizations/@current': ambientOrganization,
             },
@@ -160,7 +203,11 @@ describe('billingLogic', () => {
     })
 
     it('reports a failed limit update as a failure, so the limit editor keeps the value', async () => {
-        useMocks({ patch: { '/api/billing': () => [500, { detail: 'A server error occurred.' }] } })
+        useMocks({
+            patch: {
+                '/api/organizations/:organization_id/billing///': () => [500, { detail: 'A server error occurred.' }],
+            },
+        })
         billingLogic.mount()
         await expectLogic(billingLogic, () => billingLogic.actions.loadBilling())
             .toFinishAllListeners()
@@ -382,7 +429,14 @@ describe('billingLogic', () => {
                 customer_id: '',
                 billing_managed_by_partner: { partner_name: partnerName },
             }
-            useMocks({ get: { '/api/billing/credits/overview': [200, { ...creditOverviewResponse, eligible }] } })
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/credits/overview': [
+                        200,
+                        { ...creditOverviewResponse, eligible },
+                    ],
+                },
+            })
             billingLogic.mount()
 
             await expectLogic(billingLogic, () => {
@@ -667,7 +721,7 @@ describe('billingLogic', () => {
         })
         useMocks({
             get: {
-                '/api/billing': async () => {
+                '/api/organizations/:organization_id/billing/': async () => {
                     billingRequests += 1
                     // Only the first request waits, so a duplicate request answers and shows up in the count.
                     if (billingRequests === 1) {
@@ -675,7 +729,7 @@ describe('billingLogic', () => {
                     }
                     return [200, billingState]
                 },
-                '/api/billing/get_invoices': [200, openInvoices],
+                '/api/organizations/:organization_id/billing/get_invoices': [200, openInvoices],
             },
         })
         billingLogic.mount()
@@ -709,7 +763,10 @@ describe('billingLogic', () => {
         billingState = { ...billingState, ...billing }
         useMocks({
             post: {
-                '/api/billing/deactivate': [400, { code, detail: UNSUBSCRIBE_ERROR_DETAIL, link: invoiceLink }],
+                '/api/organizations/:organization_id/billing/deactivate': [
+                    400,
+                    { code, detail: UNSUBSCRIBE_ERROR_DETAIL, link: invoiceLink },
+                ],
             },
         })
         billingLogic.mount()
@@ -820,6 +877,31 @@ describe('billingLogic', () => {
         }
     )
 
+    it('hides the open invoice banner quietly when the user has no billing access', async () => {
+        const toastError = jest.spyOn(lemonToast, 'error')
+        useMocks({
+            get: {
+                '/api/organizations/:organization_id/billing/get_invoices': [
+                    403,
+                    { type: 'authentication_error', code: 'permission_denied', detail: 'No billing access.' },
+                ],
+            },
+        })
+        apiStatusLogic.mount()
+        billingLogic.mount()
+        await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+
+        await expectLogic(billingLogic, () => billingLogic.actions.loadInvoices())
+            .toDispatchActions([billingLogic.actionCreators.loadInvoicesSuccess(null)])
+            .toNotHaveDispatchedActions(['loadInvoicesFailure'])
+            .toFinishAllListeners()
+
+        expect(billingLogic.values.openInvoices).toBeNull()
+        expect(billingLogic.values.billingError).toBeNull()
+        expect(toastError).not.toHaveBeenCalled()
+        toastError.mockRestore()
+    })
+
     it.each<{
         name: string
         code: BillingAPIErrorCodes
@@ -925,4 +1007,164 @@ describe('billingLogic', () => {
             )
         }
     )
+
+    describe('unpaid invoice alert', () => {
+        const PORTAL_URL = 'https://posthog.com/api/billing/portal'
+        let invoiceRequests: number
+
+        const loadAlert = async (
+            uncollectible: [number, unknown],
+            billing: Partial<BillingType> = {},
+            membershipLevel = OrganizationMembershipLevel.Admin
+        ): Promise<void> => {
+            billingState = {
+                ...billingState,
+                has_active_subscription: false,
+                stripe_portal_url: PORTAL_URL,
+                ...billing,
+            }
+            invoiceRequests = 0
+            useMocks({
+                get: {
+                    '/api/organizations/:organization_id/billing/get_invoices': (req) => {
+                        if (new URL(req.request.url).searchParams.get('status') !== 'uncollectible') {
+                            return [200, { count: 0, link: null }]
+                        }
+                        invoiceRequests += 1
+                        return uncollectible
+                    },
+                },
+            })
+            featureFlagLogic.mount()
+            featureFlagLogic.actions.setFeatureFlags([], {})
+            billingLogic.mount()
+            organizationLogic.actions.loadCurrentOrganizationSuccess({
+                ...MOCK_DEFAULT_ORGANIZATION,
+                membership_level: membershipLevel,
+            })
+            await expectLogic(preflightLogic).toFinishAllListeners()
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+            // The invoices load lazily on a timer once the alert logic first reads them.
+            await new Promise((resolve) => setTimeout(resolve, 0))
+            await expectLogic(billingLogic).toFinishAllListeners()
+        }
+
+        it('links one unpaid invoice to its payment page', async () => {
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }])
+
+            expect(billingLogic.values.billingAlert).toMatchObject({
+                kind: 'unpaid_invoice',
+                status: 'warning',
+                title: 'You have an unpaid invoice',
+                message: 'Your payment failed and your subscription was cancelled.',
+                action: { to: HOSTED_INVOICE_URL, children: 'Pay invoice', targetBlank: true },
+            })
+            expect(billingLogic.values.billingAlert?.dismissKey).toBeUndefined()
+
+            billingLogic.values.billingAlert?.onClose?.()
+            expect(billingLogic.values.billingAlert).toBeNull()
+        })
+
+        it('keeps the banner closed when billing reloads in the same session', async () => {
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }])
+            billingLogic.values.billingAlert?.onClose?.()
+
+            await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
+
+            expect(billingLogic.values.billingAlert).toBeNull()
+        })
+
+        it('reports closing the unpaid invoice banner', async () => {
+            const capture = jest.spyOn(posthog, 'capture')
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }])
+
+            billingLogic.values.billingAlert?.onClose?.()
+
+            const dismissed = capture.mock.calls.filter(([event]) => event === 'billing alert dismissed')
+            expect(dismissed).toHaveLength(1)
+            expect(dismissed[0][1]).toMatchObject({ kind: 'unpaid_invoice', title: 'You have an unpaid invoice' })
+            expect(JSON.stringify(dismissed)).not.toContain(HOSTED_INVOICE_URL)
+            capture.mockRestore()
+        })
+
+        it('keeps the hosted invoice URL out of alert analytics', async () => {
+            const capture = jest.spyOn(posthog, 'capture')
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }])
+            const alert = billingLogic.values.billingAlert
+            expect(alert?.action?.to).toBe(HOSTED_INVOICE_URL)
+
+            billingLogic.actions.reportBillingAlertShown(alert!)
+            billingLogic.actions.reportBillingAlertActionClicked(alert!)
+
+            const alertEvents = capture.mock.calls.filter(([event]) => String(event).startsWith('billing alert'))
+            expect(alertEvents.length).toBeGreaterThanOrEqual(2)
+            expect(JSON.stringify(alertEvents)).not.toContain(HOSTED_INVOICE_URL)
+            capture.mockRestore()
+        })
+
+        it('links several unpaid invoices to the billing portal', async () => {
+            await loadAlert([200, { count: 3, link: HOSTED_INVOICE_URL }])
+
+            expect(billingLogic.values.billingAlert).toMatchObject({
+                kind: 'unpaid_invoice',
+                status: 'warning',
+                title: 'You have 3 unpaid invoices',
+                message: 'Your payment failed and your subscription was cancelled.',
+                action: { to: PORTAL_URL, children: 'Pay invoices', targetBlank: true },
+            })
+        })
+
+        it('keeps a usage limit alert ahead of an unpaid invoice', async () => {
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }], {
+                products: [productWithUsage(1)],
+            })
+
+            expect(billingLogic.values.billingAlert?.title).toBe('Usage limit reached')
+        })
+
+        it('puts an unpaid invoice ahead of a usage limit warning', async () => {
+            await loadAlert([200, { count: 1, link: HOSTED_INVOICE_URL }], {
+                products: [productWithUsage(0.9)],
+            })
+
+            expect(billingLogic.values.billingAlert).toMatchObject({
+                kind: 'unpaid_invoice',
+                title: 'You have an unpaid invoice',
+            })
+        })
+
+        it.each([
+            { name: 'there are no unpaid invoices', answer: [200, { count: 0, link: null }], requests: 1 },
+            { name: 'the invoices request fails', answer: [500, { detail: 'Server error' }], requests: 1 },
+            {
+                name: 'the organization is billed by Vercel',
+                answer: [200, { count: 1, link: HOSTED_INVOICE_URL }],
+                billing: { billing_provider: BillingProvider.Vercel },
+                requests: 0,
+            },
+            {
+                name: 'the organization has an active subscription',
+                answer: [200, { count: 1, link: HOSTED_INVOICE_URL }],
+                billing: { has_active_subscription: true },
+                requests: 0,
+            },
+            {
+                name: 'the user has no billing access',
+                answer: [200, { count: 1, link: HOSTED_INVOICE_URL }],
+                membershipLevel: OrganizationMembershipLevel.Member,
+                requests: 0,
+            },
+        ] as {
+            name: string
+            answer: [number, unknown]
+            billing?: Partial<BillingType>
+            membershipLevel?: OrganizationMembershipLevel
+            requests: number
+        }[])('shows no unpaid invoice alert when $name', async ({ answer, billing, membershipLevel, requests }) => {
+            await loadAlert(answer, billing, membershipLevel)
+
+            expect(billingLogic.values.billingAlert).toBeNull()
+            expect(invoiceRequests).toBe(requests)
+        })
+    })
 })

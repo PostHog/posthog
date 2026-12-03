@@ -3,10 +3,11 @@ timezone. A sweep every 15 minutes starts a run for each person whose time has c
 quarter hour runs up to 14 minutes late."""
 
 import json
-from collections import Counter
 from datetime import UTC, datetime, time, timedelta
+from enum import StrEnum
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.core.cache import cache
 from django.db import transaction
 from django.db.models import F, Q, QuerySet
 from django.utils import timezone
@@ -17,7 +18,6 @@ from posthog.dataclasses import frozen
 from posthog.models.integration import SlackIntegration
 
 from products.slack_app.backend.analytics import capture_slack_event
-from products.slack_app.backend.feature_flags import is_slack_app_daily_work_focus_enabled
 from products.slack_app.backend.models import SlackDailyFocus, SlackUserProfileCache
 from products.slack_app.backend.services.slack_messages import context_block
 from products.slack_app.backend.services.slack_user_info import (
@@ -25,7 +25,6 @@ from products.slack_app.backend.services.slack_user_info import (
     normalize_slack_response,
     persist_slack_user_info,
 )
-from products.slack_app.backend.services.slack_user_oauth import linked_search_token
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
 logger = structlog.get_logger(__name__)
@@ -43,6 +42,10 @@ MAX_LOOKBACK = timedelta(days=4)
 TURNED_ON_EVENT = "slack app daily work focus turned on"
 TURNED_OFF_EVENT = "slack app daily work focus turned off"
 TIME_CHANGED_EVENT = "slack app daily work focus time changed"
+RUN_FINISHED_EVENT = "slack app daily work focus run finished"
+# A mention checks the default once a day per person, so a busy thread costs a cache read, and a flag that turns on
+# or a Slack MCP that connects is picked up by the next day.
+DEFAULT_ON_CHECK_SECONDS = 24 * 3600
 
 
 @frozen
@@ -64,7 +67,6 @@ class DueDailyFocus:
     since: int
     # The claimed run time, as epoch seconds. The row's last_run_at names it until the next sweep claims a newer run.
     run_at: int
-    start_delay_seconds: int = 0
 
 
 def zone_named(name: str | None) -> ZoneInfo:
@@ -139,11 +141,24 @@ def _person_rows(slack_workspace_id: str, slack_user_id: str) -> QuerySet[SlackD
     return SlackDailyFocus.objects.unscoped().filter(slack_workspace_id=slack_workspace_id, slack_user_id=slack_user_id)
 
 
+class DailyFocusAccess(StrEnum):
+    READY = "ready"
+    # The person has no working Slack MCP, and linking again would connect it.
+    RELINK = "relink"
+    NONE = "none"
+
+
+def daily_focus_access(integration: WorkspaceIntegration, slack_user_id: str) -> DailyFocusAccess:
+    """Ready when the flag is on for the person and the agent can read their Slack through their Slack MCP. The Home
+    tab controls and the runs need both."""
+    # Deferred, because the agent module builds on this one.
+    from products.slack_app.backend.logic.onboarding.daily_focus_agent import agent_access  # noqa: PLC0415
+
+    return agent_access(integration, slack_user_id)
+
+
 def can_run_daily_focus(integration: WorkspaceIntegration, slack_user_id: str) -> bool:
-    """The flag is on and the person's Slack link can search. The Home tab controls and the runs need both."""
-    return is_slack_app_daily_work_focus_enabled(integration) and (
-        linked_search_token(slack_user_id=slack_user_id, slack_team_id=integration.integration_id) is not None
-    )
+    return daily_focus_access(integration, slack_user_id) is DailyFocusAccess.READY
 
 
 def resolve_daily_focus(slack_workspace_id: str, slack_user_id: str) -> DailyFocusSettings:
@@ -227,18 +242,44 @@ def mark_daily_focus_sending(integration: WorkspaceIntegration, slack_user_id: s
     )
 
 
+@frozen
+class RerunDailyFocus:
+    # The run reads the messages sent after this.
+    since: datetime
+    # The claimed run time, which the row's last_run_at names until another run claims a newer one.
+    run_at: datetime
+
+
+def claim_daily_focus_rerun(
+    integration: WorkspaceIntegration, slack_user_id: str, zone: ZoneInfo
+) -> RerunDailyFocus | None:
+    """Claims a run now for a person whose daily work focus is on. The run reads the same window as a scheduled run
+    today. A future scheduled run stays where it is, and reads back only to this run. None when the daily work focus
+    is off."""
+    # Whole seconds, because the run carries run_at as epoch seconds and the send claim compares it with last_run_at.
+    run_at = timezone.now().replace(microsecond=0)
+    with transaction.atomic():
+        row = _person_rows(integration.integration_id, slack_user_id).select_for_update().first()
+        if row is None or row.next_run_at is None:
+            return None
+        row.last_run_at = run_at
+        # A due run that the sweep did not claim yet would claim last_run_at back from this run, so its send guard
+        # would drop this run's DM. This run takes its place.
+        if row.next_run_at <= run_at:
+            row.next_run_at = next_run_after(run_at, zone, row.at)
+        row.save(update_fields=["last_run_at", "next_run_at", "updated_at"])
+    return RerunDailyFocus(since=max(previous_run_before(run_at, zone, row.at), run_at - MAX_LOOKBACK), run_at=run_at)
+
+
 def stop_daily_focus_without_installation(slack_workspace_id: str, slack_user_id: str, integration_id: int) -> None:
     """Turns the daily work focus off when its installation is gone, and keeps the picked time. The person turns it
     on again from the Home tab of an installation that remains."""
     _person_rows(slack_workspace_id, slack_user_id).filter(integration_id=integration_id).update(next_run_at=None)
 
 
-def claim_due_daily_focus(
-    now: datetime, *, limit: int = SWEEP_BATCH_SIZE, spacing_seconds: int = 0
-) -> list[DueDailyFocus]:
+def claim_due_daily_focus(now: datetime, *, limit: int = SWEEP_BATCH_SIZE) -> list[DueDailyFocus]:
     """Moves each due person to their next workday before their run starts, so a sweep that runs twice never sends
-    a day twice. A run that then fails to start is skipped for that day, not sent twice. Runs in one workspace start
-    ``spacing_seconds`` apart."""
+    a day twice. A run that then fails to start is skipped for that day, not sent twice."""
     with transaction.atomic():
         # The sweep runs for every team at once.
         rows = list(
@@ -255,7 +296,6 @@ def claim_due_daily_focus(
             ).values("integration_id", "slack_user_id", "tz")
         }
         due = []
-        queued: Counter[str] = Counter()
         for row in rows:
             scheduled = row.next_run_at
             if scheduled is None:
@@ -275,10 +315,8 @@ def claim_due_daily_focus(
                     slack_user_id=row.slack_user_id,
                     since=int(since.timestamp()),
                     run_at=int(scheduled.timestamp()),
-                    start_delay_seconds=queued[row.slack_workspace_id] * spacing_seconds,
                 )
             )
-            queued[row.slack_workspace_id] += 1
         SlackDailyFocus.objects.unscoped().bulk_update(rows, ["next_run_at", "last_run_at"])
     return due
 
@@ -310,3 +348,30 @@ def daily_focus_off_blocks(blocks: list[dict]) -> list[dict]:
         "block_id": DAILY_FOCUS_FOOTER_BLOCK_ID,
     }
     return [off if block.get("block_id") == DAILY_FOCUS_FOOTER_BLOCK_ID else block for block in blocks]
+
+
+def turn_on_daily_focus_by_default(integration: WorkspaceIntegration, slack_user_id: str, *, source: str) -> None:
+    """Turns the daily work focus on for a person who can run it and never chose. A person who turned it off has a
+    row and stays off. The row is read first, because it is the cheapest check and settles most people. Never
+    raises, so the caller's Slack response still goes out."""
+    try:
+        if resolve_daily_focus(integration.integration_id, slack_user_id).enabled is None and can_run_daily_focus(
+            integration, slack_user_id
+        ):
+            turn_on_daily_focus(integration, slack_user_id, source=source)
+    except Exception:
+        logger.warning("slack_app_daily_focus_default_failed", slack_user_id=slack_user_id, exc_info=True)
+
+
+def turn_on_daily_focus_on_mention(integration: WorkspaceIntegration, slack_user_id: str) -> None:
+    """The default for a person who only tags PostHog and never opens the Home tab, at most once a day."""
+    if cache.add(
+        f"slack_app:daily_focus_default:{integration.integration_id}:{slack_user_id}", 1, DEFAULT_ON_CHECK_SECONDS
+    ):
+        turn_on_daily_focus_by_default(integration, slack_user_id, source="mention_default")
+
+
+def report_daily_focus_run(integration: WorkspaceIntegration, slack_user_id: str, outcome: str) -> None:
+    """Every daily run ends here, also a quiet day or a run that cannot send, so adoption counts runs and not only
+    DMs."""
+    capture_slack_event(integration, RUN_FINISHED_EVENT, slack_user_id=slack_user_id, outcome=outcome)

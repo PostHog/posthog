@@ -18,6 +18,7 @@ from anthropic import APIStatusError
 from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from posthog.clickhouse.client.execute_async import QueryNotFoundError
 from posthog.constants import AvailableFeature
 from posthog.models import Team
 from posthog.models.organization import OrganizationMembership
@@ -31,6 +32,9 @@ from products.canvas.backend.facade.notebooks import (
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.dashboards.backend.models.dashboard_widget import DashboardWidget
+from products.notebooks.backend.app_releases import review_sources
+from products.notebooks.backend.app_viewer import plan_viewer_queries
+from products.notebooks.backend.facade.contracts import AppBlockSource, AppWidgetSlot
 from products.notebooks.backend.models import (
     GeneratedWidget,
     GeneratedWidgetGenerationJob,
@@ -564,6 +568,17 @@ class TestWidgetData(APIBaseTest):
             },
         )
 
+    def _region_query_run(self, node_id: str, status: NotebookNodeRun.Status) -> NotebookNodeRun:
+        return NotebookNodeRun.objects.for_team(self.team.id).create(
+            team=self.team,
+            notebook=self.notebook,
+            user=self.user,
+            node_id=node_id,
+            node_type=NotebookNodeRun.NodeType.HOGQL,
+            code="SELECT 'All' AS region LIMIT 50000",
+            status=status,
+        )
+
     def _mapping(self, *, pinned: bool = True, with_version: bool = True) -> NotebookWidgetInstance:
         widget = GeneratedWidget.objects.for_team(self.team.id).create(
             team_id=self.team.id,
@@ -934,6 +949,94 @@ class TestWidgetData(APIBaseTest):
             }
         ]
 
+    def test_viewer_plan_follows_the_visible_widget_version_and_bound_source(self) -> None:
+        instance = self._mapping()
+        instance.input_bindings = {self.INPUT_NAME: {"source": "regions"}}
+        instance.save(update_fields=["input_bindings"])
+        self.notebook.content = markdown_content(
+            '<SQLV2 nodeId="source" code="SELECT {region} AS region" returnVariable="regions" />\n\n'
+            '<SQLV2 nodeId="other" code="SELECT 1" returnVariable="unrelated" />\n\n'
+            f'<Widget nodeId="{self.NODE_ID}" />'
+        )
+        self.notebook.variables = [{"name": "region", "type": "string", "value": "All"}]
+        block = {"kind": "cell", "node_id": self.NODE_ID}
+        self.notebook.app_published = {"blocks": [block, {"kind": "input", "variable": "region"}]}
+        self.notebook.save(update_fields=["content", "variables", "app_published"])
+        assert plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"}) == []
+        run = self._region_query_run("source", NotebookNodeRun.Status.DONE)
+        markdown = (
+            f'<SQLV2 nodeId="source" code="SELECT {{region}} AS region" returnVariable="regions" runId="{run.id}" result={{{{}}}} />\n\n'
+            f'<Widget nodeId="{self.NODE_ID}" />'
+        )
+        self.notebook.content = markdown_content(markdown)
+        self.notebook.save(update_fields=["content"])
+        [plan] = plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"})
+        assert plan.node_id == "source"
+        assert "Europe" in plan.query
+        assert plan.widget_slots == [
+            AppWidgetSlot(
+                node_id=self.NODE_ID, version_id=self._pinned_version(instance).id, slot=self.INPUT_NAME, run_id=run.id
+            )
+        ]
+        assert not plan.matches_defaults
+        visible = [AppBlockSource(id="card", kind="cell", node_id=self.NODE_ID)]
+        assert not review_sources(self.notebook, markdown, visible).problems
+        run.code = "SELECT 'previous' AS region"
+        run.save(update_fields=["code"])
+        assert plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"}) == []
+        assert review_sources(self.notebook, markdown, visible).problems
+        run.code = "SELECT 'All' AS region LIMIT 50000"
+        run.save(update_fields=["code"])
+        block["display"] = "source"
+        self.notebook.save(update_fields=["app_published"])
+        assert plan_viewer_queries(self.team.id, self.notebook.pk, 0, {"region": "Europe"}) == []
+
+    @patch(
+        "products.notebooks.backend.presentation.app_serializers.posthoganalytics.feature_enabled", return_value=True
+    )
+    def test_draft_widget_resolves_only_its_declared_dataframe_without_a_release(self, _flag) -> None:
+        instance = self._mapping()
+        run = self._region_query_run("points", NotebookNodeRun.Status.RUNNING)
+        self.notebook.variables = [{"name": "region", "type": "string", "value": "All"}]
+        self.notebook.content = markdown_content(
+            f'<SQLV2 nodeId="points" code="SELECT {{region}} AS region" returnVariable="{self.INPUT_NAME}" runId="{run.id}" />\n\n'
+            '<SQLV2 nodeId="hidden" code="SELECT 1" returnVariable="hidden_rows" />\n\n'
+            f'<Widget nodeId="{self.NODE_ID}" />'
+        )
+        self.notebook.save(update_fields=["variables", "content"])
+        layout = {
+            "tabs": [{"id": "main", "title": "Main"}],
+            "blocks": [
+                {"id": "filter", "tab_id": "main", "kind": "input", "variable": "region"},
+                {"id": "map", "tab_id": "main", "kind": "cell", "node_id": self.NODE_ID},
+            ],
+        }
+        url = f"/api/projects/{self.team.id}/notebooks/{self.notebook.short_id}/app_draft_queries/"
+        payload = {
+            "layout": layout,
+            "revision": self.notebook.version,
+            "variables": [{"name": "region", "type": "string", "value": "Europe"}],
+        }
+        assert self.client.post(url, payload, format="json").json() == []
+        run.status = NotebookNodeRun.Status.DONE
+        run.save(update_fields=["status"])
+        response = self.client.post(url, payload, format="json")
+        assert response.status_code == 200, response.json()
+        [plan] = response.json()
+        assert plan["node_id"] == "points" and "Europe" in plan["query"]
+        assert plan["widget_slots"] == [
+            {
+                "node_id": self.NODE_ID,
+                "slot": self.INPUT_NAME,
+                "version_id": str(self._pinned_version(instance).id),
+                "run_id": str(run.id),
+            }
+        ]
+        layout["blocks"].pop()
+        assert self.client.post(url, payload, format="json").json() == []
+        self.notebook.refresh_from_db()
+        assert self.notebook.app_published is None and self.notebook.variables[0]["value"] == "All"
+
     def test_frame_is_whitelisted_and_bounded(self) -> None:
         self._run()
         self._mapping()
@@ -946,6 +1049,7 @@ class TestWidgetData(APIBaseTest):
             user=self.user,
         )
 
+        assert result.frame["sourceNodeId"] == "source"
         assert result.frame["includedRowCount"] == 100
         assert result.frame["truncated"] is True
         assert len(str(result.frame).encode()) < MAX_FRAME_BYTES
@@ -1028,6 +1132,94 @@ class TestWidgetData(APIBaseTest):
         fetch_page.assert_not_called()
         assert result.frame["includedRowCount"] == 42
         assert result.frame["truncated"] is False
+
+    @parameterized.expand(
+        [(86, 0, 100, 86, None), (86, 0, 25, 25, 25), (86, 50, 100, 36, None), (301, 0, 500, 300, None)]
+    )
+    def test_frame_reads_direct_sql_rows_beyond_the_preview(
+        self, row_count: int, offset: int, limit: int, included: int, next_offset: int | None
+    ) -> None:
+        run = self._run()
+        rows = [[index, "point"] for index in range(row_count)]
+        run.node_type = NotebookNodeRun.NodeType.HOGQL
+        run.envelope = {
+            "types": [["lat", "float64"], ["label", "string"]],
+            "first_page": rows[:50],
+            "row_count": 50,
+            "has_more": True,
+            "delivery": "direct",
+        }
+        run.save(update_fields=["node_type", "envelope"])
+        self._mapping()
+
+        with patch(
+            "products.notebooks.backend.sql_v2_direct.get_query_status",
+            return_value=SimpleNamespace(complete=True, error=False, results={"results": rows}),
+        ):
+            result = read_widget_frame(
+                notebook=self.notebook,
+                node_id=self.NODE_ID,
+                frame_name=self.INPUT_NAME,
+                authorize_run=lambda _run: None,
+                user=self.user,
+                offset=offset,
+                limit=limit,
+            )
+
+        assert result.frame["rows"] == rows[offset : offset + included]
+        assert result.frame["totalRowCount"] == min(row_count, 300)
+        assert result.frame["includedRowCount"] == included
+        assert result.frame["nextOffset"] == next_offset
+        assert result.frame["truncated"] is (next_offset is not None or row_count >= 300)
+
+    def test_frame_rejects_expired_direct_sql_rows_instead_of_serving_a_partial_preview(self) -> None:
+        run = self._run()
+        run.node_type = NotebookNodeRun.NodeType.HOGQL
+        run.envelope.update({"delivery": "direct", "has_more": True})
+        run.save(update_fields=["node_type", "envelope"])
+        self._mapping()
+
+        with (
+            patch("products.notebooks.backend.sql_v2_direct.get_query_status", side_effect=QueryNotFoundError()),
+            self.assertRaises(WidgetConflictError) as error,
+        ):
+            read_widget_frame(
+                notebook=self.notebook,
+                node_id=self.NODE_ID,
+                frame_name=self.INPUT_NAME,
+                authorize_run=lambda _run: None,
+                user=self.user,
+            )
+
+        assert error.exception.code == "frame_page_unavailable"
+
+        def authorize(candidate: NotebookNodeRun) -> None:
+            if candidate.pk != run.pk:
+                raise PermissionDenied()
+
+        with patch("products.notebooks.backend.sql_v2_direct.get_query_status", side_effect=QueryNotFoundError()):
+            metadata = read_widget_frame(
+                notebook=self.notebook,
+                node_id=self.NODE_ID,
+                frame_name=self.INPUT_NAME,
+                authorize_run=authorize,
+                user=self.user,
+                run_id=run.id,
+                limit=0,
+            )
+        with self.assertRaises(PermissionDenied):
+            read_widget_frame(
+                notebook=self.notebook,
+                node_id=self.NODE_ID,
+                frame_name=self.INPUT_NAME,
+                authorize_run=MagicMock(side_effect=PermissionDenied()),
+                user=self.user,
+                run_id=run.id,
+                limit=0,
+            )
+        assert metadata.frame["runId"] == run.id
+        assert metadata.frame["rows"] == []
+        assert metadata.frame["columns"] and metadata.frame["totalRowCount"] == 150
 
     def test_frame_rejects_schema_drift(self) -> None:
         self._run()

@@ -14,6 +14,11 @@ VIDEO_VIEWS_INITIAL_LOOKBACK = timedelta(days=30)
 # so stay within the 100-day floor every plan supports. The responses are small and replaced each
 # sync, so a wide window is cheap.
 AGGREGATE_LOOKBACK = timedelta(days=90)
+# Mux finalises delivery usage about 12 hours after the fact (the API's default window is the hour
+# that ended 12 hours ago), so only whole UTC days that ended at least this long ago are requested.
+DELIVERY_USAGE_SETTLE_DELAY = timedelta(hours=12)
+# Incremental delivery-usage syncs re-read the last stored day as well, in case Mux revised it.
+DELIVERY_USAGE_OVERLAP = timedelta(days=1)
 
 # Every metric the Mux Data breakdown and timeseries endpoints accept (`METRIC_ID` in the API reference).
 DATA_METRICS: tuple[str, ...] = (
@@ -118,11 +123,14 @@ class MuxEndpointConfig:
     # full-refresh endpoint). Only meaningful when `use_timeframe` is set.
     lookback: timedelta = AGGREGATE_LOOKBACK
     # Mux Data endpoints keyed by a metric or dimension in the path. The source issues one request
-    # stream per metric (`metrics`), per metric and breakdown dimension (`metric_dimensions`), or per
-    # dimension listed by `/data/v1/dimensions` (`dimensions`), and adds the key to each row.
-    fan_out: Optional[Literal["metrics", "metric_dimensions", "dimensions"]] = None
+    # stream per metric (`metrics`), per metric and breakdown dimension (`metric_dimensions`), per
+    # dimension listed by `/data/v1/dimensions` (`dimensions`), or per UTC day of the window (`days`),
+    # and adds the key to each row.
+    fan_out: Optional[Literal["metrics", "metric_dimensions", "dimensions", "days"]] = None
     extra_params: dict[str, Any] = field(default_factory=dict)
     max_pages: Optional[int] = None
+    # Path the per-table credential check probes when `path` holds fan-out placeholders.
+    validation_path: Optional[str] = None
 
 
 MUX_ENDPOINTS: dict[str, MuxEndpointConfig] = {
@@ -158,6 +166,18 @@ MUX_ENDPOINTS: dict[str, MuxEndpointConfig] = {
     "signing_keys": MuxEndpointConfig(
         name="signing_keys",
         path="/system/v1/signing-keys",
+    ),
+    "delivery_usage": MuxEndpointConfig(
+        name="delivery_usage",
+        # Usage is summed over the requested window, so one window per UTC day gives one row per asset
+        # per day.
+        path="/video/v1/delivery-usage?timeframe[]={timeframe_start}&timeframe[]={timeframe_end}",
+        partition_key="timeframe_start",
+        primary_keys=["asset_id", "timeframe_start"],
+        fan_out="days",
+        supports_incremental=True,
+        incremental_field="timeframe_start",
+        validation_path="/video/v1/delivery-usage",
     ),
     # --- Mux Data: viewer engagement and quality-of-experience analytics ---
     "video_views": MuxEndpointConfig(
@@ -200,6 +220,17 @@ MUX_ENDPOINTS: dict[str, MuxEndpointConfig] = {
         # Without an explicit granularity Mux picks one from the window length and may change it.
         extra_params={"group_by": "day"},
     ),
+    "metric_overall": MuxEndpointConfig(
+        name="metric_overall",
+        path="/data/v1/metrics/{metric}/overall",
+        partition_key=None,
+        # One aggregate value per metric for the whole window.
+        paginated=False,
+        primary_keys=["metric"],
+        use_timeframe=True,
+        fan_out="metrics",
+        validation_path="/data/v1/metrics/views/overall",
+    ),
     "metric_breakdowns": MuxEndpointConfig(
         name="metric_breakdowns",
         path="/data/v1/metrics/{metric}/breakdown?group_by={dimension}",
@@ -229,14 +260,19 @@ MUX_ENDPOINTS: dict[str, MuxEndpointConfig] = {
         max_pages=DIMENSION_VALUES_MAX_PAGES,
         should_sync_default=False,
     ),
+    "incidents": MuxEndpointConfig(
+        name="incidents",
+        path="/data/v1/incidents",
+        partition_key=None,
+    ),
 }
 
 ENDPOINTS = tuple(MUX_ENDPOINTS.keys())
 
-# Only video views support a server-side timestamp filter (`view_end` within `timeframe[]`), so it's
-# the sole endpoint with genuine incremental sync. Its field type is DateTime because Mux Data returns
-# ISO 8601 strings (e.g. "2023-01-01T00:00:00Z"), unlike the Unix-timestamp Mux Video endpoints. Every
-# other endpoint has no server-side filter and is full refresh only — no advertised incremental fields.
+# Video views filter server-side on `view_end` within `timeframe[]`, and delivery usage requests only
+# the days after the stored `timeframe_start`, so these two sync incrementally. `view_end` is DateTime
+# because Mux Data returns ISO 8601 strings (e.g. "2023-01-01T00:00:00Z"); `timeframe_start` is the
+# Unix timestamp of the usage day. Every other endpoint has no server-side filter and is full refresh only.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "video_views": [
         {
@@ -244,6 +280,14 @@ INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
             "type": IncrementalFieldType.DateTime,
             "field": "view_end",
             "field_type": IncrementalFieldType.DateTime,
+        },
+    ],
+    "delivery_usage": [
+        {
+            "label": "timeframe_start",
+            "type": IncrementalFieldType.Integer,
+            "field": "timeframe_start",
+            "field_type": IncrementalFieldType.Integer,
         },
     ],
 }

@@ -1,14 +1,16 @@
+import html
+import json
 import uuid
 import hashlib
 import datetime
-import collections
+import dataclasses
+from collections.abc import Collection, Sequence
 from enum import Enum
 from typing import Any, Literal, Optional, cast
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, OuterRef, Subquery, Value
-from django.db.models.functions import Coalesce
+from django.db.models import OuterRef, Subquery
 from django.utils import timezone
 
 import structlog
@@ -28,12 +30,14 @@ from posthog.email import (
     get_email_team_and_org_context,
     is_email_available,
     is_http_email_service_available,
+    raise_if_delivery_rejected,
     single_line,
 )
 from posthog.event_usage import groups
 from posthog.geoip import get_geoip_properties
-from posthog.helpers.email_utils import sanitize_display_name, sanitize_message_body
+from posthog.helpers.email_utils import sanitize_display_name, sanitize_email_string, sanitize_message_body
 from posthog.helpers.two_factor_session import CODE_TTL_SECONDS
+from posthog.invite_analytics import invite_analytics_id, invite_distinct_id
 from posthog.models import (
     Organization,
     OrganizationInvite,
@@ -48,6 +52,7 @@ from posthog.models.comment import Comment
 from posthog.models.comment.comment import OBSERVATION_COMMENT_SCOPES
 from posthog.models.comment.utils import DESKTOP_COMMENT_SCOPES, OBSERVATION_NOTE_PLACEHOLDER, build_comment_item_url
 from posthog.models.messaging import MessagingRecord, get_email_hashes
+from posthog.models.organization_domain import OrganizationDomain
 from posthog.models.organization_notification_lock import (
     GovernedSetting,
     effective_notification_settings,
@@ -61,19 +66,16 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.cdp.backend.models.plugin import Plugin, PluginConfig
 from products.conversations.backend.models import Ticket
-from products.data_modeling.backend.facade.api import (
-    declared_targets_by_saved_query,
-    get_node_ids_for_saved_queries,
-    suspended_saved_query_ids_by_team,
-    suspension_state_for_saved_query,
-)
-from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
 from products.error_tracking.backend.facade import api as error_tracking_api
 from products.tasks.backend.facade import api as tasks_facade
+from products.workflows.backend.facade.contracts import WorkflowWithUnusableSenders
 
 logger = structlog.get_logger(__name__)
 
@@ -109,20 +111,17 @@ NotificationSettingType = Literal[
 ]
 
 
-def send_message_to_all_staff_users(message: EmailMessage) -> None:
-    for user in User.objects.filter(is_active=True, is_staff=True):
-        message.add_user_recipient(user)
-
-    message.send()
-
-
-def get_members_to_notify(team: Team, notification_setting: NotificationSettingType) -> list[OrganizationMembership]:
+def get_members_to_notify(
+    team: Team, notification_setting: NotificationSettingType, *, user_ids: Collection[int] | None = None
+) -> list[OrganizationMembership]:
+    """Members who turned this email on and may open the project. `user_ids` limits the check to those people."""
     memberships_to_email = []
-    memberships = list(
-        OrganizationMembership.objects.prefetch_related("user", "organization").filter(
-            organization_id=team.organization_id, user__is_active=True
-        )
+    queryset = OrganizationMembership.objects.prefetch_related("user", "organization").filter(
+        organization_id=team.organization_id, user__is_active=True
     )
+    if user_ids is not None:
+        queryset = queryset.filter(user_id__in=user_ids)
+    memberships = list(queryset)
     # Resolved once, or this is a query per member on every fan-out.
     locks_by_user = notification_locks_for_users(
         [membership.user_id for membership in memberships], organization_id=team.organization_id
@@ -142,117 +141,6 @@ def get_members_to_notify(team: Team, notification_setting: NotificationSettingT
             memberships_to_email.append(membership)
 
     return memberships_to_email
-
-
-def get_members_to_notify_of_matview_failure(
-    team: Team, delivery: NotificationSettingType
-) -> list[OrganizationMembership]:
-    """Members who turned on materialization failure emails and this way of delivering them.
-
-    Two settings gate these emails, so both are checked: the one that turns them on at all, and
-    the one for the digest or the immediate email.
-    """
-    opted_into_delivery = {membership.id for membership in get_members_to_notify(team, delivery)}
-    return [
-        membership
-        for membership in get_members_to_notify(team, NotificationSetting.MATERIALIZED_VIEW_SYNC_FAILED.value)
-        if membership.id in opted_into_delivery
-    ]
-
-
-def filter_members_by_warehouse_access(
-    memberships: list[OrganizationMembership],
-    team: Team,
-    saved_query: Optional[DataWarehouseSavedQuery] = None,
-) -> list[OrganizationMembership]:
-    """Drop members who cannot view the warehouse objects an email would name.
-
-    Two gates, because a deny can sit at either level. The resource gate covers members with
-    no warehouse access at all. The object gate covers a deny on one view, which the resource
-    gate cannot see, and repeats what `Database._is_warehouse_view_denied` does when the same
-    member opens that view. Pass `saved_query` whenever the email names a single view.
-
-    Falls back to the unfiltered list when access controls are unavailable: not being able to
-    check must not silently stop every failure email.
-    """
-    if not memberships:
-        return memberships
-
-    def allowed(membership: OrganizationMembership) -> bool:
-        access = UserAccessControl(membership.user, team)
-        if not access.check_access_level_for_resource("warehouse_objects", "viewer"):
-            return False
-        if saved_query is None or access.is_organization_admin:
-            return True
-        return bool(access.check_access_level_for_object(saved_query, required_level="viewer"))
-
-    try:
-        if not UserAccessControl(memberships[0].user, team).access_controls_supported:
-            return memberships
-        return [membership for membership in memberships if allowed(membership)]
-    except Exception:
-        logger.exception("Warehouse access check failed, sending to all subscribed members", team_id=team.id)
-        return memberships
-
-
-def group_members_by_visible_views(
-    memberships: list[OrganizationMembership],
-    team: Team,
-    views: list[dict],
-    queries: dict[str, DataWarehouseSavedQuery],
-) -> list[tuple[list[OrganizationMembership], list[dict]]]:
-    """Split a digest into one audience per set of views its members may open.
-
-    `filter_members_by_warehouse_access` takes one view, so a digest naming many of them can only
-    use its resource gate. A deny on a single view would then still reach every subscriber as a
-    name, an error and a link. Grouping repeats the object check `Database._is_warehouse_view_denied`
-    makes when the same member opens that view.
-
-    Each member lands in exactly one group, so every audience can share one campaign key.
-
-    Falls back to one audience holding every view when access controls are unavailable: not being
-    able to check must not silently stop the whole digest.
-
-    Raises when every member's check failed, so the task retries rather than reporting a send it
-    never made. A member dropped while others are grouped is a real deny often enough to swallow.
-    """
-    if not memberships:
-        return []
-
-    try:
-        if not UserAccessControl(memberships[0].user, team).access_controls_supported:
-            return [(memberships, views)]
-    except Exception:
-        logger.exception("Warehouse access check failed, sending one digest to all members", team_id=team.id)
-        return [(memberships, views)]
-
-    audiences: dict[tuple[str, ...], list[OrganizationMembership]] = {}
-    last_failure: Exception | None = None
-    for membership in memberships:
-        try:
-            access = UserAccessControl(membership.user, team)
-            if access.is_organization_admin:
-                visible = tuple(str(view["id"]) for view in views)
-            else:
-                visible = tuple(
-                    str(view["id"])
-                    for view in views
-                    if access.check_access_level_for_object(queries[str(view["id"])], required_level="viewer")
-                )
-        except Exception as error:
-            # Dropping only the member whose check failed. Admitting them instead would name a view,
-            # its error and its link to someone the same check may be about to deny.
-            logger.exception("Warehouse access check failed for one member", team_id=team.id)
-            last_failure = error
-            continue
-        if visible:
-            audiences.setdefault(visible, []).append(membership)
-
-    if last_failure is not None and not audiences:
-        raise last_failure
-
-    by_id = {str(view["id"]): view for view in views}
-    return [(members, [by_id[view_id] for view_id in visible]) for visible, members in audiences.items()]
 
 
 def get_members_to_notify_for_pipeline_error(
@@ -286,7 +174,7 @@ def get_members_to_notify_for_pipeline_error(
 def get_project_api_key_admins_to_notify(team: Team) -> list[OrganizationMembership]:
     memberships_to_email = get_members_to_notify(team, NotificationSetting.PROJECT_API_KEY_EXPOSED.value)
     # Filter to admins since they can manage keys
-    return [m for m in memberships_to_email if m.level >= OrganizationMembership.Level.ADMIN]
+    return [m for m in memberships_to_email if m.effective_level >= OrganizationMembership.Level.ADMIN]
 
 
 _DIGEST_PROJECT_SETTING_KEYS: dict[str, str] = {
@@ -434,14 +322,13 @@ def should_send_pipeline_error_notification(
 
 
 def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
-    invite_id = str(invite.id)
     OrganizationInvite.objects.filter(id=invite.id).update(email_suppressed=True)
     with ph_scoped_capture() as capture:
         capture(
-            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else f"invite_{invite_id}",
+            distinct_id=str(invite.created_by.distinct_id) if invite.created_by else invite_distinct_id(invite.id),
             event="invite email suppressed",
             properties={
-                "invite_id": invite_id,
+                "invite_id": invite_analytics_id(invite.id),
                 "is_setup_delegation": invite.is_setup_delegation,
                 "$update_person_last_seen_at": False,
             },
@@ -452,7 +339,7 @@ def _mark_invite_email_suppressed(invite: OrganizationInvite) -> None:
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
 def send_invite(invite_id: str) -> None:
-    campaign_key: str = f"invite_email_{invite_id}"
+    campaign_key: str = f"invite_email_{invite_analytics_id(invite_id)}"
     invite = OrganizationInvite.objects.select_related("created_by", "organization").filter(id=invite_id).first()
     if invite is None:
         # Invite can be deleted (cancelled/accepted) before the worker picks up the task.
@@ -515,7 +402,7 @@ def send_invite(invite_id: str) -> None:
     # Using invite_id that will be aliased to user.distinct_id after invite is accepted
     if invite.target_email is None:
         return
-    message.add_recipient(email=invite.target_email, distinct_id=f"invite_{invite_id}")
+    message.add_recipient(email=invite.target_email, distinct_id=invite_distinct_id(invite_id))
     # For delegation invites the resubmit path retries email dispatch when
     # emailing_attempt_made is False, so we need that flag to track *actual* delivery,
     # not just task enqueue. _send_via_smtp / _send_via_http catch and swallow exceptions
@@ -706,7 +593,8 @@ def send_email_verification_code(user_id: int, code: str, target_email: str | No
         },
     )
     message.add_user_recipient(user, email_override=target_email)
-    message.send(send_async=False)
+    if message.send(send_async=False):
+        raise EmailRecipientUndeliverableError("the verification code email was refused as undeliverable")
     with ph_scoped_capture() as capture:
         capture(
             distinct_id=str(user.distinct_id),
@@ -718,8 +606,11 @@ def send_email_verification_code(user_id: int, code: str, target_email: str | No
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
-def send_code_based_verification(user_id: int, code: str) -> None:
-    """Send the 6-digit login verification code."""
+def send_code_based_verification(user_id: int, code: str, to_email: str | None = None) -> None:
+    """Send the 6-digit login verification code.
+
+    `to_email` pins IdP approval to the account mailbox so an asserted address cannot
+    redirect its proof. Password logins leave it None."""
     user: User = User.objects.get(pk=user_id)
 
     message = EmailMessage(
@@ -734,9 +625,11 @@ def send_code_based_verification(user_id: int, code: str) -> None:
             "site_url": settings.SITE_URL,
         },
     )
-    message.add_user_recipient(user)
-    if message.send(send_async=False):
+    message.add_user_recipient(user, email_override=to_email)
+    if message.send(send_async=False, retry=to_email is None):
         raise EmailRecipientUndeliverableError("the login code email was refused as undeliverable")
+    if to_email is not None:
+        raise_if_delivery_rejected(message.campaign_key, to_email)
     posthoganalytics.capture(
         distinct_id=str(user.distinct_id),
         event="login verification code sent",
@@ -862,7 +755,7 @@ def send_hog_function_filters_uncompilable(team_id: int, hog_function_ids: list[
     # creator is included by effective access to this team, not by organization membership.
     for entry in broken:
         creator = entry.hog_function.created_by
-        if not creator or creator in recipients:
+        if not creator or not creator.is_active or creator in recipients:
             continue
         creator_membership = OrganizationMembership.objects.filter(
             organization_id=team.organization_id, user=creator
@@ -911,7 +804,7 @@ def _get_project_admins_to_notify_of_email_sending_suspension(team: Team) -> lis
     # not be able to mute this.
     memberships_to_email = []
     memberships = OrganizationMembership.objects.prefetch_related("user", "organization").filter(
-        organization_id=team.organization_id
+        organization_id=team.organization_id, user__is_active=True
     )
     for membership in memberships:
         team_permissions = UserPermissions(membership.user).team(team)
@@ -999,12 +892,18 @@ def send_workflow_email_sending_paused(
 @shared_task(**EMAIL_TASK_KWARGS)
 @with_team_scope()
 def send_workflow_email_sending_warning(
-    team_id: int, hog_flow_id: str, hog_flow_name: str, reason: str, pause_rate: str, warned_at: str
+    team_id: int,
+    hog_flow_id: str,
+    hog_flow_name: str,
+    reason: str,
+    pause_rate: str,
+    warned_at: str,
+    transactional: bool = False,
 ) -> None:
     """
     Warn a project's admins that one workflow's spam complaint or hard bounce rate is approaching
     the pause threshold, while there is still time to act. Not gated by notification settings:
-    ignoring it leads to the pause email above.
+    ignoring it leads to the pause email above, unless the workflow sends only transactional email.
     """
     if not is_email_available(with_absolute_urls=True):
         return
@@ -1023,6 +922,7 @@ def send_workflow_email_sending_warning(
             "hog_flow_name": workflow_label,
             "reason": reason,
             "pause_rate": pause_rate,
+            "transactional": transactional,
             "workflow_path": f"/project/{team.id}/workflows/{hog_flow_id}/workflow",
         },
     )
@@ -1094,6 +994,190 @@ def send_email_sending_unsuspended(team_id: int, unsuspended_at: str) -> None:
     for membership in memberships_to_email:
         message.add_user_recipient(membership.user)
     message.send()
+
+
+@shared_task(**EMAIL_TASK_KWARGS)
+@with_team_scope()
+def send_email_sender_domain_sending_stopped(team_id: int, domain: str, stopped_at: str) -> None:
+    if not is_email_available(with_absolute_urls=True):
+        return
+    team = Team.objects.get(id=team_id)
+    memberships_to_email = _get_project_admins_to_notify_of_email_sending_suspension(team)
+    if not memberships_to_email:
+        return
+    stop_digest = hashlib.sha256(f"{domain}|{stopped_at}".encode()).hexdigest()[:32]
+    message = EmailMessage(
+        campaign_key=f"email_sender_domain_sending_stopped_{team_id}_{stop_digest}",
+        subject=f"Emails from {domain} are failing in project '{single_line(str(team))}'",
+        template_name="email_sender_domain_sending_stopped",
+        template_context={"team": team, "domain": domain, "channels_path": f"/project/{team.id}/workflows/channels"},
+    )
+    for membership in memberships_to_email:
+        message.add_user_recipient(membership.user)
+    message.send()
+
+
+# These bound one email however many workflows or steps break. Names are cut after sanitizing, which can grow them.
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX = 25
+WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX = 100
+WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX = 400
+WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX = 200
+
+
+def send_workflow_email_sender_unusable(team_id: int, workflows: Sequence[WorkflowWithUnusableSenders]) -> None:
+    """
+    Tell a project's admins, and each workflow's creator, about the live workflows whose email steps have no sender,
+    or send from a sender that is deleted or whose domain isn't verified, so those sends fail. Each person hears
+    only about the workflows they can view.
+    """
+    if not is_email_available(with_absolute_urls=True):
+        return
+    team = Team.objects.select_related("organization").get(id=team_id)
+    # The workflow detail route refuses every request to such an organization, so nobody can open the workflow.
+    if team.organization.is_pending_deletion or team.organization.is_active is False:
+        return
+    admins = {membership.user for membership in _get_project_admins_to_notify_of_email_sending_suspension(team)}
+    creators = User.objects.filter(
+        id__in={workflow.created_by_id for workflow in workflows if workflow.created_by_id}, is_active=True
+    ).in_bulk()
+    workflows_by_reader: dict[User, list[WorkflowWithUnusableSenders]] = {}
+    for workflow in workflows:
+        creator = creators.get(workflow.created_by_id) if workflow.created_by_id else None
+        audience = (admins | {creator}) if creator else admins
+        for user in _users_who_can_view_workflow(team, workflow.id, workflow.created_by_id, audience):
+            workflows_by_reader.setdefault(user, []).append(workflow)
+    readers_by_workflows: dict[tuple[str, ...], list[User]] = {}
+    for user, readable in workflows_by_reader.items():
+        readers_by_workflows.setdefault(tuple(workflow.id for workflow in readable), []).append(user)
+    team_label = _without_links(single_line(str(team)))
+    for readers in readers_by_workflows.values():
+        _send_workflow_email_sender_unusable(team, team_label, workflows_by_reader[readers[0]], readers)
+
+
+def _send_workflow_email_sender_unusable(
+    team: Team, team_label: str, workflows: list[WorkflowWithUnusableSenders], readers: list[User]
+) -> None:
+    shown = _shown_workflows(workflows)
+    unlisted = workflows[len(shown) :]
+    hidden_steps = [
+        len(workflow.steps) - len(shown_workflow.steps) for workflow, shown_workflow in zip(workflows, shown)
+    ]
+    # A change to a workflow or step the email doesn't list, that leaves the email the same, sends nothing.
+    readable_breakage = hashlib.sha256(
+        json.dumps(
+            [
+                sorted([*_broken_senders(workflow), hidden] for workflow, hidden in zip(shown, hidden_steps)),
+                len(unlisted),
+            ]
+        ).encode()
+    )
+    listed = [
+        {
+            "name": _shortened(
+                _without_links(single_line(workflow.name or "an unnamed workflow")),
+                WORKFLOW_EMAIL_SENDER_UNUSABLE_WORKFLOW_NAME_MAX,
+            ),
+            "path": f"/project/{team.id}/workflows/{workflow.id}/workflow",
+            "steps": [
+                {
+                    "name": _shortened(_without_links(step.name or ""), WORKFLOW_EMAIL_SENDER_UNUSABLE_STEP_NAME_MAX),
+                    "no_sender": step.has_no_sender,
+                    "missing": any(not sender.unverified for sender in step.senders),
+                    "unverified": any(sender.unverified for sender in step.senders),
+                }
+                for step in workflow.steps
+            ],
+            "hidden_steps": hidden,
+        }
+        for workflow, hidden in zip(shown, hidden_steps)
+    ]
+    source = f"'{listed[0]['name']}'" if len(workflows) == 1 else f"{len(workflows)} workflows"
+    message = EmailMessage(
+        campaign_key=f"workflow_email_sender_unusable_{team.id}_{readable_breakage.hexdigest()[:32]}",
+        subject=f"Emails from {source} in project '{team_label}' are failing",
+        template_name="workflow_email_sender_unusable",
+        template_context={
+            "team_name": team_label,
+            "workflows": listed,
+            "workflow_count": len(workflows),
+            "unlisted_count": len(workflows) - len(listed),
+            "workflows_path": f"/project/{team.id}/workflows",
+            "broadcasts_path": f"/project/{team.id}/broadcasts",
+            "transactional_path": f"/project/{team.id}/transactional",
+            "channels_path": f"/project/{team.id}/workflows/channels",
+        },
+    )
+    for user in readers:
+        message.add_user_recipient(user)
+    message.send()
+
+
+def _shown_workflows(workflows: list[WorkflowWithUnusableSenders]) -> list[WorkflowWithUnusableSenders]:
+    """The workflows one email lists, each with only the steps it lists."""
+    shown: list[WorkflowWithUnusableSenders] = []
+    steps_left = WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_STEPS_MAX
+    for workflow in workflows[:WORKFLOW_EMAIL_SENDER_UNUSABLE_LISTED_MAX]:
+        if steps_left <= 0:
+            break
+        shown.append(dataclasses.replace(workflow, steps=workflow.steps[:steps_left]))
+        steps_left -= len(workflow.steps)
+    return shown
+
+
+def _broken_senders(workflow: WorkflowWithUnusableSenders) -> list[Any]:
+    return [
+        workflow.id,
+        sorted(str(sender_id) for sender_id in workflow.sender_ids),
+        # A sender the queue refuses reads as one unnamed sender, so each step's own failures tell such steps apart.
+        sorted(
+            [
+                step.id,
+                step.has_no_sender,
+                any(not sender.unverified for sender in step.senders),
+                any(sender.unverified for sender in step.senders),
+            ]
+            for step in workflow.steps
+        ),
+    ]
+
+
+def _shortened(value: str, max_length: int) -> str:
+    return value if len(value) <= max_length else f"{value[: max_length - 1]}…"
+
+
+def _without_links(value: str) -> str:
+    # The template autoescapes markup, but a mail client still links a URL-shaped name.
+    return html.unescape(sanitize_email_string(value))
+
+
+def _users_who_can_view_workflow(
+    team: Team, hog_flow_id: str, created_by_id: int | None, users: Collection[User]
+) -> list[User]:
+    """The `users` that the workflow detail route lets view this workflow, checked the way that route checks them."""
+    workflows = Resource(type=ResourceType.HOG_FLOW, project_id=team.id)
+    workflow = Resource(type=ResourceType.HOG_FLOW, id=hog_flow_id, project_id=team.id, created_by_id=created_by_id)
+    with authorization.authorization_session():
+        return [
+            user
+            for user in users
+            if not OrganizationDomain.objects.is_user_blocked_by_domain_enforcement(user, team.organization)
+            and _can_view_workflow(Subject(user_id=user.pk), Resource.project(team.id), workflows, workflow)
+        ]
+
+
+def _can_view_workflow(subject: Subject, project: Resource, workflows: Resource, workflow: Resource) -> bool:
+    in_project, on_workflows, on_workflow = authorization.check(
+        [
+            CheckRequest(resource=resource, action=Action.VIEW, subject=subject)
+            for resource in (project, workflows, workflow)
+        ]
+    )
+    return in_project and on_workflow and (on_workflows or _granted_any(subject, workflows))
+
+
+def _granted_any(subject: Subject, workflows: Resource) -> bool:
+    allowed = authorization.list_objects(resource=workflows, action=Action.VIEW, subject=subject)
+    return allowed.complete and not allowed.excluded and bool(allowed.ids)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -1371,355 +1455,6 @@ def send_warehouse_destination_paused(
     message.send()
 
 
-MAX_VIEWS_PER_DIGEST_EMAIL = 30
-MAX_ERROR_CHARS = 255
-# Most urgent first: this order drives the email layout, the subject line and which rows the cap keeps.
-DIGEST_SECTIONS: dict[str, dict[str, Any]] = {
-    "action": {
-        "title": "Needs action",
-        "description": "These views stopped running. They won't update until you fix them.",
-        "color": "#dc3545",
-        "verbs": ("needs action", "need action"),
-    },
-    "new": {
-        "title": "Started failing",
-        "description": "These started failing in the last 24 hours. They retry on their next scheduled run, so a temporary problem can clear on its own.",
-        "color": "#fd7e14",
-        "verbs": ("started failing", "started failing"),
-    },
-    "ongoing": {
-        "title": "Still failing",
-        "description": "These have failed every run for more than a day. Retrying hasn't fixed them, so they likely need a change.",
-        "color": "#9ca3af",
-        "verbs": ("is still failing", "are still failing"),
-    },
-}
-DIGEST_SECTION_ORDER = tuple(DIGEST_SECTIONS)
-# Older than any job, so a view that never succeeded counts every failure in its streak.
-STREAK_FLOOR_BEFORE_ANY_RUN = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
-
-
-def _matview_digest_summary(counts: dict[str, int]) -> str:
-    """Count each section, e.g. "1 materialized view needs action, 3 started failing"."""
-    parts: list[str] = []
-    for key in DIGEST_SECTION_ORDER:
-        count = counts.get(key, 0)
-        if not count:
-            continue
-        verb = DIGEST_SECTIONS[key]["verbs"][count != 1]
-        if not parts:
-            noun = "materialized view" if count == 1 else "materialized views"
-            parts.append(f"{count} {noun} {verb}")
-        else:
-            parts.append(f"{count} {verb}")
-    return ", ".join(parts) or "Materialized view failures"
-
-
-@shared_task(ignore_result=True)
-@skip_team_scope_audit
-def send_matview_failure_digest() -> None:
-
-    if not is_email_available(with_absolute_urls=True):
-        logger.warning("Email service is not available for materialized view digest")
-        return
-
-    cutoff = timezone.now() - datetime.timedelta(hours=24)
-
-    # Latest DataModelingJob is the failure source of truth because v2 does not update SavedQuery.status.
-    # Managed warehouse shadow jobs share saved_query_id and finalize after ClickHouse, so they must not stand in for the serving job.
-    latest_job = DataModelingJob.objects.filter(
-        saved_query_id=OuterRef("id"), engine=DataModelingJobEngine.CLICKHOUSE
-    ).order_by("-last_run_at")
-
-    failed_queries = (
-        DataWarehouseSavedQuery.objects.exclude(deleted=True)
-        .annotate(
-            latest_job_status=Subquery(latest_job.values("status")[:1]),
-            latest_job_run_at=Subquery(latest_job.values("last_run_at")[:1]),
-        )
-        .filter(
-            latest_job_status=DataModelingJob.Status.FAILED,
-            latest_job_run_at__gte=cutoff,
-        )
-        # Identifiers only: a full row also detoasts six JSON columns and the error text,
-        # for every saved query in every team.
-        .values("id", "team_id")
-    )
-
-    failed_ids_by_team: dict[int, list[str]] = {}
-    for sq in failed_queries:
-        failed_ids_by_team.setdefault(sq["team_id"], []).append(str(sq["id"]))
-
-    # A suspended view runs no jobs, so its last failure ages out of the 24h window above.
-    suspended_ids_by_team = suspended_saved_query_ids_by_team(DataModelingJobEngine.CLICKHOUSE)
-
-    team_ids = sorted(set(failed_ids_by_team) | set(suspended_ids_by_team))
-    if not team_ids:
-        logger.info("No matview failures found")
-        return
-
-    logger.info("Found %d teams with matview failures", len(team_ids))
-
-    for team_id in team_ids:
-        suspended_ids = suspended_ids_by_team.get(team_id, [])
-        suspended = set(suspended_ids)
-        # A suspended view failed too, so report it once, under the status that asks for action.
-        failed_ids = [qid for qid in failed_ids_by_team.get(team_id, []) if qid not in suspended]
-        if not failed_ids and not suspended_ids:
-            continue
-        send_team_matview_failure_digest.delay(team_id, failed_ids, suspended_ids)
-        logger.info(
-            "Dispatching matview failure digest for team %d with %d failed and %d suspended views.",
-            team_id,
-            len(failed_ids),
-            len(suspended_ids),
-        )
-
-    logger.info("Completed materialized view failure digest fan-out")
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-@skip_team_scope_audit
-def send_team_matview_failure_digest(team_id: int, failed_query_ids: list[str], suspended_query_ids: list[str]) -> None:
-
-    if not is_email_available(with_absolute_urls=True):
-        return
-
-    try:
-        team = Team.objects.get(id=team_id)
-    except Team.DoesNotExist:
-        logger.warning("Team %d not found for matview failure digest", team_id)
-        return
-
-    memberships_to_email = filter_members_by_warehouse_access(
-        get_members_to_notify_of_matview_failure(team, NotificationSetting.MATERIALIZED_VIEW_SYNC_FAILED_DAILY.value),
-        team,
-    )
-    if not memberships_to_email:
-        return
-
-    all_ids = list(set(failed_query_ids + suspended_query_ids))
-    clickhouse_jobs = DataModelingJob.objects.filter(
-        saved_query_id=OuterRef("id"), engine=DataModelingJobEngine.CLICKHOUSE, last_run_at__isnull=False
-    )
-    last_success_at = (
-        clickhouse_jobs.filter(status=DataModelingJob.Status.COMPLETED).order_by("-last_run_at").values("last_run_at")
-    )
-    streak_jobs = clickhouse_jobs.filter(status=DataModelingJob.Status.FAILED, last_run_at__gt=OuterRef("streak_floor"))
-    queries: dict[str, DataWarehouseSavedQuery] = {
-        str(sq.id): sq
-        for sq in DataWarehouseSavedQuery.objects.filter(id__in=all_ids, team_id=team_id).annotate(
-            streak_floor=Coalesce(Subquery(last_success_at[:1]), Value(STREAK_FLOOR_BEFORE_ANY_RUN)),
-            failing_since=Subquery(streak_jobs.order_by("last_run_at").values("last_run_at")[:1]),
-            failed_runs=Subquery(
-                streak_jobs.order_by().values("saved_query_id").annotate(n=Count("id")).values("n")[:1]
-            ),
-        )
-    }
-    new_failure_cutoff = timezone.now() - datetime.timedelta(hours=24)
-    declared_targets = declared_targets_by_saved_query(team_id, all_ids)
-    node_ids = get_node_ids_for_saved_queries(team_id, all_ids)
-
-    latest_jobs: dict[str, DataModelingJob] = {}
-    for latest_job in (
-        DataModelingJob.objects.filter(saved_query_id__in=all_ids, engine=DataModelingJobEngine.CLICKHOUSE)
-        .order_by("saved_query_id", "-last_run_at")
-        .distinct("saved_query_id")
-    ):
-        latest_jobs[str(latest_job.saved_query_id)] = latest_job
-
-    views = []
-    for qid, suspended in [(qid, False) for qid in failed_query_ids] + [(qid, True) for qid in suspended_query_ids]:
-        sq = queries.get(qid)
-        if not sq:
-            continue
-        job: DataModelingJob | None = latest_jobs.get(qid)
-        # Suspending rewrites the job error to lead with a sentence about the suspension, which the
-        # status column already says. The marker kept the error that caused it, so read that instead
-        # and leave the row's 90 characters to the part the reader can act on.
-        marker_reason: str | None = (
-            suspension_state_for_saved_query(sq).get(str(DataModelingJobEngine.CLICKHOUSE), {}).get("reason")
-            if suspended
-            else None
-        )
-        error = marker_reason or (job.error if job else None) or sq.latest_error or "Unknown error"
-        if len(error) > MAX_ERROR_CHARS:
-            error = error[: MAX_ERROR_CHARS - 3] + "..."
-        run_at = (job.last_run_at if job else None) or sq.last_run_at
-        # `is_materialized` stays True after a pause, so read the cadence and the table instead.
-        # Pausing clears the cadence and keeps the table; reverting clears both.
-        if qid in declared_targets:
-            schedule = "scheduled"
-        elif sq.table_id is not None:
-            schedule = "paused"
-        else:
-            schedule = "reverted"
-        failing_since: datetime.datetime | None = getattr(sq, "failing_since", None) or run_at
-        if suspended or schedule != "scheduled":
-            section = "action"
-        elif failing_since is None or failing_since >= new_failure_cutoff:
-            section = "new"
-        else:
-            section = "ongoing"
-        views.append(
-            {
-                "id": str(sq.id),
-                "name": sq.name,
-                "error": error,
-                "last_run_at": run_at.strftime("%b %d, %H:%M UTC") if run_at else "Unknown",
-                "last_run_at_ts": run_at.timestamp() if run_at else 0,
-                "failing_since": failing_since.strftime("%b %d, %H:%M UTC") if failing_since else "Unknown",
-                "failed_runs": getattr(sq, "failed_runs", None) or 1,
-                "section": section,
-                "suspended": suspended,
-                "schedule": schedule,
-                "url": settings.SITE_URL + matview_view_path(team_id, qid, node_ids.get(qid)),
-            }
-        )
-
-    if not views:
-        logger.warning("No failed or suspended views found")
-        return
-
-    # Rows needing action outrank new failures, which outrank old ones, so the cap keeps them.
-    views.sort(
-        key=lambda v: (
-            DIGEST_SECTION_ORDER.index(v["section"]),
-            not v["suspended"],
-            -cast(float, v["last_run_at_ts"]),
-        )
-    )
-    for v in views:
-        v.pop("last_run_at_ts", None)
-
-    today = datetime.date.today().strftime("%Y-%m-%d")
-    campaign_key = f"matview_failure_digest_{team_id}_{today}"
-
-    for memberships, visible_views in group_members_by_visible_views(memberships_to_email, team, views, queries):
-        omitted_count = max(0, len(visible_views) - MAX_VIEWS_PER_DIGEST_EMAIL)
-        listed_views = visible_views[:MAX_VIEWS_PER_DIGEST_EMAIL]
-
-        # Count before the cap, so the subject reflects every failing view the reader can see.
-        summary = _matview_digest_summary(collections.Counter(v["section"] for v in visible_views))
-        sections = [
-            {
-                "key": key,
-                "title": DIGEST_SECTIONS[key]["title"],
-                "description": DIGEST_SECTIONS[key]["description"],
-                "color": DIGEST_SECTIONS[key]["color"],
-                "views": [v for v in listed_views if v["section"] == key],
-            }
-            for key in DIGEST_SECTION_ORDER
-        ]
-        message = EmailMessage(
-            campaign_key=campaign_key,
-            subject=f"PostHog: {summary} in {team.name}",
-            template_name="matview_failure_digest",
-            template_context={
-                "team": team,
-                "views": listed_views,
-                "sections": [section for section in sections if section["views"]],
-                "summary": summary,
-                "omitted_count": omitted_count,
-                "views_url": f"{settings.SITE_URL}/project/{team_id}/models",
-            },
-        )
-
-        for membership in memberships:
-            message.add_user_recipient(membership.user)
-        message.send()
-
-        logger.info(
-            "Sent materialized view failure digest email for team %d: %d views (%d suspended) to %d members",
-            team_id,
-            len(listed_views),
-            sum(1 for v in listed_views if v["suspended"]),
-            len(memberships),
-        )
-
-
-def matview_view_path(team_id: int, saved_query_id: str, node_id: str | None) -> str:
-    """Where a failure email or notification sends the reader: the view's node detail, which shows its runs and error.
-
-    A view with no DAG node has no node detail page, so it falls back to the SQL editor.
-    """
-    if node_id:
-        return f"/project/{team_id}/models/{node_id}"
-    return f"/project/{team_id}/sql?open_view={saved_query_id}"
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-@skip_team_scope_audit
-def send_matview_failure_immediate_email(
-    team_id: int, saved_query_id: str, job_id: str, suspended: bool = False
-) -> None:
-    """Email members who asked for a materialization failure email as it happens.
-
-    Dispatched on the first failure of a streak, and again when the streak suspends the view;
-    the job-scoped campaign key makes redelivery idempotent per recipient.
-    """
-
-    if not is_email_available(with_absolute_urls=True):
-        return
-
-    try:
-        team = Team.objects.get(id=team_id)
-    except Team.DoesNotExist:
-        logger.warning("Team %d not found for matview failure email", team_id)
-        return
-
-    saved_query = (
-        DataWarehouseSavedQuery.objects.filter(id=saved_query_id, team_id=team_id).exclude(deleted=True).first()
-    )
-    if saved_query is None:
-        return
-
-    memberships_to_email = filter_members_by_warehouse_access(
-        get_members_to_notify_of_matview_failure(
-            team, NotificationSetting.MATERIALIZED_VIEW_SYNC_FAILED_IMMEDIATE.value
-        ),
-        team,
-        saved_query,
-    )
-    if not memberships_to_email:
-        return
-
-    job = DataModelingJob.objects.filter(id=job_id, team_id=team_id).first()
-    error = (job.error if job else None) or saved_query.latest_error or ""
-    node_id = get_node_ids_for_saved_queries(team_id, [saved_query.id]).get(str(saved_query.id))
-    if len(error) > MAX_ERROR_CHARS:
-        error = error[: MAX_ERROR_CHARS - 3] + "..."
-
-    if suspended:
-        campaign_key = f"matview_suspended_{saved_query_id}_{job_id}"
-        subject = f"PostHog: Materialized view '{saved_query.name}' was suspended in {team.name}"
-    else:
-        campaign_key = f"matview_failure_immediate_{saved_query_id}_{job_id}"
-        subject = f"PostHog: Materialized view '{saved_query.name}' failed in {team.name}"
-    message = EmailMessage(
-        campaign_key=campaign_key,
-        subject=subject,
-        template_name="saved_query_materialization_failure",
-        template_context={
-            "team": team,
-            "saved_query_name": saved_query.name,
-            "saved_query_id": str(saved_query.id),
-            "view_url": settings.SITE_URL + matview_view_path(team_id, str(saved_query.id), node_id),
-            "error": error,
-            "suspended": suspended,
-        },
-    )
-    for membership in memberships_to_email:
-        message.add_user_recipient(membership.user)
-    message.send()
-
-    logger.info(
-        "Sent immediate materialized view failure email for team %d, saved query %s",
-        team_id,
-        saved_query_id,
-    )
-
-
 @shared_task(**EMAIL_TASK_KWARGS)
 def send_canary_email(user_email: str) -> None:
     message = EmailMessage(
@@ -1848,32 +1583,6 @@ def send_email_change_emails(now_iso: str, user_name: str, old_address: str, new
     message_new_address.add_recipient(email=new_address)
     message_old_address.send()
     message_new_address.send()
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_complete_email(migration_key: str, time: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_complete_{migration_key}",
-        subject=f"Async migration {migration_key} completed",
-        template_name="async_migration_status",
-        template_context={
-            "migration_status_update": f"Async migration {migration_key} completed successfully at {time}."
-        },
-    )
-
-    send_message_to_all_staff_users(message)
-
-
-@shared_task(**EMAIL_TASK_KWARGS)
-def send_async_migration_errored_email(migration_key: str, time: str, error: str) -> None:
-    message = EmailMessage(
-        campaign_key=f"async_migration_error_{migration_key}",
-        subject=f"Async migration {migration_key} errored",
-        template_name="async_migration_error",
-        template_context={"migration_key": migration_key, "time": time, "error": error},
-    )
-
-    send_message_to_all_staff_users(message)
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
@@ -2562,39 +2271,68 @@ def send_personal_api_key_exposed(user_id: int, personal_api_key_id: str, old_ma
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
-def send_feature_flags_secure_api_key_exposed(team_id: int, mask_value: str, more_info: str) -> None:
+@skip_team_scope_audit
+def send_personal_api_keys_changed_by_org_admin(
+    user_id: int, organization_id: str, changes: list[dict[str, str]]
+) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
 
-    team = Team.objects.select_related("organization").get(pk=team_id)
-    memberships_to_email = get_project_api_key_admins_to_notify(team)
-    if not memberships_to_email:
+    user = User.objects.filter(pk=user_id).first()
+    if user is None:
         return
-
-    message = EmailMessage(
-        use_http=True,
-        campaign_key=f"feature-flags-secure-api-key-exposed-{team.uuid}-{timezone.now().timestamp()}",
-        subject=f"Feature Flags Secure API key has been exposed for {team.name}",
-        template_name="feature_flags_secure_api_key_exposed",
-        template_context={
-            # "preheader": "Project secret API key has been exposed",
-            "preheader": "Feature Flags Secure API key has been exposed",
-            "project_name": team.name,
-            "more_info": more_info,
-            "mask_value": mask_value,
-            "url": f"{settings.SITE_URL}/project/{team.pk}/settings/project-feature-flags",
-            **get_email_team_and_org_context(team=team),
+    organization = Organization.objects.filter(id=organization_id).first()
+    # The organization name is text that an admin controls, in an email to another user. A name that
+    # looks like a link gets a placeholder.
+    organization_name = sanitize_display_name(
+        organization.name if organization else None,
+        fallback="your organization",
+        context={
+            "task": "send_personal_api_keys_changed_by_org_admin",
+            "field": "organization_name",
+            "organization_id": organization_id,
         },
     )
-    for membership in memberships_to_email:
-        message.add_user_recipient(membership.user)
+    # The SMTP template autoescapes HTML but does not defang domains like the HTTP transport does.
+    organization_name = html.unescape(sanitize_email_string(organization_name))
+    rolled_keys = [change for change in changes if change["outcome"] == "rolled"]
+    revoked_keys = [change for change in changes if change["outcome"] == "deleted"]
+    if rolled_keys and not revoked_keys:
+        heading = "Your personal API key was rolled" if len(rolled_keys) == 1 else "Your personal API keys were rolled"
+    elif revoked_keys and not rolled_keys:
+        heading = (
+            "Your personal API key was revoked" if len(revoked_keys) == 1 else "Your personal API keys were revoked"
+        )
+    else:
+        heading = "Your personal API keys changed"
+    message = EmailMessage(
+        use_http=True,
+        campaign_key=f"personal-api-keys-changed-by-org-admin-{user.uuid}-{timezone.now().timestamp()}",
+        subject=heading,
+        template_name="personal_api_key_changed_by_org_admin",
+        template_context={
+            "preheader": "Review the changes and how to reconnect your integrations.",
+            "heading": heading,
+            "organization_name": organization_name,
+            "changes": changes,
+            "rolled_keys": rolled_keys,
+            "revoked_keys": revoked_keys,
+            "url": f"{settings.SITE_URL}/settings/user-api-keys",
+        },
+    )
+    message.add_user_recipient(user)
     message.send()
 
 
 @shared_task(**EMAIL_TASK_KWARGS)
 @skip_team_scope_audit
 def send_project_secret_api_key_exposed(
-    team_id: int, project_secret_api_key_id: str, old_mask_value: str, more_info: str
+    team_id: int,
+    project_secret_api_key_id: str,
+    old_mask_value: str,
+    more_info: str,
+    signing_secret_replaced: bool = False,
+    grace_window_ended: bool = False,
 ) -> None:
     if not is_email_available(with_absolute_urls=True):
         return
@@ -2617,6 +2355,9 @@ def send_project_secret_api_key_exposed(
             "more_info": more_info,
             "mask_value": old_mask_value,
             "url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-secret-api-keys",
+            "conversations_settings_url": f"{settings.SITE_URL}/project/{team.pk}/settings/environment-conversations",
+            "signing_secret_replaced": signing_secret_replaced,
+            "grace_window_ended": grace_window_ended,
             **get_email_team_and_org_context(team=team),
         },
     )
@@ -3092,7 +2833,8 @@ def send_integration_access_request(team_id: int, requesting_user_id: int, kind:
     # Org admins/owners always have access to every project, so the org-level filter is the access check.
     memberships = (
         OrganizationMembership.objects.select_related("user")
-        .filter(organization_id=team.organization_id, level__gte=OrganizationMembership.Level.ADMIN)
+        .with_effective_level()
+        .filter(organization_id=team.organization_id, resolved_level__gte=OrganizationMembership.Level.ADMIN)
         .exclude(user_id=requesting_user_id)
     )
     recipients = [membership.user for membership in memberships if membership.user.email]
@@ -3156,7 +2898,8 @@ def send_posthog_ai_access_request(organization_id: str, requesting_user_id: int
     # Org admins/owners can enable PostHog AI, so they're the recipients of the request.
     memberships = (
         OrganizationMembership.objects.select_related("user")
-        .filter(organization_id=organization.id, level__gte=OrganizationMembership.Level.ADMIN)
+        .with_effective_level()
+        .filter(organization_id=organization.id, resolved_level__gte=OrganizationMembership.Level.ADMIN)
         .exclude(user_id=requesting_user_id)
     )
     recipients = [membership.user for membership in memberships if membership.user.email]
@@ -3213,10 +2956,14 @@ def send_workload_trust_policy_changed(
         context={"task": "send_workload_trust_policy_changed", "field": "policy_name", **log_context},
     )
 
-    memberships = OrganizationMembership.objects.select_related("user").filter(
-        organization_id=team.organization_id,
-        level__gte=OrganizationMembership.Level.ADMIN,
-        user__is_active=True,
+    memberships = (
+        OrganizationMembership.objects.select_related("user")
+        .with_effective_level()
+        .filter(
+            organization_id=team.organization_id,
+            resolved_level__gte=OrganizationMembership.Level.ADMIN,
+            user__is_active=True,
+        )
     )
     recipients = [membership.user for membership in memberships if membership.user.email]
     if not recipients:

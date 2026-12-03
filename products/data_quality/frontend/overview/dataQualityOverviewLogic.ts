@@ -1,5 +1,6 @@
 import { MakeLogicType, actions, afterMount, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
+import { urlToAction } from 'kea-router'
 
 import { ApiConfig } from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -25,12 +26,20 @@ import {
     isTerminalSuiteRun,
     suiteRunOutcome,
     suiteRunPollListeners,
-    suiteRunSummary,
+    SUITE_RUN_TOAST_DISPOSABLE,
+    suiteRunToastId,
+    suiteRunToastMessage,
 } from 'products/data_quality/frontend/suiteRuns'
 
 export const CHECKS_LIMIT = 500
 
-export type OverviewStatusFilter = 'all' | 'failing' | 'never_run'
+const OVERVIEW_STATUS_FILTERS = ['all', 'failing', 'never_run'] as const
+
+export type OverviewStatusFilter = (typeof OVERVIEW_STATUS_FILTERS)[number]
+
+function isOverviewStatusFilter(value: unknown): value is OverviewStatusFilter {
+    return OVERVIEW_STATUS_FILTERS.some((filter) => filter === value)
+}
 
 export type OverviewChecksStatus = 'unknown' | 'none' | 'all-passed' | 'some-not-passed'
 
@@ -753,17 +762,40 @@ export const dataQualityOverviewLogic = kea<dataQualityOverviewLogicType>([
                 const outcome = suiteRunOutcome(suiteRun)
                 if (outcome === 'empty') {
                     lemonToast.info('No enabled checks to run')
-                } else if (outcome === 'errored') {
+                    return
+                }
+                if (outcome === 'errored') {
                     // An inline banner rather than a toast: this page has a retry control for it.
                     actions.setRunError(suiteRun.error || "Couldn't run checks. Try again.")
-                } else if (outcome === 'warning') {
-                    lemonToast.warning(suiteRunSummary(suiteRun))
-                } else {
-                    lemonToast.success(suiteRunSummary(suiteRun))
+                    return
                 }
+                const message = suiteRunToastMessage(suiteRun)
+                if (outcome === 'success') {
+                    lemonToast.success(message)
+                    return
+                }
+                const toastId = suiteRunToastId(suiteRun)
+                lemonToast.warning(message, {
+                    toastId,
+                    button: {
+                        label: 'Show failing',
+                        action: () => actions.setFilters({ status: 'failing' }),
+                        dataAttr: 'data-quality-toast-show-failing',
+                    },
+                })
+                cache.disposables.add(() => () => lemonToast.dismiss(toastId), SUITE_RUN_TOAST_DISPOSABLE, {
+                    pauseOnPageHidden: false,
+                })
             },
         }
     }),
+    urlToAction(({ actions }) => ({
+        [urls.models()]: (_, { status }) => {
+            if (isOverviewStatusFilter(status)) {
+                actions.setFilters({ status })
+            }
+        },
+    })),
     afterMount(({ actions }) => {
         actions.loadOverview()
     }),

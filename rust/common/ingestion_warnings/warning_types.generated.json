@@ -266,6 +266,12 @@
       "captureProduced": false
     },
     {
+      "type": "metric_label_high_cardinality",
+      "category": "event",
+      "severity": "info",
+      "captureProduced": false
+    },
+    {
       "type": "misrouted_event",
       "category": "event",
       "severity": "error",
@@ -306,6 +312,12 @@
       "category": "event",
       "severity": "warning",
       "captureProduced": true
+    },
+    {
+      "type": "person_properties_depth_violation",
+      "category": "size",
+      "severity": "error",
+      "captureProduced": false
     },
     {
       "type": "person_properties_size_violation",

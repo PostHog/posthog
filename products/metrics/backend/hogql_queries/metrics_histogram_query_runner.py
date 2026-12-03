@@ -9,7 +9,7 @@ upper bound, cell = observation count.
 import math
 import datetime as dt
 from datetime import datetime
-from typing import TYPE_CHECKING, Optional, cast
+from typing import TYPE_CHECKING
 
 from posthog.schema import (
     CachedMetricsHistogramQueryResponse,
@@ -25,14 +25,19 @@ from posthog.hogql.query import execute_hogql_query
 
 from posthog.clickhouse.client.connection import Workload
 from posthog.hogql_queries.query_runner import AnalyticsQueryRunner
-from posthog.permissions import posthog_feature_flag_enabled
-from posthog.shared_link_user import SharedLinkUser
+from posthog.permissions import dashboard_v2_enabled
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl, UserAccessControlError
+from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.metrics.backend.date_range import metrics_query_date_range
-from products.metrics.backend.facade.contracts import METRICS_FEATURE_FLAG, MetricFilter
+from products.metrics.backend.facade.contracts import MetricFilter
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp
-from products.metrics.backend.metric_query_runner import _INTERVAL_LADDER, _QUERY_SETTINGS, _interval_step
+from products.metrics.backend.hogql_queries.tail_refresh import TailRefreshMixin, compare_grid, merge_grid
+from products.metrics.backend.metric_query_runner import (
+    _INTERVAL_LADDER,
+    _QUERY_SETTINGS,
+    _interval_step,
+    _resolve_interval,
+)
 from products.metrics.backend.metric_samples_query_runner import build_metric_query_runner
 from products.metrics.backend.query_counts import record_metric_queries
 from products.metrics.backend.query_interval import resolve_query_interval
@@ -77,33 +82,14 @@ def _round_keeping_total(values: list[float]) -> list[int]:
     return floors
 
 
-class MetricsHistogramQueryRunner(AnalyticsQueryRunner[MetricsHistogramQueryResponse]):
+class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsHistogramQueryResponse]):
     query: MetricsHistogramQuery
     cached_response: CachedMetricsHistogramQueryResponse
 
     def validate_query_runner_access(self, user: "User") -> bool:
         user_access_control = UserAccessControl(user=user, team=self.team)
         user_access_control.assert_access_level_for_resource("metrics", "viewer")
-        if not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            str(user.distinct_id),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
         return True
-
-    def _enforce_alpha_gate_for_anonymous_viewers(self) -> None:
-        user = cast("Optional[User | SharedLinkUser]", self.user)
-        if user is None or not user.is_anonymous:
-            return
-        if not posthog_feature_flag_enabled(
-            METRICS_FEATURE_FLAG,
-            str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}"),
-            organization_id=self.team.organization_id,
-            team_id=self.team.pk,
-        ):
-            raise UserAccessControlError("metrics", "viewer")
 
     def to_query(self) -> ast.SelectQuery | ast.SelectSetQuery:
         raise NotImplementedError(
@@ -111,7 +97,6 @@ class MetricsHistogramQueryRunner(AnalyticsQueryRunner[MetricsHistogramQueryResp
         )
 
     def _calculate(self) -> MetricsHistogramQueryResponse:
-        self._enforce_alpha_gate_for_anonymous_viewers()
         date_range = metrics_query_date_range(self.team, self.query.dateRange)
         date_from = date_range.date_from()
         date_to = date_range.date_to()
@@ -141,6 +126,27 @@ class MetricsHistogramQueryRunner(AnalyticsQueryRunner[MetricsHistogramQueryResp
         )
 
         try:
+            resolved = resolve_query_interval(interval, from_query(self.query.variables), date_from, date_to)
+            if self._tail is None:
+                return self._grid(date_from, date_to, resolved, filters)
+            # The tail is a shorter range, so it pins the interval the whole range resolves to.
+            pinned = _resolve_interval(date_from, date_to, resolved)
+        except ValueError as exc:
+            raise ExposedHogQLError(str(exc)) from exc
+        return self._tail.run(
+            response_type=MetricsHistogramQueryResponse,
+            date_from=date_from,
+            date_to=date_to,
+            interval=pinned,
+            calculate=lambda start: self._grid(start, date_to, pinned, filters),
+            merge=lambda cached, tail, start, cut: merge_grid(cached, tail, start=start, cut=cut),
+            compare=compare_grid,
+        )
+
+    def _grid(
+        self, date_from: datetime, date_to: datetime, interval: str | None, filters: tuple[MetricFilter, ...]
+    ) -> MetricsHistogramQueryResponse:
+        try:
             runner = build_metric_query_runner(
                 team=self.team,
                 metric_name=self.query.metricName,
@@ -148,7 +154,7 @@ class MetricsHistogramQueryRunner(AnalyticsQueryRunner[MetricsHistogramQueryResp
                 date_from=date_from,
                 date_to=date_to,
                 filters=filters,
-                interval=resolve_query_interval(interval, from_query(self.query.variables), date_from, date_to),
+                interval=interval,
                 quantile=0.5,  # unused by the grid query; required by the constructor
                 # One metric name can hold series of more than one OTel type; the
                 # heatmap must grid only the distribution the viewer picked.
@@ -222,6 +228,14 @@ class MetricsHistogramQueryRunner(AnalyticsQueryRunner[MetricsHistogramQueryResp
         # so `results` is returned as null.
         return MetricsHistogramQueryResponse(
             results=None, times=grid_times, bounds=[float(b) for b in bounds], counts=counts
+        )
+
+    def _tail_refresh_enabled(self, dashboard_id: int | None) -> bool:
+        date_range = self.query.dateRange
+        return (
+            dashboard_id is not None
+            and (date_range is None or date_range.date_to is None)
+            and dashboard_v2_enabled(self.team, self.user)
         )
 
     def apply_dashboard_filters(self, dashboard_filter: DashboardFilter) -> None:

@@ -1,9 +1,12 @@
-import { Meta, StoryObj } from '@storybook/react'
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
-import { FEATURE_FLAGS } from 'lib/constants'
+import { Decorator, Meta, StoryObj } from '@storybook/react'
+
 import { App } from 'scenes/App'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import type { TeamRealtimeCohortsApi } from '~/generated/core/api.schemas'
 import { mswDecorator } from '~/mocks/browser'
 import { toPaginatedResponse } from '~/mocks/handlers'
 import { CohortType } from '~/types'
@@ -16,8 +19,18 @@ const meta: Meta = {
         viewMode: 'story',
         mockDate: '2023-07-04',
         testOptions: { viewport: { width: 1300, height: 2000 } },
-        featureFlags: [FEATURE_FLAGS.REALTIME_COHORT_FLAG_TARGETING],
     },
+    decorators: [
+        (Story) => {
+            teamLogic.mount()
+            // A plan with no limit on realtime cohorts, so the usage line shows only in the stories about limits.
+            teamLogic.actions.loadCurrentTeamSuccess({
+                ...MOCK_DEFAULT_TEAM,
+                realtime_cohorts: { access: 'serving', cohorts_used: 3, max_cohorts: null },
+            })
+            return <Story />
+        },
+    ],
 }
 export default meta
 
@@ -31,7 +44,14 @@ const createCohort = (id: number, name: string, count: number, isStatic: boolean
         is_static: isStatic,
         is_calculating: isCalculating,
         last_calculation: isStatic ? null : '2023-07-03T10:00:00Z',
-        created_by: { id: 1, uuid: 'user-1', distinct_id: 'user-1', first_name: 'Jane', email: 'jane@posthog.com' },
+        created_by: {
+            type: 'human',
+            id: 1,
+            uuid: 'user-1',
+            distinct_id: 'user-1',
+            first_name: 'Jane',
+            email: 'jane@posthog.com',
+        },
         created_at: '2023-06-15T10:00:00Z',
         deleted: false,
         filters: { properties: { type: 'AND', values: [] } },
@@ -86,6 +106,13 @@ const realtimeCohorts: CohortType[] = [
     // the page still answers the question. A bare row means one thing, and this is that one thing.
     withRealtime(createCohort(8, 'Signed up this month', 1200, false), {
         state: 'person_properties',
+        ready_at: null,
+        build: null,
+        reason: null,
+        history_limit_days: null,
+    }),
+    withRealtime(createCohort(9, 'Read the docs twice', 87, false), {
+        state: 'off',
         ready_at: null,
         build: null,
         reason: null,
@@ -146,12 +173,6 @@ export const CohortEditRealtimeReady: Story = {
     decorators: [mswDecorator({ get: { '/api/projects/:team_id/cohorts/4/': realtimeCohorts[0], ...cohortApiMocks } })],
 }
 
-// Pins the flag-off page: without the rollout flag, a realtime cohort must look like any dynamic cohort.
-export const CohortEditRealtimeReadyFlagOff: Story = {
-    parameters: { pageUrl: urls.cohort(4), featureFlags: [] },
-    decorators: [mswDecorator({ get: { '/api/projects/:team_id/cohorts/4/': realtimeCohorts[0], ...cohortApiMocks } })],
-}
-
 export const CohortEditRealtimePreparing: Story = {
     parameters: {
         pageUrl: urls.cohort(5),
@@ -194,9 +215,48 @@ export const CohortEditRealtimeDaily: Story = {
     decorators: [mswDecorator({ get: { '/api/projects/:team_id/cohorts/7/': realtimeCohorts[3], ...cohortApiMocks } })],
 }
 
+export const CohortEditRealtimeOff: Story = {
+    parameters: { pageUrl: urls.cohort(9) },
+    decorators: [mswDecorator({ get: { '/api/projects/:team_id/cohorts/9/': realtimeCohorts[5], ...cohortApiMocks } })],
+}
+
 export const CohortEditPersonProperties: Story = {
     parameters: { pageUrl: urls.cohort(8) },
     decorators: [mswDecorator({ get: { '/api/projects/:team_id/cohorts/8/': realtimeCohorts[4], ...cohortApiMocks } })],
+}
+
+const withRealtimeCohorts =
+    (field: TeamRealtimeCohortsApi): Decorator =>
+    (Story) => {
+        teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, realtime_cohorts: field })
+        return <Story />
+    }
+
+export const CohortEditRealtimeOffAtPlanLimit: Story = {
+    parameters: { pageUrl: urls.cohort(9), testOptions: { snapshotBrowsers: [] } },
+    decorators: [
+        withRealtimeCohorts({ access: 'serving', cohorts_used: 10, max_cohorts: 10 }),
+        mswDecorator({ get: { '/api/projects/:team_id/cohorts/9/': realtimeCohorts[5], ...cohortApiMocks } }),
+    ],
+}
+
+export const CohortEditRealtimeOffPastPlanHistory: Story = {
+    parameters: { pageUrl: urls.cohort(9), testOptions: { snapshotBrowsers: [] } },
+    decorators: [
+        withRealtimeCohorts({ access: 'serving', cohorts_used: 3, max_cohorts: 10 }),
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/cohorts/9/': withRealtime(realtimeCohorts[5], {
+                    state: 'off',
+                    ready_at: null,
+                    build: null,
+                    reason: 'history_over_limit',
+                    history_limit_days: 30,
+                }),
+                ...cohortApiMocks,
+            },
+        }),
+    ],
 }
 
 export const CohortEditStatic: Story = {

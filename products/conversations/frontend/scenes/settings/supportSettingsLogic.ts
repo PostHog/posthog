@@ -3,7 +3,7 @@ import { loaders } from 'kea-loaders'
 import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
@@ -15,7 +15,19 @@ import { SlackChannelType, UserBasicType } from '~/types'
 
 import type { FeatureFlagsSet } from '../../../../../frontend/src/lib/logic/featureFlagLogic'
 import type { TeamPublicType, TeamType } from '../../../../../frontend/src/types'
-import { conversationsAiContextAccountPropertiesList, conversationsAiReplyPlaybookRetrieve } from '../../generated/api'
+import {
+    conversationsAiContextAccountPropertiesList,
+    conversationsAiReplyPlaybookRetrieve,
+    conversationsEmailConnectCreate,
+    conversationsEmailDisconnectCreate,
+    conversationsEmailSendTestCreate,
+    conversationsEmailSetDefaultCreate,
+    conversationsEmailSetDisplayNameCreate,
+    conversationsEmailSetSenderNameTemplateCreate,
+    conversationsEmailSetTrustedRelayCreate,
+    conversationsEmailStatusRetrieve,
+    conversationsEmailVerifyDomainCreate,
+} from '../../generated/api'
 import type { AIContextAccountPropertyApi, AIReplyPlaybookApi } from '../../generated/api.schemas'
 import { TicketChannel } from '../../types'
 
@@ -27,15 +39,17 @@ const BASE_AI_CHANNELS: TicketChannel[] = ['widget', 'email', 'slack']
 const SLACK_FILE_SCOPES = ['files:read', 'files:write']
 // Pinned analytics event schema because dashboards and funnels depend on its name and status values.
 const TRUSTED_RELAY_UPDATE_EVENT = 'support trusted relay update'
+// Pinned analytics event schema because dashboards and funnels depend on its name and status values.
+const EMAIL_DISPLAY_NAME_UPDATE_EVENT = 'support email display name update'
+// Pinned analytics event schema because dashboards and funnels depend on its name, status and enabled values.
+const EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT = 'support email sender name template update'
 
 export function aiAllChannelsForFeatureFlags(featureFlags: Record<string, boolean | string>): TicketChannel[] {
     const channels: TicketChannel[] = [...BASE_AI_CHANNELS]
     if (featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED]) {
         channels.push('teams')
     }
-    if (featureFlags[FEATURE_FLAGS.PRODUCT_SUPPORT_GITHUB_CHANNEL]) {
-        channels.push('github')
-    }
+    channels.push('github')
     return channels
 }
 
@@ -43,6 +57,7 @@ export interface EmailConfigStatus {
     id: string
     from_email: string
     from_name: string
+    sender_name_template?: string
     forwarding_address: string | null
     domain: string
     domain_verified: boolean
@@ -52,6 +67,12 @@ export interface EmailConfigStatus {
     connection_status: 'pending_confirmation' | 'active' | 'confirmation_expired'
     setup_expires_at: string | null
     confirmation_available: boolean
+}
+
+// Email channel settings are team-scoped; use the team ID so child environments
+// (where team ID differs from project ID) target the selected environment.
+function currentTeamId(): string {
+    return String(ApiConfig.getCurrentTeamId())
 }
 
 function emailSettingsErrorMessage(error: unknown, fallback: string): string {
@@ -83,6 +104,8 @@ export interface supportSettingsLogicValues {
     aiEnabledChannels: TicketChannel[]
     aiReplyCustomized: boolean
     aiReplyModes: Record<string, Record<string, 'bot_reply' | 'private_note'>>
+    aiRerunModeLoading: boolean
+    aiRerunUntilTeamReply: boolean
     aiResolutionChannels: TicketChannel[]
     aiSuggestionsEnabled: boolean
     aiSuggestionsLoading: boolean
@@ -93,6 +116,10 @@ export interface supportSettingsLogicValues {
     emailConfigs: EmailConfigStatus[]
     emailConnected: boolean
     emailConnecting: boolean
+    emailDisplayNameDrafts: Record<string, string>
+    emailDisplayNameSavingConfigId: string | null
+    emailSenderNameTemplateDrafts: Record<string, string>
+    emailSenderNameTemplateSavingConfigId: string | null
     emailTestingConfigId: string | null
     emailVerifyingConfigId: string | null
     githubConnected: boolean
@@ -219,7 +246,7 @@ export interface supportSettingsLogicActions {
     ) => {
         channels: {
             id: string
-            membership_type?: string | null | undefined
+            membership_type?: string | null
             name: string
         }[]
         teamId: string
@@ -446,6 +473,32 @@ export interface supportSettingsLogicActions {
         editingIndex: number | null
         value: string
     }
+    saveEmailDisplayName: (configId: string) => {
+        configId: string
+    }
+    saveEmailDisplayNameDone: (
+        configId: string,
+        fromName: string
+    ) => {
+        configId: string
+        fromName: string
+    }
+    saveEmailDisplayNameFailed: () => {
+        value: true
+    }
+    saveEmailSenderNameTemplate: (configId: string) => {
+        configId: string
+    }
+    saveEmailSenderNameTemplateDone: (
+        configId: string,
+        template: string
+    ) => {
+        configId: string
+        template: string
+    }
+    saveEmailSenderNameTemplateFailed: () => {
+        value: true
+    }
     saveGreetingText: () => {
         value: true
     }
@@ -513,6 +566,9 @@ export interface supportSettingsLogicActions {
         mode: 'bot_reply' | 'private_note'
         ticketType: string
     }
+    setAiRerunUntilTeamReply: (enabled: boolean) => {
+        enabled: boolean
+    }
     setAiResolutionChannels: (channels: TicketChannel[]) => {
         channels: TicketChannel[]
     }
@@ -539,6 +595,20 @@ export interface supportSettingsLogicActions {
     }
     setEditingDomainIndex: (index: number | null) => {
         index: number | null
+    }
+    setEmailDisplayNameDraft: (
+        configId: string,
+        value: string
+    ) => {
+        configId: string
+        value: string
+    }
+    setEmailSenderNameTemplateDraft: (
+        configId: string,
+        value: string
+    ) => {
+        configId: string
+        value: string
     }
     setGithubRepos: (repos: string[]) => {
         repos: string[]
@@ -667,6 +737,7 @@ export interface supportSettingsLogicMeta {
         githubSelectedRepos: (currentTeam: TeamPublicType | TeamType | null) => string[]
         aiSuggestionsEnabled: (currentTeam: TeamPublicType | TeamType | null) => boolean
         aiDiagnosticsEnabled: (currentTeam: TeamPublicType | TeamType | null) => boolean
+        aiRerunUntilTeamReply: (currentTeam: TeamPublicType | TeamType | null) => boolean
         aiContextAccountPropertyIds: (currentTeam: TeamPublicType | TeamType | null) => string[]
         aiEnabledChannels: (
             currentTeam: TeamPublicType | TeamType | null,
@@ -801,6 +872,14 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             trustedRelaySender,
         }),
         saveTrustedRelaySenderFailed: true,
+        setEmailDisplayNameDraft: (configId: string, value: string) => ({ configId, value }),
+        saveEmailDisplayName: (configId: string) => ({ configId }),
+        saveEmailDisplayNameDone: (configId: string, fromName: string) => ({ configId, fromName }),
+        saveEmailDisplayNameFailed: true,
+        setEmailSenderNameTemplateDraft: (configId: string, value: string) => ({ configId, value }),
+        saveEmailSenderNameTemplate: (configId: string) => ({ configId }),
+        saveEmailSenderNameTemplateDone: (configId: string, template: string) => ({ configId, template }),
+        saveEmailSenderNameTemplateFailed: true,
         // GitHub Issues channel settings
         connectGithub: (integrationId: number) => ({ integrationId }),
         disconnectGithub: true,
@@ -811,6 +890,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         setAiSuggestionsLoading: (loading: boolean) => ({ loading }),
         setAiDiagnosticsEnabled: (enabled: boolean) => ({ enabled }),
         setAiDiagnosticsLoading: (loading: boolean) => ({ loading }),
+        setAiRerunUntilTeamReply: (enabled: boolean) => ({ enabled }),
         setAiResolutionChannels: (channels: TicketChannel[]) => ({ channels }),
         setAiReplyMode: (channel: string, ticketType: string, mode: 'private_note' | 'bot_reply') => ({
             channel,
@@ -916,6 +996,12 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                     state.map((config) =>
                         config.id === configId ? { ...config, trusted_relay_sender: trustedRelaySender } : config
                     ),
+                saveEmailDisplayNameDone: (state, { configId, fromName }) =>
+                    state.map((config) => (config.id === configId ? { ...config, from_name: fromName } : config)),
+                saveEmailSenderNameTemplateDone: (state, { configId, template }) =>
+                    state.map((config) =>
+                        config.id === configId ? { ...config, sender_name_template: template } : config
+                    ),
                 verifyEmailDomainDone: (state, { configId, verified, dnsRecords }) => {
                     const targetDomain = state.find((t) => t.id === configId)?.domain
                     if (!targetDomain) {
@@ -999,6 +1085,43 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 saveTrustedRelaySenderFailed: () => null,
             },
         ],
+        emailDisplayNameDrafts: [
+            {} as Record<string, string>,
+            {
+                loadEmailConfigsDone: (_, { configs }) =>
+                    Object.fromEntries(configs.map((config) => [config.id, config.from_name])),
+                setEmailDisplayNameDraft: (state, { configId, value }) => ({ ...state, [configId]: value }),
+                saveEmailDisplayNameDone: (state, { configId, fromName }) => ({ ...state, [configId]: fromName }),
+            },
+        ],
+        emailDisplayNameSavingConfigId: [
+            null as string | null,
+            {
+                saveEmailDisplayName: (_, { configId }) => configId,
+                saveEmailDisplayNameDone: () => null,
+                saveEmailDisplayNameFailed: () => null,
+            },
+        ],
+        emailSenderNameTemplateDrafts: [
+            {} as Record<string, string>,
+            {
+                loadEmailConfigsDone: (_, { configs }) =>
+                    Object.fromEntries(configs.map((config) => [config.id, config.sender_name_template ?? ''])),
+                setEmailSenderNameTemplateDraft: (state, { configId, value }) => ({ ...state, [configId]: value }),
+                saveEmailSenderNameTemplateDone: (state, { configId, template }) => ({
+                    ...state,
+                    [configId]: template,
+                }),
+            },
+        ],
+        emailSenderNameTemplateSavingConfigId: [
+            null as string | null,
+            {
+                saveEmailSenderNameTemplate: (_, { configId }) => configId,
+                saveEmailSenderNameTemplateDone: () => null,
+                saveEmailSenderNameTemplateFailed: () => null,
+            },
+        ],
         teamsInstallStatus: [
             'idle' as 'idle' | 'installing' | 'installed' | 'needs_org_catalog' | 'error',
             {
@@ -1042,6 +1165,14 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             false,
             {
                 setAiDiagnosticsLoading: (_, { loading }) => loading,
+                updateCurrentTeamSuccess: () => false,
+                updateCurrentTeamFailure: () => false,
+            },
+        ],
+        aiRerunModeLoading: [
+            false,
+            {
+                setAiRerunUntilTeamReply: () => true,
                 updateCurrentTeamSuccess: () => false,
                 updateCurrentTeamFailure: () => false,
             },
@@ -1373,6 +1504,11 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             (currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType): boolean =>
                 !!currentTeam?.conversations_settings?.ai_diagnostics_enabled,
         ],
+        aiRerunUntilTeamReply: [
+            (s) => [s.currentTeam],
+            (currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType): boolean =>
+                currentTeam?.conversations_settings?.ai_rerun_mode === 'until_team_reply',
+        ],
         aiContextAccountPropertyIds: [
             (s) => [s.currentTeam],
             (currentTeam: null | import('~/types').TeamPublicType | import('~/types').TeamType): string[] => {
@@ -1646,9 +1782,8 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         // Email multi-config listeners
         loadEmailConfigs: async () => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.get('api/conversations/v1/email/status')
-                actions.loadEmailConfigsDone(response.configs || [])
+                const response = await conversationsEmailStatusRetrieve(currentTeamId())
+                actions.loadEmailConfigsDone([...(response.configs ?? [])])
             } catch {
                 actions.loadEmailConfigsDone([])
             }
@@ -1661,8 +1796,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 return
             }
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/connect', {
+                const response = await conversationsEmailConnectCreate(currentTeamId(), {
                     from_email: newEmailFromEmail,
                     from_name: newEmailFromName,
                 })
@@ -1686,8 +1820,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         disconnectEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                await api.create('api/conversations/v1/email/disconnect', { config_id: configId })
+                await conversationsEmailDisconnectCreate(currentTeamId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to disconnect email')
                 return
@@ -1706,8 +1839,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         setDefaultEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                await api.create('api/conversations/v1/email/set-default', { config_id: configId })
+                await conversationsEmailSetDefaultCreate(currentTeamId(), { config_id: configId })
             } catch {
                 lemonToast.error('Failed to set default email address')
                 actions.setDefaultEmailFailed()
@@ -1718,8 +1850,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         verifyEmailDomain: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/verify-domain', {
+                const response = await conversationsEmailVerifyDomainCreate(currentTeamId(), {
                     config_id: configId,
                 })
                 actions.verifyEmailDomainDone(configId, response.domain_verified, response.dns_records || null)
@@ -1735,8 +1866,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
         },
         sendTestEmail: async ({ configId }) => {
             try {
-                // nosemgrep: prefer-codegen-api -- Legacy raw API call with a hand-written URL and an unchecked response type. No generated function covers this endpoint yet. Find out why the generated client skips it (no schema, no product tag, or excluded from the spec) and fix that first.
-                const response = await api.create('api/conversations/v1/email/send-test', {
+                const response = await conversationsEmailSendTestCreate(currentTeamId(), {
                     config_id: configId,
                 })
                 actions.sendTestEmailDone(configId)
@@ -1751,8 +1881,7 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
             const enabled = trustedRelaySender.length > 0
             posthog.capture(TRUSTED_RELAY_UPDATE_EVENT, { status: 'started', enabled })
             try {
-                // nosemgrep: prefer-codegen-api -- Conversations email settings endpoints are absent from generated clients.
-                await api.create('api/conversations/v1/email/set-trusted-relay', {
+                await conversationsEmailSetTrustedRelayCreate(currentTeamId(), {
                     config_id: configId,
                     trusted_relay_sender: trustedRelaySender,
                 })
@@ -1763,6 +1892,41 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 actions.saveTrustedRelaySenderFailed()
                 posthog.capture(TRUSTED_RELAY_UPDATE_EVENT, { status: 'failed', enabled })
                 lemonToast.error(emailSettingsErrorMessage(error, "Couldn't save the trusted relay sender. Try again."))
+            }
+        },
+        saveEmailDisplayName: async ({ configId }) => {
+            const fromName = (values.emailDisplayNameDrafts[configId] ?? '').trim()
+            posthog.capture(EMAIL_DISPLAY_NAME_UPDATE_EVENT, { status: 'started' })
+            try {
+                await conversationsEmailSetDisplayNameCreate(currentTeamId(), {
+                    config_id: configId,
+                    from_name: fromName,
+                })
+                actions.saveEmailDisplayNameDone(configId, fromName)
+                posthog.capture(EMAIL_DISPLAY_NAME_UPDATE_EVENT, { status: 'completed' })
+                lemonToast.success('Display name saved')
+            } catch (error) {
+                actions.saveEmailDisplayNameFailed()
+                posthog.capture(EMAIL_DISPLAY_NAME_UPDATE_EVENT, { status: 'failed' })
+                lemonToast.error(emailSettingsErrorMessage(error, "Couldn't save the display name. Try again."))
+            }
+        },
+        saveEmailSenderNameTemplate: async ({ configId }) => {
+            const template = (values.emailSenderNameTemplateDrafts[configId] ?? '').trim()
+            const enabled = template.length > 0
+            posthog.capture(EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT, { status: 'started', enabled })
+            try {
+                await conversationsEmailSetSenderNameTemplateCreate(currentTeamId(), {
+                    config_id: configId,
+                    sender_name_template: template,
+                })
+                actions.saveEmailSenderNameTemplateDone(configId, template)
+                posthog.capture(EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT, { status: 'completed', enabled })
+                lemonToast.success(enabled ? 'Sender name saved' : 'Sender name removed')
+            } catch (error) {
+                actions.saveEmailSenderNameTemplateFailed()
+                posthog.capture(EMAIL_SENDER_NAME_TEMPLATE_UPDATE_EVENT, { status: 'failed', enabled })
+                lemonToast.error(emailSettingsErrorMessage(error, "Couldn't save the sender name. Try again."))
             }
         },
         disconnectSlack: async () => {
@@ -1892,6 +2056,14 @@ export const supportSettingsLogic = kea<supportSettingsLogicType>([
                 conversations_settings: {
                     ...values.currentTeam?.conversations_settings,
                     ai_diagnostics_enabled: enabled,
+                },
+            })
+        },
+        setAiRerunUntilTeamReply: ({ enabled }) => {
+            actions.updateCurrentTeam({
+                conversations_settings: {
+                    ...values.currentTeam?.conversations_settings,
+                    ai_rerun_mode: enabled ? 'until_team_reply' : 'first_message',
                 },
             })
         },

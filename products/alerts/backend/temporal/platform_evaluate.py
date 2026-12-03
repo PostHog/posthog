@@ -13,6 +13,7 @@ import asyncio
 import datetime as dt
 from collections.abc import Callable
 from dataclasses import replace
+from typing import TYPE_CHECKING
 
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy
@@ -20,6 +21,9 @@ from temporalio.exceptions import ActivityError, ApplicationError, WorkflowAlrea
 
 from posthog.dataclasses import frozen
 from posthog.temporal.common.base import PostHogWorkflow
+
+if TYPE_CHECKING:
+    from posthog.temporal.common.registration import ActivityDefinition
 
 with workflow.unsafe.imports_passed_through():
     from django.conf import settings
@@ -53,6 +57,12 @@ with workflow.unsafe.imports_passed_through():
         MetricsInvestigationRun,
         requested_investigation,
     )
+    from products.alerts.backend.platform_series_values_shadow_detail import (
+        SERIES_VALUES_SHADOW_WORKFLOW,
+        SHADOW_EXECUTION_TIMEOUT,
+        SeriesValuesShadowInputs,
+        without_shadow_requests,
+    )
     from products.alerts_platform.backend.facade.contracts import (
         RECORD_OUTCOMES_ACTIVITY,
         AlertDeliveryRequest,
@@ -73,6 +83,7 @@ with workflow.unsafe.imports_passed_through():
         DELIVERY_EXECUTION_TIMEOUT,
         source_evaluation_timeout,
         start_deliveries,
+        wait_for_start_offset,
     )
 
 PLAN_START_TO_CLOSE = dt.timedelta(seconds=10)
@@ -305,22 +316,29 @@ def plan_platform_insight_round_activity(inputs: InsightBatchPlanInputs) -> list
 def plan_platform_insight_checks_activity(inputs: InsightBatchPlanInputs) -> list[AdmittedInsightCheck]:
     """`plan_platform_insight_round_activity` with each check's cadence, under its own name, because
     a run that recorded the old name must decode bare ids on replay."""
-    from products.alerts.backend.llm_detector_limits import is_llm_detector_config  # noqa: PLC0415
-    from products.alerts.backend.platform_source_cycle import legacy_alerts_of, plan_insight_batch  # noqa: PLC0415
+    from products.alerts.backend.llm_detector_limits import calls_ai_gateway  # noqa: PLC0415
+    from products.alerts.backend.platform_insight_alert import interval_of  # noqa: PLC0415
+    from products.alerts.backend.platform_source_cycle import (  # noqa: PLC0415
+        admitted_checks,
+        plan_insight_batch,
+        record_admitted_missed_ticks,
+    )
 
     key = inputs.evaluation.batch_key
     cutoff = dt.datetime.fromisoformat(inputs.evaluation.cutoff)
     admitted = plan_insight_batch(key.team_id, key.slot, cutoff, expires_at=inputs.expires_at, exclude=inputs.exclude)
-    alerts = legacy_alerts_of(key.team_id, key.slot, cutoff, admitted)
+    due = admitted_checks(key.team_id, key.slot, cutoff, admitted)
+    record_admitted_missed_ticks(key.team_id, cutoff, due.values())
     checks: list[AdmittedInsightCheck] = []
     for configuration_id in admitted:
-        alert = alerts.get(configuration_id)
+        check = due.get(configuration_id)
         checks.append(
             AdmittedInsightCheck(
                 configuration_id=configuration_id,
-                real_time=alert is not None and alert.calculation_interval == AlertCalculationInterval.REAL_TIME,
-                uses_llm_detector=alert is not None and is_llm_detector_config(alert.detector_config),
-                owned_by_platform=alert is not None and alert.platform_owned,
+                real_time=check is not None
+                and interval_of(check.check_interval_minutes) == AlertCalculationInterval.REAL_TIME,
+                uses_llm_detector=check is not None and calls_ai_gateway(check.condition.get("detector")),
+                owned_by_platform=check is not None and check.owned_by_platform,
             )
         )
     return checks
@@ -529,12 +547,16 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
 
     @workflow.run
     async def run(self, inputs: SourceEvaluationInputs) -> int:
+        # Before the expiry, because the dispatcher extended this run's timeout by the offset and
+        # the slot expiry has to end with the run.
+        await wait_for_start_offset(inputs)
         # From the workflow's clock, so a retried plan reuses the expiry and gets its slots back. A
         # check releases its slot only while the slot still carries this expiry.
         expires_at = (workflow.now() + source_evaluation_timeout(SourceKind.INSIGHT)).timestamp()
         # A record's investigation claims and inbox signals, which the batch waits for before it ends.
         self._after_record: list[asyncio.Task[None]] = []
         self._late_charts: dict[str, str] = {}
+        self._one_shadow_start_at_a_time = asyncio.Lock()
         if workflow.patched(_PATCH_READMISSION) and workflow.patched(_PATCH_RECORD_AS_FINISHED):
             return await self._evaluate_and_record_in_rounds(inputs, expires_at)
         if workflow.patched(_PATCH_READMISSION):
@@ -880,12 +902,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         """Records the waiting outcomes chunk by chunk, and takes each chunk that recorded out of
         `waiting`. A chunk that fails stays for the next poll, unless this is the last chance.
         Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        )
         deliveries = tuple(delivery for evaluation in waiting for delivery in evaluation.deliveries)
         recorded = 0
         for chunk in outcome_chunks(outcomes) if outcomes else []:
             try:
-                await self._record_chunk(inputs, chunk, deliveries)
+                await self._record_chunk(inputs, chunk, deliveries, shadows)
             except ActivityError:
                 if last_chance:
                     raise
@@ -904,12 +928,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         self, inputs: SourceEvaluationInputs, evaluations: list[SourceBatchEvaluation], *, chunked: bool
     ) -> int:
         """Records the outcomes, then starts their deliveries. Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        )
         if not outcomes:
             return 0
         deliveries = tuple(delivery for evaluation in evaluations for delivery in evaluation.deliveries)
         for chunk in outcome_chunks(outcomes) if chunked else [outcomes]:
-            await self._record_chunk(inputs, chunk, deliveries)
+            await self._record_chunk(inputs, chunk, deliveries, shadows)
         return len(outcomes)
 
     async def _record_chunk(
@@ -917,6 +943,7 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         inputs: SourceEvaluationInputs,
         chunk: tuple[PlatformAlertOutcome, ...],
         deliveries: tuple[AlertDeliveryRequest, ...],
+        shadows: tuple[SeriesValuesShadowInputs, ...],
     ) -> None:
         # Each check's result fits a payload on its own, but the batch's together may not. A chunk's
         # deliveries start after its own record, so a later chunk that fails cannot strand them.
@@ -948,6 +975,10 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         if workflow.patched(_PATCH_FIRING_SIGNALS) and signals:
             # Beside the claim and inside its share of the budget, so a slow send holds back nothing.
             self._after_record.append(asyncio.create_task(self._emit_firing_signals(signals)))
+        recorded_shadows = tuple(shadow for shadow in shadows if shadow.configuration_id in recorded)
+        if recorded_shadows:
+            # A task, so starting them holds back neither the next record nor the next round.
+            self._after_record.append(asyncio.create_task(self._start_series_values_shadows(recorded_shadows)))
 
     async def _emit_firing_signals(self, requests: tuple[FiringSignalRequest, ...]) -> None:
         try:
@@ -1010,6 +1041,23 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         except WorkflowAlreadyStartedError:
             pass
 
+    async def _start_series_values_shadows(self, shadows: tuple[SeriesValuesShadowInputs, ...]) -> None:
+        for shadow in shadows:
+            async with self._one_shadow_start_at_a_time:
+                await self._start_series_values_shadow(shadow)
+
+    async def _start_series_values_shadow(self, shadow: SeriesValuesShadowInputs) -> None:
+        try:
+            await workflow.start_child_workflow(
+                SERIES_VALUES_SHADOW_WORKFLOW,
+                shadow,
+                id=f"{SERIES_VALUES_SHADOW_WORKFLOW}-{shadow.configuration_id}-{shadow.evaluation_key}",
+                parent_close_policy=workflow.ParentClosePolicy.ABANDON,
+                execution_timeout=SHADOW_EXECUTION_TIMEOUT,
+            )
+        except WorkflowAlreadyStartedError:
+            pass
+
     async def _start_investigation(self, start: InvestigationStart) -> None:
         try:
             await workflow.start_child_workflow(
@@ -1050,8 +1098,8 @@ def _maximum_attempts(check: AdmittedInsightCheck) -> int:
 
 PLATFORM_EVALUATION_WORKFLOWS = [InsightAlertPlatformEvaluateWorkflow]
 # Registered on the AI queue's worker, which holds the model credentials.
-PLATFORM_AI_QUEUE_ACTIVITIES = [evaluate_platform_insight_llm_check_activity]
-PLATFORM_EVALUATION_ACTIVITIES = [
+PLATFORM_AI_QUEUE_ACTIVITIES: list[ActivityDefinition] = [evaluate_platform_insight_llm_check_activity]
+PLATFORM_EVALUATION_ACTIVITIES: list[ActivityDefinition] = [
     plan_platform_insight_batch_activity,
     plan_platform_insight_round_activity,
     plan_platform_insight_checks_activity,

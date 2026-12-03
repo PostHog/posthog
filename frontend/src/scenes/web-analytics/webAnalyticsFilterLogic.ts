@@ -130,12 +130,12 @@ export interface webAnalyticsFilterLogicActions {
         key: string
         tabChange:
             | {
-                  activeHoursTab?: string | undefined
-                  deviceTab?: string | undefined
-                  geographyTab?: string | undefined
-                  graphsTab?: string | undefined
-                  pathTab?: string | undefined
-                  sourceTab?: string | undefined
+                  activeHoursTab?: string
+                  deviceTab?: string
+                  geographyTab?: string
+                  graphsTab?: string
+                  pathTab?: string
+                  sourceTab?: string
               }
             | undefined
         type: PropertyFilterType.Event | PropertyFilterType.Person | PropertyFilterType.Session
@@ -178,7 +178,6 @@ export const webAnalyticsFilterLogic: LogicWrapper<webAnalyticsFilterLogicType> 
                 type: AuthorizedUrlListType.WEB_ANALYTICS,
                 actionId: null,
                 experimentId: null,
-                productTourId: null,
             }),
             ['authorizedUrls as rawAuthorizedUrls'],
         ],

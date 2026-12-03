@@ -8,6 +8,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.db.models import Max
+from django.db.models.fields.json import KeyTransform
 
 from posthog.hogql.errors import BaseHogQLError
 from posthog.hogql.functions.prompt_jev import DECISION_FUNCTIONS, PromptJevFinder
@@ -16,7 +17,11 @@ from posthog.hogql.parser import parse_select
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.uuidt import UUIDT
 
-from ..facade.contracts import SavedQueryDefinition, SavedQuerySummary, UpstreamTableRef
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
+
+from ..facade.contracts import VIEW_ENGINE_ANNOTATIONS, SavedQueryDefinition, SavedQuerySummary, UpstreamTableRef
 from ..models.data_modeling_job import (
     DataModelingJob,
     DataModelingJobEngine,
@@ -133,6 +138,19 @@ def all_saved_query_names(team_id: int, *, ids: Collection[UUID] | None = None) 
     return {str(saved_query_id): name for saved_query_id, name in saved_queries.values_list("id", "name")}
 
 
+def hogql_referenceable_saved_query_ids(team_id: int) -> frozenset[UUID]:
+    """The saved queries every HogQL database of this team exposes by name, whatever its feature flags. One query."""
+    saved_queries = (
+        DataWarehouseSavedQuery.objects.filter(team_id=team_id, managed_viewset__isnull=True)
+        .exclude(deleted=True)
+        .annotate(**{name: KeyTransform(key, "query") for key, name in VIEW_ENGINE_ANNOTATIONS.items()})
+        .only("id")
+    )
+    return frozenset(
+        saved_query.id for saved_query in saved_queries if saved_query.engine.referenceable_from_clickhouse.available
+    )
+
+
 def saved_query_definitions(team_id: int, *, ids: Collection[UUID] | None = None) -> list[SavedQueryDefinition]:
     """Every saved query in this team that still resolves, with its HogQL and whether its DAG node materializes.
 
@@ -232,6 +250,37 @@ def allowed_saved_query_ids(
             lambda: _resolve_allowed_saved_query_ids(team_id, user_access_control, required_level, None),
         )
     return _resolve_allowed_saved_query_ids(team_id, user_access_control, required_level, ids)
+
+
+def allowed_saved_query_ids_for(
+    team_id: int, subject: Subject | None, *, action: Action = Action.VIEW, ids: Collection[UUID] | None = None
+) -> frozenset[UUID]:
+    """The saved queries ``subject`` may take ``action`` on, checked through the authorization SDK.
+
+    ``ids`` narrows the views checked. ``None`` checks every view; an empty collection checks none.
+    """
+    if ids is not None and not ids:
+        return frozenset()
+    candidates = DataWarehouseSavedQuery.objects.filter(team_id=team_id).exclude(deleted=True)
+    if ids is not None:
+        candidates = candidates.filter(id__in=ids)
+    rows = list(candidates.values_list("id", "created_by_id"))
+    allowed = authorization.check(
+        [
+            CheckRequest(
+                resource=Resource(
+                    type=ResourceType.WAREHOUSE_VIEW,
+                    id=str(saved_query_id),
+                    project_id=team_id,
+                    created_by_id=created_by_id,
+                ),
+                action=action,
+                subject=subject,
+            )
+            for saved_query_id, created_by_id in rows
+        ]
+    )
+    return frozenset(row[0] for row, ok in zip(rows, allowed, strict=True) if ok)
 
 
 def _resolve_allowed_saved_query_ids(

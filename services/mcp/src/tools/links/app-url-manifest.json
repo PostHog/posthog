@@ -29,6 +29,11 @@
         "params": [],
         "scope": "project"
     },
+    "agentTranscript": {
+        "template": "/agent-transcript",
+        "params": [],
+        "scope": "project"
+    },
     "agenticAccountMismatch": {
         "template": "/agentic/account-mismatch",
         "params": [],
@@ -169,16 +174,6 @@
         "params": [],
         "scope": "project"
     },
-    "aiObservabilityTag": {
-        "template": "/ai-evals/taggers/{id}",
-        "params": ["id"],
-        "scope": "project"
-    },
-    "aiObservabilityTags": {
-        "template": "/ai-evals/taggers",
-        "params": [],
-        "scope": "project"
-    },
     "aiObservabilityTools": {
         "template": "/ai-observability/tools",
         "params": [],
@@ -229,11 +224,6 @@
         "params": [],
         "scope": "project"
     },
-    "analyticsProductHome": {
-        "template": "/analytics/product-analytics",
-        "params": [],
-        "scope": "project"
-    },
     "analyticsSpaces": {
         "template": "/analytics/collections",
         "params": [],
@@ -263,21 +253,6 @@
         "template": "/settings/environment-approvals",
         "params": [],
         "scope": "project"
-    },
-    "asyncMigrations": {
-        "template": "/instance/async_migrations",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsFuture": {
-        "template": "/instance/async_migrations/future",
-        "params": [],
-        "scope": "global"
-    },
-    "asyncMigrationsSettings": {
-        "template": "/instance/async_migrations/settings",
-        "params": [],
-        "scope": "global"
     },
     "autoresearch": {
         "template": "/autoresearch",
@@ -349,6 +324,16 @@
         "params": [],
         "scope": "project"
     },
+    "businessKnowledgeLibraries": {
+        "template": "/business-knowledge/libraries",
+        "params": [],
+        "scope": "project"
+    },
+    "businessKnowledgeLibrary": {
+        "template": "/business-knowledge/libraries/{id}",
+        "params": ["id"],
+        "scope": "project"
+    },
     "businessKnowledgePlayground": {
         "template": "/business-knowledge/playground",
         "params": [],
@@ -362,6 +347,11 @@
     "businessKnowledgeSource": {
         "template": "/business-knowledge/{id}",
         "params": ["id"],
+        "scope": "project"
+    },
+    "businessKnowledgeUsage": {
+        "template": "/business-knowledge/usage",
+        "params": [],
         "scope": "project"
     },
     "canvas": {
@@ -589,8 +579,18 @@
         "params": ["id", "tileId"],
         "scope": "project"
     },
+    "dashboardV2": {
+        "template": "/dashboard-v2",
+        "params": [],
+        "scope": "project"
+    },
     "dashboards": {
         "template": "/dashboard",
+        "params": [],
+        "scope": "project"
+    },
+    "dashboardsV2": {
+        "template": "/dashboards-v2",
         "params": [],
         "scope": "project"
     },
@@ -1204,6 +1204,11 @@
         "params": [],
         "scope": "project"
     },
+    "logsSavedView": {
+        "template": "/logs",
+        "params": [],
+        "scope": "project"
+    },
     "managedMigration": {
         "template": "/managed_migrations",
         "params": [],
@@ -1266,6 +1271,16 @@
     },
     "mcpAnalyticsToolQuality": {
         "template": "/mcp-analytics/tool-quality",
+        "params": [],
+        "scope": "project"
+    },
+    "mcpAnalyticsUser": {
+        "template": "/mcp-analytics/users/{distinctId}",
+        "params": ["distinctId"],
+        "scope": "project"
+    },
+    "mcpAnalyticsUsers": {
+        "template": "/mcp-analytics/users",
         "params": [],
         "scope": "project"
     },
@@ -1332,6 +1347,11 @@
     "notebooks": {
         "template": "/notebooks",
         "params": [],
+        "scope": "project"
+    },
+    "oauthApplication": {
+        "template": "/settings/organization-oauth-apps/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "oauthAuthorize": {
@@ -1449,16 +1469,6 @@
         "params": [],
         "scope": "global"
     },
-    "productTour": {
-        "template": "/product_tours/{id}",
-        "params": ["id"],
-        "scope": "project"
-    },
-    "productTours": {
-        "template": "/product_tours",
-        "params": [],
-        "scope": "project"
-    },
     "projectCreateFirst": {
         "template": "/organization/create-project",
         "params": [],
@@ -1502,6 +1512,11 @@
     "release": {
         "template": "/releases/{id}",
         "params": ["id"],
+        "scope": "project"
+    },
+    "releaseCalendar": {
+        "template": "/releases/calendar",
+        "params": [],
         "scope": "project"
     },
     "releaseList": {
@@ -1624,6 +1639,11 @@
         "params": [],
         "scope": "project"
     },
+    "serviceAccount": {
+        "template": "/settings/organization-service-accounts/{id}",
+        "params": ["id"],
+        "scope": "project"
+    },
     "sessionAttributionExplorer": {
         "template": "/web/session-attribution-explorer",
         "params": [],
@@ -1699,23 +1719,8 @@
         "params": [],
         "scope": "project"
     },
-    "stamphog": {
-        "template": "/stamphog",
-        "params": [],
-        "scope": "project"
-    },
     "stamphogCallback": {
         "template": "/stamphog/install/callback",
-        "params": [],
-        "scope": "project"
-    },
-    "stamphogDigests": {
-        "template": "/stamphog/digests",
-        "params": [],
-        "scope": "project"
-    },
-    "stamphogRuns": {
-        "template": "/stamphog/runs",
         "params": [],
         "scope": "project"
     },
@@ -1769,6 +1774,11 @@
         "params": [],
         "scope": "project"
     },
+    "supportAiHandoffs": {
+        "template": "/support/handoffs",
+        "params": [],
+        "scope": "project"
+    },
     "supportDashboard": {
         "template": "/support",
         "params": [],
@@ -1806,6 +1816,11 @@
     },
     "surveys": {
         "template": "/surveys",
+        "params": [],
+        "scope": "project"
+    },
+    "tagDefinitions": {
+        "template": "/data-management/tags",
         "params": [],
         "scope": "project"
     },
@@ -2009,6 +2024,21 @@
         "params": ["repoOwner", "repoName"],
         "scope": "project"
     },
+    "warehouse": {
+        "template": "/warehouse",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseAccess": {
+        "template": "/warehouse/access",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseConnect": {
+        "template": "/warehouse/connect",
+        "params": [],
+        "scope": "project"
+    },
     "warehouseDestination": {
         "template": "/data-management/warehouse-destinations",
         "params": [],
@@ -2019,8 +2049,43 @@
         "params": [],
         "scope": "project"
     },
+    "warehouseOverview": {
+        "template": "/warehouse/overview",
+        "params": [],
+        "scope": "project"
+    },
+    "warehousePostHogData": {
+        "template": "/warehouse/posthog-data",
+        "params": [],
+        "scope": "project"
+    },
     "warehouseProperties": {
         "template": "/data-management/warehouse-properties",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseQueries": {
+        "template": "/warehouse/queries",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseSettings": {
+        "template": "/warehouse/settings",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseSourceData": {
+        "template": "/warehouse/source-data",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseStorage": {
+        "template": "/warehouse/storage",
+        "params": [],
+        "scope": "project"
+    },
+    "warehouseUsage": {
+        "template": "/warehouse/usage",
         "params": [],
         "scope": "project"
     },
@@ -2037,6 +2102,11 @@
     "webAnalyticsContentAutopilot": {
         "template": "/web/ai-visibility",
         "params": [],
+        "scope": "project"
+    },
+    "webAnalyticsContentAutopilotBrand": {
+        "template": "/web/ai-visibility/brands/{id}",
+        "params": ["id"],
         "scope": "project"
     },
     "webAnalyticsContentAutopilotPrompt": {

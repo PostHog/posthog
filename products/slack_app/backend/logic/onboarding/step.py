@@ -3,6 +3,9 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Any
 
+import structlog
+from slack_sdk.errors import SlackApiError
+
 from posthog.dataclasses import frozen
 from posthog.models import User
 from posthog.models.integration import SlackIntegration
@@ -15,6 +18,8 @@ from products.slack_app.backend.onboarding import installer_slack_user_id
 from products.slack_app.backend.services.slack_app_home import linked_posthog_user
 from products.slack_app.backend.services.slack_user_info import is_slack_workspace_admin
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
+
+logger = structlog.get_logger(__name__)
 
 # pinned: analytics event name, renaming breaks dashboards
 STEP_COMPLETED_EVENT = "slack app onboarding step completed"
@@ -54,7 +59,14 @@ class OnboardingContext:
         """The person who installed the app, or a Slack workspace admin or owner."""
         if installer_slack_user_id(self.integration) == self.slack_user_id:
             return True
-        return is_slack_workspace_admin(SlackIntegration(self.integration), self.integration, self.slack_user_id)
+        try:
+            return is_slack_workspace_admin(SlackIntegration(self.integration), self.integration, self.slack_user_id)
+        except SlackApiError as error:
+            # An install without users:read cannot tell, and a retry cannot fix it. Other errors can be transient.
+            if (error.response or {}).get("error") != "missing_scope":
+                raise
+            logger.warning("slack_app_onboarding_admin_check_missing_scope", integration_id=self.integration.id)
+            return False
 
     @cached_property
     def has_project_access(self) -> bool:
@@ -99,9 +111,15 @@ class OnboardingStep:
     key: OnboardingStepKey
     title: str
     done_text: str
+    # One sentence the reminder adds after the step title, to say why the step is worth finishing.
+    reminder_hint: str | None = None
     skippable: bool = True
     # The buttons that ``apply_action`` handles. Skip and Continue are the same for each step.
     action_ids: frozenset[str] = frozenset()
+    # True when no single click finishes the step, because the person connects in the browser or ticks several
+    # boxes. Continue on a done step then records the completion. A step whose click in ``apply_action`` finishes it
+    # records the completion there, so it leaves this off to avoid a second event.
+    completed_by_continue: bool = False
 
     def applies(self, ctx: OnboardingContext) -> bool:
         return True
@@ -121,7 +139,12 @@ class OnboardingStep:
     def apply_action(self, ctx: OnboardingContext, action_id: str, value: dict[str, Any]) -> StepClick:
         raise NotImplementedError
 
-    def record_completed(self, ctx: OnboardingContext, *, choice: str | None = None, model: str | None = None) -> None:
+    def completed_properties(self, ctx: OnboardingContext) -> dict[str, Any]:
+        return {}
+
+    def record_completed(
+        self, ctx: OnboardingContext, *, choice: str | None = None, model: str | None = None, **properties: Any
+    ) -> None:
         capture_slack_event(
             ctx.integration,
             STEP_COMPLETED_EVENT,
@@ -129,4 +152,5 @@ class OnboardingStep:
             step=self.key,
             choice=choice,
             model=model,
+            **properties,
         )

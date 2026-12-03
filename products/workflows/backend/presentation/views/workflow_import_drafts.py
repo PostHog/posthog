@@ -17,11 +17,13 @@ from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource
 from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
+from posthog.models.scoping import team_scope
 from posthog.permissions import get_authenticator_scopes
-from posthog.scopes import scopes_not_covered
+from posthog.scopes.checks import scopes_not_covered
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
-from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.cohorts.backend.facade.api import (
     create_cohort_from_filters,
     find_cohort_by_description_prefix,
@@ -36,7 +38,9 @@ from products.workflows.backend.facade.contracts import (
     ImportOptions,
     ImportSegment,
     PreviousImport,
+    ProviderAutomationResult,
     SnippetRoom,
+    TranslatedWorkflow,
     WorkflowActor,
     WorkflowStale,
 )
@@ -44,6 +48,7 @@ from products.workflows.backend.facade.enums import (
     HogFlowState,
     WorkflowImportNoteLevel,
     WorkflowImportSegmentCohortStatus as SegmentCohortStatus,
+    WorkflowImportSource,
 )
 from products.workflows.backend.facade.workflow_imports import (
     STATIC_SEGMENT_TYPES,
@@ -59,6 +64,7 @@ from products.workflows.backend.facade.workflow_imports import (
 from products.workflows.backend.facade.writes import create_workflow, defer_hog_flow_reloads, update_workflow
 from products.workflows.backend.presentation.views.data_suggestion_drafts import checked_draft
 from products.workflows.backend.presentation.views.hog_flow import cohort_conditions_rolled_out
+from products.workflows.backend.presentation.views.storable import storable
 
 logger = structlog.get_logger(__name__)
 
@@ -86,14 +92,14 @@ def import_campaigns(
     sources = [_campaign_source(payload) for payload in payloads]
     context = _RequestContext(
         request=request,
-        access=UserAccessControl(user=user, team=team),
+        subject=Subject(user_id=user.pk),
         previous={source_id: previous_import(team, source_id) for source_id in {_source_id(s) for s in sources}},
         snippet_room=SnippetRoom(),
     )
     left_alone = _left_alone(team, context)
     content = import_content(team.id, sources, options, sender_identities, segments, deadline, left_alone)
     converted = _convert_segments(team, user, content, dry_run, context, left_alone)
-    budget = ImageBudget(deadline=deadline, can_upload=_can_upload_media(request, context.access))
+    budget = ImageBudget(deadline=deadline, can_upload=_can_upload_media(request, team.id, context.subject))
     with defer_hog_flow_reloads():
         results = [
             import_campaign(
@@ -120,7 +126,7 @@ class _RequestContext:
     """What every automation in one import request shares."""
 
     request: Request
-    access: UserAccessControl
+    subject: Subject
     # The earlier import of each automation in the request, read once for both eligibility checks.
     previous: dict[str, PreviousImport]
     snippet_room: SnippetRoom
@@ -136,7 +142,7 @@ class _ConvertedSegments:
 
 MAX_COHORT_NAME_LENGTH = 400
 MAX_NEW_COHORTS_PER_IMPORT = 50
-_UNREADABLE = (ValueError, TypeError, AttributeError, KeyError, IndexError, RecursionError)
+_UNREADABLE = (ValueError, OverflowError, TypeError, AttributeError, KeyError, IndexError, RecursionError)
 
 
 def _segment_marker(segment_id: str) -> str:
@@ -235,7 +241,7 @@ class _CohortCreation:
 
     @cached_property
     def blocked(self) -> str:
-        return _cohort_creation_blocked(self.context)
+        return _cohort_creation_blocked(self.team.id, self.context)
 
     def convert(self, segment_id: str, segment: ImportSegment) -> _SegmentOutcome:
         label = segment_label(segment_id, segment)
@@ -274,7 +280,7 @@ class _CohortCreation:
             return _not_converted(
                 label,
                 "No cohort condition matches these rules exactly: " + "; ".join(translated.untranslated) + ". "
-                "Create a realtime cohort for it by hand, then use that cohort in the workflow.",
+                "Create a real-time cohort for it by hand, then use that cohort in the workflow.",
             )
 
         if self.blocked:
@@ -290,7 +296,7 @@ class _CohortCreation:
                 status=SegmentCohortStatus.WOULD_CREATE,
                 note=ImportNote(
                     level=WorkflowImportNoteLevel.APPROXIMATED,
-                    message=f'Importing for real creates the realtime cohort "{_cohort_name(segment_id, segment)}" '
+                    message=f'Importing for real creates the real-time cohort "{_cohort_name(segment_id, segment)}" '
                     f"from the rules of Customer.io segment {label}, and uses it wherever this automation checks "
                     "the segment.",
                 ),
@@ -320,7 +326,7 @@ class _CohortCreation:
             cohort_id=created.id,
             note=ImportNote(
                 level=WorkflowImportNoteLevel.APPROXIMATED,
-                message=f'Created the realtime cohort "{created.name}" ({created.id}) from the rules of Customer.io '
+                message=f'Created the real-time cohort "{created.name}" ({created.id}) from the rules of Customer.io '
                 f"segment {label}. Check its conditions before enabling.",
             ),
         )
@@ -342,19 +348,23 @@ def _cohort_triggers_unavailable(team: Team, user: User) -> str:
     """Why workflows here can't use realtime cohorts, or an empty string when they can."""
     # The draft's checks refuse a cohort trigger without both, so a cohort used anyway would only fail the draft.
     if not realtime_cohorts_available(team_id=team.id):
-        return "Realtime cohorts aren't available in this project yet."
+        return "Real-time cohorts aren't available in this project yet."
     if not cohort_conditions_rolled_out(user, str(team.organization_id)):
         return "Cohort triggers aren't available in this organization yet."
     return ""
 
 
-def _cohort_creation_blocked(context: _RequestContext) -> str:
+def _cohort_creation_blocked(team_id: int, context: _RequestContext) -> str:
     """Why this caller can't create cohorts, or an empty string when they can."""
     # Creating a cohort is a write outside the workflow, so the caller needs the access the cohort API asks for.
     scopes = get_authenticator_scopes(getattr(context.request, "successful_authenticator", None))
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["cohort:write"]):
         return "Creating a cohort needs the cohort:write scope, which this API key or sign-in doesn't have."
-    if not context.access.check_access_level_for_resource("cohort", "editor"):
+    if not authorization.check(
+        resource=Resource(type=ResourceType.COHORT, project_id=team_id),
+        action=Action.EDIT,
+        subject=context.subject,
+    ):
         return "You need edit access to cohorts to create one."
     return ""
 
@@ -369,7 +379,7 @@ def _left_alone(team: Team, context: _RequestContext) -> frozenset[str]:
         source_id
         for source_id, previous in context.previous.items()
         if previous.hog_flow_id is not None
-        and (not previous.hog_flow_is_draft or not _can_edit(context.access, team, previous))
+        and (not previous.hog_flow_is_draft or not _can_edit(context, team, previous))
     )
 
 
@@ -381,6 +391,19 @@ def _campaign_source(payload: dict[str, Any]) -> CampaignSource:
         campaign=payload["campaign"],
         actions=payload["actions"],
         templates={str(key): value for key, value in templates.items()},
+    )
+
+
+def _storable_workflow(translated: TranslatedWorkflow) -> TranslatedWorkflow:
+    return dataclasses.replace(
+        translated,
+        source_id=storable(translated.source_id),
+        name=storable(translated.name),
+        workflow=storable(translated.workflow),
+        notes=tuple(
+            dataclasses.replace(note, message=storable(note.message), step_name=storable(note.step_name))
+            for note in translated.notes
+        ),
     )
 
 
@@ -396,7 +419,8 @@ def import_campaign(
 ) -> dict[str, Any]:
     """Imports one Customer.io automation, or previews it, and returns its result in the response shape."""
     try:
-        translated = translate_campaign(source, options, context.snippet_room)
+        # Again after translating, which decodes JSON inside message bodies and may read content from Customer.io.
+        translated = _storable_workflow(translate_campaign(source, options, context.snippet_room))
     except _UNREADABLE as error:
         logger.info("workflows.import.unreadable_campaign", team_id=team.id, error=type(error).__name__)
         return {
@@ -419,7 +443,7 @@ def import_campaign(
     }
     previous = context.previous.get(translated.source_id) or previous_import(team, translated.source_id)
     # Checked before images are copied, so a workflow the import leaves alone costs no downloads.
-    if previous.hog_flow_id is not None and not _can_edit(context.access, team, previous):
+    if previous.hog_flow_id is not None and not _can_edit(context, team, previous):
         return _skipped(
             result,
             previous.hog_flow_id,
@@ -493,6 +517,49 @@ def import_campaign(
     return {**result, "status": status, "workflow_id": str(workflow_id)}
 
 
+def save_provider_draft(
+    team: Team,
+    user: User,
+    translated: TranslatedWorkflow,
+    source: WorkflowImportSource,
+    *,
+    record_id: UUID | None,
+) -> ProviderAutomationResult:
+    """Saves one translated automation as a new draft. `record_id` is the earlier import whose draft was deleted."""
+    notes = tuple(note.message for note in translated.notes)
+    # Someone finishes the draft in the editor, so a step with a note can still be missing an input.
+    validated, errors = _validated_draft(team, translated.workflow, None, EventSource.WEB)
+    if validated is None:
+        return ProviderAutomationResult(status="failed", workflow_id=None, notes=tuple(errors))
+    try:
+        # This runs in a Temporal activity, which has no request to set the team scope.
+        with team_scope(team.id), transaction.atomic():
+            created = create_workflow(team_id=team.id, user_id=user.id, validated_data=validated)
+            workflow_id = cast(UUID, created.current["id"])
+            record_import(
+                team=team,
+                user=user,
+                record_id=record_id,
+                source_id=translated.source_id,
+                name=translated.name,
+                hog_flow_id=workflow_id,
+                notes=translated.notes,
+                source=source,
+            )
+    except IntegrityError:
+        return ProviderAutomationResult(
+            status="failed", workflow_id=None, notes=("Another import of this automation ran at the same time.",)
+        )
+    log_workflow_activity(
+        actor=WorkflowActor(organization_id=team.organization_id, team_id=team.id, user=user, was_impersonated=False),
+        workflow_id=workflow_id,
+        name=cast("str | None", created.current.get("name")),
+        activity="created",
+        detail_type="standard",
+    )
+    return ProviderAutomationResult(status="created", workflow_id=str(workflow_id), notes=notes)
+
+
 _NO_LONGER_DRAFT = (
     "This automation was imported before and that workflow is no longer a draft, so it was left unchanged."
 )
@@ -503,27 +570,36 @@ def _skipped(result: dict[str, Any], workflow_id: UUID | None, message: str) -> 
     return {**result, "status": "skipped", "workflow_id": str(workflow_id), "notes": [asdict(note)]}
 
 
-def _can_upload_media(request: Request, access: UserAccessControl) -> bool:
+def _can_upload_media(request: Request, team_id: int, subject: Subject) -> bool:
     # Copying images writes to the media library, so the caller needs the same access as an upload there.
     scopes = get_authenticator_scopes(getattr(request, "successful_authenticator", None))
     if scopes is not None and "*" not in scopes and scopes_not_covered(scopes, ["uploaded_media:write"]):
         return False
-    return access.check_access_level_for_resource("uploaded_media", "editor")
-
-
-def _can_edit(access: UserAccessControl, team: Team, previous: PreviousImport) -> bool:
-    ref = ObjectAccessRef(
-        resource="hog_flow",
-        id=str(previous.hog_flow_id),
-        team_id=team.id,
-        created_by_id=previous.hog_flow_created_by_id,
+    return authorization.check(
+        resource=Resource(type=ResourceType.UPLOADED_MEDIA, project_id=team_id),
+        action=Action.EDIT,
+        subject=subject,
     )
-    return access.check_access_level_for_ref(ref, "editor")
 
 
-def _validated_draft(team: Team, workflow: dict[str, Any], request: Request) -> tuple[dict[str, Any] | None, list[str]]:
+def _can_edit(context: _RequestContext, team: Team, previous: PreviousImport) -> bool:
+    return authorization.check(
+        resource=Resource(
+            type=ResourceType.HOG_FLOW,
+            id=str(previous.hog_flow_id),
+            project_id=team.id,
+            created_by_id=previous.hog_flow_created_by_id,
+        ),
+        action=Action.EDIT,
+        subject=context.subject,
+    )
+
+
+def _validated_draft(
+    team: Team, workflow: dict[str, Any], request: Request | None, event_source: EventSource = EventSource.API
+) -> tuple[dict[str, Any] | None, list[str]]:
     try:
-        return checked_draft(team, workflow, EventSource.API, request), []
+        return checked_draft(team, workflow, event_source, request), []
     except ValidationError as error:
         logger.info("workflows.import.invalid_workflow", team_id=team.id, errors=str(error.detail)[:500])
         return None, _flatten_errors(error.detail)

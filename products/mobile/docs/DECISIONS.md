@@ -18,7 +18,7 @@ Choices the build contract left open, with the reason for each.
   up to the repo root, which excludes `products/mobile`.
 - **Typed routes off.** They need `expo start` to generate types before `tsc` passes. Expo removed
   the generated-type entries from `tsconfig.json#include` on first start for the same reason.
-- **EAS** uses Node 24.13.0, the repo's version.
+- **EAS** builds with the same Node version as `.node-version`.
 - **Charts.** `victory-native` 42.0.1 on `@shopify/react-native-skia` 2.14.0, the Skia version Expo SDK 58 pins.
   It is the only candidate with line and bar charts and scrubbing on the UI thread (`useChartPressState`).
   The runner-up, `react-native-gifted-charts`, was rejected because it scrubs on the JS thread.
@@ -138,7 +138,7 @@ Choices the build contract left open, with the reason for each.
 
 - `hogli product:lint --all` (the CI gate) only lints product directories with `__init__.py`, so it
   skips `products/mobile`, the same as `products/desktop`. Running `hogli product:lint mobile`
-  by name reports a missing `__init__.py`, a missing tach entry and Python test files inside
+  by name reports a missing `__init__.py` and Python test files inside
   `node_modules`, exactly as `hogli product:lint desktop` does. The fix belongs in the linter.
 
 ## Chat
@@ -187,7 +187,7 @@ Choices the build contract left open, with the reason for each.
   no OAuth scopes, so an app token gets 403 there. The tasks endpoints accept `task:read` and `task:write`,
   which the app already has for the hand-off, and the web's `TaskRunChat` reads the same runs.
 - **Logs for an ended run, the stream for a live one.** An ended run has nothing left to stream, so one
-  `logs/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
+  `log_entries/` request reads the whole log without holding a connection open. A live run's stream replays the stored log
   before the new frames, so one connection gives both the history and the live turn without a gap between them.
 - **A successor run rebuilds the thread.** The first replayed frame of a resume run starts the thread
   again, because the server replays the whole resume chain. Appending would draw every earlier turn twice.
@@ -211,7 +211,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 - **The full report is a route** (`report/[id]/details`), not an overlay, so Back and the Android back gesture leave it like any pushed screen. `report/[id].tsx` moved to `report/[id]/index.tsx` for it; the `$screen` name stays `report/[id]`.
 - **One markdown parser setup.** `lib/markdownIt.ts` holds the `html: false`, `linkify: false` and linear autolink configuration. The chat and the full report each add their own plugins and render rules to their own instance.
 - **The hand-off prompt is not built by the adapter.** `reportView()` returns the view without `prompt`, because the prompt text lives in `features/handoff/prompt.ts` and adapters import nothing from features. `useReport` adds it from the report's `webUrl`.
-- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=priority`, which orders reports the way the Today briefing does, while the list holds every report for the user beyond the briefing's top five.
+- **The inbox lists every report for the user.** It pages through `signals/reports/?view=for_you&sort=recommended`, so Recommended orders reports the same way as the web and desktop inbox, while the list holds every report for the user beyond the briefing's top five.
   It needs no Today: the list is a signals endpoint, so a Today outage or a token without `today:read` does not change it.
 - **Only the user's reports.** The `for_you` view excludes unowned P0 reports. That report belongs to the project.
 - **Pages of 20.** The next page loads when the user scrolls within half a screen of the end.
@@ -299,7 +299,7 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 
 - **EAS uploads only `products/mobile`.** `scripts/eas-build.sh` sets `EAS_NO_VCS=1` and an absolute `EAS_PROJECT_ROOT`. With git, EAS archives the whole repository and installs the root pnpm workspace, which excludes this app. eas-cli 24 still asks git for the root when only `EAS_NO_VCS` is set, so both variables are needed. `.easignore` replaces `.gitignore` for the archive and keeps local `ios/` and `android/` folders out, so EAS always runs prebuild.
 - **Each build profile names its EAS environment** (`development`, `preview`, `production`), and the update scripts pass the same `--environment`. Expo SDK 55 and later require `--environment` for `eas update`, and it keeps `EXPO_PUBLIC_*` values equal between a build and its updates.
-- **`pnpm` is pinned in `eas.json`** (`10.29.3`, the `packageManager` version), next to `node`.
+- **`pnpm` is pinned in `eas.json`** at the `packageManager` version, next to `node`.
 - **Shared OTA publishing needs a repository workflow.** The channel and environment requirements are in [OTA.md](OTA.md).
 - **Submissions only from production builds on `master`.** Preview builds use ad hoc signing, which App Store Connect does not take, so TestFlight gets production builds. The Mobile Build workflow uses `--auto-submit` with `--no-wait`, so EAS submits the build it just made, not the previous one.
 - **eas-cli 24.8.0 is pinned in CI** instead of `latest`, so a new release does not change a release build without a review.
@@ -344,16 +344,20 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
 - **The compact `error_tracking/query/` endpoints, not raw `query/`.** They are the agent and MCP surface: typed
   request serializers, small answers, impact, trend, releases and breakdowns already computed. Every read then needs
   only `error_tracking:read`, the scope the Errors gate checks, and none spends the Views query budget.
-- **Most users first, active only.** The list is `status: 'active'`, `orderBy: 'users'`, 15 rows per page, 24h by default
+- **Most users first by default, active only.** The list is `status: 'active'`, 15 rows per page, 24h by default
   with 7d one tap away. Load more follows the server's next offset. Resolved and suppressed issues stay on the web.
+- **Sort by users, sessions or occurrences.** The caption under the title opens a sheet, because the controls row is
+  full. The sort is the server's `orderBy` and is not saved between visits. Errors with no `$session_id` come last in
+  Most sessions and show "–".
 - **New, Spiking and Mine filter the list, one at a time.** New and Spiking narrow loaded pages on the device.
   A partial empty result offers Load more. Mine is a server filter (`assignee: { type: 'user', id }`).
 - **New is first seen inside the window. Spiking is the server's spike detection.** The badge reads
   `error_tracking/spike_events/`, the read the web's issue list uses, so the phone and the web call the same issues
   spiking. New wins over Spiking for the displayed badge, but an issue can match either filter.
   Spike reads cover each loaded page, and a failed read offers a retry in the Spiking filter.
-- **Counts on the list, charts on the issue.** The list requests `volumeResolution: 0` to reduce the initial response
-  and time-bucket work. The issue detail still requests its volume chart.
+- **Bars on every card.** The list requests the issue chart's buckets (`volumeResolution` 24 for 24h, 28 for 7d). The
+  server computes the list in one query either way. The bars are SVG (`SparkBars`), not Skia canvases.
+- **Compact counts, as on the web.** Three significant figures (1.23K). Screen reader labels keep the full counts.
 - **No Reopened badge.** Nothing the app can read says an issue came back after a resolve: the issue resource has no
   history field, and the activity log needs `activity_log:read`.
 - **Statuses and wording match the web.** `active`, `resolved`, `suppressed` with the labels of the web's
@@ -434,6 +438,16 @@ See [DATA.md](DATA.md) for the endpoint map and every adapter rule.
   The error state offers Open in PostHog, and leads with it when the export cap or the length rules out a render.
   With the flag off, the pill button opens the web player as before.
   Events: `mobile_replay_video_requested`, `mobile_replay_video_ready` (wait and reuse), `mobile_replay_video_failed` (the error kind, `playback` for a player error) and `mobile_replay_video_closed` (the status at close).
+- **The replay feed plays recordings in a WebView by default (spike).** With `mobile-replay-feed` on, each card replays the
+  recording's snapshot data with rrweb in `react-native-webview`, so watching spends no video export. The app fetches the
+  sources listing and `blob_v2` block ranges with its own token (`session_recording:read`) and hands the page their text;
+  the page loads only the blocks from the last full snapshot before the moment. The page script is built from
+  `common/replay-headless` and `common/replay-shared` by `node common/replay-headless/build-phone.mjs` into
+  the checked-in `src/features/replay/web/phonePlayer.generated.replay` asset. Metro reads it as a string, so mobile-only
+  checkouts can build without the root workspace. The asset is a pinned snapshot: a player change does not regenerate it,
+  so the app picks up player changes only when someone runs `build:phone` in its own PR. A PR that changes the asset or
+  `build-phone.mjs` must pass `build:phone --check`, and a player-only PR builds it without the comparison. Master and
+  release runs check the asset against the commit that last changed it. Bundling with `EXPO_PUBLIC_REPLAY_FEED_PLAYER=video` selects the MP4 export player instead.
 - **The Chat button matches the report's.** A round ink button with the compose glyph, bottom right, the one agent
   verb on the screen. It opens the chat with `RECORDING_OBJECT_TYPE` and the person label plus the date.
 - **No "Play from" in the frame sheet.** A play button would be a second way to the replay, next to the one in the

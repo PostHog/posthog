@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from collections import defaultdict
 from collections.abc import Iterator
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
@@ -111,6 +112,29 @@ def get_default_access_level() -> PropertyAccessLevel:
     :returns: The default access level for a property
     """
     return PropertyAccessLevel.READ_WRITE
+
+
+def get_property_access_levels(
+    *, team: Team, membership: OrganizationMembership | None
+) -> dict[str, PropertyAccessLevel]:
+    """Resolve all ruled property definitions in one pass, keyed by definition ID."""
+    if not is_property_access_control_enabled(team=team) or (
+        membership is not None and membership.effective_level >= OrganizationMembership.Level.ADMIN
+    ):
+        return {}
+
+    rules_by_property: defaultdict[UUID, list[PropertyAccessControl]] = defaultdict(list)
+    for rule in PropertyAccessControl.objects.filter(team=team, property_definition__isnull=False):
+        if rule.property_definition_id is not None:
+            rules_by_property[rule.property_definition_id].append(rule)
+    if not rules_by_property:
+        return {}
+
+    role_ids = _get_user_role_ids(membership, team.organization)
+    return {
+        str(property_id): _resolve_access_level(rules, membership=membership, user_role_ids=role_ids)
+        for property_id, rules in rules_by_property.items()
+    }
 
 
 def is_property_access_control_enabled(*, team: Team | None = None, team_id: int | None = None) -> bool:
@@ -407,6 +431,40 @@ def get_restricted_properties_for_team(
     return {(restriction.name, restriction.property_type) for restriction in restrictions}
 
 
+def has_restricted_properties_in_organization(*, user: User | None, organization_id: UUID) -> bool:
+    organization = Organization.objects.get(id=organization_id)
+    if not organization.is_feature_available(AvailableFeature.PROPERTY_ACCESS_CONTROL):
+        return False
+
+    membership = None
+    if user is not None:
+        membership = (
+            OrganizationMembership.objects.filter(user=user, organization_id=organization_id)
+            .only("id", "level", "user_id")
+            .first()
+        )
+        if membership is None:
+            raise UserNotOrganizationMemberError("user does not have organization membership")
+        if membership.level >= OrganizationMembership.Level.ADMIN:
+            return False
+
+    user_role_ids = _get_user_role_ids(membership, organization)
+    rules_by_property: dict[tuple[int, UUID], list[PropertyAccessControl]] = {}
+    rules = (
+        PropertyAccessControl.objects.filter(team__organization_id=organization_id)
+        .exclude(property_definition_id__isnull=True)
+        .only("team_id", "property_definition_id", "organization_member_id", "role_id", "access_level")
+    )
+    for rule in rules:
+        assert rule.property_definition_id is not None
+        rules_by_property.setdefault((rule.team_id, rule.property_definition_id), []).append(rule)
+
+    return any(
+        not _resolve_access_level(prop_rules, membership=membership, user_role_ids=user_role_ids).grants_access()
+        for prop_rules in rules_by_property.values()
+    )
+
+
 def _get_user_role_ids(membership: OrganizationMembership | None, organization: Organization) -> set[UUID]:
     """Roles the member holds for property rule resolution.
 
@@ -445,7 +503,7 @@ def _resolve_access_level(
     for the property, mirroring the admin bypass in `UserAccessControl.access_level_for_object`.
     """
     # Org admins bypass all access control rules and get full access
-    if membership is not None and membership.level >= OrganizationMembership.Level.ADMIN:
+    if membership is not None and membership.effective_level >= OrganizationMembership.Level.ADMIN:
         return get_default_access_level()
 
     # 1. user-specific rule

@@ -105,6 +105,12 @@ export const DISPLAY_OPTIONS = [
     { name: 'lifecycleStacking', label: 'Stack bars', group: 'display', control: 'checkbox' },
     { name: 'valuesOnSeries', label: 'Show values on series', group: 'display', control: 'checkbox' },
     {
+        name: 'funnelSummaryOnDashboards',
+        label: 'Show summary on dashboards',
+        group: 'display',
+        control: 'checkbox',
+    },
+    {
         name: 'valueLabelPosition',
         label: 'Value position',
         group: 'display',
@@ -115,6 +121,7 @@ export const DISPLAY_OPTIONS = [
             { value: 'center', label: 'Inside' },
         ],
     },
+    { name: 'valueLabelColors', label: 'Value colors', group: 'display', advanced: true, control: 'custom' },
     { name: 'valueLabelBackground', label: 'Value background', group: 'display', advanced: true, control: 'checkbox' },
     {
         name: 'valueLabelFontSize',
@@ -133,6 +140,7 @@ export const DISPLAY_OPTIONS = [
         options: ROTATION_OPTIONS,
     },
     { name: 'lifecyclePercentages', label: 'Show percentages on series', group: 'display', control: 'checkbox' },
+    { name: 'colorBarsByCategory', label: 'Color bars by category', group: 'display', control: 'checkbox' },
     { name: 'percentStack', label: 'Show as % of total', group: 'display', advanced: true, control: 'checkbox' },
     { name: 'stackBreakdown', label: 'Stack breakdown values', group: 'display', advanced: true, control: 'checkbox' },
     { name: 'sliceNames', label: 'Show names on slices', group: 'display', control: 'checkbox' },
@@ -217,6 +225,18 @@ export const DISPLAY_OPTIONS = [
             { value: AnnotationScope.Dashboard, label: 'Dashboard' },
             { value: AnnotationScope.Project, label: 'Project' },
             { value: AnnotationScope.Organization, label: 'Organization' },
+        ],
+    },
+    {
+        name: 'annotationsStyle',
+        label: 'Annotation style',
+        group: 'display',
+        advanced: true,
+        control: 'select',
+        options: [
+            { value: 'markers', label: 'Markers' },
+            { value: 'lines', label: 'Markers and lines' },
+            { value: 'hover', label: 'Lines on hover' },
         ],
     },
     { name: 'unit', label: 'Unit', stacked: true, group: 'display', control: 'custom' },
@@ -357,7 +377,7 @@ export const DISPLAY_OPTIONS = [
     {
         name: 'movingAverageIntervals',
         label: 'Intervals',
-        info: "The number of data points to use for calculating the moving average. A larger number will create a smoother line but with more lag. You can't use a number greater than the amount of intervals in your date range.",
+        info: 'Number of data points in the moving average. A larger window produces a smoother line.',
         nested: true,
         group: 'overlays',
         control: 'number',

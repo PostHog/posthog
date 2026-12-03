@@ -253,6 +253,9 @@ class TestMetricAPI(APIBaseTest):
         database = MagicMock()
         database._denied_tables = {"restricted_source"}
         create_database.return_value = database
+        assert self.client.get(self.url).json()["results"] == []
+        create_database.assert_not_called()
+
         allowed = self.client.post(self.url, {"name": "allowed", "description": "d"}, format="json").json()
         hidden = self.client.post(self.url, {"name": "hidden", "description": "d"}, format="json").json()
         Metric.objects.for_team(self.team.id).filter(pk=allowed["id"]).update(referenced_table_names=["safe_source"])
@@ -727,9 +730,8 @@ class TestMetricRunThrottles(APIBaseTest):
             ("search_is_not_a_write", MetricWriteBurstRateThrottle, "get", {"search": "revenue"}, status.HTTP_200_OK),
         ]
     )
-    @patch("products.data_catalog.backend.logic.metric_embeddings.posthoganalytics.feature_enabled", return_value=False)
     def test_search_and_write_limits_apply_only_to_their_requests(
-        self, _name: str, throttle_class: type, method: str, data: dict[str, str], expected: int, _flag: MagicMock
+        self, _name: str, throttle_class: type, method: str, data: dict[str, str], expected: int
     ) -> None:
         deny, wait = self._denied(throttle_class)
         with deny, wait:

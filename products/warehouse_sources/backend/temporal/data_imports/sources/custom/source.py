@@ -21,6 +21,7 @@ from urllib3.util import parse_url
 from urllib3.util.retry import Retry
 
 from posthog.cloud_utils import is_cloud
+from posthog.security.oob_domains import OOB_DOMAIN_REFUSAL
 
 from products.warehouse_sources.backend.facade.codebase_detection import NOT_DETECTABLE
 from products.warehouse_sources.backend.facade.source_config import (
@@ -295,7 +296,8 @@ def _declared_params(manifest: dict[str, Any], endpoint: dict[str, Any]) -> set[
 def _unbound_placeholders(path: str, declared: set[str]) -> list[str] | None:
     """Placeholders in ``path`` that no param fills, or ``None`` when the engine can't parse the path."""
     try:
-        return [name for _, name, _, _ in string.Formatter().parse(path) if name and name not in declared]
+        # An empty or positional field (``{}``, ``{0}``) never binds: the engine formats with keywords only.
+        return [name for _, name, _, _ in string.Formatter().parse(path) if name is not None and name not in declared]
     except ValueError:
         return None
 
@@ -339,6 +341,11 @@ def _check_path_placeholders(manifest: dict[str, Any]) -> None:
         if not isinstance(endpoint, dict) or not isinstance(endpoint.get("path"), str):
             continue
         unbound = _unbound_placeholders(endpoint["path"], _declared_params(manifest, endpoint))
+        if unbound and not unbound[0].isidentifier():
+            raise ManifestValidationError(
+                f"Table {resource.get('name')!r} has {{{unbound[0]}}} in its path. "
+                "Name the placeholder after a parent field, or remove the braces."
+            )
         if unbound:
             raise ManifestValidationError(
                 f"Table {resource.get('name')!r} has {{{unbound[0]}}} in its path, but no parent field fills it. "
@@ -1174,6 +1181,7 @@ class CustomSource(SimpleSource[CustomSourceConfig]):
             # manifest is edited, so stop retrying. Match the stable prefix, not the
             # customer's hostname that follows it.
             "Couldn't resolve the host": "A host in the manifest (base_url, token_url, or a resource's URL) could not be resolved via DNS. Check that it's spelled correctly and reachable from the public internet, then try again.",
+            OOB_DOMAIN_REFUSAL: "A host in the manifest uses a domain PostHog does not connect to. Update the manifest to use a host on a domain you control.",
         }
 
     def get_retryable_errors(self) -> set[str]:
@@ -2544,4 +2552,5 @@ def _schema_from_resource(resource: dict[str, Any]) -> SourceSchema:
         supports_append=False,
         incremental_fields=incremental_fields,
         detected_primary_keys=detected_primary_keys,
+        declares_primary_keys=True,
     )

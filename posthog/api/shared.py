@@ -20,8 +20,27 @@ from posthog.models import Organization, Team, User
 from posthog.models.organization import OrganizationMembership
 from posthog.models.organization_notification_lock import LOCKABLE_NOTIFICATION_SETTINGS
 from posthog.models.project import Project
+from posthog.models.user import UserType
 
 tracer = trace.get_tracer(__name__)
+
+
+class ImageSizeSerializer(serializers.Serializer):
+    width = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=320,
+        max_value=4000,
+        help_text="Output width in pixels, from 320 to 4000. Omit or use null for automatic width.",
+    )
+    height = serializers.IntegerField(
+        required=False,
+        allow_null=True,
+        min_value=200,
+        max_value=5000,
+        help_text="Output height in pixels, from 200 to 5000. Omit or use null for automatic height. "
+        "Content fits inside the requested size without stretching or cropping.",
+    )
 
 
 # Adds the read-only `search_match_type` field to a saved-list serializer whose viewset runs
@@ -54,6 +73,9 @@ class SearchMatchTypeSerializerMixin(serializers.Serializer):
 
 
 class UserBasicSerializer(serializers.ModelSerializer):
+    type = serializers.ChoiceField(
+        choices=UserType.choices, read_only=True, help_text="Whether this user is a human or a service account."
+    )
     hedgehog_config = serializers.SerializerMethodField()
 
     class Meta:
@@ -62,6 +84,7 @@ class UserBasicSerializer(serializers.ModelSerializer):
             "id",
             "uuid",
             "distinct_id",
+            "type",
             "first_name",
             "last_name",
             "email",
@@ -96,12 +119,19 @@ class ProjectBasicSerializer(serializers.ModelSerializer):
     Also used for nested serializers.
     """
 
+    logo_media_id = serializers.UUIDField(
+        read_only=True,
+        allow_null=True,
+        help_text="ID of the uploaded image shown as this project's logo. Null when the project has no logo.",
+    )
+
     class Meta:
         model = Project
         fields = (
             "id",
             "organization_id",
             "name",
+            "logo_media_id",
         )
         read_only_fields = fields
 
@@ -311,9 +341,9 @@ class OrganizationBasicSerializer(serializers.ModelSerializer):
     @cached_property
     def _membership_levels_by_org(self) -> dict[UUID, int]:
         return dict(
-            OrganizationMembership.objects.filter(user=self.context["request"].user).values_list(
-                "organization_id", "level"
-            )
+            OrganizationMembership.objects.with_effective_level()
+            .filter(user=self.context["request"].user)
+            .values_list("organization_id", "resolved_level")
         )
 
     @tracer.start_as_current_span("organization_basic_serializer.to_representation")

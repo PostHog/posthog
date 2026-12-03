@@ -1,4 +1,4 @@
-import { memo, type PointerEvent as ReactPointerEvent, useCallback, useRef } from 'react'
+import { memo, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { LemonButton, LemonMenu, LemonMenuItems } from '@posthog/lemon-ui'
 import './NodeWrapper.scss'
@@ -22,7 +22,7 @@ import {
 } from '../types'
 import { useOnMountEffect } from 'lib/hooks/useOnMountEffect'
 import { getNotebookWidgetViewMenuItem } from '../notebookWidgetMenu'
-import { withoutNotebookMenuIcons } from 'lib/components/MarkdownNotebook/componentToolbarExtras'
+import { NotebookTitleBadgeContext, withoutNotebookMenuIcons } from 'lib/components/MarkdownNotebook/componentToolbarExtras'
 
 const NON_COPYABLE_NODES = [
     NotebookNodeType.PersonProperties,
@@ -54,6 +54,7 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
     } = props
 
     const mountedNotebookLogic = useMountedLogic(notebookLogic)
+    const [titleBadge, setTitleBadge] = useState<ReactNode>(null)
     const { isEditable, editingNodeIds, containerSize, isShared } = useValues(mountedNotebookLogic)
     const { unregisterNodeLogic, insertComment, selectComment } = useActions(notebookLogic)
 
@@ -240,8 +241,9 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
                                 ) : (
                                     <>
                                         <div className="NotebookNode__meta">
-                                            <div className="flex items-center flex-1 overflow-hidden">
+                                            <div className="flex items-center gap-2 flex-1 overflow-hidden">
                                                 <NotebookNodeTitle />
+                                                {titleBadge}
                                             </div>
 
                                             <div className="flex deprecated-space-x-1">
@@ -308,10 +310,12 @@ function NodeWrapper<T extends CustomNotebookNodeAttributes>(props: NodeWrapperP
                                             onMouseDown={onResizeStart}
                                         >
                                             <ErrorBoundary>
-                                                <Component
-                                                    attributes={attributes}
-                                                    updateAttributes={updateAttributes}
-                                                />
+                                                <NotebookTitleBadgeContext.Provider value={setTitleBadge}>
+                                                    <Component
+                                                        attributes={attributes}
+                                                        updateAttributes={updateAttributes}
+                                                    />
+                                                </NotebookTitleBadgeContext.Provider>
                                                 {isEditable && isResizeable ? (
                                                     <div
                                                         className="NotebookNode__resize-handle"

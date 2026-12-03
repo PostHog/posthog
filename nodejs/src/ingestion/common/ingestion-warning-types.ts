@@ -35,6 +35,8 @@ export const INGESTION_WARNING_TYPES = {
     // The personhog leader trimmed or rejected a person property update at
     // admission to fit the Postgres size constraint.
     person_properties_size_violation: { category: 'size', severity: 'error' },
+    // The personhog leader refused person properties nested past its parse limit.
+    person_properties_depth_violation: { category: 'size', severity: 'error' },
     person_upsert_message_size_too_large: { category: 'size', severity: 'error' },
     group_upsert_message_size_too_large: { category: 'size', severity: 'error' },
     group_key_too_long: { category: 'size', severity: 'error' },
@@ -110,6 +112,9 @@ export const INGESTION_WARNING_TYPES = {
 
     // Error tracking — exception event processing
     error_tracking_exception_processing_errors: { category: 'event', severity: 'warning' },
+
+    // Metrics — 'info' because the metric is ingested unchanged.
+    metric_label_high_cardinality: { category: 'event', severity: 'info' },
 
     // Quota and rate limiting — platform-imposed limits, not team-configured ones.
     // Severity is 'warning' rather than 'error' because nothing is dropped: the

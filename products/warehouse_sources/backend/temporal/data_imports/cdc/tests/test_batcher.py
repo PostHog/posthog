@@ -9,6 +9,8 @@ import pyarrow as pa
 from parameterized import parameterized
 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
+    CDC_CHANGE_SEQ_COLUMN,
+    CDC_CHANGE_SEQ_PROVENANCE,
     CDC_OP_COLUMN,
     CDC_SEQ_COLUMN,
     CDC_SEQ_PROVENANCE,
@@ -39,6 +41,7 @@ def _make_event(
     timestamp: datetime | None = None,
     column_types: Mapping[str, pa.DataType] | None = None,
     omitted_columns: frozenset[str] = frozenset(),
+    change_position: str | None = None,
 ) -> ChangeEvent:
     return ChangeEvent(
         operation=op,
@@ -48,6 +51,7 @@ def _make_event(
         columns=columns or {"id": 1, "name": "Alice"},
         column_types=column_types,
         omitted_columns=omitted_columns,
+        change_position_serialized=change_position,
     )
 
 
@@ -235,6 +239,30 @@ class TestChangeEventBatcher:
         table = batcher.flush()["users"]
         assert TOAST_OMITTED_COLUMN not in table.column_names
 
+    @parameterized.expand(
+        [
+            ("toast_omitted_update", "U", frozenset({"big"})),
+            ("delete", "D", frozenset()),
+        ]
+    )
+    def test_should_flush_filled_event_threshold(self, _name, op, omitted_columns):
+        batcher = ChangeEventBatcher(max_filled_events=2)
+        batcher.add(_make_event(op=op, columns={"id": 1}, omitted_columns=omitted_columns))
+        batcher.add(_make_event(op="U", columns={"id": 2}))
+        batcher.add(_make_event(op="I", columns={"id": 5}))
+        assert batcher.should_flush is False
+
+        batcher.add(_make_event(op=op, table="orders", columns={"id": 3}, omitted_columns=omitted_columns))
+        assert batcher.should_flush is True
+
+        batcher.discard("orders")  # type: ignore[unreachable]
+        assert batcher.should_flush is False
+
+        batcher.add(_make_event(op=op, columns={"id": 4}, omitted_columns=omitted_columns))
+        assert batcher.should_flush is True
+        batcher.flush()
+        assert batcher.should_flush is False
+
     def test_should_flush_byte_threshold(self):
         batcher = ChangeEventBatcher(max_bytes=500)
         batcher.add(_make_event(columns={"id": 1, "data": "x"}))
@@ -301,6 +329,31 @@ class TestEventsToTableEdgeCases:
 
         table = batcher.flush()["users"]
         assert table.column("seats").type == pa.string()
+
+    def test_source_columns_differing_only_by_case_are_deduped(self):
+        # Postgres quoted identifiers let two columns differ only by case (e.g. "clickid" and
+        # "CLICKID"), which pyarrow keeps distinct but Delta's case-insensitive field-name check
+        # rejects as a duplicate. The table must carry no two column names that fold to the same
+        # value. Resolution is by sorted order ("CLICKID" < "clickid"), not event order.
+        batcher = ChangeEventBatcher()
+        batcher.add(_make_event(columns={"id": 1, "clickid": "a", "CLICKID": "b"}))
+        table = batcher.flush()["users"]
+
+        folded = [name.lower() for name in table.column_names]
+        assert len(folded) == len(set(folded))
+        assert table.column("CLICKID")[0].as_py() == "b"
+        assert table.column("clickid_dup1")[0].as_py() == "a"
+
+    def test_non_colliding_mixed_case_column_keeps_its_source_name(self):
+        # Only a genuine case collision may rename a column. A column with no colliding
+        # sibling, however it is cased, must reach the table under its exact source name —
+        # TOAST markers and primary-key enrichment elsewhere in the CDC pipeline match columns
+        # by that exact name, and renaming it too would silently break syncs that work today.
+        batcher = ChangeEventBatcher()
+        batcher.add(_make_event(columns={"id": 1, "createdAt": "2025-06-15"}))
+        table = batcher.flush()["users"]
+
+        assert table.column("createdAt")[0].as_py() == "2025-06-15"
 
 
 class TestBuildScd2Table:
@@ -623,6 +676,28 @@ class TestSeqColumn:
 
         assert table.schema.field(CDC_SEQ_COLUMN).type == pa.int64()
         assert table.column(CDC_SEQ_COLUMN).to_pylist() == [0x100, 0x200]
+
+    @parameterized.expand(
+        [
+            ("every_change_has_its_own", True, ["0/110", "0/120"], [0x110, 0x120]),
+            ("one_change_without_one", True, ["0/110", None], [0x110, None]),
+            ("an_engine_without_one", True, [None, None], None),
+            ("flag_off", False, ["0/110", "0/120"], None),
+        ]
+    )
+    def test_each_change_keeps_its_own_position(
+        self, _name: str, writes: bool, change_positions: list[str | None], expected: list[int | None] | None
+    ) -> None:
+        batcher = ChangeEventBatcher(position_to_seq=_pg_position_to_seq, writes_change_positions=writes)
+        for change_position in change_positions:
+            batcher.add(_make_event(op="U", position="0/200", change_position=change_position))
+        table = batcher.flush()["users"]
+
+        if expected is None:
+            assert CDC_CHANGE_SEQ_COLUMN not in table.column_names
+        else:
+            assert table.column(CDC_CHANGE_SEQ_COLUMN).to_pylist() == expected
+            assert table.schema.field(CDC_CHANGE_SEQ_COLUMN).metadata == CDC_CHANGE_SEQ_PROVENANCE
 
     def test_seq_column_absent_without_converter(self):
         batcher = ChangeEventBatcher()

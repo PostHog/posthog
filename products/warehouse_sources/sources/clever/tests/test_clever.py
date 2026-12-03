@@ -118,6 +118,116 @@ class TestCleverSourceResumeBehavior:
         assert result.params("starting_after") == [None]
 
 
+class TestCleverFanOut:
+    @staticmethod
+    def _driver() -> SourceDriver:
+        return SourceDriver(CleverSource(), CleverSourceConfig(bearer_token="test-token"))
+
+    @staticmethod
+    def _page(rows: list[dict[str, Any]], next_cursor: str | None = None) -> ScriptedResponse:
+        return ScriptedResponse(
+            json={
+                "data": [{"data": row} for row in rows],
+                "links": [_next_link(next_cursor)] if next_cursor else [],
+            }
+        )
+
+    def _script(self) -> list[ScriptedResponse]:
+        # Two parent pages, a child that spans two pages, and one child row shared by two parents.
+        return [
+            self._page([{"id": "p1"}], "p1"),
+            self._page([{"id": "c1"}], "c1"),
+            self._page([{"id": "c2"}]),
+            self._page([{"id": "p2"}]),
+            self._page([{"id": "c1"}]),
+        ]
+
+    @pytest.mark.parametrize(
+        ("endpoint", "parent_path", "child_template", "parent_key"),
+        [
+            ("ResourceUsers", "/v3.1/resources", "/v3.1/resources/{}/users", "resource"),
+            ("CourseResources", "/v3.1/courses", "/v3.1/courses/{}/resources", "course"),
+        ],
+    )
+    def test_walks_every_parent_and_child_page(
+        self, endpoint: str, parent_path: str, child_template: str, parent_key: str
+    ) -> None:
+        result = self._driver().run(endpoint, self._script())
+
+        assert result.raised is None
+        assert result.rows == [
+            {"id": "c1", parent_key: "p1"},
+            {"id": "c2", parent_key: "p1"},
+            {"id": "c1", parent_key: "p2"},
+        ]
+        assert result.paths == [
+            parent_path,
+            child_template.format("p1"),
+            child_template.format("p1"),
+            parent_path,
+            child_template.format("p2"),
+        ]
+        assert result.params("starting_after") == [None, None, "c1", "p1", None]
+        assert result.params("limit") == ["500", "10000", "10000", "500", "10000"]
+
+    def test_child_of_a_deleted_parent_reads_as_empty(self) -> None:
+        result = self._driver().run(
+            "CourseResources",
+            [
+                self._page([{"id": "k1"}, {"id": "k2"}]),
+                ScriptedResponse(status=404, json={"error": "Resource not found"}),
+                self._page([{"id": "r1"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": "r1", "course": "k2"}]
+
+    def test_resume_continues_the_in_progress_child_and_skips_finished_parents(self) -> None:
+        first = self._driver().run("ResourceUsers", self._script())
+        assert first.raised is None
+        mid_child, after_p1 = first.saved_states[0], first.saved_states[1]
+        assert mid_child.starting_after is None and mid_child.fan_out is not None
+
+        resumed = self._driver().run(
+            "ResourceUsers",
+            [
+                self._page([{"id": "p1"}], "p1"),
+                self._page([{"id": "c2"}]),
+                self._page([{"id": "p2"}]),
+                self._page([{"id": "c1"}]),
+            ],
+            resume_state=mid_child,
+        )
+        assert resumed.raised is None
+        assert resumed.paths == [
+            "/v3.1/resources",
+            "/v3.1/resources/p1/users",
+            "/v3.1/resources",
+            "/v3.1/resources/p2/users",
+        ]
+        assert resumed.params("starting_after") == [None, "c1", "p1", None]
+        assert resumed.rows == [{"id": "c2", "resource": "p1"}, {"id": "c1", "resource": "p2"}]
+
+        skipped = self._driver().run(
+            "ResourceUsers",
+            [self._page([{"id": "p1"}], "p1"), self._page([{"id": "p2"}]), self._page([{"id": "c1"}])],
+            resume_state=after_p1,
+        )
+        assert skipped.raised is None
+        assert skipped.paths == ["/v3.1/resources", "/v3.1/resources", "/v3.1/resources/p2/users"]
+        assert skipped.rows == [{"id": "c1", "resource": "p2"}]
+
+    def test_top_level_resume_ignores_a_fan_out_checkpoint(self) -> None:
+        result = self._driver().run(
+            "Resources", [self._page([{"id": "r1"}])], resume_state=CleverResumeConfig(fan_out={"completed": []})
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/v3.1/resources"]
+        assert result.params("starting_after") == [None]
+
+
 class TestValidateCredentials:
     @pytest.mark.parametrize(
         ("status_code", "expected_valid"),

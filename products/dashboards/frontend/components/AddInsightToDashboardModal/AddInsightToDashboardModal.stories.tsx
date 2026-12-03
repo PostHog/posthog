@@ -97,7 +97,7 @@ export const WithMoreInsightTypes: Story = {
 export const WithMoreInsightTypesAndMetrics: Story = {
     render: () => <ModalStory showMore />,
     parameters: {
-        featureFlags: [FEATURE_FLAGS.METRICS, FEATURE_FLAGS.METRICS_INSIGHT_BUILDER],
+        featureFlags: [FEATURE_FLAGS.METRICS_INSIGHT_BUILDER],
     },
 }
 
@@ -124,6 +124,17 @@ export const Quill: Story = {
         testOptions: {
             waitForSelector: '[data-attr="add-insight-to-dashboard-modal"]',
             viewport: { width: 1300, height: 2000 },
+        },
+    },
+}
+
+export const QuillNarrow: Story = {
+    ...Quill,
+    parameters: {
+        ...Quill.parameters,
+        testOptions: {
+            ...Quill.parameters?.testOptions,
+            viewport: { width: 580, height: 900 },
         },
     },
 }

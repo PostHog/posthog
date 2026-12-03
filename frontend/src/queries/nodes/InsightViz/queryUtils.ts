@@ -298,6 +298,7 @@ export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOp
         const sanitizedInsightFilter = {
             ...insightFilter,
             showLegend: undefined,
+            showSummaryOnDashboards: undefined,
             showPercentStackView: undefined,
             stackBreakdownValues: undefined,
             showValuesOnSeries: undefined,
@@ -333,6 +334,7 @@ export const cleanInsightQuery = (query: InsightQueryNode, opts?: CompareQueryOp
             excludeBoxPlotOutliers: undefined,
             showAnnotations: undefined,
             annotationsScope: undefined,
+            annotationsStyle: undefined,
             showFullUrls: undefined,
             selectedInterval: undefined,
             funnelStepReference: undefined,

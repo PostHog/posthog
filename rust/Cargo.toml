@@ -26,6 +26,7 @@ members = [
   "common/kafka",
   "common/kafka-consumer",
   "common/liveness",
+  "common/log-redaction",
   "common/lifecycle",
   "common/limiters",
   "common/metrics",
@@ -53,6 +54,7 @@ members = [
   "embedding-worker",
   "common/geoip",
   "common/hogvm",
+  "common/ingestion-response",
   "common/ingestion_warnings",
   "deltalite/core",
   "deltalite/python",
@@ -60,7 +62,7 @@ members = [
   "kafka-assigner",
   "kafka-assigner-proto",
   "ingestion-consumer",
-  "ingestion-framework",
+  "ingestion-framework-node-port",
   "logs-ingestion",
   "ingestion-control-plane",
   "ingestion-worker-proto",
@@ -70,7 +72,6 @@ members = [
   "personhog-coordination",
   "personhog-identity",
   "personhog-leader",
-  "personhog-parity-monitor",
   "personhog-writer",
   "personhog-proto",
   "prometheus-rw-proto",
@@ -244,7 +245,7 @@ thiserror = { version = "2.0" }
 tokio = { version = "1.51.1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["time"] }
 tower = { version = "0.4.13", features = ["limit", "timeout", "util"] }
-tower-http = { version = "0.5.2", features = ["cors", "decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "limit", "trace"] }
+tower-http = { version = "0.5.2", features = ["cors", "decompression-br", "decompression-deflate", "decompression-gzip", "decompression-zstd", "limit", "sensitive-headers", "trace"] }
 tracing = "0.1.44"
 tracing-opentelemetry = "0.23.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
@@ -265,7 +266,7 @@ aws-smithy-runtime-api = { version = "1.11.5", features = ["client"] }
 aws-smithy-http-client = { version = "1.1.11", features = ["rustls-aws-lc"] }
 mockall = "0.15.0"
 moka = { version = "0.12.15", features = ["sync", "future"] }
-posthog-rs = { version = "0.33.0", features = ["async-client", "capture-v1"] }
+posthog = { version = "1.15.1", features = ["async-client"] }
 redis = { version = "0.32.7", features = [
   "tokio-comp",
   "cluster",

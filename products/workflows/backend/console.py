@@ -30,7 +30,7 @@ WORKFLOWS = Owner(name="Workflows", crest="workflows")
 
 class SuspendEmailSendingForm(forms.Form):
     reason = forms.CharField(
-        widget=forms.Textarea(attrs={"rows": 3}), help_text="The team sees this reason in their notification."
+        widget=forms.Textarea(attrs={"rows": 3}), help_text="The customer sees this reason in their notification."
     )
 
 
@@ -87,14 +87,14 @@ def recompute_tier(request: HttpRequest, obj: Model, form: forms.Form | None) ->
         messages.error(request, "Could not recompute the tier. Check the logs.")
         return HttpResponse(status=500)
     if decision is None:
-        messages.info(request, "The team was not evaluated: it is pinned, or its config changed while recomputing.")
+        messages.info(request, "The project was not evaluated: it is pinned, or its config changed while recomputing.")
     elif not decision.changed:
         explanation = TIER_HOLD_REASONS.get(decision.reason, f"decision reason: {decision.reason}")
-        messages.info(request, f"The team keeps tier {decision.previous_tier}: {explanation}.")
+        messages.info(request, f"The project keeps tier {decision.previous_tier}: {explanation}.")
     else:
         messages.success(
             request,
-            f"The team moved from tier {decision.previous_tier} to tier {decision.new_tier} ({decision.reason}).",
+            f"The project moved from tier {decision.previous_tier} to tier {decision.new_tier} ({decision.reason}).",
         )
     return None
 
@@ -115,12 +115,12 @@ def suspend(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRe
     if change.notification_failed:
         messages.error(
             request,
-            "Suspended email sending, but the email or the notification to the team failed. "
-            "Check the logs and tell the team yourself.",
+            "Suspended email sending, but the email or the notification to the customer failed. "
+            "Check the logs and tell the customer yourself.",
         )
         return HttpResponse(status=500)
     messages.warning(
-        request, "Suspended workflow email sending. Workers pick this up within a few minutes. The team was told."
+        request, "Suspended workflow email sending. Workers pick this up within a few minutes. The customer was told."
     )
     return None
 
@@ -135,11 +135,11 @@ def unsuspend(request: HttpRequest, obj: Model, form: forms.Form | None) -> Http
     if change.notification_failed:
         messages.error(
             request,
-            "Re-enabled email sending, but the email or the notification to the team failed. "
-            "Check the logs and tell the team yourself.",
+            "Re-enabled email sending, but the email or the notification to the customer failed. "
+            "Check the logs and tell the customer yourself.",
         )
         return HttpResponse(status=500)
-    messages.success(request, "Re-enabled workflow email sending. The team was told.")
+    messages.success(request, "Re-enabled workflow email sending. The customer was told.")
     return None
 
 
@@ -153,14 +153,27 @@ class EmailSendingPanel(Panel):
 
     def facts(self, obj: Model) -> list[Fact]:
         state = get_email_sending_state(obj.pk)
-        if state is None or state.suspended_at is None:
-            status = Fact(label="Status", value="Sending enabled", tone=Tone.SUCCESS)
-        else:
+        if state is not None and state.suspended_at is not None:
             status = Fact(label="Status", value="Suspended", tone=Tone.DESTRUCTIVE)
+        elif state is not None and state.provider_paused:
+            status = Fact(label="Status", value="Paused by AWS SES", tone=Tone.DESTRUCTIVE)
+        else:
+            status = Fact(label="Status", value="Sending enabled", tone=Tone.SUCCESS)
         facts = [status]
         if state is not None and state.suspended_at is not None:
             facts.append(Fact(label="Suspended at", value=state.suspended_at.strftime("%b %-d, %Y %H:%M UTC")))
             facts.append(Fact(label="Reason", value=state.suspension_reason or "No reason recorded"))
+        if state is not None and state.provider_paused:
+            facts.append(
+                Fact(
+                    label="AWS SES pause",
+                    value="AWS paused this project's SES tenant. Re-enabling sending here does not lift it. "
+                    "The tenant has to be reinstated in AWS.",
+                    tone=Tone.WARNING,
+                )
+            )
+            if state.provider_reputation_impact:
+                facts.append(Fact(label="AWS reputation impact", value=state.provider_reputation_impact))
         if state is not None:
             facts.append(
                 Fact(
@@ -178,7 +191,7 @@ class EmailSendingPanel(Panel):
                 label="Set sending tier",
                 handler=set_tier,
                 danger=True,
-                description="Changes the team's daily email limit. A lower tier sends less.",
+                description="Changes the project's daily email limit. A lower tier sends less.",
                 form_class=SetEmailSendingTierForm,
                 undo_hint="To undo, set the previous tier again.",
                 form_initial={
@@ -191,7 +204,7 @@ class EmailSendingPanel(Panel):
                 label="Recompute tier",
                 handler=recompute_tier,
                 danger=True,
-                description="Runs the daily tier check now. It can lower the team's limits as well as raise them.",
+                description="Runs the daily tier check now. It can lower the project's limits as well as raise them.",
                 form_class=ReasonForm,
                 undo_hint="To undo a lower tier, set the tier back with Set sending tier and pin it.",
             ),
@@ -202,7 +215,7 @@ class EmailSendingPanel(Panel):
                     key="unsuspend",
                     label="Re-enable sending",
                     handler=unsuspend,
-                    description="Workers pick this up within a few minutes. The team gets an email and a notification.",
+                    description="Workers pick this up within a few minutes. The customer gets an email and a notification.",
                 ),
                 *tier_operations,
             ]
@@ -212,7 +225,7 @@ class EmailSendingPanel(Panel):
                 label="Suspend sending",
                 handler=suspend,
                 danger=True,
-                description="Stops workflow email for this team. The team gets an email and a notification.",
+                description="Stops workflow email for this project. The customer gets an email and a notification.",
                 form_class=SuspendEmailSendingForm,
                 undo_hint="To undo, use Re-enable sending in the Email sending panel.",
             ),

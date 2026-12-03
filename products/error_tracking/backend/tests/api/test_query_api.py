@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person, flush_persons_and_events
 from unittest.mock import patch
 
-from django.conf import settings
 from django.utils.timezone import now
 
 from dateutil.relativedelta import relativedelta
@@ -16,6 +16,7 @@ from parameterized import parameterized
 
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
 from posthog.constants import AvailableFeature
+from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 
@@ -23,6 +24,7 @@ from products.access_control.backend.facade.api import upsert_property_access_co
 from products.access_control.backend.facade.contracts import PropertyAccessLevel, UpsertPropertyAccessControlInput
 from products.error_tracking.backend.facade.query_utils import (
     ISSUE_BREAKDOWN_TOP_VALUES,
+    MAX_MISSING_SYMBOLS_FRAME_IDS,
     MAX_STACK_FRAMES,
     BreakdownRange,
     breakdown_query_date_range,
@@ -35,12 +37,15 @@ from products.error_tracking.backend.facade.query_utils import (
     map_issue_breakdown,
     normalize_stacktrace,
     resolve_breakdown_range,
+    unresolved_in_app_frame_ids,
 )
 from products.error_tracking.backend.hogql_queries.error_tracking_query_runner import ErrorTrackingQueryRunner
 from products.error_tracking.backend.models import (
+    ErrorTrackingExternalReference,
     ErrorTrackingIssue,
     ErrorTrackingIssueAssignment,
     ErrorTrackingIssueFingerprintV2,
+    ErrorTrackingStackFrame,
     sync_issues_to_clickhouse,
 )
 from products.error_tracking.backend.tests.api.issue_summary_states import (
@@ -148,6 +153,21 @@ def test_normalize_stacktrace_does_not_mark_a_short_stack() -> None:
 
     assert stacktrace is not None
     assert "frames_omitted" not in stacktrace
+
+
+def test_unresolved_in_app_frame_ids_keeps_the_distinct_frames_closest_to_the_error() -> None:
+    frames = [
+        {"raw_id": f"frame_{index}/0", "in_app": True, "resolved": False}
+        for index in range(MAX_MISSING_SYMBOLS_FRAME_IDS + 20)
+    ]
+    recursion = {"raw_id": "recursion/0", "in_app": True, "resolved": False}
+    stacktrace = {"frames": [*frames, recursion, recursion, recursion]}
+
+    frame_ids = unresolved_in_app_frame_ids({"$exception_list": [{"stacktrace": stacktrace}]})
+
+    assert len(frame_ids) == MAX_MISSING_SYMBOLS_FRAME_IDS
+    assert frame_ids[0] == "recursion/0"
+    assert frame_ids[-1] == "frame_21/0"
 
 
 def test_dedupe_repeated_stacktraces_references_the_first_copy_of_the_stack() -> None:
@@ -500,6 +520,22 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand([("too_large", 201), ("time_unit", "day")])
     def test_rejects_invalid_volume_resolution_with_accepted_values(self, _name: str, value: object) -> None:
+        query_response = self.client.post(
+            f"/api/environments/{self.team.id}/query/",
+            data={
+                "query": {
+                    "kind": "ErrorTrackingQuery",
+                    "orderBy": "last_seen",
+                    "dateRange": {"date_from": "-7d"},
+                    "volumeResolution": value,
+                    "withAggregations": True,
+                }
+            },
+            format="json",
+        )
+        assert query_response.status_code == 400
+        assert "volumeResolution" in query_response.json()["detail"]
+
         list_response = self.client.post(
             f"/api/environments/{self.team.id}/error_tracking/query/issues",
             data={"volumeResolution": value},
@@ -826,7 +862,75 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         }
 
     @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
-    def test_issue_detail_trend_splits_an_odd_volume_resolution_at_the_midpoint(self) -> None:
+    def test_issue_detail_counts_the_in_app_frames_that_miss_symbols(self) -> None:
+        def frame(contents: dict[str, object], *, resolved: bool = False) -> dict[str, object]:
+            stored = ErrorTrackingStackFrame.objects.create(
+                team=self.team, raw_id=str(uuid4()), contents={"lang": "javascript", **contents}, resolved=resolved
+            )
+            return {"raw_id": f"{stored.raw_id}/{stored.part}", "resolved": resolved, **stored.contents}
+
+        chunk_not_uploaded = frame(
+            {"resolve_failure": "No sourcemap uploaded for chunk id: 0f1e2d", "column": 4321, "in_app": True}
+        )
+        frames = [
+            frame({"resolve_failure": "No sourcemap uploaded for chunk id: 9a8b", "column": 7, "in_app": False}),
+            frame({"resolve_failure": "Request timed out while fetching: https://example.com/a.js", "in_app": True}),
+            frame(
+                {"resolve_failure": "Could not find sourcemap for source url: https://example.com/b.js", "in_app": True}
+            ),
+            frame({"resolve_failure": "HTTP error 404 while fetching: https://example.com/c.js", "in_app": True}),
+            frame(
+                {
+                    "resolve_failure": "HTTP error 404 while fetching: https://example.com/d.js",
+                    "in_app": True,
+                    "junk_drawer": {"raw_frame": {"chunk_id": "7c3d"}},
+                }
+            ),
+            frame({"resolved_name": "main", "line": 3, "in_app": True}, resolved=True),
+            chunk_not_uploaded,
+            chunk_not_uploaded,
+            *[
+                {"resolved_name": f"handler_{index}", "in_app": True, "resolved": True}
+                for index in range(MAX_STACK_FRAMES)
+            ],
+        ]
+        self.create_issue()
+        self.create_exception_event(
+            properties={
+                "$exception_list": [{"type": "TypeError", "stacktrace": {"type": "resolved", "frames": frames}}]
+            }
+        )
+        flush_persons_and_events()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/query/issue",
+            data={"issueId": self.issue_id},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        assert response.json()["missing_symbols"] == {
+            "frames": 5,
+            "in_app_frames": 7 + MAX_STACK_FRAMES,
+            "reasons": [
+                {"reason": "chunk_not_uploaded", "platform": "javascript", "frames": 3},
+                {"reason": "no_source_map_linked", "platform": "javascript", "frames": 1},
+                {"reason": "file_not_reachable", "platform": "javascript", "frames": 1},
+            ],
+        }
+
+    @parameterized.expand(
+        [
+            (3, [0, 1, 1, 2], "2026-04-22T12:00:00+00:00"),
+            (101, [16, 42, 58, 84], "2026-04-22T11:59:59.968000+00:00"),
+            (199, [33, 82, 116, 165], "2026-04-22T11:59:59.944000+00:00"),
+            (200, [33, 83, 116, 166], "2026-04-22T12:00:00+00:00"),
+        ]
+    )
+    @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
+    def test_issue_detail_trend_splits_volume_resolution_at_the_midpoint(
+        self, resolution: int, occupied_buckets: list[int], current_from: str
+    ) -> None:
         self.create_issue()
         for timestamp in [
             "2026-04-21T12:00:00Z",
@@ -843,22 +947,24 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
                 "issueId": self.issue_id,
                 "dateRange": {"date_from": "2026-04-21T00:00:00Z", "date_to": "2026-04-24T00:00:00Z"},
                 "includeSparkline": True,
-                "volumeResolution": 3,
+                "volumeResolution": resolution,
             },
             format="json",
         )
 
         assert response.status_code == 200
         data = response.json()
-        assert data["sparkline"] == [1, 2, 1]
+        assert data["sparkline"] == [occupied_buckets.count(index) for index in range(resolution)]
         assert data["trend"]["previous_occurrences"] == 2
         assert data["trend"]["current_occurrences"] == 2
-        assert data["trend"]["current_from"] == "2026-04-22T12:00:00+00:00"
+        assert data["trend"]["current_from"] == current_from
 
     @parameterized.expand(
         [
             ("context_query", "EventsQueryRunner", "top_in_app_frame"),
             ("summary_read", "summaries_facade.read_issue_summary", "summary"),
+            ("external_issues", "facade_api.list_issue_external_references", "external_issues"),
+            ("missing_symbols", "recommendations_facade.find_frames_missing_symbols", "missing_symbols"),
         ]
     )
     @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
@@ -866,7 +972,10 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         self, _name: str, failing: str, missing_key: str
     ) -> None:
         self.create_issue()
-        self.create_exception_event()
+        unresolved_frame = {"raw_id": "0f1e2d/0", "resolved": False, "in_app": True, "lang": "javascript"}
+        self.create_exception_event(
+            properties={"$exception_list": [{"type": "TypeError", "stacktrace": {"frames": [unresolved_frame]}}]}
+        )
         flush_persons_and_events()
 
         with patch(
@@ -881,6 +990,45 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         assert response.status_code == 200
         assert response.json()["id"] == self.issue_id
         assert missing_key not in response.json()
+
+    @parameterized.expand([("with_events", True), ("without_events", False)])
+    @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
+    def test_issue_detail_returns_only_this_issues_linked_work(self, _name: str, has_events: bool) -> None:
+        issue = self.create_issue()
+        other_issue = self.create_issue(issue_id="01936e80-7e11-7fd1-b0d1-f6f90c9b42bb", fingerprint="other")
+        integration = Integration.objects.create(
+            team=self.team,
+            kind=Integration.IntegrationKind.JIRA.value,
+            integration_id="cloud-id",
+            config={"site_url": "https://example.atlassian.net"},
+            sensitive_config={"access_token": "access-token"},
+        )
+        reference = ErrorTrackingExternalReference.objects.create(
+            issue=issue, integration=integration, external_context={"key": "ENG-1", "title": "Checkout TypeError"}
+        )
+        ErrorTrackingExternalReference.objects.create(
+            issue=other_issue, integration=integration, external_context={"key": "ENG-2", "title": "Other"}
+        )
+        if has_events:
+            self.create_exception_event()
+            flush_persons_and_events()
+
+        response = self.client.post(
+            f"/api/environments/{self.team.id}/error_tracking/query/issue",
+            data={"issueId": self.issue_id},
+            format="json",
+        )
+
+        assert response.status_code == 200
+        assert response.json()["external_issues"] == [
+            {
+                "id": str(reference.id),
+                "integration": {"id": integration.id, "kind": "jira", "display_name": integration.display_name},
+                "external_url": "https://example.atlassian.net/browse/ENG-1",
+                "external_id": "ENG-1",
+                "title": "Checkout TypeError",
+            }
+        ]
 
     @time_machine.travel("2026-04-24T12:00:00Z", tick=False)
     def test_issue_detail_distinguishes_missing_issue_from_empty_date_range(self) -> None:
@@ -930,6 +1078,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
                     "include_breakdown": False,
                     "include_sparkline": True,
                     "summary_status": "unavailable",
+                    "missing_symbols_frames": 0,
                     "issue_created_at": "2026-04-01T00:00:00+00:00",
                     "issue_severity": "high",
                 },
@@ -943,6 +1092,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
                     "include_breakdown": False,
                     "include_sparkline": True,
                     "summary_status": "unavailable",
+                    "missing_symbols_frames": None,
                     "issue_created_at": "2026-04-01T00:00:00+00:00",
                     "issue_severity": None,
                 },
@@ -1014,6 +1164,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         flag: bool,
         readable: bool,
         approved: bool,
+        setting: bool,
         stored: bool,
         expected_status: str,
         expected_reason: str | None,
@@ -1023,7 +1174,9 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         flush_persons_and_events()
 
         with (
-            summary_state(self, self.issue_id, flag=flag, readable=readable, approved=approved, stored=stored),
+            summary_state(
+                self, self.issue_id, flag=flag, readable=readable, approved=approved, setting=setting, stored=stored
+            ),
             patch("posthog.event_usage.posthoganalytics.capture") as mock_capture,
         ):
             response = self.client.post(
@@ -1392,13 +1545,7 @@ class TestErrorTrackingQueryAPI(ClickhouseTestMixin, APIBaseTest):
         stack_frame = stack_properties["$exception_list"][0]["stacktrace"]["frames"][0]
         variables_frame = variables_properties["$exception_list"][0]["stacktrace"]["frames"][0]
         assert "code_variables" not in stack_frame
-        # The native-JSON table does not store a null leaf, so the null variable is absent there.
-        expected_variables = (
-            {"order": {"total": 42}}
-            if settings.CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA
-            else {"order": {"customer": None, "total": 42}}
-        )
-        assert variables_frame["code_variables"] == expected_variables
+        assert variables_frame["code_variables"] == {"order": {"customer": None, "total": 42}}
         assert variables_properties["$exception_level"] == "error"
         assert variables_properties["$exception_handled"] is False
         assert variables_properties["$exception_release"] == {"id": "release-id", "version": "2026.04.24"}

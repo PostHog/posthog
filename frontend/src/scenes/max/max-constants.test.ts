@@ -2,7 +2,10 @@ import { AgentMode, TaskExecutionStatus } from '~/queries/schema/schema-assistan
 
 import { EnhancedToolCall, TOOL_DEFINITIONS, getToolsForMode } from './max-constants'
 
-function scanToolCall(results: { session_id: string; scan_outcome: string }[]): EnhancedToolCall {
+function scanToolCall(
+    results: { session_id: string; scan_outcome: string }[],
+    ids: Record<string, string> = { scan_id: 'scanner-1' }
+): EnhancedToolCall {
     return {
         id: 'call-1',
         name: 'scan_replay_vision_sessions',
@@ -12,19 +15,38 @@ function scanToolCall(results: { session_id: string; scan_outcome: string }[]): 
             type: 'tool' as any,
             content: '',
             tool_call_id: 'call-1',
-            ui_payload: { scan_replay_vision_sessions: { scan_id: 'scanner-1', results } },
+            ui_payload: { scan_replay_vision_sessions: { ...ids, results } },
         },
     } as unknown as EnhancedToolCall
 }
 
-function widgetArgs(results: { session_id: string; scan_outcome: string }[]): any {
-    const formatted = TOOL_DEFINITIONS.scan_replay_vision_sessions.displayFormatter?.(scanToolCall(results), {
+function widgetArgs(results: { session_id: string; scan_outcome: string }[], ids?: Record<string, string>): any {
+    const formatted = TOOL_DEFINITIONS.scan_replay_vision_sessions.displayFormatter?.(scanToolCall(results, ids), {
         registeredToolMap: {},
     })
     return Array.isArray(formatted) ? formatted[1]?.args : undefined
 }
 
+function searchIssuesLabel(ui_payload: Record<string, any> | undefined): unknown {
+    const toolCall = {
+        id: 'call-1',
+        name: 'search_error_tracking_issues',
+        args: {},
+        status: TaskExecutionStatus.Completed,
+        result: { type: 'tool' as any, content: '', tool_call_id: 'call-1', ui_payload },
+    } as unknown as EnhancedToolCall
+    return TOOL_DEFINITIONS.search_error_tracking_issues.displayFormatter?.(toolCall, { registeredToolMap: {} })
+}
+
 describe('max-constants', () => {
+    it.each([
+        [{ search_error_tracking_issues: { issues: [{ id: 'issue-1' }] } }, 'Found issues'],
+        [{ search_error_tracking_issues: { issues: [] } }, 'No issues found'],
+        [undefined, 'Searched issues'],
+    ])('labels an error tracking search by its result %#', (ui_payload, expected) => {
+        expect(searchIssuesLabel(ui_payload)).toEqual(expected)
+    })
+
     it('waits only on outcomes that produce an observation', () => {
         const args = widgetArgs([
             { session_id: 'a', scan_outcome: 'started' },
@@ -34,6 +56,13 @@ describe('max-constants', () => {
 
         expect(args.sessionIds).toEqual(['a', 'b'])
         expect(args.skipped).toEqual([{ sessionId: 'c', reason: 'skipped_quota' }])
+    })
+
+    it.each([
+        ['a scan request', { scan_id: 'request-1', scanner_id: 'scanner-1' }],
+        ['an older scanner-only payload', { scan_id: 'scanner-1' }],
+    ])('polls the scanner for %s', (_name, ids) => {
+        expect(widgetArgs([{ session_id: 'a', scan_outcome: 'started' }], ids).scanId).toEqual('scanner-1')
     })
 
     it('reports an unrecognized outcome instead of waiting on it', () => {

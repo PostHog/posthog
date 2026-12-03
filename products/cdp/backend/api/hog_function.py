@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from copy import deepcopy
 from datetime import timedelta
 from typing import Any, Optional, cast
+from uuid import UUID
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.core.signing import BadSignature, SignatureExpired, TimestampSigner
@@ -25,6 +26,7 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 
 from posthog.api.app_metrics2 import AppMetricsMixin
+from posthog.api.cdp_permissions import CDPPropertyAccessPermission
 from posthog.api.forbid_destroy_model import ForbidDestroyModel
 from posthog.api.log_entries import LogEntryMixin
 from posthog.api.routing import TeamAndOrgViewSetMixin
@@ -42,15 +44,22 @@ from posthog.helpers.trigram_search import (
 )
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+from posthog.permissions import get_authenticator_scopes
 from posthog.plugins.plugin_server_api import create_hog_invocation_test, rerun_hog_invocations
-from posthog.scopes import APIScopeObject
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.querysets import filter_queryset
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
-    generic_api_editable_alert_scope,
+    INTERNAL_EVENT_READ_SCOPES,
+    alert_destination_edit_gate,
+    generic_api_editable_alert_scopes,
+    internal_event_read_scope,
     is_managed_alert_internal_event,
     is_reserved_internal_event,
 )
@@ -77,6 +86,7 @@ from products.cdp.backend.services.destination_test_runs import (
     sends_real_requests,
     without_request_origins,
 )
+from products.cdp.backend.services.hog_function_content import comparable_content
 from products.cdp.backend.services.icons import CDPIconsService
 from products.cdp.backend.site_functions import get_transpiled_function
 from products.cdp.backend.validation import (
@@ -87,8 +97,10 @@ from products.cdp.backend.validation import (
     MappingsSerializer,
     added_duplicate_input_keys,
     compile_hog,
+    email_design_input_keys,
     exposes_secret_dictionary_keys,
     generate_template_bytecode,
+    liquid_template_errors,
     masked_dictionary_secret,
     masked_secret_input_keys,
     require_viewer_access_to_added_actions,
@@ -133,10 +145,6 @@ _INJECTED_UPDATE_FIELDS = frozenset({"team", "type", "template_id"})
 ENABLE_WITH_OPEN_DRAFT_MESSAGE = (
     "This function has config staged for review. Publish or discard it before enabling, so you don't "
     "turn on config nobody looked at."
-)
-CREATE_ENABLED_MESSAGE = (
-    "Create destinations disabled: test with an invocation first, then enable with a separate update "
-    "once the config looks right."
 )
 
 # The confirm token makes the publish preview structurally unskippable: only the preview mints it,
@@ -197,6 +205,23 @@ def mask_config_secrets(content: dict) -> dict:
 
 
 REVISION_READ_ACTIONS = ("revisions", "revision_detail")
+# Actions that replay or show the payloads a destination handled in the past, under any earlier config.
+PAYLOAD_HISTORY_ACTIONS = frozenset({"rerun", "logs"})
+
+
+def _hog_falsy_literal(value: Any) -> bool:
+    """Whether the Hog VM reads this input value as false. It uses JavaScript truthiness, so the string "false"
+    is true, and a template string is only known when it runs, so it never counts as false here."""
+    if value is None or value is False or value == "":
+        return True
+    return isinstance(value, int | float) and not isinstance(value, bool) and value == 0
+
+
+def _event_ids(filters: Any) -> set[str]:
+    events = filters.get("events") if isinstance(filters, dict) else None
+    if not isinstance(events, list):
+        return set()
+    return {event["id"] for event in events if isinstance(event, dict) and isinstance(event.get("id"), str)}
 
 
 def snapshot_hog_function_content(hog_function: HogFunction) -> dict:
@@ -242,48 +267,6 @@ def _worker_error_messages(response: requests.Response) -> list[str]:
     return [text] if text else [f"The worker returned {response.status_code}."]
 
 
-def _without(value: Any, keys: tuple[str, ...]) -> Any:
-    return {k: v for k, v in value.items() if k not in keys} if isinstance(value, dict) else value
-
-
-def _inputs_without_derived(inputs: Any) -> Any:
-    if not isinstance(inputs, dict):
-        return inputs
-    return {
-        key: _without(value, ("bytecode", "bytecode_contract", "transpiled", "order")) for key, value in inputs.items()
-    }
-
-
-def comparable_content(content: dict) -> dict:
-    """A config snapshot with the values validation derives from it dropped: filter and input
-    bytecode, the runtime stamp beside it, transpiled JS, input ordering.
-
-    A background re-save can change those on its own without the config changing at all — most often
-    `refresh_affected_hog_functions` recompiling filter bytecode after an action or cohort edit — so
-    comparing them would version a plain rename.
-    """
-    filter_derived = ("bytecode", "bytecode_error", "bytecode_contract", "transpiled")
-    mappings = content.get("mappings")
-    return {
-        **content,
-        "filters": _without(content.get("filters"), filter_derived),
-        "inputs": _inputs_without_derived(content.get("inputs")),
-        "masking": _without(content.get("masking"), ("bytecode",)),
-        "mappings": [
-            {
-                **mapping,
-                "filters": _without(mapping.get("filters"), filter_derived),
-                "inputs": _inputs_without_derived(mapping.get("inputs")),
-            }
-            if isinstance(mapping, dict)
-            else mapping
-            for mapping in mappings
-        ]
-        if isinstance(mappings, list)
-        else mappings,
-    }
-
-
 def explicit_secret_input_keys(raw_inputs: Any) -> set[str]:
     """Input keys carrying a real value in the request rather than the `{"secret": true}` marker the
     API hands back for secrets — the same test `InputsSerializer` uses to decide whether to recover
@@ -327,6 +310,12 @@ class DraftExistsError(exceptions.APIException):
         "replace it with the restored revision."
     )
     default_code = "draft_exists"
+
+
+class DraftChangedError(exceptions.APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "The staged draft changed since this restore was confirmed. Review the draft, then restore again."
+    default_code = "draft_changed"
 
 
 class HogFunctionStatusSerializer(serializers.Serializer):
@@ -383,6 +372,15 @@ class HogFunctionMaskingSerializer(serializers.Serializer):
     )
 
     def validate(self, attrs):
+        # A PATCH makes nested serializers partial too, and masking is always stored as a whole object.
+        missing = {
+            name: [field.error_messages["required"]]
+            for name, field in self.fields.items()
+            if field.required and name not in attrs
+        }
+        if missing:
+            raise serializers.ValidationError(missing, code="required")
+
         attrs["bytecode"] = generate_template_bytecode(attrs["hash"], input_collector=set())
 
         return super().validate(attrs)
@@ -607,6 +605,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         instance = cast(Optional[HogFunction], self.context.get("instance", self.instance))
 
         # Override some default values from the instance that should always be set
+        inputs_provided = "inputs" in data
+        inputs_schema_provided = "inputs_schema" in data
         data["type"] = data.get("type", instance.type if instance else "destination")
         data["template_id"] = instance.template_id if instance else data.get("template_id")
         data["inputs_schema"] = data.get("inputs_schema", instance.inputs_schema if instance else [])
@@ -685,6 +685,24 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     data["description"] = data.get("description") or template.description
                     data["name"] = data.get("name") or template.name
 
+        self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
+        view = self.context.get("view")
+        if (
+            isinstance(instance, HogFunction)
+            and view is not None
+            and hasattr(view, "_will_route_update_to_draft")
+            and view._will_route_update_to_draft(instance)
+        ):
+            self.context["skip_liquid_validation"] = True
+        elif (
+            isinstance(instance, HogFunction)
+            and instance.enabled
+            and not instance.deleted
+            and not inputs_provided
+            and not inputs_schema_provided
+            and getattr(view, "action", None) != "publish"
+        ):
+            self.context["skip_top_level_liquid_validation"] = True
         return super().to_internal_value(data)
 
     # A legacy destination is only ever written by the plugin config migration. One created here would
@@ -741,13 +759,35 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     {"mappings": {str(index): {"inputs_schema": [DUPLICATE_INPUT_KEYS_ERROR]}}}
                 )
 
+        was_enabled = isinstance(instance, HogFunction) and instance.enabled and not instance.deleted
+        is_publish = getattr(self.context.get("view"), "action", None) == "publish"
+        if (
+            self.context.get("function_will_be_enabled")
+            and (not was_enabled or is_publish)
+            and "mappings" not in attrs
+            and stored_mappings
+        ):
+            top_level_email_keys = email_design_input_keys(attrs.get("inputs_schema"))
+            mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
+            for index, stored_mapping in enumerate(stored_mappings):
+                errors = liquid_template_errors(
+                    stored_mapping.get("inputs_schema") or [],
+                    stored_mapping.get("inputs") or {},
+                    self.context,
+                    email_design_keys=top_level_email_keys,
+                )
+                if errors:
+                    mapping_errors[str(index)] = {"inputs": errors}
+            if mapping_errors:
+                raise serializers.ValidationError({"mappings": mapping_errors})
+
         if not self.context.get("allow_managed_alert_destination"):
             # The alert API owns which alert a destination belongs to and removes a destination group
             # as a whole; a removed one is added back there, not restored here. Everything else about
             # the function stays editable here.
             current_markers = _managed_alert_markers(current_filters)
             if current_markers is not None and not all(
-                generic_api_editable_alert_scope(event_id) for event_id, _ in current_markers[0]
+                generic_api_editable_alert_scopes(event_id) for event_id, _ in current_markers[0]
             ):
                 raise serializers.ValidationError(
                     {"filters": "Alert notification destinations are managed through the alert API."}
@@ -782,6 +822,16 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if reserved:
             raise serializers.ValidationError(
                 {"filters": f"{', '.join(reserved)} is reserved for the product that emits it."}
+            )
+
+        # Debug output lands in the shared log store, which a reader without the event's read scope can query.
+        guarded = sorted(_event_ids(proposed_filters) & INTERNAL_EVENT_READ_SCOPES.keys())
+        inputs = attrs.get("inputs", instance.inputs if isinstance(instance, HogFunction) else None) or {}
+        debug_input = inputs.get("debug")
+        debug_value = debug_input.get("value") if isinstance(debug_input, dict) else debug_input
+        if guarded and not _hog_falsy_literal(debug_value):
+            raise serializers.ValidationError(
+                {"inputs": f"Destinations on {', '.join(guarded)} can't log debug output. Turn off the debug input."}
             )
 
         self._validate_hidden_template_not_enabled(attrs, bool(is_create))
@@ -922,8 +972,9 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
     def create(self, validated_data: dict, *args, **kwargs) -> HogFunction:
         # An in-process caller has no request to take the acting user from, so it passes
-        # `created_by` to `save()` instead.
-        validated_data["created_by"] = validated_data.get("created_by") or self.context["request"].user
+        # `created_by` to `save()` instead, or None for a function no person asked for.
+        request = self.context.get("request")
+        validated_data["created_by"] = validated_data.get("created_by") or (request.user if request else None)
 
         template_id = validated_data.get("template_id")
         if template_id:
@@ -1004,7 +1055,9 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
 class HogFunctionInvocationSerializer(serializers.Serializer):
     configuration = HogFunctionSerializer(
-        write_only=True, required=False, help_text="Full function configuration to test. Omit when use_draft is true."
+        write_only=True,
+        required=False,
+        help_text="Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.",
     )
     use_draft = serializers.BooleanField(
         default=False,
@@ -1063,6 +1116,15 @@ class HogFunctionRevisionRestoreRequestSerializer(serializers.Serializer):
             "draft is open returns 409."
         ),
     )
+    expected_draft_updated_at = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "The draft_updated_at of the staged draft this overwrite was confirmed against. If a draft "
+            "exists with a different stamp (it was staged or edited since the confirmation was shown), "
+            "the restore returns 409 instead of overwriting it. Omit to overwrite unconditionally."
+        ),
+    )
 
 
 class HogFunctionPublishRequestSerializer(serializers.Serializer):
@@ -1114,6 +1176,21 @@ class HogFunctionRearrangeSerializer(serializers.Serializer):
         help_text=f"Map of hog function UUIDs to their new execution_order values, from 0 to {MAX_EXECUTION_ORDER}.",
     )
 
+    def validate_orders(self, orders: dict[str, int]) -> dict[str, int]:
+        # Keys are compared against str(HogFunction.id) later, so they must be in canonical UUID form.
+        normalized: dict[str, int] = {}
+        for function_id, order in orders.items():
+            try:
+                canonical_id = str(UUID(function_id))
+            except ValueError:
+                raise serializers.ValidationError(f"'{function_id}' is not a valid hog function UUID.")
+            if canonical_id in normalized:
+                raise serializers.ValidationError(
+                    f"Hog function '{canonical_id}' is listed more than once. List each function once."
+                )
+            normalized[canonical_id] = order
+        return normalized
+
 
 class HogFunctionMaskedSecretSerializer(serializers.Serializer):
     id = serializers.UUIDField(help_text="ID of the hog function.")
@@ -1151,6 +1228,7 @@ class HogFunctionViewSet(
     viewsets.ModelViewSet,
 ):
     scope_object = "hog_function"
+    permission_classes = [CDPPropertyAccessPermission]
     scope_object_read_actions = [
         "list",
         "retrieve",
@@ -1178,46 +1256,138 @@ class HogFunctionViewSet(
     log_source = "hog_function"
     app_source = "hog_function"
 
-    def _editable_alert_scope(self) -> Optional[str]:
-        """The owning product's scope object when this request writes to an alert destination."""
+    def _editable_alert_scopes(self) -> list[tuple[str, ...]]:
+        """The scope objects of each product that owns an alert event this request's destination follows,
+        when the request writes to it. A destination on several products' events needs every product's."""
         # The draft actions (restore_revision, then publish) and rerun also change or replay what the
         # destination delivers, so every write action needs the scope.
         hog_function_id = self.kwargs.get("pk")
         if self.action not in self.scope_object_write_actions or not hog_function_id:
-            return None
-        if not hasattr(self, "_cached_editable_alert_scope"):
+            return []
+        if not hasattr(self, "_cached_editable_alert_scopes"):
+            scopes = {
+                generic_api_editable_alert_scopes(event_filter.get("id"))
+                for event_filter in self._stored_filters(str(hog_function_id)).get("events") or []
+                if isinstance(event_filter, dict)
+            }
+            scopes.discard(())
+            self._cached_editable_alert_scopes = sorted(scopes)
+        return self._cached_editable_alert_scopes
+
+    def _stored_filters(self, hog_function_id: str) -> dict:
+        if not hasattr(self, "_cached_stored_filters"):
             try:
                 filters = (
-                    HogFunction.objects.filter(team_id=self.team_id, id=str(hog_function_id))
+                    HogFunction.objects.filter(team_id=self.team_id, id=hog_function_id)
                     .values_list("filters", flat=True)
                     .first()
                 )
             except (ValueError, DjangoValidationError):
                 filters = None
-            scopes = {
-                generic_api_editable_alert_scope(event_filter.get("id"))
-                for event_filter in (filters or {}).get("events") or []
-                if isinstance(event_filter, dict)
+            self._cached_stored_filters = filters or {}
+        return self._cached_stored_filters
+
+    def _alert_destination_edit_refusal(self, request: Request) -> Optional[str]:
+        """Why the product that owns this request's alert destination refuses the edit, by its own per-alert
+        checks, or None. The alert is the one the stored filters pin, which an edit cannot change."""
+        hog_function_id = self.kwargs.get("pk")
+        if self.action not in self.scope_object_write_actions or not hog_function_id:
+            return None
+        filters = self._stored_filters(str(hog_function_id))
+        gates = {
+            gate
+            for event_filter in filters.get("events") or []
+            if isinstance(event_filter, dict) and (gate := alert_destination_edit_gate(event_filter.get("id")))
+        }
+        if not gates:
+            return None
+        alert_ids: list[str] = []
+        for property_filter in filters.get("properties") or []:
+            if isinstance(property_filter, dict) and property_filter.get("key") == "alert_id":
+                value = property_filter.get("value")
+                alert_ids += [str(item) for item in value] if isinstance(value, list) else [str(value)]
+        key_scopes = get_authenticator_scopes(request.successful_authenticator)
+        for gate in gates:
+            refusal = gate(
+                team_id=self.team_id, alert_ids=alert_ids, user_id=cast(User, request.user).id, key_scopes=key_scopes
+            )
+            if refusal:
+                return refusal
+        return None
+
+    def _internal_event_read_scopes(self, request: Request) -> list[str]:
+        """Scope objects of the product data this request lets the destination send or show."""
+        if self.action not in self.scope_object_write_actions and self.action not in PAYLOAD_HISTORY_ACTIONS:
+            return []
+        if not hasattr(self, "_cached_internal_event_read_scopes"):
+            hog_function_id = self.kwargs.get("pk")
+            event_ids = self._stored_event_ids(str(hog_function_id)) if hog_function_id else set()
+            data = getattr(request, "data", None)
+            event_ids |= _event_ids(data.get("filters") if isinstance(data, dict) else None)
+            scopes = {internal_event_read_scope(event_id) for event_id in event_ids}
+            self._cached_internal_event_read_scopes = sorted(scope for scope in scopes if scope)
+        return self._cached_internal_event_read_scopes
+
+    def _stored_event_ids(self, hog_function_id: str) -> set[str]:
+        """Events in the live config, plus the draft a publish promotes, the revision a restore copies,
+        or any revision for the actions that work on past payloads."""
+        try:
+            row = (
+                HogFunction.objects.filter(team_id=self.team_id, id=hog_function_id).values("filters", "draft").first()
+            )
+        except (ValueError, DjangoValidationError):
+            return set()
+        if row is None:
+            return set()
+        event_ids = _event_ids(row["filters"])
+        if self.action == "publish":
+            event_ids |= _event_ids((row["draft"] or {}).get("filters"))
+        if self.action != "restore_revision" and self.action not in PAYLOAD_HISTORY_ACTIONS:
+            return event_ids
+        revisions = HogFunctionRevision.objects.for_team(self.team_id).filter(hog_function_id=hog_function_id)
+        if self.action == "restore_revision":
+            version = self.kwargs.get("version")
+            content = (
+                revisions.filter(version=int(version)).values_list("content", flat=True).first() if version else None
+            )
+            event_ids |= _event_ids((content or {}).get("filters"))
+        else:
+            event_ids |= {
+                event_id
+                for event_id in INTERNAL_EVENT_READ_SCOPES
+                if revisions.filter(content__filters__events__contains=[{"id": event_id}]).exists()
             }
-            scopes.discard(None)
-            self._cached_editable_alert_scope = next(iter(scopes), None) if len(scopes) == 1 else None
-        return self._cached_editable_alert_scope
+        return event_ids
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        alert_scope = self._editable_alert_scope()
-        if alert_scope and not self.user_access_control.check_access_level_for_resource(
-            cast(APIScopeObject, alert_scope), required_level="editor"
-        ):
-            raise PermissionDenied(f"Editing this alert destination requires {alert_scope} write access.")
+        for alert_scope in sorted({scope for scopes in self._editable_alert_scopes() for scope in scopes}):
+            if not authorization.check(
+                resource=Resource(type=ResourceType(alert_scope), project_id=self.team_id),
+                action=Action.EDIT,
+            ):
+                raise PermissionDenied(f"Editing this alert destination requires {alert_scope} write access.")
+        if refusal := self._alert_destination_edit_refusal(request):
+            raise PermissionDenied(refusal)
+        for read_scope in self._internal_event_read_scopes(request):
+            if not authorization.check(
+                resource=Resource(type=ResourceType(read_scope), project_id=self.team_id),
+                action=Action.VIEW,
+            ):
+                raise PermissionDenied(
+                    f"This destination handles {read_scope} data, so it requires {read_scope} read access."
+                )
 
     def dangerously_get_required_scopes(self, request, view) -> Optional[list[str]]:
-        # A managed alert destination is also gated by the owning product's write scope, so a
-        # token that cannot configure the alert cannot redirect its notifications either.
-        required_scopes = ["hog_function:write"]
-        alert_scope = self._editable_alert_scope()
-        if alert_scope:
-            required_scopes.append(f"{alert_scope}:write")
+        # Reading a deleted function's history needs write access, as an undelete does.
+        deleted_history_read = self.action in REVISION_READ_ACTIONS and self._target_is_deleted()
+        writes = self.action in self.scope_object_write_actions or deleted_history_read
+        required_scopes = ["hog_function:write" if writes else "hog_function:read"]
+        # A managed alert destination is also gated by the write scopes of every product that owns one
+        # of its events, so a token that cannot configure the alert cannot redirect its notifications either.
+        required_scopes += sorted({f"{scope}:write" for scopes in self._editable_alert_scopes() for scope in scopes})
+        # A destination on an internal event that carries product data can send or show that data.
+        required_scopes += [f"{scope}:read" for scope in self._internal_event_read_scopes(request)]
         # Rerun re-executes stored invocations — it replays up to 30 days of
         # persisted event/person/group data through the current (possibly
         # reconfigured) function. A `hog_function:write`-only token could use
@@ -1227,8 +1397,7 @@ class HogFunctionViewSet(
         # (`hog_function:read` would be a no-op since :write already satisfies it.)
         if self.action == "rerun":
             required_scopes += ["person:read", "group:read"]
-        # Reading a deleted function's history needs write access, as an undelete does.
-        if self.action in REVISION_READ_ACTIONS and self._target_is_deleted():
+        if deleted_history_read:
             return required_scopes
         return required_scopes if len(required_scopes) > 1 else None
 
@@ -1393,8 +1562,8 @@ class HogFunctionViewSet(
         # permissions instead - a collection action like this one gets neither. Without this a
         # member restricted to some functions would learn which of the others hold a broken
         # credential, and under which input keys.
-        accessible = self.user_access_control.filter_queryset_by_access_level(
-            self.get_queryset(), resource="hog_function"
+        accessible = filter_queryset(
+            self.get_queryset(), resource=Resource(type=ResourceType.HOG_FUNCTION, project_id=self.team_id)
         )
         # Only the columns the scan reads: the rest include large text/JSON fields (hog, bytecode,
         # transpiled, draft, ...) that would be transferred and deserialized for every row for nothing.
@@ -1438,29 +1607,44 @@ class HogFunctionViewSet(
         responses={200: HogFunctionInvocationSerializer},
     )
     @action(detail=True, methods=["POST"])
-    def invocations(self, request: Request, *args, **kwargs):
+    def invocations(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_function = self.get_object()
         except Exception:
             hog_function = None
 
         data = request.data
+        tests_saved_config = False
         if data.get("use_draft"):
             data = {**data, "configuration": self._draft_test_configuration(hog_function)}
         elif "configuration" not in data:
-            raise exceptions.ValidationError({"configuration": "Required unless use_draft is true."})
+            if hog_function is None:
+                raise exceptions.ValidationError({"configuration": "Required to test an unsaved function."})
+            data = {**data, "configuration": self.get_serializer(hog_function).data}
+            tests_saved_config = True
 
         serializer = HogFunctionInvocationSerializer(
             data=data, context={**self.get_serializer_context(), "instance": hog_function}
         )
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=400)
+        serializer.is_valid(raise_exception=True)
 
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
         configuration.pop("team")
 
         mock_async_functions = serializer.validated_data["mock_async_functions"]
+        # Native and Segment destinations ignore the mock, so a mocked test of the saved config would deliver.
+        if (
+            tests_saved_config
+            and mock_async_functions
+            and sends_real_requests(configuration, mock_async_functions=True)
+        ):
+            raise exceptions.ValidationError(
+                {
+                    "mock_async_functions": "This destination sends real requests even in a mocked test. "
+                    "Set mock_async_functions to false to send them."
+                }
+            )
         test_run_row = None
         if sends_real_requests(configuration, mock_async_functions=mock_async_functions):
             # The row is written before the worker call, so a test that then fails is still recorded.
@@ -1581,7 +1765,7 @@ class HogFunctionViewSet(
             and (serializer.validated_data.get("type") or HogFunctionType.DESTINATION) == HogFunctionType.DESTINATION
             and self._is_agent_request(self.request)
         ):
-            raise exceptions.ValidationError({"enabled": CREATE_ENABLED_MESSAGE})
+            serializer.validated_data["enabled"] = False
         serializer.save()
         # No transaction with the save, because its post_save signal tells the workers to reload at once.
         # A config edit that lands first writes revision 1 itself, so this must not fail on a duplicate.
@@ -1612,6 +1796,17 @@ class HogFunctionViewSet(
         # with the live ones.
         return set(self.request.data.keys()) & set(DRAFT_CONTENT_FIELDS)
 
+    def _will_route_update_to_draft(self, instance: Any) -> bool:
+        if self.action not in ("update", "partial_update"):
+            return False
+        if not self._is_agent_request(self.request):
+            return False
+        if not isinstance(instance, HogFunction) or not instance.enabled:
+            return False
+        if instance.type != HogFunctionType.DESTINATION:
+            return False
+        return bool(self._sent_content_fields())
+
     def _should_route_to_draft(self, serializer: BaseSerializer) -> bool:
         # Guardrail for agent callers (MCP and the surfaces that wrap it; the web builder and raw API
         # keys are unaffected). An agent editing a destination that is running right now stages a
@@ -1619,14 +1814,7 @@ class HogFunctionViewSet(
         # Destinations only for now: transformations add execution-order semantics, site_* types add
         # transpiled-JS concerns, and internal_destination rows are written by other products' code
         # rather than by agents.
-        if not self._is_agent_request(self.request):
-            return False
-        instance = serializer.instance
-        if not isinstance(instance, HogFunction) or not instance.enabled:
-            return False
-        if instance.type != HogFunctionType.DESTINATION:
-            return False
-        return bool(self._sent_content_fields())
+        return self._will_route_update_to_draft(serializer.instance)
 
     def _write_draft(
         self, instance: HogFunction, locked: HogFunction, serializer: BaseSerializer, validated_content: dict
@@ -1726,6 +1914,12 @@ class HogFunctionViewSet(
             except HogFunction.DoesNotExist:
                 locked = None
                 before_update = None
+
+            # The serializer saves the instance it loaded before this lock. A delete that committed in
+            # between, such as a queryset update that retires an alert's destinations, would be undone
+            # by that save writing `deleted=False` back, so only an explicit undelete may proceed.
+            if locked is not None and locked.deleted and serializer.validated_data.get("deleted") is not False:
+                raise exceptions.NotFound()
 
             route_to_draft = route_to_draft and locked is not None
 
@@ -1970,6 +2164,15 @@ class HogFunctionViewSet(
                 raise exceptions.NotFound("No such revision for this function.")
             if locked.draft and not param_serializer.validated_data["overwrite"]:
                 raise DraftExistsError()
+            # The client confirms against the draft stamp it saw. A draft staged or edited after that
+            # carries another stamp, and overwriting it would lose content that no revision holds.
+            expected_draft_updated_at = param_serializer.validated_data.get("expected_draft_updated_at")
+            if (
+                locked.draft
+                and expected_draft_updated_at is not None
+                and locked.draft_updated_at != expected_draft_updated_at
+            ):
+                raise DraftChangedError()
             # nosemgrep: idor-lookup-without-team (re-fetch of already-authorized instance for activity logging)
             before_update = HogFunction.objects.get(pk=instance.pk)
             locked.draft = dict(revision.content)

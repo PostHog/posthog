@@ -99,7 +99,7 @@ export type APIScope = {
     disabledActions?: ('read' | 'write')[]
     disabledWhenProjectScoped?: boolean
     warnings?: Partial<Record<'read' | 'write', string | JSX.Element>>
-    /** Mirrors `PRIVILEGED_SCOPES` in posthog/scopes.py — excluded from every unprivileged preset. */
+    /** Mirrors `PRIVILEGED_SCOPES` in posthog/scopes/exposure.py — excluded from every unprivileged preset. */
     unprivilegedExcluded?: boolean
 }
 
@@ -163,6 +163,33 @@ export function scopeRowWarning(
     )
 }
 
+export function apiKeyScopeRows(
+    scopes: APIScope[],
+    levels: Record<string, string>,
+    restrictToProjects: boolean
+): (ScopePickerRow & { scope: APIScope })[] {
+    return scopes.map((scope) => {
+        const projectScoped = restrictToProjects && scope.disabledWhenProjectScoped
+        const disabledReason = (action: 'read' | 'write'): string | undefined =>
+            scope.disabledActions?.includes(action)
+                ? 'Does not apply to this resource'
+                : projectScoped
+                  ? 'Not available for project scoped keys'
+                  : undefined
+        const value = (levels[scope.key] ?? 'none') as ScopeAccessLevel
+        return {
+            scope,
+            key: scope.key,
+            label: scope.objectName,
+            info: scope.info,
+            value,
+            warning: scopeRowWarning(scope, scope.key, value),
+            muted: Boolean(projectScoped),
+            disabledReasons: { read: disabledReason('read'), write: disabledReason('write') },
+        }
+    })
+}
+
 // Every scope object a picker offers, built from the backend ScopeDoc declarations.
 export const API_SCOPES: APIScope[] = Object.entries(SCOPE_DOCS).map(([key, doc]) => ({
     key: key as APIScopeObject,
@@ -176,10 +203,11 @@ export const API_SCOPES: APIScope[] = Object.entries(SCOPE_DOCS).map(([key, doc]
 }))
 API_SCOPES.sort((a, b) => a.objectName.localeCompare(b.objectName))
 
-// Keep in sync with PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION in posthog/scopes.py.
+// Keep in sync with PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION in posthog/scopes/project_secret_api_key.py.
 // posthog/test/test_scopes.py compares the two lists.
 export const PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION = [
     'endpoint:read',
+    'person:write',
     'feature_flag:read',
     'account:read',
     'account:write',
@@ -187,16 +215,26 @@ export const PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION = [
     'loop:write',
     'experiment:read',
     'offline_evaluation_ingestion:write',
+    'dataset:read',
+    'dataset:write',
+    'evaluation:read',
+    'evaluation:write',
+    'llm_analytics:read',
+    'llm_analytics:write',
     'billing:read',
     'replay_scanner:write',
     'session_recording:read',
     'hog_flow:read',
     'hog_flow:write',
+    'messaging:read',
+    'messaging:write',
     'messaging_preference:write',
     'transactional_email:read',
     'transactional_email:write',
     'llm_prompt:read',
     'logs:read',
+    'logs:write',
+    'business_knowledge:read',
 ] as const
 
 export type ProjectSecretAPIKeyAllowedScope = (typeof PROJECT_SECRET_API_KEY_ALLOWED_API_SCOPE_ACTION)[number]
@@ -267,6 +305,7 @@ export const API_KEY_SCOPE_PRESETS: {
     },
     { value: 'analytics', label: 'Performing analytics queries', scopes: ['query:read'] },
     { value: 'endpoints', label: 'Endpoint execution', scopes: ['endpoint:read'] },
+    { value: 'grafana', label: 'Grafana', scopes: ['metrics:read'] },
     {
         value: 'project_management',
         label: 'Project & user management',
@@ -317,6 +356,7 @@ export const PROJECT_SECRET_API_KEY_SCOPE_PRESETS: ProjectSecretAPIKeyScopePrese
     { value: 'llm_gateway', label: 'AI gateway access', scopes: ['llm_gateway:read'] },
     { value: 'recipient_preferences', label: 'Set recipient preferences', scopes: ['messaging_preference:write'] },
     { value: 'transactional_email', label: 'Send transactional email', scopes: ['transactional_email:write'] },
+    { value: 'push_notifications', label: 'Send push notifications', scopes: ['messaging:write'] },
 ]
 
 // The product areas that the scope pickers use to group objects, in display order. Each scope object
@@ -470,4 +510,21 @@ export const scopesArrayToObject = (scopes: string[]): Record<string, string> =>
 /** Convert scopes object format back to array format for API submission */
 export const scopesObjectToArray = (scopesObj: Record<string, string>): string[] => {
     return Object.entries(scopesObj).map(([key, action]) => `${key}:${action}`)
+}
+
+// Add dependent scopes when the user selects write access. Users can remove them afterward.
+export const withScopeLevels = (scopes: string[], levels: [string, ScopeAccessLevel][]): string[] => {
+    const scopesObject = scopesArrayToObject(scopes)
+    for (const [key, level] of levels) {
+        if (level === 'none') {
+            delete scopesObject[key]
+        } else {
+            scopesObject[key] = level
+        }
+        const required = level === 'write' ? SCOPE_DOCS[key]?.writeRequires?.scope.split(':') : undefined
+        if (required && scopesObject[required[0]] !== 'write') {
+            scopesObject[required[0]] = required[1] as ScopeAccessLevel
+        }
+    }
+    return scopesObjectToArray(scopesObject)
 }

@@ -445,6 +445,14 @@ describe('API helper', () => {
         })
     })
 
+    it('builds the cohort persons list URL on the project route', () => {
+        ApiConfig.setCurrentProjectId(2)
+
+        expect(api.cohorts.determineListUrl(5, { search: 'alice' })).toEqual(
+            '/api/projects/2/cohorts/5/persons?search=alice'
+        )
+    })
+
     it('rejects project-based requests with void project ID', async () => {
         await expect(api.get('/api/projects/2/')).resolves.not.toThrow()
         await expect(api.get('/api/projects/089908')).resolves.not.toThrow()
@@ -605,6 +613,52 @@ describe('API helper', () => {
         })
     })
 
+    describe('events table header', () => {
+        type PageModules = { pageApi: typeof api; pageFetchEventSource: typeof fetchEventSourceModule }
+
+        function loadPage(url: string): PageModules {
+            window.history.replaceState({}, '', url)
+            let modules: PageModules | undefined
+            jest.isolateModules(() => {
+                const apiModule = require('lib/api')
+                apiModule.ApiConfig.setCurrentTeamId(2)
+                modules = { pageApi: apiModule.default, pageFetchEventSource: require('@microsoft/fetch-event-source') }
+            })
+            return modules!
+        }
+
+        afterEach(() => {
+            window.history.replaceState({}, '', '/')
+        })
+
+        it.each([
+            {
+                request: 'a query',
+                send: async ({ pageApi }: PageModules): Promise<Record<string, string>> => {
+                    await pageApi.create('/api/environments/2/query/', { query: {} })
+                    return fakeFetch.mock.calls[0][1].headers
+                },
+            },
+            {
+                request: 'the dashboard tile stream',
+                send: async ({ pageApi, pageFetchEventSource }: PageModules): Promise<Record<string, string>> => {
+                    const fetchEventSourceSpy = jest
+                        .spyOn(pageFetchEventSource, 'fetchEventSource')
+                        .mockReturnValueOnce(new Promise<void>(() => {}))
+                    await pageApi.dashboards.streamTiles(5, {}, jest.fn(), jest.fn(), jest.fn())
+                    return fetchEventSourceSpy.mock.calls[0][1].headers as Record<string, string>
+                },
+            },
+        ])('sends the table the page loaded with on $request after the page rewrites its URL', async ({ send }) => {
+            const page = loadPage('/sql?ph_new_events_schema=0')
+            window.history.replaceState({}, '', '/sql')
+
+            const headers = await send(page)
+
+            expect(headers['X-PostHog-New-Events-Schema']).toEqual('0')
+        })
+    })
+
     describe('successful response body parsing', () => {
         const fakeResponse = ({ status = 200, text }: { status?: number; text: () => Promise<string> }): any => ({
             ok: true,
@@ -675,6 +729,19 @@ describe('API helper', () => {
         ])('resolves to null for %s', async (_desc, status, body) => {
             fakeFetch.mockResolvedValue(fakeResponse({ status, text: bodyOf(body) }))
             await expect(api.get('api/environments/2/insights')).resolves.toBeNull()
+        })
+
+        it('resolves a binary body as a blob only when the caller opts in', async () => {
+            const blob = new Blob(['png-bytes'], { type: 'image/png' })
+            const binaryResponse = (): any => ({
+                ...fakeResponse({ text: bodyOf('png-bytes') }),
+                headers: new Headers({ 'Content-Type': 'image/png' }),
+                blob: () => Promise.resolve(blob),
+            })
+            fakeFetch.mockResolvedValueOnce(binaryResponse()).mockResolvedValueOnce(binaryResponse())
+
+            await expect(api.get('api/environments/2/ai_blob', { blobForBinaryResponse: true })).resolves.toBe(blob)
+            await expect(api.get('api/environments/2/ai_blob')).rejects.toBeInstanceOf(ApiError)
         })
 
         it('resolves a 204 to null even when reading its empty body rejects', async () => {

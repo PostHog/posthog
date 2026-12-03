@@ -7,7 +7,7 @@ import * as yaml from 'js-yaml'
 import {command, CommandOptions} from '../src/shared-image-command'
 import {ReleaseRegistry} from '../src/shared-image-registry'
 import {SourceHistory} from '../src/shared-image-history'
-import {publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
+import {Bootstrap, channelKeys, channelRegistryBudgetMs, publishChannels, PublisherOptions, validateRequests} from '../src/shared-image-publisher'
 import {CANONICAL_SOURCE_REPOSITORY, loadPolicy, POLICY_PATH, policyDigest} from '../src/shared-image'
 
 jest.mock('../src/shared-image-command')
@@ -31,6 +31,26 @@ const policy = (paths = ['worker/**'], extra: Record<string, unknown> = {}): str
   images: {'posthog-cloud': {channels: {worker: {repository: 'workers/worker', filter: 'worker', ...extra},
     other: {repository: 'workers/other', filter: 'other'}}}}
 })
+const channelPolicy = (names: string[]): void => {
+  const configured = loadPolicy(policy())
+  configured.images['posthog-cloud'].channels = Object.fromEntries(names.map(name => [name, {repository: `workers/${name}`, filter: 'worker'}]))
+  put(POLICY_PATH, yaml.dump(configured))
+}
+const twoImagePolicy = (
+  cloudPaths = ['worker/**'],
+  cloudExtra: Record<string, unknown> = {},
+  nodePaths = ['node/**'],
+  nodeChannels: Record<string, {repository: string; filter: string; bootstrapPolicyDigest?: string}> = {
+    worker: {repository: 'node-workers/worker', filter: 'nodeWorker'},
+    extra: {repository: 'node-workers/extra', filter: 'nodeExtra'}
+  }
+): string => {
+  const configured = loadPolicy(policy(cloudPaths, cloudExtra))
+  configured.filters.nodeWorker = nodePaths
+  configured.filters.nodeExtra = ['node-extra/**']
+  configured.images['posthog-node'] = {channels: nodeChannels}
+  return yaml.dump(configured)
+}
 const image = (revision: string, source = `https://github.com/${CANONICAL_SOURCE_REPOSITORY}`, marker = ''): string => {
   const raw = JSON.stringify({schemaVersion: 2, annotations: {'org.opencontainers.image.revision': revision, 'org.opencontainers.image.source': source}, ...(marker ? {marker} : {})})
   const digest = `sha256:${createHash('sha256').update(raw).digest('hex')}`
@@ -47,15 +67,19 @@ const seed = (revision: string): void => {
   const digest = image(revision)
   for (const repository of ['workers/worker', 'workers/other']) tags.get(repository)?.set(alias(revision), digest)
 }
+const refuseSpent = (executable: string, configuration: CommandOptions): void => {
+  if (configuration.timeoutMs <= 0) throw new Error(`${executable}: budget exhausted`)
+}
 const invoke = async (executable: string, args: string[], configuration: CommandOptions): Promise<string> => {
   if (executable === 'git') return jest.requireActual<typeof import('../src/shared-image-command')>('../src/shared-image-command').command('git', args, configuration)
+  refuseSpent(executable, configuration)
   if (executable === 'aws') {
     if (args[args.indexOf('--registry-id') + 1] !== '123456789012') throw new Error('Unexpected fixture registry ID')
     const repository = args[args.indexOf('--repository-name') + 1]
     const entries = tags.get(repository) ?? new Map<string, string>()
     if (args[1] === 'list-images') {
       const all = [
-        ...Array.from(untagged.get(repository) ?? [], imageDigest => ({imageDigest})),
+        ...(args.includes('tagStatus=TAGGED') ? [] : Array.from(untagged.get(repository) ?? [], imageDigest => ({imageDigest}))),
         ...[...entries].map(([imageTag, imageDigest]) => ({imageTag, imageDigest}))
       ]
       const offset = args.includes('--next-token') ? Number(args[args.indexOf('--next-token') + 1]) : 0
@@ -86,6 +110,18 @@ const invoke = async (executable: string, args: string[], configuration: Command
   }
   throw new Error(`Unexpected external command: ${executable}`)
 }
+const hold = (executable: string, configuration: CommandOptions, release: Promise<unknown>): Promise<void> => new Promise((resolve, reject) => {
+  refuseSpent(executable, configuration)
+  const timer = setTimeout(() => reject(new Error(`${executable}: timed out`)), configuration.timeoutMs)
+  void release.then(() => { clearTimeout(timer); resolve() })
+})
+const latch = (): {done: Promise<void>; release: () => void} => {
+  let release = (): void => undefined
+  const done = new Promise<void>(resolve => { release = resolve })
+  return {done, release}
+}
+const controlTime = (): void => { jest.useFakeTimers({doNotFake: ['nextTick', 'setImmediate', 'clearImmediate', 'queueMicrotask']}) }
+const MULTI_PUBLISH_TIMEOUT_MS = 30000
 
 beforeEach(() => {
   repo = mkdtempSync(path.join(tmpdir(), 'shared-image-publisher-'))
@@ -103,7 +139,7 @@ beforeEach(() => {
   put(POLICY_PATH, policy()); put('worker/run.py', 'base'); base = commit(); seed(base)
   external.mockReset().mockImplementation(invoke)
 })
-afterEach(() => rmSync(repo, {recursive: true, force: true}))
+afterEach(() => { jest.useRealTimers(); rmSync(repo, {recursive: true, force: true}) })
 
 describe('shared-image publication', () => {
   test('historical policy reads preserve literal YAML bytes and accept executable regular files', async () => {
@@ -168,7 +204,8 @@ describe('shared-image publication', () => {
     expect((await publishChannels(options)).find(result => result.channel.endsWith('/worker'))).toMatchObject({decision: 'published'})
     options.force = ['posthog-cloud/missing']
     await expect(publishChannels(options)).rejects.toThrow(/configured channel/)
-    expect(() => validateRequests(loadPolicy(policy()), '*', undefined)).toThrow()
+    const loaded = loadPolicy(policy())
+    expect(() => validateRequests(loaded, '*', undefined, channelKeys(loaded))).toThrow()
   })
 
   test.each(['same digest', 'different digest', 'slow read'])('equal-revision rerun with %s preserves exact publication identity', async mode => {
@@ -240,6 +277,9 @@ describe('shared-image publication', () => {
     options.force = ['posthog-cloud/worker']; await publishChannels(options)
     git('checkout', '--detach', first); build(); await publishChannels(options)
     expect([...tags.get('workers/worker')!.keys()].filter(tag => /^r\d{12}-[a-f0-9]{6}$/.test(tag)).sort().pop()).toBe(saved)
+    const listings = external.mock.calls.filter(([executable, args]) => executable === 'aws' && args[1] === 'list-images').map(([, args]) => args)
+    expect(listings.some(args => args.includes('--next-token'))).toBe(true)
+    expect(listings.filter(args => args[args.indexOf('--filter') + 1] !== 'tagStatus=TAGGED')).toEqual([])
   })
 
   test.each([
@@ -276,12 +316,209 @@ describe('shared-image publication', () => {
       return invoke(exe, args, config)
     })
     expect(await publishChannels(options)).toEqual(expect.arrayContaining([
-      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent'}),
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent', reason: 'attempt 1 (absent)\nattempt 2 (absent)'}),
       expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'})
     ]))
     expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
     external.mockImplementation(invoke)
     expect((await publishChannels(options)).find(row => row.channel.endsWith('/worker'))).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest'})
+  })
+
+  test.each([
+    ['absent once', ['absent', 'present'], 'published', 'present-at-expected-digest', 2],
+    ['absent twice', ['absent', 'absent'], 'blocked', 'absent', 2],
+    ['absent then integrity-mismatch', ['absent', 'integrity-mismatch'], 'blocked', 'integrity-mismatch', 2],
+    ['integrity-mismatch', ['integrity-mismatch'], 'blocked', 'integrity-mismatch', 1],
+    ['unknown', ['unknown'], 'blocked', 'unknown', 1],
+    ['helper threw', ['throw'], 'blocked', 'unknown', 1]
+  ])('publish retries only on absent outcome with half then full copy limit: %s', async (_mode, outcomes, decision, outcome, expectedAttempts) => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    Object.assign(options.budgets, {copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    const expectedCopySeconds = [60, 120].slice(0, expectedAttempts)
+    let attempts = 0
+    const outputs: string[] = []
+    const copyTimeouts: string[] = []
+    const helperTimeouts: number[] = []
+    external.mockImplementation(async (exe, args, config) => {
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        outputs.push(config.env.GITHUB_OUTPUT ?? '')
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        helperTimeouts.push(config.timeoutMs)
+        const current = outcomes[attempts++] ?? 'absent'
+        if (current === 'throw') throw new Error('attempt 1 helper crashed')
+        if (current === 'present') return invoke(exe, args, config)
+        writeFileSync(config.env.GITHUB_OUTPUT!, `outcome=${current}\n`)
+        config.onStderr?.(`attempt ${attempts} ${current}\n`)
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      const results = await publishChannels(options)
+      expect(attempts).toBe(expectedAttempts)
+      expect(copyTimeouts).toEqual(expectedCopySeconds.map(String))
+      expect(helperTimeouts).toEqual([105000, 165000].slice(0, expectedAttempts))
+      expect(new Set(outputs).size).toBe(expectedAttempts)
+      const workerRow = results.find(row => row.channel === 'posthog-cloud/worker')
+      expect(workerRow).toEqual(expect.objectContaining({
+        channel: 'posthog-cloud/worker', decision, outcome,
+        ...(decision === 'blocked' ? {
+          reason: expectedAttempts === 2
+            ? `attempt 1 (absent): attempt 1 absent\nattempt 2 (${outcome}): attempt 2 ${outcome}`
+            : expect.stringContaining(outcomes[0] === 'throw' ? 'attempt 1 helper crashed' : `attempt 1 ${outcome}`)
+        } : {})
+      }))
+      if (decision === 'published') expect(workerRow?.reason).toBeUndefined()
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(decision === 'published')
+    } finally { stderr.mockRestore() }
+  })
+
+  test('persistent absent failures stay blocked inside the raised channel allowance and unblock the next channel', async () => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    Object.assign(options.budgets, {concurrency: 1, registryMs: 15000, copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    const copyTimeouts: string[] = []
+    const workerRegistryTimeouts: number[] = []
+    let otherStartedAt: number | undefined
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'aws' && args[1] === 'list-images' && args[args.indexOf('--repository-name') + 1] === 'workers/other') {
+        otherStartedAt = Date.now()
+      }
+      if (otherStartedAt === undefined) {
+        if (exe !== 'git') workerRegistryTimeouts.push(config.timeoutMs)
+        if (exe === 'aws' || exe === 'client') jest.advanceTimersByTime(15000)
+        if (exe === 'helper' && args[1] === 'read') jest.advanceTimersByTime(45000)
+      }
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        const seconds = Number(config.env.COPY_TIMEOUT_SECONDS)
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        jest.advanceTimersByTime((seconds + options.budgets.readbackSeconds) * 1000)
+        writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+        config.onStderr?.(`timed out after ${seconds}s\n`)
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    controlTime()
+    try {
+      const startedAt = Date.now()
+      const results = await publishChannels(options)
+      expect(workerRegistryTimeouts.reduce((sum, timeoutMs) => sum + timeoutMs, 0)).toBe(channelRegistryBudgetMs(options.budgets))
+      expect(copyTimeouts).toEqual(['60', '120'])
+      expect(otherStartedAt).toBe(startedAt + 330000)
+      expect(otherStartedAt! - startedAt).toBeGreaterThan(300000)
+      expect(otherStartedAt! - startedAt).toBeLessThan(options.budgets.channelMs)
+      expect(results).toContainEqual(expect.objectContaining({
+        channel: 'posthog-cloud/worker', decision: 'blocked', outcome: 'absent',
+        reason: 'attempt 1 (absent): timed out after 60s\nattempt 2 (absent): timed out after 120s'
+      }))
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('ReleaseRegistry.publish skips retry and preserves absent diagnostic when deadline is reached', async () => {
+    controlTime()
+    const deadline = Date.now() + 1000
+    const registry = new ReleaseRegistry(repo, options.regctl, options.helper, options.budgets, deadline)
+    const source = {repository: options.repository, registry: options.registry}
+    const destination = {registry: options.registry, repository: 'workers/worker'}
+    let attempts = 0
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'helper' && args[1] === 'publish') {
+        attempts++
+        jest.advanceTimersByTime(1000)
+        writeFileSync(config.env!.GITHUB_OUTPUT!, 'outcome=absent\n')
+        config.onStderr?.('attempt 1 absent diagnostic\n')
+        return ''
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    try {
+      expect(await registry.publish(source, destination, image(base), alias(base))).toEqual({
+        outcome: 'absent', reason: 'attempt 1 absent diagnostic'
+      })
+      expect(attempts).toBe(1)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('copy retry second attempt is bounded and cut at channel deadline while next channel publishes', async () => {
+    put('worker/run.py', 'relevant'); put('other/file.py', 'relevant'); commit(); build()
+    const firstAttemptMs = 6000
+    Object.assign(options.budgets, {concurrency: 1, channelMs: 10000, copySeconds: 120, readbackSeconds: 30})
+    let attempts = 0
+    let secondTimeoutMs: number | undefined
+    let secondCopySeconds: string | undefined
+    let otherStartedAt: number | undefined
+    const secondStarted = latch()
+    external.mockImplementation(async (exe, args, config) => {
+      refuseSpent(exe, config)
+      if (exe === 'aws' && args[1] === 'list-images' && args[args.indexOf('--repository-name') + 1] === 'workers/other') {
+        otherStartedAt = Date.now()
+      }
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        attempts++
+        if (attempts === 1) {
+          jest.advanceTimersByTime(firstAttemptMs)
+          writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+          return ''
+        }
+        secondTimeoutMs = config.timeoutMs
+        secondCopySeconds = config.env.COPY_TIMEOUT_SECONDS
+        secondStarted.release()
+        await hold('helper', config, new Promise(() => undefined))
+      }
+      return invoke(exe, args, config)
+    })
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
+    controlTime()
+    try {
+      const deadline = Date.now() + options.budgets.channelMs
+      const run = publishChannels(options)
+      await Promise.race([secondStarted.done, run])
+      expect(secondCopySeconds).toBe('120')
+      expect(secondTimeoutMs).toBe(options.budgets.channelMs - firstAttemptMs)
+      await jest.advanceTimersByTimeAsync(deadline - Date.now())
+      const results = await run
+      expect(attempts).toBe(2)
+      expect(otherStartedAt).toBe(deadline)
+      expect(results).toContainEqual({
+        channel: 'posthog-cloud/worker', decision: 'blocked',
+        reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: channel deadline reached'
+      })
+      expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published'}))
+      expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+    } finally { stderr.mockRestore() }
+  })
+
+  test('bootstrap seed retries once in-run on absent with full copy limit and writes receipt on second attempt', async () => {
+    tags.get('workers/worker')!.clear()
+    put('unrelated.txt', 'later build'); commit(); build()
+    Object.assign(options.budgets, {copySeconds: 120, readbackSeconds: 30, channelMs: 360000, totalMs: 1560000})
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: base, digest: image(base)}
+    const copyTimeouts: string[] = []
+    external.mockImplementation(async (exe, args, config) => {
+      if (exe === 'helper' && args[1] === 'publish' && config.env?.ECR_REPO === 'workers/worker') {
+        copyTimeouts.push(config.env.COPY_TIMEOUT_SECONDS ?? '')
+        if (copyTimeouts.length === 1) {
+          writeFileSync(config.env.GITHUB_OUTPUT!, 'outcome=absent\n')
+          return ''
+        }
+      }
+      return invoke(exe, args, config)
+    })
+    const results = await publishChannels(options)
+    expect(copyTimeouts).toEqual(['60', '120'])
+    expect(results).toContainEqual(expect.objectContaining({
+      channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest', tag: alias(base), digest: image(base)
+    }))
+    expect(tags.get('workers/worker')!.get(alias(base))).toBe(image(base))
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
   })
 
   test.each(['rejected', 'timed out', 'missing outcome', 'invalid outcome', 'reported unknown', 'reported absent', 'reported integrity-mismatch'])('helper failure preserves its outcome and reason: %s', async mode => {
@@ -341,8 +578,8 @@ describe('shared-image publication', () => {
     if (mode === 'missing seed') { untagged.get('workers/worker')!.add(image(base)); entries.set(options.alias, options.digest) }
     if (mode === 'stray tag') entries.set('latest', image(base))
     if (mode === 'conflict') entries.set(alias(base), image(base, 'https://example.invalid/conflict'))
-    if (mode === 'seed digest from another revision' || mode === 'present seed from another revision') options.bootstrap!.digest = image(options.revision)
-    if (mode.startsWith('present seed')) entries.set(alias(base), options.bootstrap!.digest)
+    if (mode === 'seed digest from another revision' || mode === 'present seed from another revision') (options.bootstrap as Bootstrap).digest = image(options.revision)
+    if (mode.startsWith('present seed')) entries.set(alias(base), (options.bootstrap as Bootstrap).digest)
     if (mode === 'newer seed') {
       put('future.txt', 'future seed'); const future = commit()
       options.bootstrap = {channel: 'posthog-cloud/worker', revision: future, digest: image(future)}
@@ -453,6 +690,7 @@ describe('shared-image publication', () => {
     expect((await publishChannels(options)).find(row => row.channel.endsWith('/worker'))).toMatchObject({decision: 'blocked', reason: expect.stringContaining('cannot change')})
   })
 
+  const requested = (name: string): Bootstrap => ({channel: `posthog-cloud/${name}`, revision: 'a'.repeat(40), digest: `sha256:${'a'.repeat(64)}`})
   test.each([
     ['force scalar', '*', undefined],
     ['force unknown', ['posthog-cloud/missing'], undefined],
@@ -463,23 +701,110 @@ describe('shared-image publication', () => {
     ['unknown seed channel', [], {channel: 'posthog-cloud/missing', revision: 'a'.repeat(40), digest: `sha256:${'a'.repeat(64)}`}],
     ['short seed revision', [], {channel: 'posthog-cloud/worker', revision: 'a', digest: `sha256:${'a'.repeat(64)}`}],
     ['invalid seed digest', [], {channel: 'posthog-cloud/worker', revision: 'a'.repeat(40), digest: 'invalid'}],
-    ['seed with force', ['posthog-cloud/worker'], {channel: 'posthog-cloud/worker', revision: 'a'.repeat(40), digest: `sha256:${'a'.repeat(64)}`}]
-  ])('request validation rejects %s', (_name, force, bootstrap) => {
-    expect(() => validateRequests(loadPolicy(policy()), force, bootstrap)).toThrow(String(_name).startsWith('force') ? 'Force requires' : 'Bootstrap requires')
+    ['seed with force', ['posthog-cloud/worker'], {channel: 'posthog-cloud/worker', revision: 'a'.repeat(40), digest: `sha256:${'a'.repeat(64)}`}, 'Bootstrap requires an empty force list'],
+    ['a list with no seeds', [], [], 'Bootstrap requires at least one seed'],
+    ['a list with a repeated channel', [], [requested('worker'), requested('other'), requested('worker')], 'Bootstrap requires each channel once: seed 2 repeats posthog-cloud/worker'],
+    ['a list with a seed with an extra key', [], [requested('worker'), {...requested('other'), extra: true}], 'digest in seed 1 (posthog-cloud/other)'],
+    ['a list with a digest inside an array', [], [requested('worker'), {...requested('other'), digest: [requested('other').digest]}], 'digest in seed 1 (posthog-cloud/other)'],
+    ['a list with a revision inside an array', [], [requested('worker'), {...requested('other'), revision: [requested('other').revision]}], 'digest in seed 1 (posthog-cloud/other)'],
+    ['a list with force for another channel', ['posthog-cloud/other'], [requested('worker')], 'Bootstrap requires an empty force list'],
+    ['a list with a revision object that cannot become a string', [], [requested('worker'), {...requested('other'), revision: {toString: 7}}], 'digest in seed 1 (posthog-cloud/other)']
+  ])('request validation rejects %s', (_name, force, bootstrap, message = String(_name).startsWith('force') ? 'Force requires' : 'Bootstrap requires') => {
+    const loaded = loadPolicy(policy())
+    expect(() => validateRequests(loaded, force, bootstrap, channelKeys(loaded))).toThrow(message)
+  })
+
+  test('bootstrap seeds every listed channel and blocks only the seed that fails', async () => {
+    const names = ['worker', 'other', 'third']
+    channelPolicy(names); base = commit()
+    put('unrelated.txt', 'later build'); commit(); build()
+    for (const name of names) tags.set(`workers/${name}`, new Map())
+    const conflict = image(base, 'https://example.invalid/conflict')
+    tags.get('workers/other')!.set(alias(base), conflict)
+    options.bootstrap = names.map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    const results = await publishChannels(options)
+    expect(results).toHaveLength(3)
+    expect(results).toContainEqual({channel: 'posthog-cloud/other', decision: 'blocked', reason: expect.stringContaining('posthog-cloud/other: seed digest conflict')})
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(false)
+    expect([...tags.get('workers/other')!]).toEqual([[alias(base), conflict]])
+    for (const name of ['worker', 'third']) {
+      expect(results).toContainEqual(expect.objectContaining({channel: `posthog-cloud/${name}`, decision: 'published', tag: alias(base), digest: image(base)}))
+      expect(tags.get(`workers/${name}`)!.get(alias(base))).toBe(image(base))
+      expect(JSON.parse(readFileSync(path.join(options.evidence, `bootstrap/posthog-cloud/${name}.json`), 'utf8'))).toMatchObject({
+        destination: {registry: options.registry, repository: `workers/${name}`}, seedRevision: base, tag: alias(base), digest: image(base), outcome: 'present-at-expected-digest'
+      })
+    }
+  })
+
+  test.each([
+    ['is cut off at its deadline', false],
+    ['finishes just after its deadline', true]
+  ])('a seed whose copy %s is blocked at that deadline and gets no receipt', async (_mode, finishes) => {
+    for (const entries of tags.values()) entries.clear()
+    put('unrelated.txt', 'later build'); commit(); build()
+    options.bootstrap = ['worker', 'other'].map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    Object.assign(options.budgets, {concurrency: 1, channelMs: 10000})
+    const copy = latch()
+    let copyStartedAt: number | undefined
+    const copyStarted = latch()
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker') {
+        copyStartedAt = Date.now(); copyStarted.release()
+        if (finishes) setTimeout(copy.release, deadline - Date.now())
+        await hold('helper', configuration, copy.done)
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const deadline = Date.now() + options.budgets.channelMs
+    const run = publishChannels(options)
+    await Promise.race([copyStarted.done, run])
+    expect(copyStartedAt).toBeLessThan(deadline)
+    await jest.advanceTimersByTimeAsync(deadline - Date.now())
+    copy.release()
+    const results = await run
+    expect(results).toContainEqual({channel: 'posthog-cloud/worker', decision: 'blocked', reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: channel deadline reached'})
+    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published', tag: alias(base)}))
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(true)
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
+    expect(tags.get('workers/worker')!.has(alias(base))).toBe(finishes)
+  })
+
+  test('a receipt that cannot be written blocks its channel and the next seed still runs', async () => {
+    for (const entries of tags.values()) entries.clear()
+    put('unrelated.txt', 'later build'); commit(); build()
+    options.bootstrap = ['worker', 'other'].map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    options.budgets.concurrency = 1
+    mkdirSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'), {recursive: true})
+    const results = await publishChannels(options)
+    expect(results).toEqual([
+      {channel: 'posthog-cloud/worker', decision: 'blocked', reason: expect.stringMatching(/^posthog-cloud\/worker: Error: EISDIR/)},
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'published', tag: alias(base)})
+    ])
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual(results)
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/other.json'))).toBe(true)
+  })
+
+  test('a bootstrap list with a repeated channel is refused before any registry call', async () => {
+    put('unrelated.txt', 'later build'); commit(); build()
+    options.bootstrap = ['worker', 'other', 'worker'].map(name => ({channel: `posthog-cloud/${name}`, revision: base, digest: image(base)}))
+    await expect(publishChannels(options)).rejects.toThrow('Bootstrap requires each channel once: seed 2 repeats posthog-cloud/worker')
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
   })
 
   test('omitted retry delays wait five and fifteen seconds before the third policy blob fetch publishes', async () => {
     put('worker/run.py', 'changed'); commit(); build()
     delete options.budgets.retryDelaysMs
     const policyBlob = git('rev-parse', `${options.revision}:${POLICY_PATH}`)
-    let fetchAttempts = 0
+    const fetchAttempts: number[] = []
     external.mockImplementation(async (executable, args, configuration) => {
       if (executable === 'git') {
-        if (args[0] === 'cat-file' && args[1] === '-e' && args[2] === policyBlob && fetchAttempts < 3) {
+        if (args[0] === 'cat-file' && args[1] === '-e' && args[2] === policyBlob && fetchAttempts.length < 3) {
           throw new Error('policy blob is missing')
         }
         if (args[0] === 'fetch') {
-          if (++fetchAttempts < 3) throw new Error('transient policy blob fetch failure')
+          fetchAttempts.push(Date.now())
+          if (fetchAttempts.length < 3) throw new Error('transient policy blob fetch failure')
           return ''
         }
         return execFileSync('git', args, {
@@ -489,18 +814,15 @@ describe('shared-image publication', () => {
       return invoke(executable, args, configuration)
     })
     jest.useFakeTimers()
-    const waits = jest.spyOn(global, 'setTimeout')
     try {
       const result = publishChannels(options).catch((error: unknown) => error)
       await jest.runAllTimersAsync()
-      expect(waits.mock.calls.map(([, delay]) => delay)).toEqual([5000, 15000])
-      expect(fetchAttempts).toBe(3)
+      expect(fetchAttempts.slice(1).map((time, index) => time - fetchAttempts[index])).toEqual([5000, 15000])
       expect(await result).toContainEqual(expect.objectContaining({
         channel: 'posthog-cloud/worker', decision: 'published', outcome: 'present-at-expected-digest'
       }))
       expect(tags.get('workers/worker')!.get(options.alias)).toBe(options.digest)
     } finally {
-      waits.mockRestore()
       jest.useRealTimers()
     }
   })
@@ -581,14 +903,457 @@ describe('shared-image publication', () => {
     await expect(result).rejects.toThrow(mode === 'short revision' ? 'Expected full source revision' : mode.startsWith('ordinal') ? 'Source ordinal is out of range' : mode === 'missing policy' ? 'policy is missing' : 'expected a regular policy file')
   })
 
-  test.each(['destination', 'fan-out', 'alias', 'digest'])('%s errors fail before any channel copy', async mode => {
+  test.each([
+    [40, false],
+    [40, true],
+    [41, false]
+  ])('bounds publication with %i configured channels (transient absent retry=%s)', async (channelCount, retryOnce) => {
+    const configured = loadPolicy(policy())
+    const channels = Object.fromEntries(Array.from({length: channelCount}, (_, index) => {
+      const name = `worker-${index + 1}`
+      return [name, {repository: `workers/${name}`, filter: 'worker'}]
+    }))
+    configured.images['posthog-cloud'].channels = channels
+    put(POLICY_PATH, yaml.dump(configured))
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const {repository} of Object.values(channels)) {
+      tags.set(repository, new Map([[frontierTag, frontierDigest]]))
+    }
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.maxChannels = 40
+    options.budgets.concurrency = 8
+
+    if (channelCount === 41) {
+      await expect(publishChannels(options)).rejects.toThrow('Channel fan-out 41 exceeds budget 40')
+      expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+      return
+    }
+
+    let inProgress = 0
+    let peak = 0
+    let targetAttempts = 0
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'aws' && args[1] === 'list-images') {
+        inProgress++
+        peak = Math.max(peak, inProgress)
+      }
+      if (retryOnce && executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker-16') {
+        targetAttempts++
+        if (targetAttempts === 1) {
+          await new Promise(resolve => setImmediate(resolve))
+          writeFileSync(configuration.env.GITHUB_OUTPUT ?? '', 'outcome=absent\n')
+          return ''
+        }
+      }
+      const response = await invoke(executable, args, configuration)
+      if (executable === 'helper' && args[1] === 'publish') inProgress--
+      return response
+    })
+    const results = await publishChannels(options)
+    expect(results).toHaveLength(channelCount)
+    const resultsByChannel = new Map(results.map(result => [result.channel, result]))
+    for (const [name, {repository}] of Object.entries(channels)) {
+      expect(tags.get(repository)?.get(options.alias)).toBe(options.digest)
+      expect(resultsByChannel.get(`posthog-cloud/${name}`)).toMatchObject({
+        decision: 'published', tag: options.alias, digest: options.digest, outcome: 'present-at-expected-digest'
+      })
+    }
+    if (retryOnce) expect(targetAttempts).toBe(2)
+    expect(inProgress).toBe(0)
+    expect(peak).toBe(8)
+  })
+
+  test('a channel waiting on its own history frees its slot at its deadline and copies nothing afterwards', async () => {
+    const names = Array.from({length: 9}, (_, index) => `worker-${index + 1}`)
+    channelPolicy(names); const frontier = commit()
+    put('worker/run.py', 'slow frontier'); const slowFrontier = commit()
+    for (const name of names) {
+      const revision = name === 'worker-1' ? slowFrontier : frontier
+      tags.set(`workers/${name}`, new Map([[alias(revision), image(revision)]]))
+    }
+    put('worker/run.py', 'changed'); commit(); build()
+    Object.assign(options.budgets, {maxChannels: 40, concurrency: 8, channelMs: 10000})
+    const laterStartMs = 1000
+    const slowHistory = latch()
+    const sharedHistory = latch()
+    const slowHistoryStarted = latch()
+    let slowRead: Promise<string> | undefined
+    let ninthListedAt: number | undefined
+    external.mockImplementation(async (executable, args, configuration) => {
+      const repository = args[args.indexOf('--repository-name') + 1]
+      if (executable === 'aws' && args[1] === 'list-images' && repository === 'workers/worker-1') jest.advanceTimersByTime(laterStartMs)
+      if (executable === 'aws' && args[1] === 'list-images' && repository === 'workers/worker-9') ninthListedAt = Date.now()
+      if (executable === 'git' && args.includes('--name-status')) {
+        if (args.includes(`${slowFrontier}..${options.revision}`)) {
+          slowHistoryStarted.release()
+          slowRead = hold('git', configuration, slowHistory.done).then(() => invoke(executable, args, configuration))
+          return slowRead
+        }
+        await hold('git', configuration, sharedHistory.done)
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const slowDeadline = Date.now() + options.budgets.channelMs
+    const run = publishChannels(options)
+    await Promise.race([slowHistoryStarted.done, run])
+    expect(ninthListedAt).toBeUndefined()
+    await jest.advanceTimersByTimeAsync(slowDeadline - Date.now())
+    await new Promise(resolve => setImmediate(resolve))
+    expect(ninthListedAt).toBe(slowDeadline)
+    sharedHistory.release()
+    slowHistory.release()
+    const results = await run
+    expect(results).toContainEqual({channel: 'posthog-cloud/worker-1', decision: 'blocked', reason: 'posthog-cloud/worker-1: Error: posthog-cloud/worker-1: channel deadline reached'})
+    for (const name of names.slice(1)) {
+      expect(results).toContainEqual(expect.objectContaining({channel: `posthog-cloud/${name}`, decision: 'published', tag: options.alias}))
+      expect(tags.get(`workers/${name}`)!.get(options.alias)).toBe(options.digest)
+    }
+    expect(await slowRead).toContain('worker/run.py')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(external.mock.calls.filter(([executable, args, configuration]) => executable === 'helper' && args[1] === 'publish' && configuration.env?.ECR_REPO === 'workers/worker-1')).toEqual([])
+    expect(tags.get('workers/worker-1')!.has(options.alias)).toBe(false)
+  })
+
+  test('a shared comparison outlasting one channel still serves the channel with more time left', async () => {
+    channelPolicy(['early', 'present', 'late']); const frontier = commit()
+    put('worker/run.py', 'changed'); commit(); build()
+    for (const name of ['early', 'late']) tags.set(`workers/${name}`, new Map([[alias(frontier), image(frontier)]]))
+    tags.set('workers/present', new Map([[options.alias, options.digest]]))
+    options.budgets.channelMs = 10000
+    const comparison = latch()
+    const comparisonStarted = latch()
+    const present = latch()
+    const lateStarted = latch()
+    external.mockImplementation(async (executable, args, configuration) => {
+      const repository = args[args.indexOf('--repository-name') + 1]
+      if (executable === 'aws' && repository === 'workers/present') await hold('aws', configuration, present.done)
+      if (executable === 'aws' && repository === 'workers/late') lateStarted.release()
+      if (executable === 'git' && args.includes('--name-status')) {
+        comparisonStarted.release()
+        await hold('git', configuration, comparison.done)
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const earlyDeadline = Date.now() + options.budgets.channelMs
+    const run = publishChannels(options)
+    await Promise.race([comparisonStarted.done, run])
+    jest.advanceTimersByTime(options.budgets.channelMs / 2)
+    present.release()
+    await Promise.race([lateStarted.done, run])
+    await jest.advanceTimersByTimeAsync(earlyDeadline - Date.now())
+    comparison.release()
+    const results = await run
+    expect(results).toContainEqual({channel: 'posthog-cloud/early', decision: 'blocked', reason: 'posthog-cloud/early: Error: posthog-cloud/early: channel deadline reached'})
+    expect(results).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/late', decision: 'published', tag: options.alias}))
+    expect(tags.get('workers/late')!.get(options.alias)).toBe(options.digest)
+    expect(tags.get('workers/early')!.has(options.alias)).toBe(false)
+    expect(external.mock.calls.filter(([executable, args]) => executable === 'git' && args.includes('--name-status') && args.includes(`${frontier}..${options.revision}`))).toHaveLength(1)
+  })
+
+  test.each([
+    ['equals', 10000],
+    ['comes before', 6000]
+  ])('an action total that %s the allowance blocks the running channel and the channel after it by name', async (_mode, totalMs) => {
+    put('worker/run.py', 'changed'); put('other/file.py', 'changed'); commit(); build()
+    Object.assign(options.budgets, {concurrency: 1, channelMs: 10000, totalMs})
+    const comparisonStarted = latch()
+    external.mockImplementation(async (executable, args, configuration) => {
+      if (executable === 'git' && args.includes('--name-status')) {
+        comparisonStarted.release()
+        await hold('git', configuration, new Promise(() => undefined))
+      }
+      return invoke(executable, args, configuration)
+    })
+    controlTime()
+    const actionDeadline = Date.now() + totalMs
+    const run = publishChannels(options)
+    await Promise.race([comparisonStarted.done, run])
+    await jest.advanceTimersByTimeAsync(actionDeadline - Date.now())
+    expect(await run).toEqual([
+      {channel: 'posthog-cloud/worker', decision: 'blocked', reason: 'posthog-cloud/worker: Error: posthog-cloud/worker: action total reached'},
+      {channel: 'posthog-cloud/other', decision: 'blocked', reason: 'posthog-cloud/other: Error: posthog-cloud/other: action total reached'}
+    ])
+    expect(external.mock.calls.filter(([executable, args]) => executable !== 'git' && args.includes('workers/other'))).toEqual([])
+  })
+
+  test.each(['destination', 'alias', 'digest'])('%s errors fail before any channel copy', async mode => {
     put('unrelated.txt', mode); commit(); build()
     if (mode === 'destination') { put(POLICY_PATH, policy(['worker/**'], {repository: 'posthog-cloud'})); commit(); build() }
-    if (mode === 'fan-out') options.budgets.maxChannels = 1
     if (mode === 'alias') options.alias = `r000000000999-${options.revision.slice(0, 6)}`
     if (mode === 'digest') options.digest = 'invalid'
-    await expect(publishChannels(options)).rejects.toThrow(mode === 'destination' ? /worker.*destination conflicts with source/ : mode === 'fan-out' ? /fan-out/ : mode === 'alias' ? /Built ordered alias differs/ : /successful build digest/)
+    await expect(publishChannels(options)).rejects.toThrow(mode === 'destination' ? /worker.*destination conflicts with source/ : mode === 'alias' ? /Built ordered alias differs/ : /successful build digest/)
     if (mode === 'alias' || mode === 'digest') expect(external.mock.calls.every(([executable]) => executable === 'git')).toBe(true)
     expect([...tags.values()].every(entries => !entries.has(options.alias))).toBe(true)
   })
+
+  test('publish evaluates, publishes, and writes results for the build image only across a two-image policy', async () => {
+    put(POLICY_PATH, twoImagePolicy())
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const repository of ['workers/worker', 'workers/other', 'node-workers/worker', 'node-workers/extra']) {
+      tags.set(repository, new Map([[frontierTag, frontierDigest]]))
+    }
+    put('worker/run.py', 'changed')
+    put('node/run.ts', 'changed')
+    commit()
+    build()
+
+    const touchedRepos = (calls: typeof external.mock.calls): string[] => calls
+      .filter(([executable]) => executable !== 'git')
+      .flatMap(([executable, args, configuration]) => {
+        if (executable === 'aws') return [args[args.indexOf('--repository-name') + 1]]
+        if (executable === 'client') return [args[2].slice(args[2].indexOf('/') + 1, args[2].indexOf('@'))]
+        if (executable === 'helper') return [configuration.env?.ECR_REPO, configuration.env?.SOURCE_REPO].filter((value): value is string => Boolean(value))
+        return []
+      })
+
+    external.mockClear()
+    const cloudResults = await publishChannels(options)
+    expect(cloudResults).toHaveLength(2)
+    expect(cloudResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', tag: options.alias, digest: options.digest}),
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
+    ]))
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual(cloudResults)
+    expect(tags.get('workers/worker')!.get(options.alias)).toBe(options.digest)
+    expect(tags.get('node-workers/worker')!.has(options.alias)).toBe(false)
+    expect(tags.get('node-workers/extra')!.has(options.alias)).toBe(false)
+    expect(new Set(touchedRepos(external.mock.calls))).toEqual(new Set(['posthog-cloud', 'workers/worker', 'workers/other']))
+
+    external.mockClear()
+    options.repository = 'posthog-node'
+    const nodeResults = await publishChannels(options)
+    expect(nodeResults).toHaveLength(2)
+    expect(nodeResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-node/worker', decision: 'published', tag: options.alias, digest: options.digest}),
+      expect.objectContaining({channel: 'posthog-node/extra', decision: 'unchanged'})
+    ]))
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual(nodeResults)
+    expect(tags.get('node-workers/worker')!.get(options.alias)).toBe(options.digest)
+    expect(external.mock.calls.some(([executable, args, configuration]) =>
+      executable === 'helper' && args[1] === 'publish' &&
+      configuration.env?.SOURCE_REPO === 'posthog-node' &&
+      configuration.env?.ECR_REPO === 'node-workers/worker'
+    )).toBe(true)
+    expect(new Set(touchedRepos(external.mock.calls))).toEqual(new Set(['posthog-node', 'node-workers/worker', 'node-workers/extra']))
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('publish does nothing and succeeds when the build image has an empty channel list', async () => {
+    const configured = loadPolicy(twoImagePolicy())
+    configured.images['posthog-cloud'].channels = {}
+    put(POLICY_PATH, yaml.dump(configured))
+    commit()
+    build()
+    external.mockClear()
+
+    const results = await publishChannels(options)
+    expect(results).toEqual([])
+    expect(JSON.parse(readFileSync(path.join(options.evidence, 'results.json'), 'utf8'))).toEqual([])
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+
+    external.mockClear()
+    options.force = ['posthog-node/worker']
+    await expect(publishChannels(options)).rejects.toThrow("Force channel posthog-node/worker belongs to another image's build")
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+
+    external.mockClear()
+    options.force = []
+    options.bootstrap = {channel: 'posthog-node/worker', revision: base, digest: image(base)}
+    await expect(publishChannels(options)).rejects.toThrow("Bootstrap seed 0 (posthog-node/worker) belongs to another image's build")
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('publish rejects a build repository the policy does not name before any registry call', async () => {
+    const configured = loadPolicy(twoImagePolicy())
+    delete configured.images['posthog-cloud']
+    put(POLICY_PATH, yaml.dump(configured))
+    commit()
+    build()
+    external.mockClear()
+
+    await expect(publishChannels(options)).rejects.toThrow('Unknown source build repository: posthog-cloud')
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+  })
+
+  test('force and bootstrap act only on own channels and reject foreign or mixed requests before registry calls', async () => {
+    put(POLICY_PATH, twoImagePolicy())
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const repository of ['workers/worker', 'workers/other', 'node-workers/worker', 'node-workers/extra']) {
+      tags.set(repository, new Map([[frontierTag, frontierDigest]]))
+    }
+    put('unrelated.txt', 'later build')
+    commit()
+    build()
+
+    external.mockClear()
+    options.force = ['posthog-cloud/worker']
+    const forcedResults = await publishChannels(options)
+    expect(forcedResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', tag: options.alias}),
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
+    ]))
+    expect(tags.get('node-workers/worker')!.has(options.alias)).toBe(false)
+    expect(external.mock.calls.filter(([executable, args, configuration]) =>
+      executable !== 'git' && (args.some(arg => arg.includes('node-workers/')) || configuration.env?.ECR_REPO?.startsWith('node-workers/'))
+    )).toEqual([])
+
+    const ownSeed: Bootstrap = {channel: 'posthog-cloud/worker', revision: frontier, digest: frontierDigest}
+    const foreignSeed: Bootstrap = {channel: 'posthog-node/worker', revision: frontier, digest: frontierDigest}
+    const missingSeed: Bootstrap = {channel: 'posthog-node/missing', revision: frontier, digest: frontierDigest}
+    const cases: [string[], Bootstrap | Bootstrap[] | undefined, string][] = [
+      [['posthog-node/worker'], undefined, "Force channel posthog-node/worker belongs to another image's build"],
+      [['posthog-cloud/worker', 'posthog-node/worker'], undefined, "Force channel posthog-node/worker belongs to another image's build"],
+      [['posthog-node/missing'], undefined, 'Force requires explicit configured channel keys'],
+      [[], foreignSeed, "Bootstrap seed 0 (posthog-node/worker) belongs to another image's build"],
+      [[], [ownSeed, foreignSeed], "Bootstrap seed 1 (posthog-node/worker) belongs to another image's build"],
+      [[], missingSeed, 'Bootstrap requires one configured channel, full seed revision and digest in seed 0 (posthog-node/missing)']
+    ]
+    for (const [force, bootstrap, expectedError] of cases) {
+      external.mockClear()
+      options.force = force
+      options.bootstrap = bootstrap
+      await expect(publishChannels(options)).rejects.toThrow(expectedError)
+      expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+    }
+
+    tags.get('workers/worker')!.clear()
+    tags.get('node-workers/worker')!.clear()
+    external.mockClear()
+    options.force = []
+    options.bootstrap = ownSeed
+    const seeded = await publishChannels(options)
+    expect(seeded).toEqual([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published', tag: frontierTag, digest: frontierDigest})
+    ])
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-node/worker.json'))).toBe(false)
+    expect(tags.get('node-workers/worker')!.size).toBe(0)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('namespaced source repository publishes and writes its bootstrap receipt under its full image path', async () => {
+    const configured = loadPolicy(twoImagePolicy())
+    configured.images['posthog/node'] = configured.images['posthog-node']
+    delete configured.images['posthog-node']
+    put(POLICY_PATH, yaml.dump(configured))
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    tags.set('node-workers/worker', new Map())
+    tags.set('node-workers/extra', new Map([[frontierTag, frontierDigest]]))
+    build()
+    options.repository = 'posthog/node'
+    options.bootstrap = {channel: 'posthog/node/worker', revision: frontier, digest: frontierDigest}
+
+    const results = await publishChannels(options)
+    expect(results).toEqual([
+      expect.objectContaining({channel: 'posthog/node/worker', decision: 'published', tag: frontierTag, digest: frontierDigest})
+    ])
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog/node/worker.json'))).toBe(true)
+  })
+
+  test('fan-out counts only the build image channels against maxChannels', async () => {
+    put(POLICY_PATH, twoImagePolicy(['worker/**'], {}, ['node/**'], {
+      one: {repository: 'node-workers/one', filter: 'nodeWorker'},
+      two: {repository: 'node-workers/two', filter: 'nodeWorker'},
+      three: {repository: 'node-workers/three', filter: 'nodeWorker'}
+    }))
+    const frontier = commit()
+    const frontierTag = alias(frontier)
+    const frontierDigest = image(frontier)
+    for (const repository of ['workers/worker', 'workers/other', 'node-workers/one', 'node-workers/two', 'node-workers/three']) {
+      tags.set(repository, new Map([[frontierTag, frontierDigest]]))
+    }
+    put('worker/run.py', 'changed')
+    commit()
+    build()
+    options.budgets.maxChannels = 2
+
+    const cloudResults = await publishChannels(options)
+    expect(cloudResults).toHaveLength(2)
+    expect(cloudResults).toContainEqual(expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'published'}))
+
+    external.mockClear()
+    options.repository = 'posthog-node'
+    await expect(publishChannels(options)).rejects.toThrow('Channel fan-out 3 exceeds budget 2')
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test.each(['added image', 'changed other filter', 'rebound other destination'])('history ignores %s for the build image channels', async mode => {
+    if (mode !== 'added image') {
+      put(POLICY_PATH, twoImagePolicy())
+      const frontier = commit()
+      seed(frontier)
+    }
+    if (mode === 'added image') put(POLICY_PATH, twoImagePolicy())
+    if (mode === 'changed other filter') put(POLICY_PATH, twoImagePolicy(['worker/**'], {}, ['node/**', 'shared-node/**']))
+    if (mode === 'rebound other destination') {
+      put(POLICY_PATH, twoImagePolicy(['worker/**'], {}, ['node/**'], {
+        worker: {repository: 'node-workers/rebound', filter: 'nodeWorker'},
+        extra: {repository: 'node-workers/extra', filter: 'nodeExtra'}
+      }))
+    }
+    commit()
+    build()
+
+    const results = await publishChannels(options)
+    expect(results).toEqual(expect.arrayContaining([
+      expect.objectContaining({channel: 'posthog-cloud/worker', decision: 'unchanged'}),
+      expect.objectContaining({channel: 'posthog-cloud/other', decision: 'unchanged'})
+    ]))
+    expect(tags.get('workers/worker')!.has(options.alias)).toBe(false)
+    expect(tags.get('workers/other')!.has(options.alias)).toBe(false)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test.each([
+    'advance without fingerprint',
+    'advance with fingerprint',
+    'bootstrap without fingerprint',
+    'bootstrap with fingerprint'
+  ])('an older policy with only another image behaves as a missing-channel gap: %s', async mode => {
+    const onlyOther = loadPolicy(twoImagePolicy())
+    delete onlyOther.images['posthog-cloud']
+    put(POLICY_PATH, yaml.dump(onlyOther))
+    const seedRevision = commit()
+    const seedDigest = image(seedRevision)
+    const withFingerprint = mode.endsWith('with fingerprint')
+    const adoption = withFingerprint ? {bootstrapPolicyDigest: policyDigest(['worker/**'])} : {}
+    put(POLICY_PATH, twoImagePolicy(['worker/**'], adoption))
+    commit()
+    build()
+
+    if (mode.startsWith('advance')) {
+      seed(seedRevision)
+      const result = (await publishChannels(options)).find(row => row.channel === 'posthog-cloud/worker')
+      if (!withFingerprint) {
+        expect(result).toMatchObject({decision: 'blocked', reason: expect.stringContaining('missing bootstrapPolicyDigest for historical policy gap')})
+        return
+      }
+      expect(result?.decision).toBe('unchanged')
+      put(POLICY_PATH, twoImagePolicy(['worker/**', 'dependency/**'], adoption))
+      commit()
+      build()
+      expect((await publishChannels(options)).find(row => row.channel === 'posthog-cloud/worker')?.decision).toBe('published')
+      return
+    }
+
+    tags.get('workers/worker')!.clear()
+    options.bootstrap = {channel: 'posthog-cloud/worker', revision: seedRevision, digest: seedDigest}
+    const result = (await publishChannels(options)).find(row => row.channel === 'posthog-cloud/worker')
+    if (!withFingerprint) {
+      expect(result).toMatchObject({decision: 'blocked', reason: expect.stringContaining('bootstrapPolicyDigest must match the reviewed current policy')})
+      expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(false)
+      return
+    }
+    expect(result).toMatchObject({decision: 'published', outcome: 'present-at-expected-digest', tag: alias(seedRevision), digest: seedDigest})
+    expect(existsSync(path.join(options.evidence, 'bootstrap/posthog-cloud/worker.json'))).toBe(true)
+  }, MULTI_PUBLISH_TIMEOUT_MS)
 })

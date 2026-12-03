@@ -5,6 +5,7 @@ import {
     IconBell,
     IconCode2,
     IconCopy,
+    IconRocket,
     IconDownload,
     IconGraph,
     IconNotebook,
@@ -59,6 +60,7 @@ import { AccessControlLevel, AccessControlResourceType, DashboardMode, ExporterF
 
 import { urlForSubscriptions } from 'products/subscriptions/frontend/components/Subscriptions/utils'
 
+import { convertDashboardToV2, useCanConvertToV2 } from './convertDashboardToV2'
 import { DashboardAddTileSubMenu } from './DashboardAddTileSubMenu'
 import { DashboardCustomizeSubMenu } from './DashboardCustomizeSubMenu'
 import { dashboardInsightColorsModalLogic } from './dashboardInsightColorsModalLogic'
@@ -87,6 +89,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
         canSaveProjectDashboardTemplate,
         effectiveEditBarFilters,
         currentDashboardVariables,
+        effectiveRefreshFilters,
         tiles,
         apiUrl,
         undoLayoutDisabledReason,
@@ -113,6 +116,7 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
     const { canCopyToProject } = useValues(interProjectCopyLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const hasDashboardColors = !!featureFlags[FEATURE_FLAGS.PRODUCT_ANALYTICS_DASHBOARD_COLORS]
+    const canConvertToV2 = useCanConvertToV2(dashboard)
     const showMetalytics = dashboard != null && metalyticsInstanceId != null && !!featureFlags[FEATURE_FLAGS.METALYTICS]
 
     const { push } = useActions(router)
@@ -249,24 +253,31 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                         </SceneMenuBarItem>
                         {canEditDashboard && (
                             <SceneMenuBarSubMenu label="Export">
-                                <SceneMenuBarItem
-                                    disabled={!!exportAccessControlDisabledReason}
-                                    tooltip={exportAccessControlDisabledReason ?? undefined}
-                                    onClick={() =>
-                                        startExport({
-                                            export_format: ExporterFormat.PNG,
-                                            dashboard: dashboard.id,
-                                            export_context: {
-                                                path: apiUrl(),
-                                                variables_override: currentDashboardVariables,
-                                            },
-                                        })
-                                    }
-                                    data-attr={`${RESOURCE_TYPE}-menubar-export-png`}
-                                >
-                                    <IconDownload />
-                                    PNG
-                                </SceneMenuBarItem>
+                                {[
+                                    { format: ExporterFormat.PNG, label: 'PNG' },
+                                    { format: ExporterFormat.PDF, label: 'PDF' },
+                                ].map(({ format, label }) => (
+                                    <SceneMenuBarItem
+                                        key={format}
+                                        disabled={!!exportAccessControlDisabledReason}
+                                        tooltip={exportAccessControlDisabledReason ?? undefined}
+                                        onClick={() =>
+                                            startExport({
+                                                export_format: format,
+                                                dashboard: dashboard.id,
+                                                export_context: {
+                                                    path: apiUrl(),
+                                                    variables_override: currentDashboardVariables,
+                                                    filters_override: effectiveRefreshFilters,
+                                                },
+                                            })
+                                        }
+                                        data-attr={`${RESOURCE_TYPE}-menubar-export-${label.toLowerCase()}`}
+                                    >
+                                        <IconDownload />
+                                        {label}
+                                    </SceneMenuBarItem>
+                                ))}
                                 {user?.is_staff && (
                                     <SceneMenuBarItem
                                         onClick={() =>
@@ -354,6 +365,15 @@ function DashboardSceneMenuBarInner(): JSX.Element | null {
                             <IconCopy />
                             Duplicate
                         </SceneMenuBarItem>
+                        {canConvertToV2 && (
+                            <SceneMenuBarItem
+                                onClick={() => void convertDashboardToV2(dashboard)}
+                                data-attr={`${RESOURCE_TYPE}-menubar-convert-to-v2`}
+                            >
+                                <IconRocket />
+                                Convert to v2
+                            </SceneMenuBarItem>
+                        )}
                         {canEditDashboard && hasDashboardColors && tiles.length > 0 && (
                             <SceneMenuBarItem
                                 opensFloatingUi

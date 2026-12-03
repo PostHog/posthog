@@ -2,6 +2,7 @@ import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_PROJECT, MOCK_DEFAULT_TEAM } fr
 
 import { expectLogic } from 'kea-test-utils'
 
+import { ApiConfig } from 'lib/api'
 import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -29,7 +30,7 @@ describe('supportSettingsLogic', () => {
     beforeEach(() => {
         useMocks({
             get: {
-                '/api/conversations/v1/email/status': { configs: [] },
+                '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                 '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
             },
             post: {
@@ -48,13 +49,10 @@ describe('supportSettingsLogic', () => {
 
     describe('aiAllChannelsForFeatureFlags', () => {
         it.each([
-            ['no flags enabled', {}, ['widget', 'email', 'slack']],
+            ['no flags enabled', {}, ['widget', 'email', 'slack', 'github']],
             [
-                'teams and github enabled',
-                {
-                    [FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED]: true,
-                    [FEATURE_FLAGS.PRODUCT_SUPPORT_GITHUB_CHANNEL]: true,
-                },
+                'teams enabled',
+                { [FEATURE_FLAGS.PRODUCT_SUPPORT_TEAMS_ENABLED]: true },
                 ['widget', 'email', 'slack', 'teams', 'github'],
             ],
         ])('%s', (_label, flags, expected) => {
@@ -73,6 +71,35 @@ describe('supportSettingsLogic', () => {
             errorToastSpy.mockRestore()
         })
 
+        it('connects the address to the active team even when team id differs from project id', async () => {
+            ApiConfig.setCurrentProjectId(111)
+            ApiConfig.setCurrentTeamId(222)
+            const connectedTeamIds: string[] = []
+            useMocks({
+                post: {
+                    '/api/projects/:team_id/conversations/email/connect/': async ({ params, request }) => {
+                        connectedTeamIds.push(String(params.team_id))
+                        expect(await request.json()).toEqual({
+                            from_email: 'help@example.com',
+                            from_name: 'Example Support',
+                        })
+                        return [200, { ok: true, config: { id: 'new-config', from_email: 'help@example.com' } }]
+                    },
+                },
+            })
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            logic.actions.setNewEmailFromEmail('help@example.com')
+            logic.actions.setNewEmailFromName('Example Support')
+
+            logic.actions.connectEmail()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(connectedTeamIds).toEqual(['222'])
+            expect(errorToastSpy).not.toHaveBeenCalled()
+        })
+
         it.each([
             [
                 'endpoint error',
@@ -83,11 +110,11 @@ describe('supportSettingsLogic', () => {
         ])('shows the backend reason for an %s', async (_label, body, expectedMessage) => {
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 post: {
-                    '/api/conversations/v1/email/connect': () => [400, body],
+                    '/api/projects/:team_id/conversations/email/connect/': () => [400, body],
                 },
             })
             logic = supportSettingsLogic()
@@ -143,11 +170,11 @@ describe('supportSettingsLogic', () => {
             } as any
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [config] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [config] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 post: {
-                    '/api/conversations/v1/email/set-trusted-relay': async ({ request }) => {
+                    '/api/projects/:team_id/conversations/email/set_trusted_relay/': async ({ request }) => {
                         expect(await request.json()).toEqual({
                             config_id: 'email-config',
                             trusted_relay_sender: 'relay@example.com',
@@ -174,7 +201,7 @@ describe('supportSettingsLogic', () => {
             const errorToastSpy = jest.spyOn(lemonToast, 'error').mockImplementation((() => '') as any)
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': {
+                    '/api/projects/:team_id/conversations/email/status/': {
                         configs: [
                             {
                                 id: 'email-config',
@@ -186,7 +213,7 @@ describe('supportSettingsLogic', () => {
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 post: {
-                    '/api/conversations/v1/email/set-trusted-relay': () => [
+                    '/api/projects/:team_id/conversations/email/set_trusted_relay/': () => [
                         400,
                         {
                             type: 'validation_error',
@@ -211,6 +238,71 @@ describe('supportSettingsLogic', () => {
         })
     })
 
+    describe('email display name', () => {
+        it('saves the trimmed display name and updates the channel', async () => {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/conversations/email/status/': {
+                        configs: [{ id: 'email-config', from_email: 'support@example.com', from_name: 'Old name' }],
+                    },
+                    '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
+                },
+                post: {
+                    '/api/projects/:team_id/conversations/email/set_display_name/': async ({ request }) => {
+                        expect(await request.json()).toEqual({ config_id: 'email-config', from_name: 'Acme Support' })
+                        return [200, { ok: true }]
+                    },
+                },
+            })
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailDisplayNameDrafts['email-config']).toBe('Old name')
+
+            logic.actions.setEmailDisplayNameDraft('email-config', '  Acme Support  ')
+            logic.actions.saveEmailDisplayName('email-config')
+
+            expect(logic.values.emailDisplayNameSavingConfigId).toBe('email-config')
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailConfigs[0].from_name).toBe('Acme Support')
+            expect(logic.values.emailDisplayNameDrafts['email-config']).toBe('Acme Support')
+            expect(logic.values.emailDisplayNameSavingConfigId).toBeNull()
+        })
+    })
+
+    describe('email sender name template', () => {
+        it('saves the trimmed template and updates the channel', async () => {
+            useMocks({
+                get: {
+                    '/api/projects/:team_id/conversations/email/status/': {
+                        configs: [{ id: 'email-config', from_name: 'Acme Support', sender_name_template: '' }],
+                    },
+                    '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
+                },
+                post: {
+                    '/api/projects/:team_id/conversations/email/set_sender_name_template/': async ({ request }) => {
+                        expect(await request.json()).toEqual({
+                            config_id: 'email-config',
+                            sender_name_template: '{author_first_name} at Acme',
+                        })
+                        return [200, { ok: true }]
+                    },
+                },
+            })
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.setEmailSenderNameTemplateDraft('email-config', '  {author_first_name} at Acme  ')
+            logic.actions.saveEmailSenderNameTemplate('email-config')
+
+            expect(logic.values.emailSenderNameTemplateSavingConfigId).toBe('email-config')
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailConfigs[0].sender_name_template).toBe('{author_first_name} at Acme')
+            expect(logic.values.emailSenderNameTemplateSavingConfigId).toBeNull()
+        })
+    })
+
     describe('aiResolutionChannels selector', () => {
         it('drops flag-gated channels that are no longer available', async () => {
             initKeaTests(true, {
@@ -226,7 +318,7 @@ describe('supportSettingsLogic', () => {
             logic.mount()
 
             await expectLogic(logic).toMatchValues({
-                aiAllChannels: ['widget', 'email', 'slack'],
+                aiAllChannels: ['widget', 'email', 'slack', 'github'],
                 aiResolutionChannels: ['widget', 'slack'],
             })
         })
@@ -488,7 +580,7 @@ describe('supportSettingsLogic', () => {
 
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 post: {
@@ -540,7 +632,7 @@ describe('supportSettingsLogic', () => {
         it('loads a custom addendum into the draft without the default playbook', async () => {
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': {
                         ...PLAYBOOK_GET,
                         custom_instructions: 'Always greet first.',
@@ -589,7 +681,7 @@ describe('supportSettingsLogic', () => {
         it('clears the saving guard and reloads once its own request finishes', async () => {
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 patch: {
@@ -612,7 +704,7 @@ describe('supportSettingsLogic', () => {
         it('keeps the draft when the save fails, even once an unrelated save lands', async () => {
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 patch: {
@@ -663,7 +755,7 @@ describe('supportSettingsLogic', () => {
             })
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                     '/api/projects/:team_id/conversations/ai_context_account_properties/': [
                         { id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', name: 'Plan' },
@@ -714,7 +806,7 @@ describe('supportSettingsLogic', () => {
             })
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                     '/api/projects/:team_id/conversations/ai_context_account_properties/': async ({ params }) => {
                         if (String(params.team_id) === String(MOCK_DEFAULT_TEAM.id)) {
@@ -757,7 +849,7 @@ describe('supportSettingsLogic', () => {
             const OPTIONS = [{ id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', name: 'Plan' }]
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                     '/api/projects/:team_id/conversations/ai_context_account_properties/': OPTIONS,
                 },
@@ -795,7 +887,7 @@ describe('supportSettingsLogic', () => {
             }
             useMocks({
                 get: {
-                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/email/status/': { configs: [] },
                     '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
                 },
                 post: {

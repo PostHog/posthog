@@ -1,7 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { BlurTargetView } from 'expo-blur'
 import { useIsFocused, useRouter } from 'expo-router'
-import * as WebBrowser from 'expo-web-browser'
 import { type ReactElement, useEffect, useRef, useState } from 'react'
 import { View, type ViewInstance } from 'react-native'
 import Animated, { useAnimatedScrollHandler, useSharedValue } from 'react-native-reanimated'
@@ -13,6 +12,7 @@ import { useDataMode } from '@/demo/demoMode'
 import type { ChatSheetEntry } from '@/features/chat/chatSheetEvents'
 import { track } from '@/lib/analytics'
 import { isReportId } from '@/lib/ids'
+import { openInAppBrowser } from '@/lib/inAppBrowser'
 import type { ReportPriority, ReportView } from '@/model/types'
 import {
     DISMISSAL_REASON_OPTIONS,
@@ -26,6 +26,7 @@ import { FloatingCard } from '@/ui/FloatingCard'
 import { WarningIcon } from '@/ui/icons/WarningIcon'
 import { OverlayHost } from '@/ui/OverlayPortal'
 import { SceneFrame } from '@/ui/SceneFrame'
+import { ScreenBlur } from '@/ui/ScreenBlur'
 import { LoadingView, StateView } from '@/ui/StateView'
 import { SCREEN_CONTENT_TOP } from '@/ui/screenLayout'
 import { createStyles, useColors } from '@/ui/theme'
@@ -173,20 +174,21 @@ function ReportElsewhere({ reportId, link }: { reportId: string; link: ReportLin
     // An in-app browser, because Linking.openURL can hand an associated link straight back to this app.
     const openWeb = (): void => {
         if (webUrl) {
-            WebBrowser.openBrowserAsync(webUrl).catch(() => undefined)
+            openInAppBrowser(webUrl).catch(() => undefined)
         }
     }
     return (
         <View style={styles.screen}>
-            <TopChrome onBack={goBack} />
-            <StateView
-                icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
-                title="This report is in another project"
-                message="The app isn't signed in to this report's project or region. Open the link in your browser instead."
-                actionLabel={webUrl ? 'Open in browser' : 'Go back'}
-                onAction={webUrl ? openWeb : goBack}
-                testID="report-elsewhere"
-            />
+            <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                <StateView
+                    icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                    title="This report is in another project"
+                    message="The app isn't signed in to this report's project or region. Open the link in your browser instead."
+                    actionLabel={webUrl ? 'Open in browser' : 'Go back'}
+                    onAction={webUrl ? openWeb : goBack}
+                    testID="report-elsewhere"
+                />
+            </ScreenBlur>
         </View>
     )
 }
@@ -202,15 +204,16 @@ function ReportNotFound(): ReactElement {
     }, [])
     return (
         <View style={styles.screen}>
-            <TopChrome onBack={goBack} />
-            <StateView
-                icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
-                title="Couldn't find this report"
-                message="This link doesn't point to a report. Go back and open the report from your inbox."
-                actionLabel="Go back"
-                onAction={goBack}
-                testID="report-not-found"
-            />
+            <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                <StateView
+                    icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                    title="Couldn't find this report"
+                    message="This link doesn't point to a report. Go back and open the report from your inbox."
+                    actionLabel="Go back"
+                    onAction={goBack}
+                    testID="report-not-found"
+                />
+            </ScreenBlur>
         </View>
     )
 }
@@ -275,8 +278,9 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     if (access.state !== 'ok') {
         return (
             <View style={styles.screen}>
-                <TopChrome onBack={goBack} />
-                <ViewsReauthState access={access} feature="inbox" />
+                <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                    <ViewsReauthState access={access} feature="inbox" />
+                </ScreenBlur>
             </View>
         )
     }
@@ -288,19 +292,20 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     if (!report) {
         return (
             <View style={styles.screen}>
-                <TopChrome onBack={goBack} />
-                {query.isLoading ? (
-                    <LoadingView label="Loading the report" />
-                ) : (
-                    <StateView
-                        icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
-                        title="Couldn't load this report"
-                        message={query.error?.message ?? 'Check your connection and try again.'}
-                        actionLabel="Try again"
-                        onAction={() => void query.refetch()}
-                        testID="report-error"
-                    />
-                )}
+                <ScreenBlur chrome={<TopChrome onBack={goBack} />}>
+                    {query.isLoading ? (
+                        <LoadingView label="Loading the report" />
+                    ) : (
+                        <StateView
+                            icon={<WarningIcon size={iconSizes.empty} color={colors.tertiary} />}
+                            title="Couldn't load this report"
+                            message={query.error?.message ?? 'Check your connection and try again.'}
+                            actionLabel="Try again"
+                            onAction={() => void query.refetch()}
+                            testID="report-error"
+                        />
+                    )}
+                </ScreenBlur>
             </View>
         )
     }
@@ -313,7 +318,7 @@ function ReportContent({ reportId, from, link }: ReportScreenProps): ReactElemen
     const followReportProject = (): boolean => followLinkProject(link?.projectId)
     const openReportOnWeb = (): void => {
         if (report.webUrl) {
-            WebBrowser.openBrowserAsync(report.webUrl).catch(() => undefined)
+            openInAppBrowser(report.webUrl).catch(() => undefined)
         }
     }
     const openTaskChat = (entry: TaskChatEntry): void => {

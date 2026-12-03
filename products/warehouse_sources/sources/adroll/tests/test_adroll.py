@@ -67,6 +67,58 @@ class TestRows:
         assert result.requests[1].param("advertisables") == "ADV1"
         assert result.requests[1].param("data_format") == "entity"
 
+    @pytest.mark.parametrize(
+        "endpoint",
+        [
+            name
+            for name, config in ADROLL_ENDPOINTS.items()
+            if not config.advertisable_scoped and config.data_selector == "results"
+        ],
+    )
+    def test_unscoped_list_endpoint_makes_one_request_with_apikey(self, endpoint: str) -> None:
+        result = _driver().run(endpoint, [_page([{"eid": "E1", "name": "first"}, {"eid": "E2", "name": "second"}])])
+
+        assert result.raised is None
+        assert result.rows == [{"eid": "E1", "name": "first"}, {"eid": "E2", "name": "second"}]
+        assert result.paths == [ADROLL_ENDPOINTS[endpoint].path]
+        assert result.requests[0].param("apikey") == "cid"
+        assert result.requests[0].headers["authorization"] == "Token pat"
+
+    @pytest.mark.parametrize(
+        "template_answers, expected_keys",
+        [
+            (
+                [_page([{"eid": "TPL1", "id": 7}]), _page([{"eid": "TPL1", "id": 7}, {"eid": "TPL2", "id": 8}])],
+                [("TPL1", "ADV1"), ("TPL1", "ADV2"), ("TPL2", "ADV2")],
+            ),
+            (
+                [_page([]), _page([{"eid": "TPL2", "id": 8}])],
+                [("TPL2", "ADV2")],
+            ),
+        ],
+    )
+    def test_dynamic_templates_shared_across_advertisables_keep_one_row_each(
+        self, template_answers: list[ScriptedResponse], expected_keys: list[tuple[str, str]]
+    ) -> None:
+        templates_path = ADROLL_ENDPOINTS["dynamic_templates"].path
+        result = _driver().run(
+            "dynamic_templates",
+            route(
+                {
+                    ADVERTISABLES_PATH: [_page([{"eid": "ADV1"}, {"eid": "ADV2"}])],
+                    templates_path: template_answers,
+                }
+            ),
+        )
+
+        assert result.raised is None
+        assert result.response is not None
+        primary_keys = result.response.primary_keys or []
+        keys = [tuple(row[key] for key in primary_keys) for row in result.rows]
+        assert keys == expected_keys
+        assert len(set(keys)) == len(keys)
+        assert [r.param("advertisable") for r in result.requests if r.path == templates_path] == ["ADV1", "ADV2"]
+
     def test_advertisables_without_eid_are_skipped(self) -> None:
         result = _driver().run("ads", [_page([{"name": "broken"}])])
 
@@ -195,7 +247,7 @@ class TestAdRollSourceResponse:
         assert result.raised is None
         assert result.response is not None
         assert result.response.name == endpoint
-        assert result.response.primary_keys == [config.primary_key]
+        assert result.response.primary_keys == list(config.primary_keys)
         assert result.response.sort_mode == "asc"
         assert result.response.partition_mode is None
         assert result.response.partition_keys is None

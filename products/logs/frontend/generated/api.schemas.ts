@@ -565,6 +565,17 @@ export interface LogsAlertGroupingApi {
 }
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -608,6 +619,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -630,6 +646,11 @@ export type LogsAlertConfigurationApiLabels = { [key: string]: string }
  * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
  */
 export type LogsAlertConfigurationApiAnnotations = { [key: string]: string }
+
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+ */
+export type LogsAlertConfigurationApiManagedVia = { [key: string]: string }
 
 export interface LogsAlertConfigurationApi {
     /** Unique identifier for this alert. */
@@ -722,6 +743,10 @@ export interface LogsAlertConfigurationApi {
     labels?: LogsAlertConfigurationApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: LogsAlertConfigurationApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+    readonly managed_via: LogsAlertConfigurationApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned: boolean
     /**
@@ -759,6 +784,11 @@ export type LogsAlertConfigurationDetailApiLabels = { [key: string]: string }
 export type LogsAlertConfigurationDetailApiAnnotations = { [key: string]: string }
 
 /**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+ */
+export type LogsAlertConfigurationDetailApiManagedVia = { [key: string]: string }
+
+/**
  * * `critical` - critical
  * * `error` - error
  * * `warning` - warning
@@ -785,9 +815,10 @@ export const PagerDutyRegionEnumApi = {
 } as const
 
 export interface LogsAlertDestinationConfigApi {
+    /** The HogFunction IDs that delete this destination as a group. A destination moved off HogFunctions keeps the IDs it had, though those HogFunctions are deleted. */
     hog_function_ids: string[]
     /**
-     * The destination's ID on the alerts platform. Null for a destination added before the platform kept one, which `hog_function_ids` identifies instead. A destination whose HogFunctions are gone has an empty `hog_function_ids`, and is deleted by this ID.
+     * The destination's ID on the alerts platform. Null for a destination added before the platform kept one, which `hog_function_ids` identifies instead. A destination added with no HogFunctions has an empty `hog_function_ids`, and is deleted by this ID.
      * @nullable
      */
     id: string | null
@@ -919,6 +950,10 @@ export interface LogsAlertConfigurationDetailApi {
     labels?: LogsAlertConfigurationDetailApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: LogsAlertConfigurationDetailApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+    readonly managed_via: LogsAlertConfigurationDetailApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned: boolean
     /**
@@ -947,6 +982,11 @@ export type PatchedLogsAlertConfigurationApiLabels = { [key: string]: string }
  * Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them.
  */
 export type PatchedLogsAlertConfigurationApiAnnotations = { [key: string]: string }
+
+/**
+ * When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it.
+ */
+export type PatchedLogsAlertConfigurationApiManagedVia = { [key: string]: string }
 
 export interface PatchedLogsAlertConfigurationApi {
     /** Unique identifier for this alert. */
@@ -1039,6 +1079,10 @@ export interface PatchedLogsAlertConfigurationApi {
     labels?: PatchedLogsAlertConfigurationApiLabels
     /** Context for whoever responds, such as {"runbook_url": "https://..."}. Values can use {{ $labels.<name> }} for a grouping key or label of the alert, and {{ $value }}. An annotation whose name ends in _url must start with https://. Notifications show annotations. Only an alert the alerts platform evaluates can have annotations. Any other alert reads as empty and rejects a value. Omit it on update to keep the current annotations. A value replaces all of them. */
     annotations?: PatchedLogsAlertConfigurationApiAnnotations
+    /** Whether the alert's destinations get a message when the alert resolves. Incident destinations such as PagerDuty always get the resolve, so their incidents close. Only an alert the alerts platform evaluates can turn it off. Any other alert reads as true and rejects false. Omit it on update to keep the current value. */
+    send_resolved?: boolean
+    /** When each infrastructure-as-code client last read or changed this alert, keyed by client name, such as `terraform`. A Terraform run reads every alert it manages, so a recent time means Terraform still manages the alert. Empty when no such client has read or changed it. */
+    readonly managed_via?: PatchedLogsAlertConfigurationApiManagedVia
     /** Whether the alerts platform evaluates this alert and sends its notifications. Only such an alert can set labels, annotations, or a grouping other than single. */
     readonly platform_owned?: boolean
     /**
@@ -1088,6 +1132,28 @@ export interface LogsAlertCreateDestinationApi {
     pagerduty_region?: PagerDutyRegionEnumApi
 }
 
+export interface LogsAlertCreatedDestinationResponseApi {
+    hog_function_ids: string[]
+    /**
+     * The new destination's ID on the alerts platform, the `id` that listing the alert's destinations shows. Delete the destination by passing it in `destination_ids`. Null when the alert is not on the alerts platform, in which case `hog_function_ids` identifies the destination.
+     * @nullable
+     */
+    id: string | null
+}
+
+export interface LogsAlertCustomizeDestinationApi {
+    /**
+     * The destination's `destinations[].id`. Use it for a destination with no HogFunctions.
+     * @nullable
+     */
+    destination_id?: string | null
+    /**
+     * The destination's `destinations[].hog_function_ids`, for a destination that has HogFunctions.
+     * @maxItems 100
+     */
+    hog_function_ids?: string[]
+}
+
 export interface LogsAlertDestinationResponseApi {
     hog_function_ids: string[]
 }
@@ -1100,6 +1166,20 @@ export interface LogsAlertDeleteDestinationApi {
      * @maxItems 100
      */
     destination_ids?: string[]
+}
+
+export interface LogsAlertResetDestinationApi {
+    /**
+     * Every HogFunction of the customized destination, from `destinations[].hog_function_ids`.
+     * @minItems 1
+     * @maxItems 100
+     */
+    hog_function_ids: string[]
+}
+
+export interface LogsAlertResetDestinationResponseApi {
+    /** The destination's new ID on the alerts platform, which now sends it. */
+    id: string
 }
 
 /**
@@ -3467,6 +3547,24 @@ export interface _LogsServicesResponseApi {
     next?: _LogsNextStepApi[]
 }
 
+export interface LogsSigningSecretApi {
+    /**
+     * Raw secret that a server uses to sign log requests (HMAC). Null until one exists.
+     * @nullable
+     */
+    readonly secret: string | null
+    /**
+     * When the secret last changed, or null when no secret exists yet.
+     * @nullable
+     */
+    readonly updated_at: string | null
+    /**
+     * Until when the previous secret stays valid after a rotation, or null when no grace period is active.
+     * @nullable
+     */
+    readonly previous_secret_valid_until: string | null
+}
+
 /**
  * * `severity` - severity
  * * `service` - service
@@ -3911,6 +4009,14 @@ export type TasksRunsLogsRetrieveParams = {
      */
     before?: number
     /**
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
+     *
+     * * `chain` - chain
+     * * `run` - run
+     * @minLength 1
+     */
+    scope?: TasksRunsLogsRetrieveScope
+    /**
      * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
      * @minimum 0
      */
@@ -3929,6 +4035,13 @@ export type TasksRunsLogsRetrieveParams = {
      */
     view?: TasksRunsLogsRetrieveView
 }
+
+export type TasksRunsLogsRetrieveScope = (typeof TasksRunsLogsRetrieveScope)[keyof typeof TasksRunsLogsRetrieveScope]
+
+export const TasksRunsLogsRetrieveScope = {
+    Chain: 'chain',
+    Run: 'run',
+} as const
 
 export type TasksRunsLogsRetrieveView = (typeof TasksRunsLogsRetrieveView)[keyof typeof TasksRunsLogsRetrieveView]
 

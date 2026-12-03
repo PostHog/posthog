@@ -22,7 +22,6 @@ from posthog.security.url_validation import is_url_allowed
 from .models import MCPServerInstallation, MCPServerTemplate, TemplateOAuthCredentials
 from .oauth_credentials import (
     SUPPORTED_OAUTH_CREDENTIAL_SOURCES,
-    oauth_credentials_source_is_allowed,
     resolve_oauth_credentials_source,
     validate_oauth_credentials_source_metadata,
 )
@@ -260,6 +259,14 @@ def _resolve_issuer(metadata: dict, expected_issuer: str) -> dict:
         return _cross_validate_issuer(declared_issuer)
     metadata.setdefault("issuer", expected_issuer)
     return metadata
+
+
+def oauth_response_issuer_problem(expected_issuer: str, required: bool, response_issuers: list[str]) -> str | None:
+    if not response_issuers:
+        return "missing_issuer" if required else None
+    if not expected_issuer or response_issuers != [expected_issuer]:
+        return "issuer_mismatch"
+    return None
 
 
 def _registrable_domain(hostname: str) -> str | None:
@@ -568,8 +575,6 @@ def resolve_installation_oauth_context(installation: MCPServerInstallation) -> I
 
     template = installation.template
     if template is not None:
-        if not oauth_credentials_source_is_allowed(template.oauth_credentials_source, installation.team_id):
-            raise ValueError("OAuth app is not available for this project")
         credentials = resolve_template_oauth_credentials(template)
         shared_client_id = credentials.get("client_id", "")
         if shared_client_id:
@@ -812,6 +817,14 @@ def refresh_installation_token(installation: MCPServerInstallation) -> dict:
     return updated
 
 
+def _resolve_exchange_token_endpoint(metadata: dict, expected_token_endpoint: str) -> str:
+    if not expected_token_endpoint:
+        raise OAuthTokenExchangeError("OAuth authorization has no saved token endpoint")
+    if metadata.get("token_endpoint") != expected_token_endpoint:
+        raise OAuthTokenExchangeError("OAuth token endpoint changed during authorization")
+    return expected_token_endpoint
+
+
 def exchange_oauth_token(
     *,
     installation: MCPServerInstallation,
@@ -819,6 +832,7 @@ def exchange_oauth_token(
     pkce_verifier: str,
     redirect_uri: str,
     is_https: Callable[[str], bool],
+    expected_token_endpoint: str,
 ) -> dict:
     """Exchange an authorization code for tokens using the installation's resolved client creds.
 
@@ -833,10 +847,7 @@ def exchange_oauth_token(
     except ValueError as exc:
         raise OAuthTokenExchangeError(str(exc))
 
-    token_endpoint = ctx.metadata.get("token_endpoint", "")
-    if not token_endpoint:
-        raise OAuthTokenExchangeError("Missing token_endpoint in OAuth metadata")
-
+    token_endpoint = _resolve_exchange_token_endpoint(ctx.metadata, expected_token_endpoint)
     allowed, reason = is_url_allowed(token_endpoint)
     if not allowed:
         logger.warning("SSRF blocked token endpoint", url=token_endpoint, reason=reason)

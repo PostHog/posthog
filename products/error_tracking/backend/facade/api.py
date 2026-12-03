@@ -3,17 +3,21 @@
 This is the ONLY module other apps are allowed to import.
 """
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from django.db import transaction
 from django.db.models import QuerySet
 
 import posthoganalytics
 
+from posthog.hogql.property_access_types import RestrictedProperty
+
 from posthog.event_usage import AnalyticsProps, groups
+from posthog.ingress.contracts import DeliveryOwnership
 from posthog.integrations import IntegrationManager, IntegrationRecord
+from posthog.models.user import User
 from posthog.paging import Page, PageRequest
 from posthog.queryset_paging import select_page
 
@@ -21,13 +25,30 @@ from products.access_control.backend.facade.api import valid_role_member_user_id
 
 from .. import logic, weekly_digest, weekly_digest_delivery
 from ..indexed_embedding import DOCUMENT_EMBEDDINGS_BUFFER_SHARDED_TABLE, EMBEDDING_TABLES
-from ..logic import built_in_filters, external_references, github_external_references, rules
+from ..logic import (
+    built_in_filters,
+    external_references,
+    github_external_references,
+    linear_external_references,
+    rules,
+    sentry_migration,
+    team_flags,
+)
+from ..logic.issue_summary_config import ISSUE_SUMMARY_FLAG
 from ..logic.issue_tags import (
     enabled as issue_tag_enabled,
+    gate as issue_tag_gate,
     reader as issue_tag_reader,
+    rules as issue_tag_rules,
 )
+from ..logic.sentry_migration import (
+    client as sentry_client,
+    errors as sentry_migration_errors,
+)
+from ..logic.team_purge import delete_stack_frames_and_symbol_sets_for_team as _delete_frames_and_symbol_sets
 from ..models import (
     ErrorTrackingIssue,
+    ErrorTrackingSettings,
     override_error_tracking_issue_fingerprint as override_error_tracking_issue_fingerprint,
     resolve_fingerprints_for_issues,
     sync_issues_to_clickhouse as sync_issues_to_clickhouse,
@@ -45,7 +66,13 @@ ExternalReferenceValidationError = external_references.ErrorTrackingExternalRefe
 ReleaseHashInUseError = logic.ErrorTrackingReleaseHashInUseError
 InvalidBytecodeError = rules.ErrorTrackingInvalidBytecodeError
 SeverityRuleLimitError = rules.ErrorTrackingSeverityRuleLimitError
+IssueTagRuleFiltersError = issue_tag_rules.IssueTagRuleFiltersError
+IssueTagRuleLimitError = issue_tag_rules.IssueTagRuleLimitError
+UNCHANGED = issue_tag_rules.UNCHANGED
+IssueTagsDisabledError = issue_tag_gate.IssueTagsDisabledError
 UnknownBuiltInFilterError = built_in_filters.UnknownBuiltInFilterError
+SentryApiError = sentry_client.SentryApiError
+SentryMigrationSelectionError = sentry_migration_errors.SentryMigrationSelectionError
 
 SOURCE_MAPS_DOCS_URL = contracts.SOURCE_MAPS_DOCS_URL
 
@@ -115,14 +142,24 @@ def _to_issue_preview(issue) -> contracts.ErrorTrackingIssuePreview:
     )
 
 
+def _to_issue_release(release) -> contracts.ErrorTrackingIssueRelease:
+    return contracts.ErrorTrackingIssueRelease(
+        id=release.id, version=release.version, project=release.project, created_at=release.created_at
+    )
+
+
 def _to_issue(
     issue,
     integrations: dict[int, IntegrationRecord] | None = None,
     tags: list[contracts.ErrorTrackingIssueTag] | None = None,
+    releases: dict[UUID, Any] | None = None,
 ) -> contracts.ErrorTrackingIssue:
     references = list(issue.external_issues.all())
     if integrations is None:
         integrations = external_references.get_reference_integrations(issue.team_id, references) if references else {}
+    if releases is None:
+        releases = logic.get_releases_by_id(issue.team_id, [issue.latest_release_id] if issue.latest_release_id else [])
+    latest_release = releases.get(issue.latest_release_id) if issue.latest_release_id else None
     return contracts.ErrorTrackingIssue(
         id=issue.id,
         status=issue.status,
@@ -138,6 +175,9 @@ def _to_issue(
         ],
         cohort=_to_issue_cohort(issue),
         tags=tags,
+        resolved_at=issue.resolved_at if issue.status == ErrorTrackingIssue.Status.RESOLVED else None,
+        resolved_until=issue.resolved_until if issue.status == ErrorTrackingIssue.Status.RESOLVED else None,
+        latest_release=_to_issue_release(latest_release) if latest_release else None,
     )
 
 
@@ -202,29 +242,44 @@ def query_new_error_issues(period_start: datetime, period_end: datetime) -> Quer
     )
 
 
-def get_issue(issue_id: UUID, team_id: int, *, with_tags: bool = False) -> contracts.ErrorTrackingIssue:
+def get_issue(issue_id: UUID, team_id: int, *, with_tags_for: User | None = None) -> contracts.ErrorTrackingIssue:
+    """The issue, with the tags that `with_tags_for` can see when it is given."""
     issue = logic.get_issue(issue_id=issue_id, team_id=team_id)
-    definitions = issue_tag_enabled.enabled_issue_tag_definitions(team_id) if with_tags else ()
+    definitions = (
+        issue_tag_enabled.enabled_issue_tag_definitions(team_id, with_tags_for) if with_tags_for is not None else ()
+    )
     if not definitions:
         return _to_issue(issue)
     tags = issue_tag_reader.tags_by_issue(team_id, [issue.id], definitions).get(str(issue.id), [])
     return _to_issue(issue, tags=tags)
 
 
-def list_issue_tag_definitions(team_id: int) -> list[contracts.ErrorTrackingIssueTagDefinition]:
+def list_issue_tag_definitions(team_id: int, user: User) -> list[contracts.ErrorTrackingIssueTagDefinition]:
     return [
         contracts.ErrorTrackingIssueTagDefinition(
-            key=definition.key, label=definition.label, description=definition.description
+            key=definition.key,
+            label=definition.label,
+            description=definition.description,
+            color=contracts.IssueTagColor(definition.color) if definition.color else None,
         )
-        for definition in issue_tag_enabled.enabled_issue_tag_definitions(team_id)
+        for definition in issue_tag_enabled.enabled_issue_tag_definitions(team_id, user)
     ]
+
+
+def readable_issue_tag_keys(team_id: int, restrictions: set[RestrictedProperty]) -> frozenset[str] | None:
+    """The issue tag keys whose rows a member with these property restrictions may read, or None for every key."""
+    return issue_tag_enabled.readable_issue_tag_keys(team_id, restrictions)
 
 
 def list_issues_detailed(team_id: int, *, page: PageRequest) -> Page[contracts.ErrorTrackingIssue]:
     issues_page = select_page(logic.get_issue_detail_queryset(team_id).order_by("-id"), page)
     references = [reference for issue in issues_page.results for reference in issue.external_issues.all()]
     integrations = external_references.get_reference_integrations(team_id, references) if references else {}
-    return issues_page.map(lambda issue: _to_issue(issue, integrations))
+    releases = logic.get_releases_by_id(
+        team_id,
+        (issue.latest_release_id for issue in issues_page.results if issue.latest_release_id is not None),
+    )
+    return issues_page.map(lambda issue: _to_issue(issue, integrations, releases=releases))
 
 
 def issue_exists(team_id: int) -> bool:
@@ -254,14 +309,16 @@ def resolve_fingerprints(team_id: int, issue_ids: list[str]) -> list[str]:
     return resolve_fingerprints_for_issues(team_id=team_id, issue_ids=issue_ids)
 
 
-def _to_settings(settings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
+def _to_settings(settings: ErrorTrackingSettings, ingestion_enabled: bool) -> contracts.ErrorTrackingSettings:
     return contracts.ErrorTrackingSettings(
         adaptive_ingestion_enabled=settings.adaptive_ingestion_enabled,
         project_rate_limit_value=settings.project_rate_limit_value,
         project_rate_limit_bucket_size_minutes=settings.project_rate_limit_bucket_size_minutes,
         per_issue_rate_limit_value=settings.per_issue_rate_limit_value,
         per_issue_rate_limit_bucket_size_minutes=settings.per_issue_rate_limit_bucket_size_minutes,
+        ai_issue_summaries_enabled=settings.ai_issue_summaries_enabled,
         ingestion_enabled=ingestion_enabled,
+        auto_resolve_after_days=settings.auto_resolve_after_days,
     )
 
 
@@ -269,12 +326,28 @@ def get_settings(team_id: int) -> contracts.ErrorTrackingSettings:
     return _to_settings(logic.get_or_create_settings(team_id), logic.is_exception_ingestion_enabled(team_id))
 
 
+_AI_FEATURE_FLAGS = {contracts.ErrorTrackingAIFeature.ISSUE_SUMMARIES: ISSUE_SUMMARY_FLAG}
+
+
+def available_ai_features(team_id: int) -> list[contracts.ErrorTrackingAIFeature]:
+    """The AI features whose flag is on for the project. The project's settings show only these.
+
+    This is the flag check of the backend gate, but it never falls back to a remote call, because the team serializer
+    runs it on every page load. A feature that local evaluation cannot decide is left out.
+    """
+    return [
+        feature
+        for feature, flag in _AI_FEATURE_FLAGS.items()
+        if team_flags.team_flag_enabled(flag, team_id, only_evaluate_locally=True)
+    ]
+
+
+def auto_resolve_available(team_id: int) -> bool:
+    return team_flags.team_flag_enabled(team_flags.AUTO_RESOLVE_FLAG, team_id)
+
+
 def update_settings(team_id: int, fields: dict[str, int | bool | None]) -> contracts.ErrorTrackingSettings:
-    ingestion_enabled = fields.get("ingestion_enabled")
-    with transaction.atomic():
-        if isinstance(ingestion_enabled, bool):
-            logic.set_exception_ingestion_enabled(team_id, ingestion_enabled)
-        settings = logic.update_settings(team_id=team_id, fields=fields)
+    settings = logic.update_settings(team_id=team_id, fields=fields)
     return _to_settings(settings, logic.is_exception_ingestion_enabled(team_id))
 
 
@@ -308,7 +381,7 @@ def _to_spike_event(event) -> contracts.ErrorTrackingSpikeEvent:
 def list_spike_events(
     *,
     team_id: int,
-    issue_ids: list[str] | None = None,
+    issue_ids: list[UUID] | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
     order_by: str | None = None,
@@ -372,8 +445,15 @@ def batch_get_stack_frames(
     return [_to_stack_frame(frame) for frame in logic.batch_get_stack_frames(team_id, raw_ids, symbol_set)]
 
 
-def list_releases(team_id: int, *, page: PageRequest) -> Page[contracts.ErrorTrackingRelease]:
-    return select_page(logic.list_releases(team_id), page).map(_to_release)
+def list_releases(
+    team_id: int, *, page: PageRequest, project: str | None = None, version: str | None = None
+) -> Page[contracts.ErrorTrackingRelease]:
+    releases = logic.list_releases(team_id)
+    if project is not None:
+        releases = releases.filter(project=project)
+    if version is not None:
+        releases = releases.filter(version=version)
+    return select_page(releases, page).map(_to_release)
 
 
 def list_releases_created_between(
@@ -532,6 +612,71 @@ def reorder_severity_rules(team_id: int, orders: dict[str, int]) -> None:
     rules.reorder_severity_rules(team_id, orders)
 
 
+def _to_issue_tag_rule(rule) -> contracts.ErrorTrackingIssueTagRule:
+    return contracts.ErrorTrackingIssueTagRule(
+        id=rule.id,
+        key=rule.key,
+        label=rule.label,
+        description=rule.description,
+        color=contracts.IssueTagColor(rule.color) if rule.color else None,
+        filters=rule.filters,
+        version=rule.version,
+        order_key=rule.order_key,
+        disabled_data=rule.disabled_data,
+        created_at=rule.created_at,
+        updated_at=rule.updated_at,
+    )
+
+
+def list_issue_tag_rules(team_id: int, user: User) -> list[contracts.ErrorTrackingIssueTagRule]:
+    return [_to_issue_tag_rule(rule) for rule in issue_tag_rules.list_issue_tag_rules(team_id, user)]
+
+
+def get_issue_tag_rule(team_id: int, rule_id: str, user: User) -> contracts.ErrorTrackingIssueTagRule | None:
+    rule = issue_tag_rules.get_issue_tag_rule(team_id, rule_id, user)
+    return _to_issue_tag_rule(rule) if rule is not None else None
+
+
+def create_issue_tag_rule(
+    team_id: int,
+    user: User,
+    *,
+    label: str,
+    description: str,
+    filters: dict,
+    order_key: int = 0,
+    color: contracts.IssueTagColor | None = None,
+) -> contracts.ErrorTrackingIssueTagRule:
+    rule = issue_tag_rules.create_issue_tag_rule(
+        team_id, user, label=label, description=description, filters=filters, order_key=order_key, color=color
+    )
+    return _to_issue_tag_rule(rule)
+
+
+def update_issue_tag_rule(
+    team_id: int,
+    rule_id: str,
+    user: User,
+    *,
+    label: str | None = None,
+    description: str | None = None,
+    filters: dict | None = None,
+    color: contracts.IssueTagColor | None | issue_tag_rules.Unchanged = UNCHANGED,
+) -> contracts.ErrorTrackingIssueTagRule | None:
+    rule = issue_tag_rules.update_issue_tag_rule(
+        team_id, rule_id, user, label=label, description=description, filters=filters, color=color
+    )
+    return _to_issue_tag_rule(rule) if rule is not None else None
+
+
+def delete_issue_tag_rule(team_id: int, rule_id: str, user: User) -> bool:
+    return issue_tag_rules.delete_issue_tag_rule(team_id, rule_id, user)
+
+
+def reorder_issue_tag_rules(team_id: int, orders: dict[str, int], user: User) -> None:
+    issue_tag_rules.reorder_issue_tag_rules(team_id, orders, user)
+
+
 def _to_grouping_rule(rule, issue: tuple[UUID, str | None] | None = None) -> contracts.ErrorTrackingGroupingRule:
     return contracts.ErrorTrackingGroupingRule(
         id=rule.id,
@@ -645,6 +790,25 @@ def set_built_in_filter_enabled(team_id: int, key: str, *, enabled: bool) -> con
     return _to_built_in_filter(built_in_filters.set_built_in_filter_enabled(team_id, key, enabled=enabled))
 
 
+def list_sentry_projects(connection: contracts.SentryConnection) -> list[contracts.SentryProject]:
+    return sentry_migration.list_sentry_projects(connection)
+
+
+def preview_sentry_migration(
+    team_id: int, connection: contracts.SentryConnection, project: contracts.SentryProjectRef
+) -> list[contracts.SentryMigrationItem]:
+    return sentry_migration.preview_sentry_migration(team_id, connection, project)
+
+
+def apply_sentry_migration(
+    team_id: int,
+    connection: contracts.SentryConnection,
+    project: contracts.SentryProjectRef,
+    item_ids: list[str],
+) -> contracts.SentryMigrationResult:
+    return sentry_migration.apply_sentry_migration(team_id, connection, project, item_ids)
+
+
 def _to_bypass_rule(rule) -> contracts.ErrorTrackingBypassRule:
     return contracts.ErrorTrackingBypassRule(
         id=rule.id,
@@ -724,6 +888,13 @@ def list_external_references(team_id: int) -> list[contracts.ErrorTrackingExtern
     return _to_external_references(team_id, external_references.list_external_references(team_id=team_id))
 
 
+def list_issue_external_references(team_id: int, issue_id: UUID) -> list[contracts.ErrorTrackingExternalReference]:
+    return _to_external_references(
+        team_id,
+        external_references.list_external_references(team_id=team_id).filter(issue_id=issue_id).order_by("created_at"),
+    )
+
+
 def get_external_reference(reference_id: UUID, team_id: int) -> contracts.ErrorTrackingExternalReference | None:
     reference = external_references.get_external_reference(reference_id=reference_id, team_id=team_id)
     if reference is None:
@@ -796,6 +967,22 @@ def prepare_github_external_reference_jobs(
 
 def link_github_external_reference(job: contracts.GitHubExternalReferenceJob) -> bool:
     return github_external_references.link_reference(job)
+
+
+def prepare_linear_external_reference_jobs(payload: dict[str, Any]) -> list[contracts.LinearExternalReferenceJob]:
+    return linear_external_references.prepare_jobs(payload)
+
+
+def link_linear_external_reference(job: contracts.LinearExternalReferenceJob) -> bool:
+    return linear_external_references.link_reference(job)
+
+
+def link_linear_external_references(jobs: list[contracts.LinearExternalReferenceJob]) -> list[bool]:
+    return linear_external_references.link_references(jobs)
+
+
+def linear_external_reference_delivery_ownership(payload: dict[str, Any]) -> DeliveryOwnership:
+    return linear_external_references.delivery_ownership(payload)
 
 
 def get_issue_values(team_id: int, key: str | None, value: str | None) -> list[str]:
@@ -898,3 +1085,11 @@ def document_embedding_tables() -> list[DocumentEmbeddingTable]:
 def document_embeddings_buffer_table() -> str:
     """The sharded buffer that holds every new document, in each model, until its TTL drops it."""
     return DOCUMENT_EMBEDDINGS_BUFFER_SHARDED_TABLE
+
+
+def delete_stack_frames_and_symbol_sets_for_team(team_id: int, should_stop: Callable[[], bool] | None = None) -> bool:
+    """Batch-delete the team's stack frames and symbol sets. Called from team deletion, before the Team cascade.
+
+    Return False when ``should_stop`` ended the purge before it finished.
+    """
+    return _delete_frames_and_symbol_sets(team_id, should_stop=should_stop)

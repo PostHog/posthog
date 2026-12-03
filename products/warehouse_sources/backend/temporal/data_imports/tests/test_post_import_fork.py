@@ -27,6 +27,7 @@ from products.warehouse_sources.backend.temporal.data_imports.external_data_job 
     CreateSourceTemplateInputs,
     ExternalDataJobWorkflow,
     UpdateExternalDataJobStatusInputs,
+    _reads_complete_table,
     _started_by_own_schedule,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.typings import PipelineResult
@@ -398,6 +399,35 @@ def test_only_the_schemas_own_schedule_counts_as_scheduled(search_attributes: di
     assert _started_by_own_schedule(search_attributes, _SCHEMA_ID) is expected
 
 
+@pytest.mark.parametrize(
+    "incremental_or_append,scheduled_full_refresh,reset_pipeline,is_resumable_source,expected",
+    [
+        pytest.param(False, False, False, False, True, id="full_refresh"),
+        pytest.param(True, False, False, False, False, id="incremental_or_append"),
+        pytest.param(True, True, False, False, True, id="scheduled_full_refresh"),
+        pytest.param(True, False, True, False, True, id="reset_pipeline"),
+        pytest.param(False, False, False, True, False, id="resumable_full_refresh"),
+        pytest.param(True, True, True, True, False, id="resumable_source_never_complete"),
+    ],
+)
+def test_only_runs_that_staged_the_whole_table_may_remove_person_properties(
+    incremental_or_append: bool,
+    scheduled_full_refresh: bool,
+    reset_pipeline: bool,
+    is_resumable_source: bool,
+    expected: bool,
+):
+    assert (
+        _reads_complete_table(
+            incremental_or_append=incremental_or_append,
+            scheduled_full_refresh=scheduled_full_refresh,
+            reset_pipeline=reset_pipeline,
+            is_resumable_source=is_resumable_source,
+        )
+        is expected
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "steps_mode",
@@ -554,7 +584,6 @@ def test_resolve_context_uses_pre_sync_watermark_from_snapshot(team, _no_close_o
 
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
     from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
-        DUCKLAKE_COPY_STEP,
         TABLE_SIZE_STEP,
         PostImportWorkflowInputs,
         resolve_post_import_context_activity,
@@ -580,7 +609,7 @@ def test_resolve_context_uses_pre_sync_watermark_from_snapshot(team, _no_close_o
     # The always-on steps must be recorded for a completed job (feature-gated steps are
     # off in the test environment); a None here would send new runs down the legacy path.
     assert ctx.steps is not None
-    assert ctx.steps[-2:] == [TABLE_SIZE_STEP, DUCKLAKE_COPY_STEP]
+    assert ctx.steps[-1:] == [TABLE_SIZE_STEP]
 
 
 @pytest.mark.django_db
@@ -596,12 +625,11 @@ def test_resolve_context_uses_pre_sync_watermark_from_snapshot(team, _no_close_o
         pytest.param(None, True, False, id="size_written_by_the_loader_row_count_unknown"),
     ],
 )
-def test_table_size_runs_only_as_the_fallback_while_ducklake_copy_always_runs(
+def test_table_size_runs_only_as_the_fallback(
     team, rows_synced, table_size_written, expect_steps, _no_close_old_connections
 ):
     from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
     from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
-        DUCKLAKE_COPY_STEP,
         TABLE_SIZE_STEP,
         PostImportWorkflowInputs,
         resolve_post_import_context_activity,
@@ -627,8 +655,115 @@ def test_table_size_runs_only_as_the_fallback_while_ducklake_copy_always_runs(
 
     assert ctx.steps is not None
     assert (TABLE_SIZE_STEP in ctx.steps) is expect_steps
-    # The sync path is the only retry for a failed DuckLake copy, so it runs even at zero rows.
-    assert DUCKLAKE_COPY_STEP in ctx.steps
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "flag_result,expect_copy",
+    [
+        pytest.param(True, True, id="flag_on"),
+        pytest.param(False, False, id="flag_off"),
+        pytest.param(RuntimeError("flags unavailable"), False, id="flag_lookup_fails"),
+    ],
+)
+def test_ducklake_copy_follows_its_flag_even_at_zero_rows(team, flag_result, expect_copy, _no_close_old_connections):
+    from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+    from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
+        DUCKLAKE_COPY_STEP,
+        PostImportWorkflowInputs,
+        resolve_post_import_context_activity,
+    )
+
+    source, schema, job = _create_job(
+        team,
+        status=ExternalDataJob.Status.COMPLETED,
+        schema_snapshot={"last_synced_at": "2026-07-01T00:00:00+00:00"},
+        schema_last_synced_at=None,
+        rows_synced=0,
+    )
+
+    def feature_enabled(key, *args, **kwargs):
+        if key != "ducklake-data-imports-copy-workflow":
+            return False
+        if isinstance(flag_result, Exception):
+            raise flag_result
+        return flag_result
+
+    with mock.patch("posthoganalytics.feature_enabled", side_effect=feature_enabled):
+        ctx = resolve_post_import_context_activity(
+            PostImportWorkflowInputs(
+                team_id=team.pk, job_id=str(job.id), schema_id=str(schema.id), source_id=str(source.id)
+            )
+        )
+
+    assert ctx.steps is not None
+    assert (DUCKLAKE_COPY_STEP in ctx.steps) is expect_copy
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "has_table,rows_synced,expect_statistics,expect_enrichment",
+    [
+        pytest.param(False, 5, False, False, id="no_table"),
+        pytest.param(True, 0, False, True, id="zero_rows_checked_within_the_day"),
+        pytest.param(True, 5, True, True, id="rows_written_stats_past_daily_interval"),
+    ],
+)
+def test_statistics_and_enrichment_start_only_when_the_child_has_work(
+    team, has_table, rows_synced, expect_statistics, expect_enrichment, _no_close_old_connections
+):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from products.warehouse_sources.backend.models.column_statistics import WarehouseColumnStatistics
+    from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
+    from products.warehouse_sources.backend.models.table import DataWarehouseTable
+    from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
+        SEMANTIC_ENRICHMENT_STEP,
+        TABLE_STATISTICS_STEP,
+        PostImportWorkflowInputs,
+        resolve_post_import_context_activity,
+    )
+
+    team.organization.is_ai_data_processing_approved = True
+    team.organization.save()
+    source, schema, job = _create_job(
+        team,
+        status=ExternalDataJob.Status.COMPLETED,
+        schema_snapshot={"last_synced_at": "2026-07-01T00:00:00+00:00"},
+        schema_last_synced_at=None,
+        rows_synced=rows_synced,
+    )
+    if has_table:
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=team)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="Parquet",
+            team=team,
+            credential=credential,
+            url_pattern="https://bucket.s3/data/*",
+            columns={"email": {"clickhouse": "Nullable(String)"}},
+        )
+        schema.table = table
+        schema.save()
+        WarehouseColumnStatistics.objects.for_team(team.id).create(
+            team=team,
+            table=table,
+            column_name="email",
+            computed_at=timezone.now() - timedelta(days=2),
+            checked_at=timezone.now() - timedelta(hours=1),
+        )
+
+    ctx = resolve_post_import_context_activity(
+        PostImportWorkflowInputs(
+            team_id=team.pk, job_id=str(job.id), schema_id=str(schema.id), source_id=str(source.id)
+        )
+    )
+
+    assert ctx.steps is not None
+    assert (TABLE_STATISTICS_STEP in ctx.steps) is expect_statistics
+    assert (SEMANTIC_ENRICHMENT_STEP in ctx.steps) is expect_enrichment
 
 
 @pytest.mark.django_db

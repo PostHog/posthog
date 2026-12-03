@@ -1,12 +1,17 @@
-"""Background imports of opt-outs, suppressions and categories from other messaging tools.
+"""Background imports of opt-outs, suppressions, categories and templates from other messaging tools.
 
 Each run executes in Temporal, so a long provider list does not hit the request timeout. The synchronous
 Customer.io import in `customerio.py` stays available next to it.
 """
 
+from collections.abc import Callable, Mapping
+from dataclasses import field
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
+
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from posthog.dataclasses import frozen
 
@@ -22,8 +27,12 @@ from products.messaging.backend.provider_imports.base import (
     ImportCredentialsInvalid,
     ImportCredentialsMissing,
     ImportProviderUnavailable,
+    ImportStepSpec,
+    UnknownImportStep,
 )
+from products.messaging.backend.provider_imports.contacts import NEW_PEOPLE_STEP
 from products.messaging.backend.provider_imports.registry import PROVIDERS, UnknownImportProvider, get_provider
+from products.messaging.backend.provider_imports.resend import DOMAIN_SETUP_STEP as DOMAIN_SETUP_STEP
 
 IMPORT_PROVIDER_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportProviderKey.choices]
 PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
@@ -31,9 +40,21 @@ PROVIDER_IMPORT_STATUS_CHOICES: list[tuple[str, str]] = [
 ]
 IMPORT_STEP_STATUS_CHOICES: list[tuple[str, str]] = [(value, str(label)) for value, label in ImportStepStatus.choices]
 
+# Steps that write people and cohorts, so starting one needs the rights the people upload needs.
+CONTACT_STEPS = frozenset({"contacts", NEW_PEOPLE_STEP, "contact_properties"})
+
+
+RejectionReason = Literal[
+    "unknown_provider", "invalid_steps", "invalid_settings", "missing_credentials", "invalid_credentials"
+]
+
 
 class ProviderImportRejected(Exception):
     """The request can't start an import: unknown provider or step, or missing or invalid credentials."""
+
+    def __init__(self, message: str, reason: RejectionReason) -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 class ProviderImportConflict(Exception):
@@ -49,6 +70,24 @@ class ImportStepOption:
     key: str
     label: str
     description: str
+    opt_in: bool = False
+    needs: tuple[str, ...] = ()
+    counts_as_events: bool = False
+
+
+@frozen
+class ImportSettingChoiceOption:
+    value: str
+    label: str
+
+
+@frozen
+class ImportSettingOption:
+    key: str
+    label: str
+    help: str
+    choices: tuple[ImportSettingChoiceOption, ...]
+    default: str | None
 
 
 @frozen
@@ -56,6 +95,29 @@ class ImportProviderOption:
     key: str
     label: str
     steps: tuple[ImportStepOption, ...]
+    retains_credentials: bool
+    # Copy about the key, not the key, but the secret field check reads the names.
+    api_key_label: str = field(repr=False)
+    api_key_help: str = field(repr=False)
+    api_key_url: str | None = field(repr=False)
+    not_imported: str
+    next_steps: tuple[str, ...]
+    settings: tuple[ImportSettingOption, ...] = ()
+
+
+@frozen
+class ImportStepCount:
+    key: str
+    label: str
+    value: int
+
+
+@frozen
+class ImportStepItem:
+    label: str
+    status: str
+    url: str | None
+    notes: tuple[str, ...]
 
 
 @frozen
@@ -67,6 +129,14 @@ class ImportStepProgress:
     imported: int
     warnings: tuple[str, ...]
     last_error: str | None
+    counts: tuple[ImportStepCount, ...] = ()
+    items: tuple[ImportStepItem, ...] = ()
+    # How many warnings and items didn't fit in the run's stored progress.
+    warnings_omitted: int = 0
+    items_omitted: int = 0
+    total: int | None = None
+    seconds_left: int | None = None
+    skipped: bool = False
 
 
 @frozen
@@ -78,35 +148,79 @@ class ProviderImportRunState:
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    settings: Mapping[str, str] = field(default_factory=dict)
 
 
 def list_import_providers() -> list[ImportProviderOption]:
+    """The providers a team can import from."""
     return [
         ImportProviderOption(
             key=provider.key,
             label=provider.label,
             steps=tuple(
-                ImportStepOption(key=spec.key, label=spec.label, description=spec.description)
+                ImportStepOption(
+                    key=spec.key,
+                    label=spec.label,
+                    description=spec.description,
+                    needs=spec.needs,
+                    counts_as_events=spec.counts_as_events,
+                    opt_in=spec.opt_in,
+                )
                 for spec in provider.steps
+            ),
+            retains_credentials=provider.retains_credentials,
+            api_key_label=provider.api_key_label,
+            api_key_help=provider.api_key_help,
+            api_key_url=provider.api_key_url,
+            not_imported=provider.not_imported,
+            next_steps=(*provider.next_steps, *(step for spec in provider.steps for step in spec.next_steps)),
+            settings=tuple(
+                ImportSettingOption(
+                    key=spec.key,
+                    label=spec.label,
+                    help=spec.help,
+                    choices=tuple(ImportSettingChoiceOption(value=c.value, label=c.label) for c in spec.choices),
+                    default=spec.default,
+                )
+                for spec in provider.settings
             ),
         )
         for provider in PROVIDERS.values()
     ]
 
 
+def template_image_access(*, can_upload: Callable[[], bool]) -> runs.ImageAccess:
+    """Whether an import may copy the images its emails show."""
+    return runs.COPY_IMAGES if can_upload() else runs.NO_IMAGE_ACCESS
+
+
 def start_provider_import(
-    team_id: int, provider: str, steps: list[str], api_key: str | None, created_by_id: int | None
+    team_id: int,
+    provider: str,
+    steps: list[str],
+    api_key: str | None,
+    created_by_id: int | None,
+    settings: Mapping[str, str] | None = None,
+    image_access: runs.ImageAccess | None = None,
 ) -> ProviderImportRunState:
     """Check the credentials and start a background import of the selected steps.
+
+    `image_access` comes from `template_image_access`.
 
     Raises ProviderImportRejected for a request that can't work as sent, ProviderImportConflict when an import is
     already running or a different key is stored, and ProviderImportUnavailable when the provider can't check the
     key.
     """
     try:
-        run = runs.start_run(team_id, provider, steps, api_key, created_by_id)
-    except (UnknownImportProvider, runs.InvalidImportSteps, ImportCredentialsMissing, ImportCredentialsInvalid) as e:
-        raise ProviderImportRejected(_rejection_message(e)) from e
+        run = runs.start_run(team_id, provider, steps, api_key, created_by_id, settings, image_access)
+    except (
+        UnknownImportProvider,
+        runs.InvalidImportSteps,
+        runs.InvalidImportSettings,
+        ImportCredentialsMissing,
+        ImportCredentialsInvalid,
+    ) as e:
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
     except (runs.ProviderImportAlreadyRunning, ImportCredentialsConflict) as e:
         raise ProviderImportConflict(str(e)) from e
     except ImportProviderUnavailable as e:
@@ -114,9 +228,42 @@ def start_provider_import(
     return _to_state(run)
 
 
+@frozen
+class DomainSetupCheckResult:
+    fits: tuple[str, ...]
+    wont_fit: tuple[str, ...]
+    unverified_slots_left: int
+    unverified_limit: int
+    checked_all: bool
+
+
+def check_domain_setup(
+    team_id: int, organization_id: str, provider: str, api_key: str | None
+) -> DomainSetupCheckResult:
+    """Say which domains an import's domain setup step would add before the organization's limit stops it.
+
+    Raises ProviderImportRejected for an unknown provider or a missing or rejected key, and ProviderImportUnavailable
+    when the provider can't answer.
+    """
+    try:
+        check = get_provider(provider).check_domain_setup(team_id, organization_id, api_key)
+    except (UnknownImportProvider, UnknownImportStep, ImportCredentialsMissing, ImportCredentialsInvalid) as e:
+        raise ProviderImportRejected(_rejection_message(e), _rejection_reason(e)) from e
+    except ImportProviderUnavailable as e:
+        raise ProviderImportUnavailable(f"{e} Try again in a few minutes.") from e
+    return DomainSetupCheckResult(
+        fits=check.fits,
+        wont_fit=check.wont_fit,
+        unverified_slots_left=check.unverified_slots_left,
+        unverified_limit=check.unverified_limit,
+        checked_all=check.checked_all,
+    )
+
+
 def list_provider_import_runs(team_id: int, limit: int = 20) -> list[ProviderImportRunState]:
-    """The team's most recent imports, newest first."""
-    return [_to_state(run) for run in runs.list_runs(team_id, limit)]
+    """The team's most recent imports, newest first, without each step's items. A run can hold hundreds of items per
+    step, which makes the list too large for an MCP client to read. `get_provider_import_run` returns them."""
+    return [_to_state(run, with_items=False) for run in runs.list_runs(team_id, limit)]
 
 
 def get_provider_import_run(team_id: int, run_id: UUID) -> ProviderImportRunState | None:
@@ -130,26 +277,101 @@ def _rejection_message(error: Exception) -> str:
     return str(error)
 
 
-def _to_state(run: ProviderImportRun) -> ProviderImportRunState:
-    labels = {spec.key: spec.label for spec in get_provider(run.provider).steps}
+def _rejection_reason(error: Exception) -> RejectionReason:
+    if isinstance(error, UnknownImportProvider):
+        return "unknown_provider"
+    if isinstance(error, (runs.InvalidImportSteps, UnknownImportStep)):
+        return "invalid_steps"
+    if isinstance(error, runs.InvalidImportSettings):
+        return "invalid_settings"
+    if isinstance(error, ImportCredentialsMissing):
+        return "missing_credentials"
+    return "invalid_credentials"
+
+
+def _to_state(run: ProviderImportRun, with_items: bool = True) -> ProviderImportRunState:
+    # After a rollback a run can name a provider this deploy lacks; its steps then show only their keys.
+    provider = PROVIDERS.get(run.provider)
+    specs = {spec.key: spec for spec in provider.steps} if provider else {}
     return ProviderImportRunState(
         id=run.id,
         provider=run.provider,
         status=run.status,
-        steps=tuple(_step_progress(step, labels.get(step, step), run.progress.get(step, {})) for step in run.steps),
+        steps=tuple(
+            _step_progress(step, specs.get(step), run.progress.get(step, {}), run.progress, with_items)
+            for step in run.steps
+        ),
         created_at=run.created_at,
         started_at=run.started_at,
         finished_at=run.finished_at,
+        settings=run.settings,
     )
 
 
-def _step_progress(key: str, label: str, progress: dict[str, Any]) -> ImportStepProgress:
+def _step_progress(
+    key: str,
+    spec: ImportStepSpec | None,
+    progress: dict[str, Any],
+    run_progress: Mapping[str, dict[str, Any]],
+    with_items: bool = True,
+) -> ImportStepProgress:
+    counts = progress.get("counts", {})
+    estimate = _estimate(spec, progress, run_progress)
+    stored_items = progress.get("items", [])
+    items = stored_items if with_items else []
     return ImportStepProgress(
         key=key,
-        label=label,
+        label=spec.label if spec else key,
         status=progress.get("status", ImportStepStatus.PENDING.value),
         processed=progress.get("processed", 0),
         imported=progress.get("imported", 0),
         warnings=tuple(progress.get("warnings", [])),
         last_error=progress.get("last_error"),
+        counts=tuple(
+            ImportStepCount(key=count_key, label=label, value=counts[count_key])
+            for count_key, label in (spec.count_labels if spec else ())
+            if counts.get(count_key)
+        ),
+        items=tuple(
+            ImportStepItem(
+                label=item["label"], status=item["status"], url=item.get("url"), notes=tuple(item.get("notes", []))
+            )
+            for item in items
+        ),
+        warnings_omitted=progress.get("warnings_omitted", 0),
+        items_omitted=progress.get("items_omitted", 0) + len(stored_items) - len(items),
+        total=estimate.total,
+        seconds_left=estimate.seconds_left,
+        skipped=progress.get("skipped", False),
     )
+
+
+@frozen
+class _Estimate:
+    total: int | None = None
+    seconds_left: int | None = None
+
+
+def _estimate(
+    spec: ImportStepSpec | None, progress: Mapping[str, Any], run_progress: Mapping[str, dict[str, Any]]
+) -> _Estimate:
+    if spec is None or progress.get("status") != ImportStepStatus.RUNNING.value or progress.get("continued"):
+        return _Estimate()
+    totals = [
+        source["processed"]
+        for step in spec.total_from
+        if (source := run_progress.get(step, {})).get("status") == ImportStepStatus.COMPLETED.value
+        and not source.get("continued")
+    ]
+    processed = progress.get("processed", 0)
+    # Contacts added since the earlier step can take the count past it, and then the total says nothing.
+    if not totals or processed >= max(totals):
+        return _Estimate()
+    total = max(totals)
+    since = progress.get("reading_since") or {}
+    started_at = parse_datetime(since["at"]) if isinstance(since.get("at"), str) else None
+    read = processed - since.get("processed", processed)
+    elapsed = (timezone.now() - started_at).total_seconds() if started_at else 0
+    if read <= 0 or elapsed <= 0:
+        return _Estimate(total=total)
+    return _Estimate(total=total, seconds_left=round((total - processed) * elapsed / read))

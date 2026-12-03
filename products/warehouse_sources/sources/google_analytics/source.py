@@ -6,6 +6,8 @@ from google.auth.exceptions import RefreshError
 
 from products.warehouse_sources.sources.google_analytics._config import GoogleAnalyticsSourceConfig
 from products.warehouse_sources.sources.google_analytics.google_analytics import (
+    QUOTA_EXHAUSTED_ERROR_PREFIX,
+    SERVER_ERROR_PREFIX,
     GoogleAnalyticsResumeConfig,
     get_property_metadata,
     google_analytics_session,
@@ -52,6 +54,15 @@ _PROPERTY_METADATA_ERROR = (
     "PostHog couldn't reach Google Analytics to read your property. Wait a few minutes, then try again."
 )
 
+_QUOTA_EXHAUSTED_MESSAGE = (
+    "Your Google Analytics property ran out of API quota before this sync finished. Lower 'Days of history "
+    "to sync initially', or use fewer dimensions in your custom reports."
+)
+_SERVER_ERROR_MESSAGE = (
+    "Google Analytics was temporarily unavailable, so this sync couldn't finish. This is on Google's side, "
+    "and the next sync runs on schedule."
+)
+
 # Google answers the metadata probe with 403 both when the account can't read the property (or the
 # property doesn't exist) and when the user unticked the Analytics scope on the consent screen. Only
 # a 401 means the token itself is bad, so reconnecting is the fix for the scope and 401 cases only.
@@ -60,7 +71,7 @@ _CREDENTIALS_REJECTED_ERROR = (
 )
 _PROPERTY_ACCESS_ERROR = (
     "Your connected Google account can't read this Google Analytics property. Check the property ID, "
-    "or reconnect with an account that has access to it."
+    "or reconnect and choose the Google account that has access to it."
 )
 _MISSING_SCOPE_ERROR = (
     "Your Google connection doesn't include Google Analytics access. Reconnect your Google account "
@@ -205,6 +216,11 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             # `session.post()` before any HTTP status is available to match on, so match Google's
             # stable OAuth error code instead.
             "invalid_grant": "Your Google Analytics connection has expired or been revoked. Please reconnect your account.",
+            # google.auth.exceptions.RefreshError raised when the user's Google Workspace admin has
+            # restricted third-party API access for this app (org policy / app not approved).
+            # Retrying cannot recover because an admin must grant access before the user reconnects.
+            # Same error code and non-retryable classification as the `google_ads` source.
+            "access_not_configured": "Your Google Workspace administrator has restricted API access for this app. Ask your admin to approve it, then reconnect your Google Analytics account.",
             # A custom report was removed or renamed in the source settings while its table was still
             # enabled. Schema discovery disables that table only on its next run, so until then every
             # sync of it fails identically.
@@ -246,6 +262,14 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
             # (see `_is_retryable_server_error`); if it's still 409 once that budget is spent, the
             # conflict is still clearing on Google's end, so let Temporal retry the activity too.
             "409 Client Error",
+        }
+
+    def get_retry_exhausted_errors(self) -> dict[str, str]:
+        # Both raise sites name the property id, the HTTP status and a `(retryable)` tag, which is
+        # what the job stored once Temporal's retries ran out too.
+        return {
+            QUOTA_EXHAUSTED_ERROR_PREFIX: _QUOTA_EXHAUSTED_MESSAGE,
+            SERVER_ERROR_PREFIX: _SERVER_ERROR_MESSAGE,
         }
 
     def get_schemas(
@@ -309,7 +333,7 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
 
         property_id = normalize_property_id(config.property_id)
         if not property_id.isdigit():
-            # Name the two IDs users most often paste by mistake — both are non-numeric and
+            # Name the IDs users most often paste by mistake — they are non-numeric and
             # look plausible, so the generic "use a numeric ID" hint leaves them hunting.
             upper_id = property_id.upper()
             if upper_id.startswith("G-"):
@@ -318,6 +342,12 @@ class GoogleAnalyticsSource(ResumableSource[GoogleAnalyticsSourceConfig, GoogleA
                     f"'{config.property_id}' looks like a Measurement ID (from your GA4 data stream / "
                     "website tag), not a property ID. Use the numeric property ID from Google Analytics "
                     "Admin → Property settings → Property details (e.g. '123456789').",
+                )
+            if upper_id.startswith("GTM-"):
+                return (
+                    False,
+                    "This is a Google Tag Manager container ID, not a GA4 property ID. Copy the numeric ID "
+                    "from Admin → Property settings → Property details in Google Analytics.",
                 )
             if upper_id.startswith("UA-"):
                 return (

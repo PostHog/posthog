@@ -54,6 +54,7 @@ On time-series charts the legend lists the user's series only, and hiding a seri
 - Long labels clip with an ellipsis only when they run out of available space. A vertical legend truncates at the column edge. A horizontal legend caps each row at an equal share of the line floored at 180px, because flexbox wraps before it shrinks and one long label would otherwise take a whole line. The full text is always in a native `title` tooltip.
 - When a legend shows, the layout root carries `data-legend-position` with the legend's side, so a host can keep its own edge controls off the legend.
 - `LegendItem.secondaryLabel` shows muted trailing text (a slope chart's per-series change).
+- `Series.legendTag` shows a small pill after the label, in the legend only (a comparison series' "Previous").
 
 ## Value table
 
@@ -65,7 +66,7 @@ A header click sorts by that column: values start highest first and names A to Z
 `table.defaultSort: { by, descending? }` sets the sort on mount, in the same direction a header click starts with unless `descending` says otherwise.
 `table.valueFormatter(value, item)` formats a cell; the time-series charts default it to the tick format of the series' own axis.
 A percent chart, and a secondary axis without a format, keep the plain number format, because legend values are raw.
-`BoxPlot` and `ScatterChart` take no `table`.
+`BoxPlot`, `ViolinPlot` and `ScatterChart` take no `table`.
 The summaries are computed only while the legend is shown.
 A left or right table legend gets more width than a list legend, up to 60% of the chart or 480px.
 On a chart narrower than 480px it moves below the plot (above for `left`), so the plot and the series names keep their room.

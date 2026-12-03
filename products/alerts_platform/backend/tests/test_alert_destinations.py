@@ -1,8 +1,10 @@
+from dataclasses import replace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.db import connection
 
@@ -25,10 +27,11 @@ from products.alerts_platform.backend.facade.contracts import (
     AlertEventKind,
     DestinationType,
     NewAlertDestination,
+    PlatformAlertKind,
     SourceDestination,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import PlatformAlertOwner
+from products.alerts_platform.backend.logic import source_configs
 from products.alerts_platform.backend.models import PlatformAlertConfiguration
 
 WEBHOOK_URL = "https://example.com/hooks/secret-path"
@@ -49,13 +52,12 @@ class TestAlertDestinations(BaseTest):
         super().setUp()
         self.configuration = self._configuration()
 
-    def _configuration(self, destinations_owner: str = PlatformAlertOwner.PLATFORM) -> PlatformAlertConfiguration:
+    def _configuration(self) -> PlatformAlertConfiguration:
         return PlatformAlertConfiguration.objects.for_team(self.team.id).create(
             team=self.team,
             name="API errors",
             source_kind=SourceKind.LOGS,
             check_interval_minutes=5,
-            destinations_owner=destinations_owner,
         )
 
     def _create(self, *destinations: NewAlertDestination, configuration: Any = None) -> Any:
@@ -120,6 +122,39 @@ class TestAlertDestinations(BaseTest):
         assert error.value.field == field
         assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == ()
 
+    def test_a_kind_without_incident_events_refuses_pagerduty_where_the_sources_other_kind_accepts_it(self) -> None:
+        threshold_spec = source_configs.spec(SourceKind.LOGS)
+        assert threshold_spec is not None
+        appearance = PlatformAlertConfiguration.objects.for_team(self.team.id).create(
+            team=self.team,
+            name="New patterns",
+            source_kind=SourceKind.LOGS,
+            alert_kind=PlatformAlertKind.APPEARANCE,
+            check_interval_minutes=1,
+        )
+        pagerduty = NewAlertDestination(
+            data={"type": DestinationType.PAGERDUTY, "pagerduty_routing_key": "fake-routing-key"},
+            event_kinds=FIRING,
+        )
+
+        def spec(source: SourceKind, alert_kind: str = PlatformAlertKind.THRESHOLD) -> Any:
+            if PlatformAlertKind(alert_kind) == PlatformAlertKind.APPEARANCE:
+                return replace(threshold_spec, incident_event_ids=None)
+            return threshold_spec
+
+        with patch("products.alerts_platform.backend.logic.source_configs.spec", side_effect=spec):
+            with pytest.raises(AlertDestinationValidationError) as error:
+                self._create(pagerduty, configuration=appearance)
+
+            assert error.value.field == "type"
+            assert list_alert_destinations(team_id=self.team.id, configuration_id=appearance.id) == ()
+
+            (webhook,) = self._create(NewAlertDestination(data=WEBHOOK, event_kinds=FIRING), configuration=appearance)
+            (threshold_pagerduty,) = self._create(pagerduty)
+
+        assert webhook.data == WEBHOOK
+        assert threshold_pagerduty.data["type"] == DestinationType.PAGERDUTY
+
     def test_subscribers_replace_only_the_destinations_that_name_users(self) -> None:
         addresses = cast(AlertDestinationData, {"type": DestinationType.EMAIL, "email_addresses": ["a@example.com"]})
         self._create(
@@ -155,15 +190,6 @@ class TestAlertDestinations(BaseTest):
             in_app_resource_type="insight",
             in_app_resource_id="abc123",
         )
-
-    def test_an_alert_whose_product_keeps_hog_functions_takes_rows_beside_them(self) -> None:
-        configuration = self._configuration(destinations_owner=PlatformAlertOwner.SOURCE)
-
-        self._create(NewAlertDestination(data=WEBHOOK, event_kinds=FIRING), configuration=configuration)
-
-        assert [d.data for d in list_alert_destinations(team_id=self.team.id, configuration_id=configuration.id)] == [
-            WEBHOOK
-        ]
 
     @parameterized.expand(
         [
@@ -221,7 +247,6 @@ class TestSourceDestinations(BaseTest):
             name="API errors",
             source_kind=SourceKind.LOGS,
             check_interval_minutes=5,
-            destinations_owner=PlatformAlertOwner.SOURCE,
             legacy_configuration_id=self.legacy_id,
         )
         self.groups: list[AlertDestinationGroup] = []
@@ -276,9 +301,19 @@ class TestSourceDestinations(BaseTest):
 
         assert list_alert_destinations(team_id=self.team.id, configuration_id=self.configuration.id) == ()
 
+    def test_a_row_behind_edited_hog_functions_does_not_block_its_old_address(self) -> None:
+        hog_function_ids = self._hog_functions(SLACK)
+        self._record(SLACK, hog_function_ids)
+        self.groups[0] = AlertDestinationGroup(hog_function_ids=hog_function_ids, data=EDITED_SLACK, fully_enabled=True)
+
+        added = self._record(SLACK, ())
+
+        assert added.data == SLACK
+
     def test_the_list_keeps_groups_no_row_copies_and_rows_whose_hog_functions_are_gone(self) -> None:
         older = self._hog_functions(WEBHOOK)
-        orphan = self._record(SLACK, (uuid4(),))
+        retired = (uuid4(),)
+        orphan = self._record(SLACK, retired)
         set_subscriber_destinations(
             team_id=self.team.id,
             public_id=self.legacy_id,
@@ -290,7 +325,13 @@ class TestSourceDestinations(BaseTest):
 
         assert self._listed() == (
             SourceDestination(destination_id=None, hog_function_ids=older, data=WEBHOOK, enabled=True),
-            SourceDestination(destination_id=orphan.id, hog_function_ids=(), data=SLACK, enabled=True),
+            SourceDestination(
+                destination_id=orphan.id,
+                hog_function_ids=(),
+                data=SLACK,
+                enabled=True,
+                retired_hog_function_ids=retired,
+            ),
         )
 
     def test_a_delete_returns_only_the_hog_functions_of_rows_named_by_id(self) -> None:
@@ -314,19 +355,10 @@ class TestSourceDestinations(BaseTest):
 
         assert created.data == SLACK
 
-    @parameterized.expand(
-        [
-            ("no_platform_copy", PlatformAlertOwner.SOURCE, True),
-            ("platform_keeps_the_destinations", PlatformAlertOwner.PLATFORM, False),
-        ]
-    )
-    def test_no_row_is_written_beside_the_hog_functions(self, _name: str, owner: str, unknown_alert: bool) -> None:
-        self.configuration.destinations_owner = owner
-        self.configuration.save()
-
+    def test_no_row_is_written_for_an_alert_the_platform_does_not_have(self) -> None:
         created = record_source_destination(
             team_id=self.team.id,
-            public_id=uuid4() if unknown_alert else self.legacy_id,
+            public_id=uuid4(),
             data=SLACK,
             event_kinds=FIRING,
             hog_function_ids=(uuid4(),),
