@@ -896,8 +896,9 @@ class ClickHousePrinter(BasePrinter):
         finally:
             self._carried_document = previous
         picked_marker = f"tupleElement({_PICKED_ROW_ARGUMENT}, 1)"
+        # A nullable ordering argument makes the picked tuple nullable, and the document functions take no Nullable.
         picked_columns = [
-            f"tupleElement(tupleElement({_PICKED_ROW_ARGUMENT}, 2), {position})"
+            f"tupleElement(assumeNotNull(tupleElement({_PICKED_ROW_ARGUMENT}, 2)), {position})"
             for position in range(1, len(document.columns) + 1)
         ]
         # Masking wraps the rebuilt document only, because the pool UDF fails on the '' of a group with no picked row.
