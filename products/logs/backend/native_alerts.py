@@ -43,6 +43,12 @@ def native_alert_view(*, team_id: int, alert_id: UUID, lock: bool = False) -> Pl
     return _platform_view(team_id=team_id, alert_id=alert_id, lock=lock, rowless_only=True)
 
 
+def locked_alert_view(*, team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView | None:
+    """The configuration the platform keeps for the alert, with or without a logs row, locked. Call it inside a
+    transaction."""
+    return _platform_view(team_id=team_id, alert_id=alert_id, lock=True, rowless_only=False)
+
+
 def _platform_view(
     *, team_id: int, alert_id: UUID, lock: bool, rowless_only: bool
 ) -> PlatformAlertConfigurationView | None:
