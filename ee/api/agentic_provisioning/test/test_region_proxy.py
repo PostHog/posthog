@@ -19,7 +19,12 @@ from ee.api.agentic_provisioning.region_proxy import (
     _should_proxy_body_region,
     _should_proxy_token_lookup,
 )
-from ee.api.agentic_provisioning.test.base import ProvisioningTestBase, RunsCodeWhenLoaded, planted_redis_value
+from ee.api.agentic_provisioning.test.base import (
+    ProvisioningTestBase,
+    RunsCodeWhenLoaded,
+    UnreachableCache,
+    planted_redis_value,
+)
 from ee.api.agentic_provisioning.throttling import RegionProxyThrottle
 
 factory = APIRequestFactory()
@@ -289,6 +294,14 @@ class TestBearerLookupDecoratorCoverage(ProvisioningTestBase):
         with planted_redis_value(memo_key, RunsCodeWhenLoaded()) as runs:
             self._get_with_bearer(f"/api/agentic/provisioning/resources/{self.team.id}", token=token)
         assert runs == []
+
+    @override_settings(CLOUD_DEPLOYMENT="US")
+    @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")
+    def test_memo_outage_falls_back_to_the_db_for_a_local_bearer(self, mock_proxy):
+        with patch("ee.api.agentic_provisioning.region_proxy.provisioning_memo_cache", UnreachableCache()):
+            res = self._get_with_bearer(f"/api/agentic/provisioning/resources/{self.team.id}", token=self._local_token)
+        assert res.status_code == 200
+        assert not mock_proxy.called
 
     @override_settings(CLOUD_DEPLOYMENT="US")
     @patch("ee.api.agentic_provisioning.region_proxy._proxy_to_region")

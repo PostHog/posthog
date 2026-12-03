@@ -107,7 +107,7 @@ _QUERY_TOKEN = re.compile(rf"((?:\?|&|%3F|%26)token(?:=|%3D)){_URL_VALUE}", re.I
 # The views decode percent escapes in parameter names and values, so the whole query and fragment go.
 _PROVISIONING_LOGIN_QUERY = re.compile(
     rf"({_URL_SEPARATOR}(?:agentic|api{_URL_SEPARATOR}partners{_URL_SEPARATOR}stripe){_URL_SEPARATOR}login"
-    rf"{_URL_SEPARATOR}?)(?:\?|%3F)[^\s\"'<>]*",
+    rf"{_URL_SEPARATOR}?)(?:\?|%3F)[^\s<>]*",
     re.IGNORECASE,
 )
 

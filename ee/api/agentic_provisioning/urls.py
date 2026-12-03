@@ -6,7 +6,7 @@ access token, never a session cookie). The consent and login routes are
 browser-facing and keep CSRF protection.
 """
 
-from django.urls import path
+from django.urls import path, re_path
 from django.views.decorators.csrf import csrf_exempt
 
 from ee.api.agentic_provisioning import views
@@ -60,5 +60,6 @@ urlpatterns = [
     path("api/agentic/authorize", views.agentic_authorize, name="agentic_authorize"),
     path("api/agentic/authorize/pending/", views.AuthorizePendingView.as_view(), name="agentic_authorize_pending"),
     path("api/agentic/authorize/confirm/", views.AuthorizeConfirmView.as_view(), name="agentic_authorize_confirm"),
-    path("agentic/login", views.agentic_login, name="agentic_login"),
+    # APPEND_SLASH is off, so a link that gains a trailing slash would otherwise render the app with the token unspent.
+    re_path(r"^agentic/login/?$", views.agentic_login, name="agentic_login"),
 ]
