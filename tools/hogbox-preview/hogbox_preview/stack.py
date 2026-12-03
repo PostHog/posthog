@@ -234,7 +234,7 @@ class PostHogPreviewStack:
         "ingestion-heatmaps-consumer",
         "ingestion-clientwarnings-consumer",
     ]
-    # A checkout that predates the split defines one combined service and writes persons to Postgres.
+    # A checkout that predates the ingestion split defines this service, which the published Node image cannot start.
     COMBINED_INGESTION_SERVICE = "ingestion-general"
     SELF_CAPTURE_SERVICES = ["capture", "feature-flags", "property-defs-rs"]
     CHANGELOG_SEED = (
@@ -321,7 +321,7 @@ class PostHogPreviewStack:
         # pinned image — the build path bakes the code in, so no mount needed).
         self.mount = mount
         self.repo_dir = repo_dir or self.REPO_DIR
-        self._combined_ingestion: bool | None = None
+        self._split_ingestion_checked = False
         self.seed_demo_data = seed_demo_data
         # reset_db wipes pg + clickhouse before migrating, so the DB is migrated
         # fresh against the built code rather than inheriting a snapshot's
@@ -789,40 +789,39 @@ class PostHogPreviewStack:
             *self._ingestion_stack(),
         ]
 
-    def _has_combined_ingestion(self) -> bool:
-        if self._combined_ingestion is None:
-            result = self.backend.exec(
-                f"grep -c '^    {self.COMBINED_INGESTION_SERVICE}:' {self.repo_dir}/docker-compose.base.yml",
-                timeout=60,
+    def _require_split_ingestion(self) -> None:
+        if self._split_ingestion_checked:
+            return
+        result = self.backend.exec(
+            f"grep -c '^    {self.COMBINED_INGESTION_SERVICE}:' {self.repo_dir}/docker-compose.base.yml",
+            timeout=60,
+        )
+        count = result.stdout.strip()
+        if not count.isdigit():
+            raise RuntimeError(f"could not read the checkout's docker-compose.base.yml: {result.stderr.strip()}")
+        if int(count) > 0:
+            raise RuntimeError(
+                "This branch predates the ingestion split (#146058). Merge master into it to build a preview."
             )
-            count = result.stdout.strip()
-            if not count.isdigit():
-                raise RuntimeError(f"could not read the checkout's docker-compose.base.yml: {result.stderr.strip()}")
-            self._combined_ingestion = int(count) > 0
-        return self._combined_ingestion
+        self._split_ingestion_checked = True
 
     def _ingestion_service_names(self) -> list[str]:
-        if self._has_combined_ingestion():
-            return [self.COMBINED_INGESTION_SERVICE]
+        self._require_split_ingestion()
         return [*self.PERSONHOG_LEADER_SERVICES, *self.INGESTION_PROCESSORS, *self.INGESTION_CONSUMERS, "ingestion-ai"]
 
     def _ingestion_scrape_targets(self) -> list[str]:
-        if self._has_combined_ingestion():
-            return [self.COMBINED_INGESTION_SERVICE]
+        self._require_split_ingestion()
         return [*self.INGESTION_PROCESSORS, "ingestion-ai"]
 
     def _leader_write_path_env(self) -> list[str]:
         # Ingestion writes persons through the PersonHog leader, so Django's person deletes go through it too.
-        if self._has_combined_ingestion():
-            return []
         return [
             "      - PERSONHOG_WRITE_PATH=leader",
             "      - PERSONHOG_LIFECYCLE_ADDR=personhog-router-leader:50054",
         ]
 
     def _ingestion_stack(self) -> list[str]:
-        if self._has_combined_ingestion():
-            return self._node_ingestion_service(self.COMBINED_INGESTION_SERVICE)
+        self._require_split_ingestion()
         return [*self._personhog_leader_services(), *self._ingestion_services()]
 
     def _node_ingestion_service(self, service: str) -> list[str]:

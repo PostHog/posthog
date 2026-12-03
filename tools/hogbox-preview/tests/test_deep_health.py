@@ -139,23 +139,18 @@ class OverridePersonhogParityTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "No such file or directory"):
             stack.write_override()
 
-    def test_checkout_with_combined_ingestion_keeps_it(self):
-        backend = _RecordingBackend(combined_ingestion=True)
-        stack = PostHogPreviewStack(backend)
-        stack.write_override()
-        stack.up_web()
-        override = backend.files[f"{stack.repo_dir}/{stack.OVERRIDE}"]
-        started = backend.long_runs[-1].split("up -d --no-build ", 1)[1].split()
-        collector = backend.files[f"{stack.repo_dir}/{stack.OTEL_COLLECTOR_CONFIG}"]
-
-        self.assertIn("\n  ingestion-general:\n", override)
-        self.assertIn("ingestion-general", started)
-        self.assertIn("targets: ['ingestion-general:6738']", collector)
-        self.assertNotIn("PERSONHOG_WRITE_PATH", override)
-        for service in INGESTION_AND_LEADER_STACK:
-            with self.subTest(service=service):
-                self.assertNotIn(f"\n  {service}:\n", override)
-                self.assertNotIn(service, started)
+    def test_checkout_that_predates_the_ingestion_split_is_refused(self):
+        entry_points = {
+            "write_override": lambda stack: stack.write_override(),
+            "write_otel_collector_config": lambda stack: stack.write_otel_collector_config(),
+            "up_web": lambda stack: stack.up_web(),
+        }
+        for name, run in entry_points.items():
+            with self.subTest(entry_point=name):
+                backend = _RecordingBackend(combined_ingestion=True)
+                with self.assertRaisesRegex(RuntimeError, "predates the ingestion split.*Merge master"):
+                    run(PostHogPreviewStack(backend))
+                self.assertEqual(backend.long_runs, [])
 
     def test_collector_scrapes_the_split_ingestion_services(self):
         backend = _RecordingBackend()
@@ -341,6 +336,7 @@ class TemplateSyncTest(unittest.TestCase):
     def test_no_seed_bring_up_still_syncs_templates(self):
         backend = MagicMock()
         backend.web_url = "https://preview.example.com"
+        backend.exec.return_value = ExecResult(1, "0\n", "")
         preview = PostHogPreviewStack(backend, seed_demo_data=False)
         events: list[str] = []
         methods = (
