@@ -14259,8 +14259,6 @@ export interface SignalUserAutonomyConfigApi {
      * * `P3` - P3
      * * `P4` - P4 */
     slack_notification_min_priority?: AutonomyPriorityEnumApi | BlankEnumApi | null
-    /** Whether to send independent personal Slack bot direct messages for new self-driving inbox reports and their pull requests when this user maps to a Slack account. Messages update in place as report and pull request state changes. */
-    personal_slack_bot_notifications_enabled?: boolean
     /** Whether to add this user as a GitHub assignee on implementation pull requests for reports that suggest them as reviewer. Off by default. Assignment is additive, so turning it off never removes an assignee from a pull request that already has one. */
     github_assign_on_pull_request?: boolean
     /**
@@ -14295,8 +14293,6 @@ export interface SignalUserAutonomyConfigCreateApi {
      * * `P3` - P3
      * * `P4` - P4 */
     slack_notification_min_priority?: AutonomyPriorityEnumApi | null
-    /** Enable independent personal Slack bot direct messages for new self-driving inbox reports and their pull requests when this user maps to a Slack account. Messages update in place as status changes. */
-    personal_slack_bot_notifications_enabled?: boolean
     /** Add this user as a GitHub assignee on implementation pull requests for reports that suggest them as reviewer. Off by default. Turning it off stops future assignment and never removes an existing assignee. */
     github_assign_on_pull_request?: boolean
     /**

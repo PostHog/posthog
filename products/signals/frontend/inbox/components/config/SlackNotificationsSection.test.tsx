@@ -3,9 +3,6 @@ import '@testing-library/jest-dom'
 import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import type { IntegrationType } from '~/types'
@@ -149,33 +146,5 @@ describe('SlackNotificationsSection', () => {
         await userEvent.click(toggle)
 
         expect(await screen.findByText(DM_SAVED)).toBeInTheDocument()
-    })
-
-    it('hides personal bot notifications when the feature flag is off', async () => {
-        render(<SlackNotificationsSection />)
-
-        expect(await screen.findByLabelText('Enable Slack notifications')).toBeInTheDocument()
-        expect(screen.queryByLabelText('Enable personal Slack bot notifications')).not.toBeInTheDocument()
-    })
-
-    it('toggles personal bot notifications independently when the feature flag is on', async () => {
-        featureFlagLogic.mount()
-        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.SIGNALS_PERSONAL_SLACK_NOTIFICATIONS], {
-            [FEATURE_FLAGS.SIGNALS_PERSONAL_SLACK_NOTIFICATIONS]: true,
-        })
-        autonomyConfig = {
-            slack_notification_integration_id: 1,
-            slack_notification_channel: 'C0123ABC456|#alerts',
-            personal_slack_bot_notifications_enabled: false,
-        }
-
-        render(<SlackNotificationsSection />)
-        const toggle = await screen.findByLabelText('Enable personal Slack bot notifications')
-        expect(toggle).not.toBeChecked()
-
-        await userEvent.click(toggle)
-
-        await waitFor(() => expect(toggle).toBeChecked())
-        expect(saves).toEqual([{ personal_slack_bot_notifications_enabled: true }])
     })
 })

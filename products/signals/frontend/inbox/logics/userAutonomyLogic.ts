@@ -89,7 +89,6 @@ export interface userAutonomyLogicValues {
     autostartPriorityUpdating: boolean
     githubAssignUpdating: boolean
     openPullRequestReadyUpdating: boolean
-    personalSlackBotNotificationsUpdating: boolean
     slackNotificationsSaving: boolean
     slackPickersExpanded: boolean
 }
@@ -120,9 +119,6 @@ export interface userAutonomyLogicActions {
     openPullRequestReadySettled: () => {
         value: true
     }
-    personalSlackBotNotificationsSettled: () => {
-        value: true
-    }
     setAutostartPriority: (priority: SignalReportPriority | null) => {
         priority: SignalReportPriority | null
     }
@@ -131,9 +127,6 @@ export interface userAutonomyLogicActions {
     }
     setOpenPullRequestReady: (ready: boolean | null) => {
         ready: boolean | null
-    }
-    setPersonalSlackBotNotificationsEnabled: (enabled: boolean) => {
-        enabled: boolean
     }
     setSlackPickersExpanded: (expanded: boolean) => {
         expanded: boolean
@@ -180,10 +173,6 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
         setOpenPullRequestReady: (ready: boolean | null) => ({ ready }),
         // Fires when the ready-for-review POST settles, releasing that control's save guard.
         openPullRequestReadySettled: true,
-        // Opt in to independent personal Slack bot DM notifications that update in place.
-        setPersonalSlackBotNotificationsEnabled: (enabled: boolean) => ({ enabled }),
-        // Fires when the personal Slack bot toggle POST settles, releasing its save guard.
-        personalSlackBotNotificationsSettled: true,
         // Ephemeral view state: whether the workspace/channel pickers are revealed. Lets a user
         // with multiple workspaces (and nothing saved yet) open the pickers to pick one.
         setSlackPickersExpanded: (expanded: boolean) => ({ expanded }),
@@ -222,10 +211,6 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
                 ...(state ?? { autostart_priority: null }),
                 github_open_pull_request_ready: ready,
             }),
-            setPersonalSlackBotNotificationsEnabled: (state, { enabled }) => ({
-                ...(state ?? { autostart_priority: null }),
-                personal_slack_bot_notifications_enabled: enabled,
-            }),
             updateSlackNotifications: (state, { updates }) => ({
                 ...(state ?? { autostart_priority: null }),
                 ...('integrationId' in updates
@@ -260,13 +245,6 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
             {
                 setOpenPullRequestReady: () => true,
                 openPullRequestReadySettled: () => false,
-            },
-        ],
-        personalSlackBotNotificationsUpdating: [
-            false,
-            {
-                setPersonalSlackBotNotificationsEnabled: () => true,
-                personalSlackBotNotificationsSettled: () => false,
             },
         ],
         // Covers the POST itself, which `autonomyConfigLoading` only reflects once it resolves.
@@ -333,27 +311,6 @@ export const userAutonomyLogic = kea<userAutonomyLogicType>([
                 captureInboxSettingsChanged({
                     setting: 'github_open_pull_request_ready',
                     newValue: ready,
-                    success,
-                    scope: 'user',
-                })
-                actions.loadAutonomyConfig()
-            }
-        },
-        setPersonalSlackBotNotificationsEnabled: async ({ enabled }) => {
-            let success = true
-            try {
-                const config = await usersSignalAutonomyCreate('@me', {
-                    personal_slack_bot_notifications_enabled: enabled,
-                })
-                actions.loadAutonomyConfigSuccess(config)
-            } catch (error: any) {
-                success = false
-                lemonToast.error(apiErrorMessage(error, 'Failed to update personal Slack bot notification setting'))
-            } finally {
-                actions.personalSlackBotNotificationsSettled()
-                captureInboxSettingsChanged({
-                    setting: 'personal_slack_bot_notifications_enabled',
-                    newValue: enabled,
                     success,
                     scope: 'user',
                 })

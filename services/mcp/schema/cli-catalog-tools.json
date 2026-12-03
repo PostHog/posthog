@@ -27927,10 +27927,6 @@
                     "key": "slack_notification_min_priority"
                 },
                 {
-                    "param": "personal_slack_bot_notifications_enabled",
-                    "key": "personal_slack_bot_notifications_enabled"
-                },
-                {
                     "param": "github_assign_on_pull_request",
                     "key": "github_assign_on_pull_request"
                 },

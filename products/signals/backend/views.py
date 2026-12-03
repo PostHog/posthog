@@ -8539,9 +8539,8 @@ class SignalUserAutonomyConfigView(APIView):
     @extend_schema(
         request=SignalUserAutonomyConfigCreateSerializer, responses={200: SignalUserAutonomyConfigSerializer}
     )
-    def post(self, request: Request, user_id: str | int, **kwargs: object) -> Response:
+    def post(self, request, user_id, **kwargs):
         user = self._resolve_user(request, user_id)
-        request_team_id = request.user.current_team_id if isinstance(request.user, User) else None
         serializer = SignalUserAutonomyConfigCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         validated = serializer.validated_data
@@ -8553,10 +8552,6 @@ class SignalUserAutonomyConfigView(APIView):
             defaults["autostart_priority"] = validated.get("autostart_priority")
         if "slack_notification_min_priority" in serializer.initial_data:
             defaults["slack_notification_min_priority"] = validated.get("slack_notification_min_priority")
-        if "personal_slack_bot_notifications_enabled" in serializer.initial_data:
-            defaults["personal_slack_bot_notifications_enabled"] = validated.get(
-                "personal_slack_bot_notifications_enabled", False
-            )
         if "github_assign_on_pull_request" in serializer.initial_data:
             defaults["github_assign_on_pull_request"] = validated.get("github_assign_on_pull_request", False)
         if "github_open_pull_request_ready" in serializer.initial_data:
@@ -8568,7 +8563,7 @@ class SignalUserAutonomyConfigView(APIView):
             integration_id = validated.get("slack_notification_integration_id")
             integration = None
             if integration_id is not None:
-                current_team_id = request_team_id
+                current_team_id = request.user.current_team_id
                 if current_team_id is None or current_team_id not in UserPermissions(user).team_ids_visible_for_user:
                     raise serializers.ValidationError(
                         {"slack_notification_integration_id": "Unknown Slack integration for this user."}
@@ -8604,7 +8599,7 @@ class SignalUserAutonomyConfigView(APIView):
             workspace = (
                 defaults["slack_notification_integration"]
                 if integration_in_request
-                else saved_notification_integration(user, request_team_id)
+                else saved_notification_integration(user, request.user.current_team_id)
             )
             if wants_direct_message:
                 defaults["slack_notification_channel"] = resolve_own_direct_message_target(user, workspace)

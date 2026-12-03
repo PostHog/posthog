@@ -13,7 +13,6 @@ import {
 } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { useIntegrationManagementRestriction } from 'lib/integrations/integrationPermissions'
 import { getGrantedScopes } from 'lib/integrations/integrationScopes'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
@@ -432,35 +431,8 @@ function PerUserNotificationCard({ integrations }: { integrations: IntegrationTy
     )
 }
 
-function PersonalBotNotificationsCard(): JSX.Element {
-    const { autonomyConfig, autonomyConfigLoading, personalSlackBotNotificationsUpdating } =
-        useValues(userAutonomyLogic)
-    const { setPersonalSlackBotNotificationsEnabled } = useActions(userAutonomyLogic)
-
-    return (
-        <div className={SLACK_CARD_CLASS_NAME}>
-            <div className="flex items-start justify-between gap-4">
-                <SlackCardHeader
-                    title="Personal bot notifications"
-                    description="Get a direct message from the PostHog Slack bot when a new report or pull request needs your review. Messages update in place as status changes. Requires a linked Slack account or matching email."
-                />
-                <LemonSwitch
-                    checked={!!autonomyConfig?.personal_slack_bot_notifications_enabled}
-                    onChange={setPersonalSlackBotNotificationsEnabled}
-                    disabled={
-                        personalSlackBotNotificationsUpdating || (autonomyConfigLoading && autonomyConfig === null)
-                    }
-                    aria-label="Enable personal Slack bot notifications"
-                    data-attr="inbox-personal-slack-bot-notifications-toggle"
-                />
-            </div>
-        </div>
-    )
-}
-
 /** Slack inbox notification settings: a team-wide channel plus per-user reviewer pings. */
 export function SlackNotificationsSection(): JSX.Element {
-    const personalBotNotificationsFlagEnabled = useFeatureFlag('SIGNALS_PERSONAL_SLACK_NOTIFICATIONS')
     useMountedLogic(integrationsLogic)
     useMountedLogic(userAutonomyLogic)
     // Mounted here (not just in TeamChannelCard) so the team config fetch runs in
@@ -481,7 +453,6 @@ export function SlackNotificationsSection(): JSX.Element {
         <div className="flex flex-col gap-3">
             <TeamChannelCard integrations={integrations} />
             <PerUserNotificationCard integrations={integrations} />
-            {personalBotNotificationsFlagEnabled && <PersonalBotNotificationsCard />}
         </div>
     )
 }

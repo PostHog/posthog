@@ -1,7 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-
 import { useStorybookMocks } from '~/mocks/browser'
 
 import type { SignalReportPriority } from '../../types'
@@ -31,7 +29,6 @@ interface CardsState {
     myMinPriority?: SignalReportPriority | null
     /** Personal notifications turned on with no target chosen yet. */
     awaitingTarget?: boolean
-    personalBotNotificationsEnabled?: boolean
 }
 
 function Cards({
@@ -42,7 +39,6 @@ function Cards({
     myTarget = null,
     myMinPriority = null,
     awaitingTarget = false,
-    personalBotNotificationsEnabled = false,
 }: CardsState): JSX.Element {
     const workspace = cannotLookUpMembers ? { ...WORKSPACE, config: { scope: 'chat:write,channels:read' } } : WORKSPACE
     let teamConfig = {
@@ -63,7 +59,6 @@ function Cards({
                 slack_notification_integration_id: myTarget || awaitingTarget ? WORKSPACE.id : null,
                 slack_notification_channel: myTarget,
                 slack_notification_min_priority: myMinPriority,
-                personal_slack_bot_notifications_enabled: personalBotNotificationsEnabled,
             },
         },
         post: {
@@ -124,12 +119,4 @@ export const PersonalChannel: Story = {
             myMinPriority="P1"
         />
     ),
-}
-
-export const PersonalBotNotifications: Story = {
-    parameters: {
-        featureFlags: [FEATURE_FLAGS.SIGNALS_PERSONAL_SLACK_NOTIFICATIONS],
-        testOptions: { snapshotBrowsers: [] },
-    },
-    render: () => <Cards personalBotNotificationsEnabled />,
 }
