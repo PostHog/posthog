@@ -1,4 +1,6 @@
 import gc
+import threading
+from collections.abc import Iterator
 from dataclasses import replace
 
 from posthog.test.base import APIBaseTest
@@ -6,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
 
+from asgiref.sync import sync_to_async
 from parameterized import parameterized
 from rest_framework import status
 
@@ -30,23 +33,34 @@ class TestAIBlobRouting(SimpleTestCase):
 
 
 class TestAIBlobStreamSlots(SimpleTestCase):
-    @parameterized.expand([("lock_free", False), ("lock_held", True)])
-    @override_settings(AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS=1)
-    def test_garbage_collected_slot_frees_its_reservation(self, _name: str, lock_held: bool) -> None:
-        slots = _StreamSlots()
-        slot = slots.try_reserve()
-        assert slot is not None
-        assert slots.try_reserve() is None
+    @parameterized.expand(
+        [
+            (f"{limit}_{lock}", per_process, per_project, lock_held)
+            for limit, per_process, per_project in (("process_limit", 1, 16), ("project_limit", 64, 1))
+            for lock, lock_held in (("lock_free", False), ("lock_held", True))
+        ]
+    )
+    def test_garbage_collected_slot_frees_its_reservation(
+        self, _name: str, per_process: int, per_project: int, lock_held: bool
+    ) -> None:
+        with override_settings(
+            AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS=per_process,
+            AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT=per_project,
+        ):
+            slots = _StreamSlots()
+            slot = slots.try_reserve(team_id=1)
+            assert slot is not None
+            assert slots.try_reserve(team_id=1) is None
 
-        if lock_held:
-            with slots.lock:
+            if lock_held:
+                with slots.lock:
+                    del slot
+                    gc.collect()
+            else:
                 del slot
                 gc.collect()
-        else:
-            del slot
-            gc.collect()
 
-        assert slots.try_reserve() is not None
+            assert slots.try_reserve(team_id=1) is not None
 
 
 def _stream(
@@ -217,6 +231,37 @@ class TestAIBlobEndpoint(APIBaseTest):
         await _read_body(streaming)
         assert (await self.async_client.get(self._url())).status_code == status.HTTP_200_OK
 
+    @override_settings(AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROJECT=1)
+    @patch_open_object
+    async def test_project_over_its_stream_limit_gets_503_while_another_project_streams(self, mock_open) -> None:
+        mock_open.side_effect = lambda *args, **kwargs: _stream("image/png")
+        other_team = await sync_to_async(self.create_team_with_organization)(self.organization)
+        await self.async_client.aforce_login(self.user)
+        streaming = await self.async_client.get(self._url())
+
+        rejected = await self.async_client.get(self._url())
+        other_project = await self.async_client.get(self._url(team_id=other_team.pk))
+
+        assert rejected.status_code == status.HTTP_503_SERVICE_UNAVAILABLE
+        assert rejected["Retry-After"] == "5"
+        assert other_project.status_code == status.HTTP_200_OK
+        await _read_body(streaming)
+        assert (await self.async_client.get(self._url())).status_code == status.HTTP_200_OK
+
+    @patch_open_object
+    async def test_chunks_are_read_on_the_blob_io_threads(self, mock_open) -> None:
+        reader_threads: list[str] = []
+
+        def chunks() -> Iterator[bytes]:
+            reader_threads.append(threading.current_thread().name)
+            yield b"png-bytes"
+
+        mock_open.return_value = replace(_stream("image/png"), chunks=chunks())
+        await self.async_client.aforce_login(self.user)
+
+        assert await _read_body(await self.async_client.get(self._url())) == b"png-bytes"
+        assert reader_threads and all(name.startswith("ai-blob-io") for name in reader_threads)
+
     @override_settings(AI_BLOB_MAX_CONCURRENT_STREAMS_PER_PROCESS=1)
     @patch_open_object
     def test_storage_failure_releases_the_stream_slot(self, mock_open) -> None:
@@ -318,12 +363,26 @@ class TestAIBlobEndpoint(APIBaseTest):
             ("wildcard", "*"),
         ]
     )
+    @patch_head_object
     @patch_open_object
-    def test_matching_if_none_match_is_304_without_storage(self, _name: str, header: str, mock_open) -> None:
+    def test_matching_if_none_match_is_304_without_opening_the_body(
+        self, _name: str, header: str, mock_open, mock_head
+    ) -> None:
+        mock_head.return_value = {"ContentType": "image/png", "ContentLength": 9}
         response = self.client.get(self._url(), HTTP_IF_NONE_MATCH=header)
         assert response.status_code == status.HTTP_304_NOT_MODIFIED
         assert response["ETag"] == f'"{HASH}"'
         assert response["Cache-Control"] == "private, max-age=86400, immutable"
+        _assert_bodiless_headers(response)
+        assert mock_head.call_count == 1
+        mock_open.assert_not_called()
+
+    @patch_head_object
+    @patch_open_object
+    def test_matching_if_none_match_on_a_deleted_blob_is_404(self, mock_open, mock_head) -> None:
+        mock_head.return_value = None
+        response = self.client.get(self._url(), HTTP_IF_NONE_MATCH=f'"{HASH}"')
+        assert response.status_code == status.HTTP_404_NOT_FOUND
         _assert_bodiless_headers(response)
         mock_open.assert_not_called()
 

@@ -4,6 +4,7 @@ import asyncio
 import threading
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator, Callable, Generator, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 
 from django.conf import settings
@@ -286,7 +287,9 @@ def _release_request_connections() -> None:
 
 # SyncIterableToAsync in ee/hogai/utils/asgi.py does the same job, but code outside ee/ must not
 # import from ee/, which is under a different license.
-async def iterate_in_thread(chunks: Iterator[bytes], *, close: Callable[[], None]) -> AsyncGenerator[bytes]:
+async def iterate_in_thread(
+    chunks: Iterator[bytes], *, close: Callable[[], None], executor: ThreadPoolExecutor | None = None
+) -> AsyncGenerator[bytes]:
     """Hand a synchronous byte iterator to the ASGI server one chunk at a time.
 
     Django consumes a synchronous iterator in full before an ASGI server sends anything -
@@ -297,6 +300,8 @@ async def iterate_in_thread(chunks: Iterator[bytes], *, close: Callable[[], None
 
     `close` also runs on a worker thread. A cancelled download can leave a worker inside `next()`,
     and closing a buffered reader waits for that read to end, which would block the event loop.
+
+    Both run on `executor` when given, else on the event loop's default executor.
     """
     iterator = iter(chunks)
 
@@ -305,12 +310,12 @@ async def iterate_in_thread(chunks: Iterator[bytes], *, close: Callable[[], None
 
     try:
         while True:
-            chunk = await sync_to_async(pull, thread_sensitive=False)()
+            chunk = await sync_to_async(pull, thread_sensitive=False, executor=executor)()
             if chunk is None:
                 return
             yield chunk
     finally:
-        await sync_to_async(close, thread_sensitive=False)()
+        await sync_to_async(close, thread_sensitive=False, executor=executor)()
 
 
 class ClosableAsyncStream:
@@ -322,14 +327,17 @@ class ClosableAsyncStream:
     before the first chunk. Both the generator and the response call `close`, so it is idempotent.
     """
 
-    def __init__(self, chunks: Iterator[bytes], *, close: Callable[[], None]) -> None:
+    def __init__(
+        self, chunks: Iterator[bytes], *, close: Callable[[], None], executor: ThreadPoolExecutor | None = None
+    ) -> None:
         self._chunks = chunks
         self._close = close
+        self._executor = executor
         self._closed = False
         self._lock = threading.Lock()
 
     def __aiter__(self) -> AsyncIterator[bytes]:
-        return iterate_in_thread(self._chunks, close=self.close)
+        return iterate_in_thread(self._chunks, close=self.close, executor=self._executor)
 
     def close(self) -> None:
         with self._lock:
