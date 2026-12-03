@@ -23,6 +23,7 @@ from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.shared_link_user import SharedLinkUser
 from posthog.synthetic_user import SyntheticUser
 
+from products.access_control.backend.facade.testing import set_member_property_access
 from products.product_analytics.backend.facade.models import Insight
 
 
@@ -1745,27 +1746,9 @@ class TestProductTableAccessLevels(BaseTest):
         )
 
     def test_a_restricted_submitter_records_their_hidden_properties(self) -> None:
-        from posthog.constants import AvailableFeature
-        from posthog.hogql_queries.query_runner import get_query_runner
-
-        from products.access_control.backend.models.property_access_control import PropertyAccessControl
-        from products.event_definitions.backend.models.property_definition import PropertyDefinition
-
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        secret = PropertyDefinition.objects.create(
-            team=self.team, name="secret_prop", property_type="String", type=PropertyDefinition.Type.EVENT
-        )
-        PropertyAccessControl.objects.create(
-            team=self.team,
-            property_definition=secret,
-            organization_member=self.organization_membership,
-            access_level="none",
-        )
+        set_member_property_access(team=self.team, membership=self.organization_membership, access="restricted")
         runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
         labels = runner.async_query_status_labels(self.user) or []
 
-        assert f"restricted-property:{PropertyDefinition.Type.EVENT.value}::secret_prop" in labels
+        assert "restricted-property:1::private_note" in labels
         assert "restricted-properties-recorded" in labels
