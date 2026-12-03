@@ -5727,6 +5727,23 @@ describe('CDP API', () => {
                     },
                 ],
                 [
+                    'the workflow is disabled and its claim lookup fails',
+                    400,
+                    'not_sendable',
+                    null,
+                    async () => {
+                        await hub.postgres.query(
+                            PostgresUse.COMMON_WRITE,
+                            `UPDATE posthog_hogflow SET status = 'draft' WHERE id = $1`,
+                            [hogFlow.id],
+                            'disable-workflow'
+                        )
+                        jest.spyOn(api['hogflowQueue'], 'findIdempotencyKeys').mockRejectedValue(
+                            new Error('connection refused')
+                        )
+                    },
+                ],
+                [
                     'the workflow is gone',
                     400,
                     'not_sendable',

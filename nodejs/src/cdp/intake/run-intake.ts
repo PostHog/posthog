@@ -17,7 +17,7 @@ export type Run = {
 export type Claim = { runId: string; fingerprint: string }
 
 export type Recalled =
-    | { status: 'absent' }
+    | { status: 'absent'; unconfirmed?: true }
     | {
           status: 'replayed' | 'mismatch'
           runId: string
@@ -75,7 +75,7 @@ const recalledOf = (
 export class RunIntake {
     constructor(private deps: RunIntakeDeps) {}
 
-    // The claim is left to the consumer. Never throws; a lookup that fails or runs late reads as absent.
+    // The claim is left to the consumer. Never throws; a lookup that fails or runs late reads as an unconfirmed absence.
     async recallWithin(claim: Claim, kind: RunKind, budgetMs: number = ASYNC_RECALL_BUDGET_MS): Promise<Recalled> {
         return (await this.recallAllWithin([claim], kind, budgetMs))[0]
     }
@@ -110,7 +110,7 @@ export class RunIntake {
             clearTimeout(timer)
         }
         recallFailSoftCounter.labels({ kind }).inc(claims.length)
-        return claims.map(() => ({ status: 'absent' }))
+        return claims.map(() => ({ status: 'absent', unconfirmed: true }))
     }
 
     async produce(run: Run, settlement?: PublishSettlement): Promise<Produced> {

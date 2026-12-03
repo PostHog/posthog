@@ -554,7 +554,7 @@ export class TransactionalSends {
             'transactional-email'
         )
         const messageIds = requests
-            .filter((_, i) => recalled[i].status === 'absent')
+            .filter((_, i) => recalled[i].status === 'absent' && !recalled[i].unconfirmed)
             .map((request) => {
                 const messageId = new UUIDT().toString()
                 this.deps.emailStatus.queueRefusedSend({
