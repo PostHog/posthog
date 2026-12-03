@@ -249,6 +249,8 @@ jobs:
                       stamphog:
                         - 'tools/pr-approval-agent/**'
                         - 'products/stamphog/packages/pr-approval-agent/**'
+                        # Its pytest_configure adds --ignore entries that apply to the engine's tests.
+                        - 'products/conftest.py'
                         - '.stamphog/**'
                         - '**/AGENT_APPROVALS.md'
                         # The ownership gate runs the real resolver
@@ -289,6 +291,8 @@ jobs:
                         - 'uv.lock'
                         - 'pytest.ini'
                         - 'conftest.py'
+                        # Its pytest_configure adds --ignore entries that apply to the vendor tests.
+                        - 'products/conftest.py'
                         - hoglint.toml
                         - hoglint.ledger
                         - hoglint.exceptions.toml

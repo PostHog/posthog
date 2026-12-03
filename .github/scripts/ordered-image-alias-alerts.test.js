@@ -12,6 +12,7 @@ const CREDENTIALS = 'Credentials Service Container Image CD'
 const LLM_ANALYTICS = 'LLM Analytics Container Image CD'
 const MCP = 'MCP Container Image CD'
 const AGENT_PROXY = 'Agent Proxy Container Image CD'
+const AEO = 'AEO Container Image CD'
 const ALIAS = 'Publish ordered image alias'
 const CHANNELS = 'Publish eligible shared-image channels'
 
@@ -251,6 +252,16 @@ test('scopes the agent proxy consequence to services promoted by ordered tag', a
     assert.match(messages[0], /^Agent proxy \(Agent Proxy Container Image CD\) failed in 3/)
     assert.ok(messages[0].endsWith(
         'Ordered image alias publication did not complete cleanly for the agent proxy image. Services promoted by ordered tag may remain on their previous image. Check the linked run for the failure.'
+    ))
+})
+
+test('scopes the AEO consequence to workers promoted by ordered tag', async () => {
+    const run = (id) => entry(id, { [ALIAS]: 'failure' }, AEO)
+    const messages = await messagesFor(run(103), [run(102), run(101)])
+    assert.equal(messages.length, 1)
+    assert.match(messages[0], /^AEO \(AEO Container Image CD\) failed in 3/)
+    assert.ok(messages[0].endsWith(
+        'Ordered image alias publication did not complete cleanly for the AEO image. Workers promoted by ordered tag may remain on their previous image. Check the linked run for the failure.'
     ))
 })
 
@@ -565,6 +576,7 @@ test('the alert trigger and lane names match the publisher workflows', () => {
         'cd-llm-analytics-image.yml',
         'cd-mcp-image.yml',
         'cd-agent-proxy-image.yml',
+        'cd-aeo-image.yml',
     ].map(workflow)
     const trigger = workflow('ordered-image-alias-alerts.yml').on.workflow_run.workflows
     const names = publishers.map(({ name }) => name).sort()

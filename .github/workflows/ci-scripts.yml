@@ -12,6 +12,7 @@ on:
             - bin/find-affected-stories
             - bin/find-affected-stories.test.mjs
             - .github/workflows/cd-agent-proxy-image.yml
+            - .github/workflows/cd-aeo-image.yml
             - .github/workflows/cd-credentials-service-image.yml
             - .github/workflows/cd-llm-analytics-image.yml
             - .github/workflows/cd-mcp-image.yml

@@ -61,6 +61,14 @@ const LANES = {
                 'Ordered image alias publication did not complete cleanly for the agent proxy image. Services promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
         },
     ],
+    'AEO Container Image CD': [
+        {
+            job: ALIAS_JOB,
+            image: 'AEO',
+            consequence:
+                'Ordered image alias publication did not complete cleanly for the AEO image. Workers promoted by ordered tag may remain on their previous image. Check the linked run for the failure.',
+        },
+    ],
 }
 
 function laneConclusion(jobs, jobName) {

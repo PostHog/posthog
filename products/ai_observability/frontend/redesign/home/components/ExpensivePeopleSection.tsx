@@ -1,9 +1,14 @@
-import { LemonButton, LemonSkeleton, Link } from '@posthog/lemon-ui'
+import { Link } from '@posthog/lemon-ui'
 
 import { PersonDisplay } from 'products/persons/frontend/components/PersonDisplay'
 
 import type { PersonListItemApi } from '../../../generated/api.schemas'
+import { SetupState } from '../../shared/components/SetupState'
 import { formatCostUsd } from '../../shared/formatCost'
+import { HomeSection } from './HomeSection'
+import { HomeSectionMessage } from './HomeSectionMessage'
+import { HomeSectionRetry } from './HomeSectionRetry'
+import { HomeSectionSkeleton } from './HomeSectionSkeleton'
 
 export interface ExpensivePeopleSectionProps {
     /** Null while the people load, or after a failed read. */
@@ -20,9 +25,26 @@ export interface ExpensivePeopleSectionProps {
 
 const SKELETON_ROWS = 5
 
-function Message({ children }: { children: React.ReactNode }): JSX.Element {
-    return <div className="flex min-h-24 flex-col items-center justify-center gap-1 text-center">{children}</div>
+function examplePerson(email: string, cost: number): PersonListItemApi {
+    return {
+        id: email,
+        person: { distinctId: email, label: email },
+        anonymous: false,
+        sessionCount: 4,
+        traceCount: 12,
+        cost,
+        firstSeenInRange: '2026-01-01T00:00:00Z',
+        lastSeen: '2026-01-07T00:00:00Z',
+    }
 }
+
+const EXAMPLE_PEOPLE: PersonListItemApi[] = [
+    examplePerson('ada@example.com', 12.4),
+    examplePerson('grace@example.com', 9.85),
+    examplePerson('alan@example.com', 6.1),
+    examplePerson('katherine@example.com', 4.75),
+    examplePerson('linus@example.com', 3.2),
+]
 
 function PersonRow({
     person,
@@ -31,17 +53,12 @@ function PersonRow({
 }: {
     person: PersonListItemApi
     topCost: number
-    href: string
+    /** Null for an example row, which links nowhere and carries no data-attr. */
+    href: string | null
 }): JSX.Element {
     const share = person.cost !== null && topCost > 0 ? (person.cost / topCost) * 100 : 0
-    return (
-        <Link
-            to={href}
-            subtle
-            className="flex min-w-0 flex-col gap-1 rounded p-1 hover:bg-surface-secondary"
-            // pinned: data-attrs feed autocapture; dashboards and tests find the row by this value
-            data-attr="home-expensive-person"
-        >
+    const content = (
+        <>
             <div className="flex min-w-0 items-center justify-between gap-2">
                 <span className="ph-no-capture min-w-0 truncate" title={person.person.label}>
                     <PersonDisplay
@@ -61,11 +78,42 @@ function PersonRow({
                     <div
                         className="h-1 rounded bg-accent"
                         style={{ width: `${share}%` }}
-                        data-attr="home-expensive-person-bar"
+                        data-attr={href === null ? undefined : 'home-expensive-person-bar'}
                     />
                 ) : null}
             </div>
+        </>
+    )
+    if (href === null) {
+        return <div className="flex min-w-0 flex-col gap-1 p-1">{content}</div>
+    }
+    return (
+        <Link
+            to={href}
+            subtle
+            className="flex min-w-0 flex-col gap-1 rounded p-1 hover:bg-surface-secondary"
+            // pinned: data-attrs feed autocapture; dashboards and tests find the row by this value
+            data-attr="home-expensive-person"
+        >
+            {content}
         </Link>
+    )
+}
+
+function PeopleRows({
+    people,
+    href,
+}: {
+    people: PersonListItemApi[]
+    href: ((person: PersonListItemApi) => string) | null
+}): JSX.Element {
+    const topCost = Math.max(...people.map((person) => person.cost ?? 0))
+    return (
+        <div className="flex flex-col gap-1">
+            {people.map((person) => (
+                <PersonRow key={person.id} person={person} topCost={topCost} href={href ? href(person) : null} />
+            ))}
+        </div>
     )
 }
 
@@ -80,76 +128,49 @@ function Body({
 }: ExpensivePeopleSectionProps): JSX.Element {
     if (failed) {
         return (
-            <Message>
-                <span className="text-sm text-secondary">Could not load the people</span>
-                <LemonButton
-                    size="xsmall"
-                    type="secondary"
-                    onClick={onRetry}
-                    // pinned: data-attrs feed autocapture; tests find the retry by this value
-                    data-attr="home-expensive-people-retry"
-                >
-                    Retry
-                </LemonButton>
-            </Message>
+            <HomeSectionRetry
+                text="Could not load the people"
+                onRetry={onRetry}
+                // pinned: data-attrs feed autocapture; tests find the retry by this value
+                data-attr="home-expensive-people-retry"
+            />
         )
     }
     if (loading || people === null) {
-        return (
-            <div className="flex flex-col gap-3">
-                {Array.from({ length: SKELETON_ROWS }, (_, index) => (
-                    <LemonSkeleton key={index} className="h-6 w-full" />
-                ))}
-            </div>
-        )
+        return <HomeSectionSkeleton rows={SKELETON_ROWS} rowHeight="h-6" />
     }
     if (needsIdentification) {
         return (
-            <Message>
-                <span className="text-base font-semibold text-secondary">Not set up</span>
-                <Link
-                    to={docsUrl}
-                    target="_blank"
-                    className="text-xs"
+            <SetupState
+                title="See which users cost the most"
+                description="Identify your users to add up the cost of each person's traces."
+                primaryAction={{
+                    label: 'Identify your users',
+                    to: docsUrl,
+                    targetBlank: true,
                     // pinned: data-attrs feed autocapture; dashboards and tests find the setup link by this value
-                    data-attr="home-expensive-people-not-set-up"
-                >
-                    Identify your users
-                </Link>
-            </Message>
+                    'data-attr': 'home-expensive-people-not-set-up',
+                }}
+                example={<PeopleRows people={EXAMPLE_PEOPLE} href={null} />}
+            />
         )
     }
     if (people.length === 0) {
-        return (
-            <Message>
-                <span className="text-sm text-secondary">No people in this range</span>
-            </Message>
-        )
+        return <HomeSectionMessage text="No people in this range" />
     }
-    const topCost = Math.max(...people.map((person) => person.cost ?? 0))
-    return (
-        <div className="flex flex-col gap-1">
-            {people.map((person) => (
-                <PersonRow key={person.id} person={person} topCost={topCost} href={personHref(person)} />
-            ))}
-        </div>
-    )
+    return <PeopleRows people={people} href={personHref} />
 }
 
 export function ExpensivePeopleSection(props: ExpensivePeopleSectionProps): JSX.Element {
     return (
-        // pinned: data-attrs feed autocapture; dashboards and tests find the section by this value
-        <section
-            className="flex min-w-0 flex-col gap-3 rounded border bg-surface-primary p-3"
+        <HomeSection
+            title="Most expensive users"
+            viewAllHref={props.viewAllHref}
+            // pinned: data-attrs feed autocapture; dashboards and tests find the link and the section by these values
+            viewAllDataAttr="home-expensive-people-view-all"
             data-attr="home-section-expensive-users"
         >
-            <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
-                <h3 className="m-0 text-sm font-semibold">Most expensive users</h3>
-                <Link to={props.viewAllHref} subtle className="text-xs" data-attr="home-expensive-people-view-all">
-                    View all
-                </Link>
-            </div>
             <Body {...props} />
-        </section>
+        </HomeSection>
     )
 }

@@ -10,6 +10,7 @@ on:
             - LLM Analytics Container Image CD
             - MCP Container Image CD
             - Agent Proxy Container Image CD
+            - AEO Container Image CD
         types: [completed]
         branches: [master]
 

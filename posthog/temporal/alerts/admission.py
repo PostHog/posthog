@@ -5,6 +5,7 @@ from django.conf import settings
 import structlog
 
 from posthog import redis
+from posthog.dataclasses import frozen
 from posthog.temporal.alerts.retry_policy import alert_timeouts
 
 logger = structlog.get_logger(__name__)
@@ -32,6 +33,7 @@ local limit = tonumber(ARGV[2])
 local expires_at = tonumber(ARGV[3])
 redis.call('ZREMRANGEBYSCORE', key, '-inf', now)
 local free = limit - redis.call('ZCARD', key)
+local free_before = free
 local admitted = {}
 for i = 4, #ARGV do
     local alert_id = ARGV[i]
@@ -46,7 +48,7 @@ for i = 4, #ARGV do
         free = free - 1
     end
 end
-return admitted
+return {free_before, admitted}
 """
 
 # Temporal can retry an activity while the timed-out attempt is still running, and the scheduler can
@@ -103,12 +105,52 @@ def _decode(member: bytes | str) -> str:
     return member.decode() if isinstance(member, bytes) else member
 
 
+@frozen
+class PoolAdmission:
+    admitted: list[str]
+    # Negative when the limit was lowered below the slots already held.
+    free_slots_before: int
+
+
+def admit_into_pool(alert_ids: list[str], *, limit: int, expires_at: float, key: str = INFLIGHT_KEY) -> PoolAdmission:
+    """Admit candidates in order while the set has room, and report how much room it had first."""
+    free_before, admitted = redis.get_client().eval(_ADMIT_SCRIPT, 1, key, time.time(), limit, expires_at, *alert_ids)
+    return PoolAdmission(admitted=[_decode(member) for member in admitted], free_slots_before=int(free_before))
+
+
 def admit_evaluation_slots(
     alert_ids: list[str], *, limit: int, expires_at: float, key: str = INFLIGHT_KEY
 ) -> list[str]:
     """Admit candidates in order while the set has room and return the ids held under expires_at."""
-    admitted = redis.get_client().eval(_ADMIT_SCRIPT, 1, key, time.time(), limit, expires_at, *alert_ids)
-    return [_decode(member) for member in admitted]
+    return admit_into_pool(alert_ids, limit=limit, expires_at=expires_at, key=key).admitted
+
+
+_TURNED_AWAY_TTL_SECONDS = 10 * 60
+# Below the planning activity's timeout, so a stalled Redis costs the count rather than a retried plan
+# that already holds its admitted slots.
+_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS = 1.0
+
+
+def first_turned_away(alert_ids: list[str], *, tick: str, key: str = INFLIGHT_KEY) -> int:
+    """Mark the ids a pool turned away during one tick, and return how many were not marked yet.
+
+    A batch that finds the pool full polls it again every few seconds within the same tick, so a
+    counter fed by each poll counts one waiting check many times. `tick` names the tick, so the
+    same check counts again in the next one.
+    """
+    if not alert_ids:
+        return 0
+    marks = f"{key}:turned-away:{tick}"
+    client = redis.get_client(
+        socket_timeout=_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS,
+        socket_connect_timeout=_TURNED_AWAY_SOCKET_TIMEOUT_SECONDS,
+    )
+    # A set left without its expiry would never be removed, so both writes commit together.
+    pipeline = client.pipeline(transaction=True)
+    pipeline.sadd(marks, *alert_ids)
+    pipeline.expire(marks, _TURNED_AWAY_TTL_SECONDS)
+    added, _ = pipeline.execute()
+    return int(added)
 
 
 def hold_evaluation_slot(
