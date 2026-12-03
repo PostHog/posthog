@@ -16,9 +16,11 @@ logger = structlog.get_logger(__name__)
 
 _CACHE_KEY_PREFIX = "tasks:llm_gateway_models:v2"
 _LAST_GOOD_CACHE_KEY_PREFIX = "tasks:llm_gateway_models:last_good"
+_REFRESH_CLAIM_KEY_PREFIX = "tasks:llm_gateway_models:refreshing"
 _CACHE_TTL_SECONDS = 30 * 60
 _NEGATIVE_CACHE_TTL_SECONDS = 30
 _LAST_GOOD_TTL_SECONDS = 6 * 60 * 60
+_REFRESH_CLAIM_SECONDS = 10
 _FETCH_TIMEOUT_SECONDS = 3.0
 _TOKENS_PER_MTOK = 1_000_000
 
@@ -109,19 +111,29 @@ def _fetch(product: Product) -> tuple[GatewayModel, ...]:
     return tuple(_gateway_model(row) for row in page.data if getattr(row, "allowed", None) is not False)
 
 
+def _claims_refresh(product: Product) -> bool:
+    try:
+        return cache.add(f"{_REFRESH_CLAIM_KEY_PREFIX}:{product}", True, timeout=_REFRESH_CLAIM_SECONDS)
+    except Exception:
+        return True
+
+
 def list_gateway_models(product: Product) -> tuple[GatewayModel, ...]:
     cache_key = f"{_CACHE_KEY_PREFIX}:{product}"
     cached = _cached(cache_key)
     if cached is not None:
         return cached
 
+    last_good = _last_good(product)
+    if last_good and not _claims_refresh(product):
+        return last_good
+
     try:
         models = _fetch(product)
     except Exception:
         logger.exception("tasks_llm_gateway_models_fetch_failed", gateway_product=product)
-        fallback = _last_good(product)
-        _cache_quietly(cache_key, fallback, _NEGATIVE_CACHE_TTL_SECONDS)
-        return fallback
+        _cache_quietly(cache_key, last_good, _NEGATIVE_CACHE_TTL_SECONDS)
+        return last_good
 
     _cache_quietly(cache_key, models, _CACHE_TTL_SECONDS)
     if models:

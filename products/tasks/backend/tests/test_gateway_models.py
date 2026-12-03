@@ -18,6 +18,7 @@ _BUILD_CLIENT = "posthog.llm.gateway_client.build_openai_client"
 _PRODUCT: Final = "posthog_code"
 _FRESH_KEY = f"{gateway_models._CACHE_KEY_PREFIX}:{_PRODUCT}"
 _LAST_GOOD_KEY = f"{gateway_models._LAST_GOOD_CACHE_KEY_PREFIX}:{_PRODUCT}"
+_REFRESH_CLAIM_KEY = f"{gateway_models._REFRESH_CLAIM_KEY_PREFIX}:{_PRODUCT}"
 
 _BARE_ROW: dict[str, Any] = {"id": "gpt-6.2-sol", "canonical": "openai/gpt-6.2-sol", "owned_by": "openai"}
 
@@ -32,9 +33,9 @@ def _client(rows: list[dict[str, Any]]) -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def _empty_cache() -> Iterator[None]:
-    cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY])
+    cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY, _REFRESH_CLAIM_KEY])
     yield
-    cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY])
+    cache.delete_many([_FRESH_KEY, _LAST_GOOD_KEY, _REFRESH_CLAIM_KEY])
 
 
 @pytest.mark.parametrize(
@@ -129,6 +130,30 @@ def test_serves_the_last_listing_when_the_gateway_fails() -> None:
 
     with patch(_BUILD_CLIENT, autospec=True, side_effect=RuntimeError("gateway down")):
         assert list_gateway_models(_PRODUCT) == served
+
+
+def test_a_caller_arriving_during_a_refresh_is_served_the_last_listing() -> None:
+    with patch(_BUILD_CLIENT, return_value=_client([_BARE_ROW])):
+        last = list_gateway_models(_PRODUCT)
+    cache.delete(_FRESH_KEY)
+
+    refreshing = _client([{**_BARE_ROW, "id": "fetched-again"}])
+    fetch = refreshing.with_options.return_value.models.list
+    page = fetch.return_value
+    first_fetch = iter([True])
+    served_meanwhile: list[tuple[GatewayModel, ...]] = []
+
+    def answer_after_another_caller_arrives() -> SimpleNamespace:
+        if next(first_fetch, False):
+            served_meanwhile.append(list_gateway_models(_PRODUCT))
+        return page
+
+    fetch.side_effect = answer_after_another_caller_arrives
+    with patch(_BUILD_CLIENT, return_value=refreshing):
+        refreshed = list_gateway_models(_PRODUCT)
+
+    assert served_meanwhile == [last]
+    assert [model.id for model in refreshed] == ["fetched-again"]
 
 
 def test_serves_nothing_when_the_gateway_has_never_answered() -> None:
