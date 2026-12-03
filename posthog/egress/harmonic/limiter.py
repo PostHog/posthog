@@ -19,8 +19,11 @@ Importing this module registers the policy as a side effect — import it (direc
 ``consume_harmonic``/``acquire_harmonic``) before using the ``harmonic:account:default`` key.
 """
 
+from contextlib import suppress
+
 from django.conf import settings
 
+from posthog.egress.harmonic.observability import record_harmonic_admission_wait
 from posthog.egress.limiter.outbound import get_outbound_rate_limiter
 from posthog.egress.limiter.policies import Priority, RatePolicy, register_policy
 
@@ -68,3 +71,10 @@ def admission_interval_harmonic(priority: Priority = Priority.NORMAL) -> float:
     """Seconds between admissions that keep a steady caller inside this priority's share of the
     budget, from the policy alone. See OutboundRateLimiter.admission_interval_seconds."""
     return get_outbound_rate_limiter().admission_interval_seconds(HARMONIC_ACCOUNT_KEY, priority=priority)
+
+
+def record_admission_wait_harmonic(seconds: float, *, source: str, priority: Priority) -> None:
+    """Record how long a pacing caller waited before its request, time queued behind its own pacing
+    included. Never raises, so a metrics failure cannot fail the paced request."""
+    with suppress(Exception):
+        record_harmonic_admission_wait(seconds, source=source, priority=priority)

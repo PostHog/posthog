@@ -1,7 +1,6 @@
 import time
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 from typing import Any, Optional
 
 from django.conf import settings
@@ -9,8 +8,12 @@ from django.conf import settings
 import aiohttp
 
 from posthog.dataclasses import frozen
-from posthog.egress.harmonic.limiter import HARMONIC_WINDOW_SECONDS, admission_interval_harmonic, pace_seconds_harmonic
-from posthog.egress.harmonic.observability import record_harmonic_admission_wait
+from posthog.egress.harmonic.limiter import (
+    HARMONIC_WINDOW_SECONDS,
+    admission_interval_harmonic,
+    pace_seconds_harmonic,
+    record_admission_wait_harmonic,
+)
 from posthog.egress.harmonic.transport import HarmonicEgressBudgetExhausted, harmonic_request
 from posthog.egress.limiter.policies import Priority
 from posthog.exceptions_capture import capture_exception
@@ -361,8 +364,7 @@ class AsyncHarmonicClient:
                 if wait > 0:
                     await asyncio.sleep(wait)
                 total_wait = max(time.monotonic() - admission_started_at, wait)
-                with suppress(Exception):
-                    record_harmonic_admission_wait(total_wait, source=self.source, priority=self.priority)
+                record_admission_wait_harmonic(total_wait, source=self.source, priority=self.priority)
                 next_admission_at = (
                     time.monotonic() + admission_interval_harmonic(self.priority) / _ENRICH_BUDGET_FRACTION
                 )

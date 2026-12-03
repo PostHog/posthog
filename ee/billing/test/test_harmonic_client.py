@@ -475,7 +475,7 @@ async def test_enrich_companies_batch_keeps_lookup_when_wait_recording_fails() -
         patch(ASYNCIO_TO_THREAD, new=_fake_to_thread),
         patch(HARMONIC_REQUEST, new=AsyncMock(return_value=_found({"name": "a.com"}))),
         patch(
-            "ee.billing.salesforce_enrichment.harmonic_client.record_harmonic_admission_wait",
+            "posthog.egress.harmonic.limiter.record_harmonic_admission_wait",
             side_effect=RuntimeError("metric"),
         ),
     ):
@@ -589,7 +589,7 @@ async def test_enrich_companies_batch_fills_the_request_budget_while_responses_a
         patch(ASYNCIO_SLEEP, new=advance_clock),
         patch(ASYNCIO_TO_THREAD, new=_fake_to_thread),
         patch(HARMONIC_REQUEST, new=request),
-        patch("ee.billing.salesforce_enrichment.harmonic_client.record_harmonic_admission_wait") as wait_record,
+        patch("ee.billing.salesforce_enrichment.harmonic_client.record_admission_wait_harmonic") as wait_record,
     ):
         task = asyncio.create_task(client.enrich_companies_batch(domains))
         try:

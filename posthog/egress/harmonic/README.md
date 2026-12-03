@@ -36,7 +36,7 @@ Check a live response with the API key before you build a dashboard or tune the 
 Harmonic documents no reset header, so the domain declares no reset gauge.
 The counter is `harmonic_api_requests_total`.
 `harmonic_api_request_duration_seconds` measures the HTTP request through response headers after admission. It labels source, priority, endpoint, and response or exception outcome.
-`harmonic_api_admission_wait_seconds` measures the bulk client's pacing wait, including time queued behind its pacing lock. It labels source and priority.
+`harmonic_api_admission_wait_seconds` measures the bulk client's pacing wait, including time queued behind its pacing lock. It labels source and priority. A pacing caller records it through `record_admission_wait_harmonic` in `limiter.py`, next to the pacing helpers.
 Unknown sources and endpoints use an `other` label to keep the metric series bounded.
 
 ## Auth
