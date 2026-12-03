@@ -469,19 +469,30 @@ class TestIPRestrictionsMiddleware(APIBaseTest):
 class TestCsrfOnSessionRequests(APIBaseTest):
     @parameterized.expand(
         [
-            ("query_parameter", "/logout?personal_api_key=phx_example", {}),
-            ("authorization_header", "/logout", {"Authorization": "Bearer phx_example"}),
+            ("query_parameter", "query_string", False),
+            ("authorization_header", "authorization_header", False),
+            ("another_users_valid_key", "query_string", True),
         ]
     )
     def test_session_post_needs_a_csrf_token_with_an_api_key_value(
-        self, _name: str, path: str, headers: dict[str, str]
+        self, _name: str, source: str, valid_key: bool
     ) -> None:
+        key = "phx_example"
+        if valid_key:
+            other_user = User.objects.create_and_join(self.organization, "other-key-owner@posthog.com", "password")
+            key = generate_random_token_personal()
+            PersonalAPIKey.objects.create(label="Other user's key", user=other_user, secure_value=hash_key_value(key))
         client = DjangoClient(enforce_csrf_checks=True)
         client.force_login(self.user)
+        client.cookies[settings.CSRF_COOKIE_NAME] = "a" * 32
 
-        response = client.post(path, headers=headers)
+        if source == "query_string":
+            response = client.post(f"/logout?personal_api_key={key}")
+        else:
+            response = client.post("/logout", headers={"Authorization": f"Bearer {key}"})
 
         assert response.status_code == 403
+        assert b"CSRF verification failed" in response.content
         assert client.get("/api/users/@me/").status_code == 200
 
 
