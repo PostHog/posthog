@@ -570,6 +570,15 @@ def sync_execute(
         **core_settings,
         "log_comment": query_log_tags.to_json(),
     }
+    if return_insert_count:
+        # The local Distributed sink on older ClickHouse versions reports each row twice (ClickHouse/ClickHouse#106361).
+        settings.update(
+            prefer_localhost_replica=0,
+            async_insert=0,
+            distributed_foreground_insert=1,
+            parallel_distributed_insert_select=0,
+            skip_unavailable_shards=0,
+        )
     start_time = perf_counter()
     budgeted_query_info: Optional[Any] = None
 

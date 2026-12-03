@@ -23,6 +23,7 @@ from posthog.hogql.errors import ExposedHogQLError
 
 from posthog.api.monitoring import Feature
 from posthog.clickhouse import query_tagging
+from posthog.clickhouse.client.connection import ClickHouseInsertReceiptError
 from posthog.clickhouse.query_tagging import QueryTags, update_tags
 from posthog.errors import CH_TRANSIENT_ERRORS, CHQueryErrorQueryWasCancelled
 from posthog.exceptions_capture import capture_exception
@@ -69,8 +70,6 @@ from products.cohorts.backend.static_reconciliation import (
 )
 
 COHORT_RECALCULATION_MAX_RETRIES = 6
-COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS = 60
-COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS = 1800
 STATIC_POPULATION_MAX_RETRIES = 6
 STATIC_POPULATION_RETRY_BACKOFF_SECONDS = 60
 STATIC_POPULATION_RETRY_BACKOFF_MAX_SECONDS = 1800
@@ -101,6 +100,7 @@ STATIC_POPULATION_RETRYABLE_RPC_CODES = frozenset(
 # the shared tuple leaves it out.
 COHORT_RECALCULATION_TRANSIENT_ERRORS = (
     *CH_TRANSIENT_ERRORS,
+    ClickHouseInsertReceiptError,
     CHQueryErrorQueryWasCancelled,
     OperationalError,
     InterfaceError,
@@ -622,8 +622,8 @@ def _enqueue_single_cohort_calculation(cohort: Cohort, initiating_user: Optional
     queue=CeleryQueue.LONG_RUNNING.value,
     # Auto-retry for transient ClickHouse and Postgres errors with exponential backoff
     autoretry_for=COHORT_RECALCULATION_TRANSIENT_ERRORS,
-    retry_backoff=COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS,
-    retry_backoff_max=COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS,
+    retry_backoff=60,
+    retry_backoff_max=1800,
     max_retries=COHORT_RECALCULATION_MAX_RETRIES,
 )
 @skip_team_scope_audit
@@ -634,11 +634,18 @@ def calculate_cohort_ch(
         posthoganalytics.tag("feature", Feature.COHORT.value)
         posthoganalytics.tag("cohort_id", cohort_id)
 
+        retry_history = None
+        requested_version = pending_version
         try:
             cohort: Cohort = Cohort.objects.get(pk=cohort_id)
 
             # Skip calculation if this version is now obsolete (superseded by newer save)
-            if cohort.pending_version and pending_version < cohort.pending_version:
+            dynamic_retry = self.request.retries and not cohort.is_static
+            if dynamic_retry:
+                retry_history = cohort.claim_calculation_retry(requested_version)
+            if (dynamic_retry and retry_history is None) or (
+                not dynamic_retry and cohort.pending_version and pending_version < cohort.pending_version
+            ):
                 logger.info(
                     "cohort_calculation_skipped_obsolete",
                     cohort_id=cohort_id,
@@ -661,11 +668,9 @@ def calculate_cohort_ch(
                 tags.celery_task_id = self.request.id
             update_tags(tags)
 
-            if self.request.retries and not cohort.is_static:
-                next_version = cohort.claim_calculation_retry_version(pending_version)
-                if next_version is None:
-                    return
-                pending_version = next_version
+            if retry_history is not None:
+                assert cohort.pending_version is not None
+                pending_version = cohort.pending_version
         except Exception as err:
             # Recalculation never started - calculate_people_ch's own bookkeeping (which handles
             # is_calculating/errors_calculating for failures during recalculation) never ran either.
@@ -673,49 +678,20 @@ def calculate_cohort_ch(
             # stranded "in flight" until the hourly reset_stuck_cohorts job, which would then charge
             # it an errors_calculating increment for a recalculation that never actually ran.
             if _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)):
-                # pending_version guard extends _safe_reset_calculating_state with a null leg: never
-                # clear the flag out from under a newer calculation that superseded this one. A null
-                # pending_version means nothing newer is queued, so it clears too.
-                #
-                # errors_calculating and last_error_at are stamped alongside because they are the
-                # only brakes on re-enqueueing: last_error_at drives the exponential backoff and
-                # errors_calculating drives the MAX_ERRORS_CALCULATING cutoff. Clearing
-                # is_calculating without them would make a cohort failing here eligible again every
-                # cycle, forever. A later successful run resets both in calculate_people_ch.
+                from products.cohorts.backend.facade.api import record_calculation_start_failure
+
                 save_recovery_bookkeeping(
-                    lambda: Cohort.objects.filter(
-                        Q(pending_version__lte=pending_version) | Q(pending_version__isnull=True),
-                        pk=cohort_id,
-                        is_calculating=True,
-                    ).update(
-                        is_calculating=False,
-                        errors_calculating=F("errors_calculating") + 1,
-                        last_error_at=timezone.now(),
-                    ),
+                    lambda: record_calculation_start_failure(cohort_id=cohort_id, requested_version=requested_version),
                     cohort_id=cohort_id,
                 )
             raise
 
-        try:
-            cohort.calculate_people_ch(
-                pending_version,
-                initiating_user_id=initiating_user_id,
-                will_retry=lambda err: (
-                    not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS))
-                ),
-            )
-        except COHORT_RECALCULATION_TRANSIENT_ERRORS as err:
-            if not self.request.retries or cohort.is_static or _is_final_attempt(self, True):
-                raise
-            countdown = get_exponential_backoff_interval(
-                factor=COHORT_RECALCULATION_RETRY_BACKOFF_SECONDS,
-                retries=self.request.retries,
-                maximum=COHORT_RECALCULATION_RETRY_BACKOFF_MAX_SECONDS,
-                full_jitter=True,
-            )
-            raise self.retry(
-                args=(cohort_id, pending_version, initiating_user_id), kwargs={}, exc=err, countdown=countdown
-            )
+        cohort.calculate_people_ch(
+            pending_version,
+            initiating_user_id=initiating_user_id,
+            retry_history=retry_history,
+            will_retry=lambda err: not _is_final_attempt(self, isinstance(err, COHORT_RECALCULATION_TRANSIENT_ERRORS)),
+        )
 
 
 def _is_transient_population_error(err: BaseException) -> bool:

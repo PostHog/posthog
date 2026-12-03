@@ -1988,9 +1988,11 @@ class TestCohortCalculationCount(BaseTest):
         )
         other_member = create_person(team=self.team, properties={"region": "west", "status": "active"})
         failed_attempt_member = create_person(team=self.team)
+        interrupted = cohort.claim_calculation_retry(1)
+        assert interrupted is not None
         sync_execute(
             "INSERT INTO cohortpeople (person_id, cohort_id, team_id, sign, version) VALUES",
-            [(failed_attempt_member.uuid, cohort.pk, self.team.pk, 1, 1)],
+            [(failed_attempt_member.uuid, cohort.pk, self.team.pk, 1, 2)],
             settings={"distributed_foreground_insert": 1},
         )
 
@@ -2003,18 +2005,27 @@ class TestCohortCalculationCount(BaseTest):
             override_settings(CLICKHOUSE_USE_HTTP=use_http),
             patch("products.cohorts.backend.models.util.sync_execute", side_effect=execute_with_lagging_replica),
         ):
-            result = calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=1, throw=True)
+            result = calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=2, throw=True)
 
         self.assertTrue(result.successful())
 
         cohort.refresh_from_db()
-        self.assertEqual((cohort.pending_version, cohort.version, cohort.count), (2, 2, 2))
-        history = CohortCalculationHistory.objects.filter(cohort=cohort).values_list("team_id", "count")
+        self.assertEqual((cohort.pending_version, cohort.version, cohort.count), (3, 3, 2))
+        interrupted.refresh_from_db()
+        self.assertEqual(interrupted.error_code, CohortErrorCode.INTERRUPTED)
+        history = CohortCalculationHistory.objects.filter(cohort=cohort, error_code__isnull=True).values_list(
+            "team_id", "count"
+        )
         self.assertCountEqual(history, [(self.team.pk, 2), (sibling.pk, 0)])
         members = sync_execute(
             GET_COHORTPEOPLE_BY_COHORT_ID, {"team_id": self.team.pk, "cohort_id": cohort.pk, "version": cohort.version}
         )
         self.assertCountEqual(members, [(member.uuid,), (other_member.uuid,)])
+
+        Cohort.objects.filter(pk=cohort.pk).update(pending_version=4)
+        calculate_cohort_ch.apply(args=(cohort.pk, 1), retries=3, throw=True)
+        cohort.refresh_from_db()
+        self.assertEqual((cohort.pending_version, cohort.version), (4, 3))
 
 
 class TestRecalculationErrorRecovery(BaseTest):

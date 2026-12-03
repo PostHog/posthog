@@ -59,6 +59,29 @@ def test_insert_with_http_client():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("use_http", [False, True], ids=["native", "http"])
+def test_counted_distributed_insert_matches_stored_members(settings: "Settings", use_http: bool) -> None:
+    settings.CLICKHOUSE_USE_HTTP = use_http
+    table = "_test_cohort_insert_http" if use_http else "_test_cohort_insert_native"
+    sync_execute(f"CREATE TABLE {table} (id UInt64) ENGINE = Memory")
+    try:
+        sync_execute(
+            f"CREATE TABLE {table}_distributed AS {table} "
+            f"ENGINE = Distributed(%(cluster)s, currentDatabase(), {table}, rand())",
+            {"cluster": settings.CLICKHOUSE_SINGLE_SHARD_CLUSTER},
+        )
+        count = sync_execute(
+            f"INSERT INTO {table}_distributed SELECT number % 3 AS id FROM numbers(8) GROUP BY id",
+            return_insert_count=True,
+        )
+        [(stored,)] = sync_execute(f"SELECT uniqExact(id) FROM {table}")
+        assert count == stored == 3
+    finally:
+        sync_execute(f"DROP TABLE IF EXISTS {table}_distributed SYNC")
+        sync_execute(f"DROP TABLE IF EXISTS {table} SYNC")
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("use_http", [pytest.param(True, id="http"), pytest.param(False, id="native")])
 @pytest.mark.parametrize(
     "data,expected",

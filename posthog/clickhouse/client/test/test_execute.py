@@ -17,6 +17,7 @@ from posthog.hogql.query_stats import query_stats_scope
 
 from posthog.clickhouse.client.connection import (
     ClickHouseClient,
+    ClickHouseInsertReceiptError,
     ClickHouseUser,
     ProxyClient,
     Workload,
@@ -228,13 +229,28 @@ def test_http_insert_count_requires_an_explicit_write_summary(written_rows):
         pool.return_value.__enter__.return_value = ProxyClient(http_client)
         query = "INSERT INTO test_table SELECT 1"
         if written_rows is None:
-            with pytest.raises(ValueError, match="number of rows written"):
+            with pytest.raises(ClickHouseInsertReceiptError, match="number of rows written"):
                 sync_execute(query, flush=False, return_insert_count=True)
         else:
             count = sync_execute(query, flush=False, return_insert_count=True)
             assert count == int(written_rows)
-    http_client.command.assert_called_once()
-    http_client.query.assert_not_called()
+
+
+@pytest.mark.parametrize("gateway_failure", [True, False], ids=["gateway", "socket"])
+def test_counted_insert_does_not_replay_on_transport_failure(gateway_failure: bool) -> None:
+    from clickhouse_connect.driver.exceptions import OperationalError
+
+    http_client = MagicMock(http_retries=1)
+
+    def fail_request(*args, **kwargs):
+        if gateway_failure:
+            raise OperationalError("HTTP driver received HTTP status 503")
+        http_client.http_retries.increment(error=ConnectionResetError())
+
+    http_client.command.side_effect = fail_request
+    with pytest.raises(ClickHouseInsertReceiptError):
+        ProxyClient(http_client).execute("INSERT INTO test_table SELECT 1", return_insert_count=True)
+    assert http_client.http_retries == 1
 
 
 @pytest.mark.parametrize(

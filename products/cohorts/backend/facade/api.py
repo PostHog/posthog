@@ -25,6 +25,10 @@ from products.cohorts.backend.models.util import list_cohort_member_ids, remove_
 _MEMBER_LOOKUP_CHUNK_SIZE = 1000
 
 
+def record_calculation_start_failure(*, cohort_id: int, requested_version: int) -> None:
+    Cohort.record_calculation_start_failure(cohort_id, requested_version)
+
+
 def cohort_exists_for_team(*, team_id: int, cohort_id: int) -> bool:
     """Whether the team owns that cohort.
 

@@ -915,7 +915,13 @@ def get_static_cohort_size(
     return count_cohort_members(team_id=team_id, cohort_id=cohort_id, consistency=consistency)
 
 
-def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating_user_id: Optional[int]) -> int:
+def recalculate_cohortpeople(
+    cohort: Cohort,
+    pending_version: int,
+    *,
+    initiating_user_id: Optional[int],
+    retry_history: CohortCalculationHistory | None = None,
+) -> int:
     """
     Recalculate cohort people for all environments of the project.
     NOTE: Currently, this only returns the count for the team where the cohort was created. Instead, it should return for all teams.
@@ -925,6 +931,12 @@ def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT, cohort_id=cohort.id)
     if initiating_user_id:
         tag_queries(user_id=initiating_user_id)
+    if retry_history is not None:
+        tag_queries(team_id=cohort.team_id)
+        count_by_team_id[cohort.team_id] = _recalculate_cohortpeople_for_team(
+            cohort, pending_version, cohort.team, history=retry_history
+        )
+        relevant_teams = relevant_teams.exclude(pk=cohort.team_id)
     for team in relevant_teams:
         tag_queries(team_id=team.id)
         count = _recalculate_cohortpeople_for_team(cohort, pending_version, team)
@@ -935,12 +947,15 @@ def recalculate_cohortpeople(cohort: Cohort, pending_version: int, *, initiating
     return count_by_team_id[cohort.team_id]
 
 
-def _recalculate_cohortpeople_for_team(cohort: Cohort, pending_version: int, team: Team) -> int:
+def _recalculate_cohortpeople_for_team(
+    cohort: Cohort, pending_version: int, team: Team, *, history: CohortCalculationHistory | None = None
+) -> int:
     tag_queries(product=ProductKey.COHORTS, feature=Feature.COHORT, name="recalculate_cohortpeople_for_team_hogql")
 
-    history = CohortCalculationHistory.objects.create(
-        team=team, cohort=cohort, filters=cohort.properties.to_dict() if cohort.properties.values else {}
-    )
+    if history is None:
+        history = CohortCalculationHistory.objects.create(
+            team=team, cohort=cohort, filters=cohort.properties.to_dict() if cohort.properties.values else {}
+        )
 
     try:
         result = _recalculate_cohortpeople_for_team_hogql(cohort, pending_version, team, history)
@@ -1024,14 +1039,6 @@ def _recalculate_cohortpeople_for_team_hogql(
                 **COHORT_QUERY_SPILL_SETTINGS,
             }
         )
-        if not cohort.is_static:
-            # The initiator must see each output row and wait for the writes before reporting the count.
-            settings.update(
-                async_insert=0,
-                distributed_foreground_insert=1,
-                parallel_distributed_insert_select=0,
-                skip_unavailable_shards=0,
-            )
         if hogql_context is not None:
             settings.update(events_read_settings(hogql_context.uses_new_events_schema()))
             if hogql_context.cap_flag_call_memory:
