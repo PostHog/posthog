@@ -279,6 +279,7 @@ def synced_table_names(source_ids: Collection[UUID]) -> dict[UUID, set[str]]:
 
     A source that is deleted or does not exist has no entry. This reads across teams, for jobs that choose their work.
     """
+    # nosemgrep: idor-lookup-without-team -- a background job reads only which sources are live, across teams
     live = ExternalDataSource.objects.filter(id__in=source_ids).exclude(deleted=True).values_list("id", flat=True)
     names: dict[UUID, set[str]] = {source_id: set() for source_id in live}
     for source_id, name in _synced_schemas().filter(source_id__in=list(names)).values_list("source_id", "name"):

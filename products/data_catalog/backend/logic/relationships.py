@@ -72,11 +72,8 @@ def _canonicalize_join_key(key: str) -> str:
         raise ValidationError({"keys": f"Invalid HogQL join key: {error}"}) from error
 
 
-def _validate_tables_exist(
-    team: Team, user: Optional[User], *table_names: str, database: Optional[Database] = None
-) -> None:
-    if database is None:
-        database = Database.create_for(team_id=team.id, user=user, trigger=DatabaseBuildTrigger.RELATIONSHIP_TABLES)
+def _validate_tables_exist(team: Team, user: Optional[User], *table_names: str) -> None:
+    database = Database.create_for(team_id=team.id, user=user, trigger=DatabaseBuildTrigger.RELATIONSHIP_TABLES)
     for name in table_names:
         if not database.has_table(name):
             raise ValidationError({"table": f"Table '{name}' not found. Check system.information_schema.tables."})
@@ -95,11 +92,39 @@ def propose_relationship(
     reasoning: str = "",
     evidence: Optional[dict] = None,
     request: "Request | None" = None,
-    database: Optional[Database] = None,
 ) -> RelationshipProposal:
     # Propose-time existence check so hallucinated/typo'd tables never reach the review queue.
-    _validate_tables_exist(team, user, source_table_name, joining_table_name, database=database)
+    _validate_tables_exist(team, user, source_table_name, joining_table_name)
+    return create_proposal(
+        team=team,
+        user=user,
+        source_table_name=source_table_name,
+        source_table_key=source_table_key,
+        joining_table_name=joining_table_name,
+        joining_table_key=joining_table_key,
+        field_name=field_name,
+        configuration=configuration,
+        reasoning=reasoning,
+        evidence=evidence,
+        request=request,
+    )
 
+
+def create_proposal(
+    *,
+    team: Team,
+    user: Optional[User],
+    source_table_name: str,
+    source_table_key: str,
+    joining_table_name: str,
+    joining_table_key: str,
+    field_name: str,
+    configuration: Optional[dict] = None,
+    reasoning: str = "",
+    evidence: Optional[dict] = None,
+    request: "Request | None" = None,
+) -> RelationshipProposal:
+    """Store a proposal between two tables that the caller knows to exist."""
     fingerprint = relationship_fingerprint(source_table_name, source_table_key, joining_table_name, joining_table_key)
     existing = RelationshipProposal.objects.for_team(team.id).filter(undirected_fingerprint=fingerprint).first()
     if existing is not None:

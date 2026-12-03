@@ -50,7 +50,7 @@ from ..facade.enums import (
 from ..metrics import DatabaseBuildTrigger
 from ..models import JoinCandidate, RelationshipProposal
 from .exceptions import CatalogConflict
-from .relationships import propose_relationship, relationship_fingerprint
+from .relationships import create_proposal, relationship_fingerprint
 
 logger = structlog.get_logger(__name__)
 
@@ -222,6 +222,7 @@ def sources_to_probe(now: datetime | None = None) -> list[ProbeSource]:
     due = list(_due(JoinCandidate.objects.unscoped(), now or timezone.now()).order_by("created_at"))
     names = synced_table_names({source_id for candidate in due for source_id in _source_ids(candidate)})
     gone = [candidate.id for candidate in due if not _source_ids(candidate) <= names.keys()]
+    # nosemgrep: idor-lookup-without-team -- the sweep picks its work across teams, and the ids come from its own query
     JoinCandidate.objects.unscoped().filter(id__in=gone, status=JoinCandidateStatus.PENDING).update(
         status=JoinCandidateStatus.DROPPED, drop_reason=JoinCandidateDropReason.SOURCE_DELETED
     )
@@ -376,7 +377,7 @@ class _SourceProber:
         if field_name is None:
             return self._store_failed(candidate, join, JoinCandidateDropReason.FIELD_NAME_TAKEN, measures)
         try:
-            proposal = propose_relationship(
+            proposal = create_proposal(
                 team=self._team,
                 user=None,
                 source_table_name=join.table,
@@ -386,7 +387,6 @@ class _SourceProber:
                 field_name=field_name,
                 reasoning=reasoning_for(join, measures),
                 evidence=_evidence(join, measures),
-                database=self._database,
             )
         except CatalogConflict as conflict:
             # Someone proposed the same join during the check.
