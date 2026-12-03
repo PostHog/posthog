@@ -268,7 +268,7 @@ describe('EmailStatusService', () => {
             const service = new EmailStatusService(
                 { produce } as unknown as IngestionOutputs<EmailStatusOutput>,
                 { EMAIL_STATUS_ENABLED: true },
-                10,
+                0,
                 1
             )
             const refuse = (recipient: string): void =>
@@ -284,7 +284,6 @@ describe('EmailStatusService', () => {
             const queuedBefore = await failedWrites('queued')
 
             refuse('first@example.com')
-            await service.flush()
             refuse('second@example.com')
             await service.flush()
 
