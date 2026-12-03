@@ -37,8 +37,15 @@ export class ABTestAssignmentService {
             await response.dump()
             throw new Error(`Flags service answered ${response.status}`)
         }
-        const body = (await response.json()) as { flags?: Record<string, { variant?: string | null }> }
-        return { flagKey: flag.flagKey, variant: body.flags?.[flag.flagKey]?.variant ?? null }
+        const body = (await response.json()) as {
+            flags?: Record<string, { variant?: string | null; failed?: boolean }>
+        }
+        // A failed evaluation still answers 200, and taking control then would skip the step's retries.
+        const evaluated = body.flags?.[flag.flagKey]
+        if (!evaluated || evaluated.failed) {
+            throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
+        }
+        return { flagKey: flag.flagKey, variant: evaluated.variant ?? null }
     }
 
     private async fetchExperimentFlags(keys: string[]): Promise<Record<string, ExperimentFlag | null>> {
