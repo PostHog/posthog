@@ -43,16 +43,12 @@ describe('marketing analytics utils', () => {
     describe.each([
         ['AppleSearchAds', FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS],
         ['OpenAIAds', FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS],
-        ['AmazonAds', FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS],
-        ['RoktAds', FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS],
         ['TwitterAds', FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS],
     ] as const)('getEnabledNativeMarketingSources: %s', (sourceType, flag) => {
         it.each([undefined, false, true, 'test'])('gates the source when its flag is %s', (enabled) => {
             const flags: Record<string, boolean | string> = {
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_APPLE_ADS]: true,
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_OPENAI_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_AMAZON_ADS]: true,
-                [FEATURE_FLAGS.MARKETING_ANALYTICS_ROKT_ADS]: true,
                 [FEATURE_FLAGS.MARKETING_ANALYTICS_TWITTER_ADS]: true,
             }
             if (enabled === undefined) {

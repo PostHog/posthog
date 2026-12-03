@@ -3,7 +3,7 @@ from typing import Any
 
 from django.core.cache import cache
 
-from products.slack_app.backend.services.slack_messages import extract_message_text
+from products.slack_app.backend.logic.slack.message_text import slack_message_to_text
 
 AWAITED_REQUEST_TTL_SECONDS = 60 * 60
 
@@ -25,7 +25,7 @@ def is_bare_mention(event: dict[str, Any]) -> bool:
         return False
     if event.get("files"):
         return False
-    return not _USER_TAG.sub("", extract_message_text(event)).strip()
+    return not _USER_TAG.sub("", slack_message_to_text(event)).strip()
 
 
 def thread_is_recent(thread_ts: str | None, *, now: float) -> bool:

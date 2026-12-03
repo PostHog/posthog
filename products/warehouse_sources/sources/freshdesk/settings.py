@@ -178,7 +178,8 @@ FRESHDESK_ENDPOINTS: dict[str, FreshdeskEndpointConfig] = {
         ),
     ),
     "company_fields": FreshdeskEndpointConfig(name="company_fields", path="/api/v2/company_fields"),
-    "ticket_forms": FreshdeskEndpointConfig(name="ticket_forms", path="/api/v2/ticket-forms"),
+    # The ticket forms API rejects `per_page` with 400 `invalid_value`, and documents no paging.
+    "ticket_forms": FreshdeskEndpointConfig(name="ticket_forms", path="/api/v2/ticket-forms", page_size_param=None),
     "custom_object_schemas": FreshdeskEndpointConfig(
         name="custom_object_schemas",
         path="/api/v2/custom_objects/schemas",

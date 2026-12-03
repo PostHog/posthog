@@ -56,8 +56,9 @@ runs:
               python-version: ${{ inputs.python-version }}
               token: ${{ inputs.token }}
 
-        # Save only on the default branch, for the same reasons as the pnpm
-        # store save in pnpm-install.
+        # Save only on the default branch, for the same reasons as the Node tool
+        # cache save in setup-pnpm. `depot ci run` (event `api`) runs a local patch
+        # on the master ref, so it must not save.
         - name: Save Python tool cache
           if: github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.python-version.outputs.version != '' && steps.python-toolcache.outputs.cache-hit != 'true'
           uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3

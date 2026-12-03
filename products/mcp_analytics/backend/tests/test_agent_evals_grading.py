@@ -29,6 +29,8 @@ from products.mcp_analytics.backend.agent_evals.grading import (
     expected_tools_grader,
     format_grade_summary,
     grade_trial,
+    scenarios_digest,
+    tool_errors_grader,
 )
 from products.mcp_analytics.backend.agent_evals.model_graders import make_jev, make_judge
 from products.mcp_analytics.backend.agent_evals.runner import AgentRunReport
@@ -78,6 +80,17 @@ class TestCalledTools(SimpleTestCase):
             ("a_tab_is_not_a_separator_on_the_server", _exec("call\tflag-x {}"), set()),
             ("a_control_character_js_trim_keeps_stays_in_the_verb", _exec("\x1ccall flag-x"), set()),
             ("a_newline_stays_in_the_tool_token", _exec("call flag-x\n{}"), {"flag-x\n{}"}),
+            (
+                "exec_read_call_is_the_inner_tool",
+                _call("exec-read", {"command": "call feature-flag-get-all {}"}),
+                {"feature-flag-get-all"},
+            ),
+            (
+                "exec_write_call_is_the_inner_tool",
+                _call("exec-write", {"command": "call --confirm flag-delete {}"}),
+                {"flag-delete"},
+            ),
+            ("exec_read_info_names_no_tool", _call("exec-read", {"command": "info feature-flag-get-all"}), set()),
             ("a_direct_tool_is_itself", _call("feature-flag-get-all"), {"feature-flag-get-all"}),
         ]
     )
@@ -97,6 +110,19 @@ class TestExpectedTools(SimpleTestCase):
         self, _name: str, scenario: Scenario, calls: tuple[ToolCallRecord, ...], expected: Judgment
     ) -> None:
         assert asyncio.run(expected_tools_grader(scenario, _trial(calls))) == expected
+
+
+class TestToolErrors(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_calls_nothing_to_grade", (), Judgment(passed=None, score=None, rationale="the trial called no tools")),
+            ("all_calls_succeed", (_call("a"), _exec("call b")), Judgment(passed=True, score=1.0, rationale="0 of 2 tool calls errored")),
+            ("one_error_fails_the_trial", (_call("a"), _call("b", is_error=True), _call("c"), _call("d")), Judgment(passed=False, score=0.75, rationale="1 of 4 tool calls errored")),
+            ("only_errors", (_call("a", is_error=True),), Judgment(passed=False, score=0.0, rationale="1 of 1 tool calls errored")),
+        ]
+    )  # fmt: skip
+    def test_judgment(self, _name: str, calls: tuple[ToolCallRecord, ...], expected: Judgment) -> None:
+        assert asyncio.run(tool_errors_grader(SCENARIO, _trial(calls))) == expected
 
 
 async def _passing(scenario: Scenario, trial: AgentTrial) -> Judgment:
@@ -119,6 +145,22 @@ class TestGradeTrial(SimpleTestCase):
         grade = asyncio.run(grade_trial(SCENARIO, _trial(outcome=outcome), {"g": _passing}))
 
         assert grade.verdicts == (expected,)
+
+    @parameterized.expand(
+        [
+            ("clean_calls_pass_without_an_answer", "turn_limit", (_call("flag-list"),), True),
+            ("an_errored_call_fails_without_an_answer", "truncated", (_call("flag-list", is_error=True),), False),
+            ("no_calls_is_not_graded", "model_error", (), None),
+        ]
+    )
+    def test_tool_errors_grades_the_calls_whatever_the_outcome(
+        self, _name: str, outcome: str, calls: tuple[ToolCallRecord, ...], passed: bool | None
+    ) -> None:
+        grade = asyncio.run(
+            grade_trial(SCENARIO, _trial(calls, outcome=outcome), {"tool_errors": tool_errors_grader, "g": _passing})
+        )
+
+        assert [verdict.passed for verdict in grade.verdicts] == [passed, False]
 
     def test_a_crashing_grader_becomes_an_error_verdict_and_the_others_still_count(self) -> None:
         grade = asyncio.run(grade_trial(SCENARIO, _trial(), {"ok": _passing, "boom": _crashing}))
@@ -235,7 +277,8 @@ def _grade(scenario_id: str, trial: int, outcome: str = "answered", **passed: bo
 class TestSummary(SimpleTestCase):
     def test_pass_rates_errors_and_disagreement_over_answered_trials_only(self) -> None:
         report = GradedReport(
-            server_origin="u", model="m", effort="low", started_at="t",
+            server_origin="u", model="m", effort="low", trials_per_scenario=2, max_turns=3, max_tokens=10,
+            started_at="t", tool_names=(), scenarios_digest="",
             grader_models={"expected_tools": "deterministic", "judge": "claude-sonnet-5-5", "jev": "jev-latest"},
             grades=(
                 _grade("a", 1, expected_tools=True, judge=True, jev=False),
@@ -289,6 +332,9 @@ class TestGradeCommand(SimpleTestCase):
             "  flags-list-active: expected_tools 1/2",
         ]
         assert written["grader_models"] == {"expected_tools": "deterministic"}
+        assert written["tool_names"] == ["exec"]
+        assert (written["trials_per_scenario"], written["max_turns"], written["max_tokens"]) == (1, 3, 10)
+        assert written["scenarios_digest"] == scenarios_digest((SCENARIO,))
         assert [(g["trial"], g["outcome"], [v["passed"] for v in g["verdicts"]]) for g in written["grades"]] == [
             (1, "answered", [True]),
             (1, "turn_limit", [False]),
@@ -308,10 +354,14 @@ class TestGradeCommand(SimpleTestCase):
         with self.assertRaisesMessage(CommandError, message):
             self._run(report, graders, out)
 
+    def test_a_missing_report_fails_with_a_message(self) -> None:
+        with self.assertRaisesMessage(CommandError, "cannot read"):
+            call_command("grade_mcp_evals", report=self.directory / "gone.json", out=self.directory / "graded.json")
+
     @override_settings(ANTHROPIC_API_KEY=None)
     def test_by_default_jev_stays_off_and_a_grader_without_credentials_is_skipped(self) -> None:
         _, stderr = self._run(_report_json(SCENARIO.id))
 
         written = json.loads((self.directory / "graded.json").read_text())
         assert stderr.strip() == "skipping grader judge: judge needs ANTHROPIC_API_KEY"
-        assert written["grader_models"] == {"expected_tools": "deterministic"}
+        assert written["grader_models"] == {"expected_tools": "deterministic", "tool_errors": "deterministic"}

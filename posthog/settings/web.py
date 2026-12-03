@@ -123,7 +123,7 @@ PRODUCTS_APPS = [
     "products.batch_exports.backend.apps.BatchExportsConfig",
     "products.engineering_analytics.backend.apps.EngineeringAnalyticsConfig",
     "products.managed_migrations.backend.apps.ManagedMigrationsConfig",
-    "products.replay.backend.apps.ReplayConfig",
+    "products.session_replay.backend.apps.ReplayConfig",
     "products.cohorts.backend.apps.CohortsConfig",
     "products.growth.backend.apps.GrowthConfig",
     "products.reminders.backend.apps.RemindersConfig",
@@ -338,6 +338,7 @@ CORS_URLS_REGEX = r"^(/site_app/|/array/|/static/|/oauth/token/?|/toolbar_oauth/
 CORS_ALLOW_HEADERS = default_headers + CORS_ALLOWED_TRACING_HEADERS + ("x-posthog-client-provenance",)
 CORS_EXPOSE_HEADERS = ["X-PostHog-Events-Default-After", "X-Request-ID"]
 X_FRAME_OPTIONS = "SAMEORIGIN"
+REDIRECT_APP_TO_US: bool = get_from_env("REDIRECT_APP_TO_US", False, type_cast=str_to_bool)
 
 SOCIAL_AUTH_JSONFIELD_ENABLED = True
 SOCIAL_AUTH_USER_MODEL = "posthog.User"
@@ -445,6 +446,8 @@ SESSION_RISK_ENABLED = get_from_env("SESSION_RISK_ENABLED", not TEST, type_cast=
 GROWTH_ENRICHMENT_INTERNAL_TEAM_ID = get_from_env(
     "GROWTH_ENRICHMENT_INTERNAL_TEAM_ID", 1 if (CLOUD_DEPLOYMENT or "").upper() == "EU" else 2, type_cast=int
 )
+# Checked against the X-PostHog-Webhook-Secret header of the wizard-stamp ICP re-score webhook.
+GROWTH_RESCORE_WEBHOOK_SECRET: str = get_from_env("GROWTH_RESCORE_WEBHOOK_SECRET", "")
 # Session keys for risk-based step-up (posthog/session/risk.py). Named so every reader/writer shares
 # one source of truth, like SESSION_COOKIE_CREATED_AT_KEY above.
 SESSION_STEP_UP_REQUIRED_KEY = get_from_env("SESSION_STEP_UP_REQUIRED_KEY", "step_up_required")
@@ -684,7 +687,7 @@ SPECTACULAR_SETTINGS = {
             # Matches Subscription frequency (daily/weekly/monthly).
             "RecurrenceIntervalEnum": "products.reminders.backend.models.reminder.Reminder.RecurrenceInterval",
             # Matches the messaging email channel setup provider list.
-            "ScannerProviderEnum": "products.replay_vision.backend.models.replay_scanner.ScannerProvider",
+            "ScannerProviderEnum": "products.replay_vision.backend.facade.enums.ScannerProvider.choices",
             # Matches replay_vision's VisionAlertState.
             "LogsAlertConfigurationStateEnum": "products.logs.backend.models.LogsAlertConfiguration.State",
             # Matches the shared alerts skeleton's PlatformAlert.State.
@@ -695,6 +698,14 @@ SPECTACULAR_SETTINGS = {
             # Dashboard filters and data catalog metric runs both take the query schema's IntervalType,
             # a plain enum no class can carry.
             "IntervalTypeEnum": ["second", "minute", "hour", "day", "week", "month", "quarter", "year"],
+            # HogFunctionFilters and the workflows' HogFlowFilters subclass share this plain choice list.
+            "HogFunctionFiltersSourceEnum": [
+                "events",
+                "internal-events",
+                "person-updates",
+                "data-warehouse-table",
+                "data-warehouse-view",
+            ],
             # The AEO prompt and keyword suggestion jobs share this status class, and another class has the same pairs.
             "AEOSuggestionJobStatusEnum": "products.aeo.backend.facade.contracts.SuggestionJobStatus.choices",
             # AutoresearchRun.Status and AutoresearchTrainingRun.Status share this set.
@@ -1567,6 +1578,10 @@ try:
     )
 except ValueError:
     MCP_STORE_INTERNAL_ALLOWED_URLS_BY_TEAM = {}
+
+MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER = get_from_env(
+    "MCP_STORE_ENFORCE_OAUTH_RESPONSE_ISSUER", "true"
+).strip().lower() not in ("0", "f", "false", "n", "no", "off")
 
 # The catalog sync probes every catalog server over the network, so CI jobs that start a
 # Celery worker turn it off to keep test runs from reaching third-party hosts.

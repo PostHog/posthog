@@ -497,10 +497,10 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "headline_leads_and_the_footer_carries_the_scope",
                 "Widget changed.",
                 9,
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
-            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 Stamphog-approved merges."),
-            ("nothing_left_out_names_no_denominator", "", 1, "1 Stamphog-approved merge."),
+            ("the_change_line_leads_when_the_model_wrote_no_headline", "", 9, "1 of 9 auto-approved merges."),
+            ("nothing_left_out_names_no_denominator", "", 1, "1 auto-approved merge."),
         ]
     )
     def test_the_lead_message_states_its_scope_exactly_once(
@@ -529,19 +529,19 @@ class SlackDigestEscapingTests(SimpleTestCase):
                 "a_fallback_never_promotes_an_unreviewed_title",
                 False,
                 "The widget opens on the first click.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_carrying_a_link_is_not_promoted",
                 True,
                 "See https://evil.example.com for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_scheme_less_host_slack_would_autolink_is_not_promoted",
                 True,
                 "See www.evil.example for the change.",
-                "1 of 9 Stamphog-approved merges.",
+                "1 of 9 auto-approved merges.",
             ),
             (
                 "a_line_naming_a_file_is_still_promoted",
@@ -605,7 +605,8 @@ class HumanApproverTests(SimpleTestCase):
     @parameterized.expand(
         [
             ("person_at_head", [_review("maintainer", "APPROVED", "head2")], "maintainer"),
-            ("approval_of_an_older_head", [_review("maintainer", "APPROVED", "head1")], ""),
+            ("kept_through_a_push", [_review("maintainer", "APPROVED", "head1")], "maintainer"),
+            ("dismissed_on_github", [_review("maintainer", "DISMISSED", "head1")], ""),
             ("the_author", [_review("author", "APPROVED", "head2")], ""),
             ("a_bot", [_review("stamphog[bot]", "APPROVED", "head2", bot=True)], ""),
             ("an_outside_contributor", [_review("drive-by", "APPROVED", "head2", association="NONE")], ""),
@@ -621,10 +622,8 @@ class HumanApproverTests(SimpleTestCase):
             ),
         ]
     )
-    def test_only_a_standing_approval_of_the_head_by_a_person_counts(
-        self, _name: str, reviews: list[dict], expected: str
-    ) -> None:
-        assert human_approver(reviews, "head2", "Author") == expected
+    def test_only_a_standing_approval_by_a_person_counts(self, _name: str, reviews: list[dict], expected: str) -> None:
+        assert human_approver(reviews, "Author") == expected
 
 
 class BroadcastRequestCardTests(SimpleTestCase):
@@ -645,6 +644,9 @@ class BroadcastRequestCardTests(SimpleTestCase):
             "findings": ("<@U999> approved this <https://evil.example|here>",),
             "stamphog_failed": False,
             "note": "<!everyone> please look @channel",
+            "author_login": "<!channel>",
+            "author_slack_user_id": "",
+            "asked_by_author": False,
             "requester_slack_user_id": "U0ASKER",
             "requester_name": "",
             "lookers": (CardLooker(slack_user_id="not-an-id", display_name="<!channel>"),),
@@ -713,6 +715,24 @@ class BroadcastRequestCardTests(SimpleTestCase):
     def test_the_asked_by_line_counts_only_a_repeat_requester(self, _name: str, count: int | None, suffix: str) -> None:
         rendered = json.dumps(card_blocks(self._card(requester_card_count=count)), ensure_ascii=False)
         assert f'"Asked by <@U0ASKER>{suffix}"' in rendered
+
+    @parameterized.expand(
+        [
+            (
+                "ends_at_the_last_full_sentence",
+                "The retry loop never stops. " + "x" * 300,
+                "• The retry loop never stops.",
+            ),
+            ("one_long_sentence_ends_at_a_word", "word " * 80, "• " + ("word " * 58) + "word…"),
+        ]
+    )
+    def test_a_long_finding_is_cut_at_a_sentence_or_word_end(self, _name: str, finding: str, expected: str) -> None:
+        (reason,) = [
+            block["text"]["text"]
+            for block in card_blocks(self._card(findings=(finding,)))
+            if block["type"] == "section" and "Flagged by auto-approval" in block["text"]["text"]
+        ]
+        assert reason == f"*Flagged by auto-approval:*\n{expected}"
 
 
 class DigestConfigFetchTests(SimpleTestCase):

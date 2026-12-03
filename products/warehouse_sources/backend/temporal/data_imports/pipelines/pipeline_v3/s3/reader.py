@@ -18,6 +18,12 @@ from tenacity import (
 )
 
 from products.data_warehouse.backend.facade.api import get_s3_client
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.errors import (
+    TransientObjectStoreError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.delta.ops import (
+    OBJECT_STORE_TRANSIENT_MESSAGE,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.s3.common import strip_s3_protocol
 
 logger = structlog.get_logger(__name__)
@@ -151,7 +157,27 @@ def _retrying_read(read: Callable[[Any, str], pa.Table], s3: Any, path: str) -> 
     return read(s3, path)
 
 
+# A body that S3 closed early or stopped sending. Only these HTTPClientError subclasses are listed,
+# because aiobotocore raises the bare base class for any unexpected send failure, and that failure
+# must stay reportable.
+_DROPPED_READ_ERRORS = (
+    aiohttp.ClientPayloadError,
+    botocore.exceptions.ResponseStreamingError,
+    botocore.exceptions.ConnectionClosedError,
+    botocore.exceptions.ReadTimeoutError,
+)
+
+
 def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Table:
+    try:
+        return _read_with_client_rebuild(read, s3_path)
+    except _DROPPED_READ_ERRORS as e:
+        # NonReportable, so the batch consumer still retries the batch but a long S3 outage does not
+        # open an error tracking issue when the batch uses all of its attempts.
+        raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from e
+
+
+def _read_with_client_rebuild(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Table:
     s3_path_without_protocol = strip_s3_protocol(s3_path)
     s3 = _get_shared_s3()
     try:

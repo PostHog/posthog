@@ -35,6 +35,7 @@ from products.autoresearch.backend.facade.contracts import (
     PredictionCoverage,
     ProjectLimits,
     RealizedAucPoint,
+    ResearchEvidence,
     Run,
     Suggestion,
     TrainingRun,
@@ -836,6 +837,15 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "Null when research_interval_days is null."
         ),
     )
+    research_backoff_failed_runs = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "How many research runs in a row failed, when they push next_research_at back. From the second failed "
+            "run, each failure doubles the gap to the next scheduled run, up to 28 days. A completed run ends the "
+            "backoff. Null when the schedule is not backing off."
+        ),
+    )
     not_promoted_reason = serializers.CharField(
         read_only=True,
         allow_null=True,
@@ -980,6 +990,7 @@ class AutoresearchPipelineSerializer(DataclassSerializer):
             "effective_agent_reasoning_effort",
             "training_phase",
             "next_research_at",
+            "research_backoff_failed_runs",
             "not_promoted_reason",
             "success_auc",
             "plateau_iterations",
@@ -1531,6 +1542,40 @@ class IterationTrailWithRecipeSerializer(IterationTrailSerializer):
         fields = [*IterationTrailSerializer.Meta.fields, "recipe_snapshot"]
 
 
+@extend_schema_serializer(component_name="AutoresearchResearchEvidence")
+class ResearchEvidenceSerializer(DataclassSerializer):
+    """Facts the backend computed from its own rows when the run completed, to check the agent's verdict against."""
+
+    research_runs_since_gain = serializers.IntegerField(
+        help_text=(
+            "Completed research runs since the last run that promoted a model that beat the champion, this run "
+            "included. A run that only refreshed the champion is not a gain. Rescue runs do not count."
+        )
+    )
+    champion_validated_dates = serializers.IntegerField(
+        help_text="Prediction dates with a realized result for the champion after this run."
+    )
+    first_outcome_due = serializers.DateField(
+        allow_null=True,
+        help_text=(
+            "UTC date on which the champion's first prediction date matures and can be checked against real "
+            "outcomes. Null once the champion has a validated date."
+        ),
+    )
+    consecutive_failed_runs = serializers.IntegerField(
+        help_text="Failed research runs in a row just before this run. Rescue runs do not count."
+    )
+
+    class Meta:
+        dataclass = ResearchEvidence
+        fields = [
+            "research_runs_since_gain",
+            "champion_validated_dates",
+            "first_outcome_due",
+            "consecutive_failed_runs",
+        ]
+
+
 @extend_schema_serializer(component_name="AutoresearchTrainingRun")
 class AutoresearchTrainingRunSerializer(DataclassSerializer):
     id = serializers.UUIDField(read_only=True, help_text="Unique UUID of this training run.")
@@ -1635,6 +1680,14 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
         allow_null=True,
         help_text="Days until the next research run, as the agent suggested it. Advice only. Null when not given.",
     )
+    research_evidence = ResearchEvidenceSerializer(
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "Facts the backend computed about the pipeline's research when this run completed. Null until the run "
+            "completes, and for runs completed before the evidence existed or whose evidence could not be computed."
+        ),
+    )
     iterations = IterationTrailSerializer(
         many=True,
         read_only=True,
@@ -1674,6 +1727,7 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
             "verdict",
             "verdict_reason",
             "verdict_next_run_in_days",
+            "research_evidence",
             "iterations",
             "error",
             "started_at",

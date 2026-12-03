@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { TZLabel } from 'lib/components/TZLabel'
 import { dayjs } from 'lib/dayjs'
 import { useResizeObserver } from 'lib/hooks/useResizeObserver'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
@@ -122,7 +123,7 @@ export interface PlatformAlertStateTimelineProps {
     timeline: readonly AlertStateInterval[] | undefined
     className?: string
     // Render a time axis below the bar — HH:mm labels at a responsive hour granularity,
-    // falling back to "24h ago" / "Now" when the bar is too narrow for multiple labels.
+    // falling back to the start and end times when the bar is too narrow for more labels.
     showAxis?: boolean
 }
 
@@ -375,17 +376,22 @@ export function PlatformAlertStateTimeline({
                                 // eslint-disable-next-line react/forbid-dom-props
                                 style={{ left: `${t.ratio * 100}%`, transform }}
                             >
-                                {dayjs(t.ts).format('HH:mm')}
+                                <AxisTime time={t.ts} />
                             </span>
                         )
                     })}
                 </div>
-            ) : (
+            ) : bounds ? (
                 <div className={cn('flex justify-between', tone.axis)}>
-                    <span>24h ago</span>
-                    <span>Now</span>
+                    <AxisTime time={bounds.startMs} />
+                    <AxisTime time={bounds.endMs} />
                 </div>
-            )}
+            ) : null}
         </div>
     )
+}
+
+// Exact times only: a relative label such as "24h ago" stops being true while the page stays open.
+function AxisTime({ time }: { time: number }): JSX.Element {
+    return <TZLabel time={dayjs(time)} formatDate="HH:mm" formatTime="" timestampStyle="absolute" />
 }

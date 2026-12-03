@@ -10,7 +10,7 @@ import pickletools
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
-from functools import cache, lru_cache
+from functools import cache, lru_cache, partial
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, Optional, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -65,6 +65,7 @@ from posthog.hogql.database.models import (
 )
 from posthog.hogql.database.postgres_table import PostgresTable
 from posthog.hogql.database.postgres_utils import add_postgres_foreign_key_lazy_joins
+from posthog.hogql.database.request_scope import current_shared_databases, shared_database_key
 from posthog.hogql.database.s3_table import S3Table
 from posthog.hogql.database.schema.ai_events import AiEventsTable
 from posthog.hogql.database.schema.app_metrics2 import AppMetrics2Table
@@ -147,8 +148,6 @@ from posthog.hogql.database.schema.static_cohort_people import StaticCohortPeopl
 from posthog.hogql.database.schema.system import SystemTables
 from posthog.hogql.database.schema.web_analytics_preaggregated import (
     WebBouncesDimensionalPreAggregatedTable,
-    WebPreAggregatedBouncesTable,
-    WebPreAggregatedStatsTable,
     WebStatsDimensionalPreAggregatedTable,
 )
 from posthog.hogql.database.schema.web_goals_preaggregated import WebGoalsPreaggregatedTable
@@ -442,14 +441,9 @@ ROOT_TABLES__DO_NOT_ADD_ANY_MORE: dict[str, TableNode] = {
     "logs": TableNode(name="logs", table=LogsTable()),
     "log_attributes": TableNode(name="log_attributes", table=LogAttributesTable()),
     "logs_kafka_metrics": TableNode(name="logs_kafka_metrics", table=LogsKafkaMetricsTable()),
-    # Web analytics pre-aggregated tables (internal use only)
-    "web_pre_aggregated_stats": TableNode(name="web_pre_aggregated_stats", table=WebPreAggregatedStatsTable()),
-    "web_pre_aggregated_bounces": TableNode(name="web_pre_aggregated_bounces", table=WebPreAggregatedBouncesTable()),
-    # Justified exceptions to the "do not add" rule: the dimensional precompute
-    # tables are the v2 tables' read successors and must live in the root namespace
-    # for the same reason v2 does — the web-analytics query builder qualifies columns
-    # as `table.col` (single-identifier), which only resolves at the root. Namespacing
-    # them under `posthog.` would require reworking that shared builder.
+    # Justified exceptions to the "do not add" rule: the dimensional precompute tables must live in the root
+    # namespace because the web-analytics query builder qualifies columns as `table.col` (single-identifier),
+    # which only resolves at the root. Namespacing them under `posthog.` would require reworking that builder.
     "web_stats_dimensional_preaggregated": TableNode(
         name="web_stats_dimensional_preaggregated", table=WebStatsDimensionalPreAggregatedTable()
     ),
@@ -578,6 +572,50 @@ def _cached_organization_flag(flag_key: str, team: Team) -> bool:
             groups={"organization": str(team.organization_id)},
             group_properties={"organization": {"id": str(team.organization_id)}},
             send_feature_flag_events=False,
+        ),
+    )
+
+
+@frozen
+class _FlagCallCatalog:
+    """Where the catalog's queries read `$feature_flag_called`. Every database builder resolves it here, so a query
+    reads flag calls from the same tables whichever builder compiled it."""
+
+    include_flag_evaluations_table: bool
+    read_flag_calls_from_flag_evaluations: bool
+    flag_calls_only_in_flag_evaluations: bool
+    flag_calls_union_enabled: bool
+    flag_calls_union_opted_in: bool
+
+
+def _resolve_flag_call_catalog(team: Team, *, is_direct_query: bool) -> _FlagCallCatalog:
+    # Function-local + facade-only: keeps the products off the django.setup() path.
+    from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
+    from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
+        get_flag_evaluations_read_mode,
+        is_flag_calls_union_disabled,
+        is_flag_evaluations_table_enabled,
+    )
+
+    # A direct-connection catalog has no "posthog" node to hold the table.
+    include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
+    # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
+    # DEBUG for an organization still on EVENTS.
+    read_mode: int = FlagEvaluationsMode.EVENTS
+    if include_flag_evaluations_table:
+        read_mode = get_flag_evaluations_read_mode(team.organization_id)
+    flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
+    return _FlagCallCatalog(
+        include_flag_evaluations_table=include_flag_evaluations_table,
+        read_flag_calls_from_flag_evaluations=read_mode != FlagEvaluationsMode.EVENTS,
+        flag_calls_only_in_flag_evaluations=read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+        flag_calls_union_enabled=flag_calls_union_enabled,
+        # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
+        # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
+        flag_calls_union_opted_in=(
+            flag_calls_union_enabled
+            and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
+            and _cached_organization_flag("hogql-flag-calls-union", team)
         ),
     )
 
@@ -974,6 +1012,7 @@ class Database(BaseModel):
     _table_slot_origins: dict[tuple[str, ...], str] = {}
     _denied_tables: set[str] = set()  # Tables user doesn't have permission to access
     _denied_warehouse_table_ids: set[str] = set()  # Ids of the warehouse tables in _denied_tables
+    _denied_saved_query_ids: set[str] = set()  # Ids of the views in _denied_tables
     # `models.<stored name>` -> stored chain, for authored saved queries. Only the deny check reads it.
     _models_aliases: dict[str, list[str]] = {}
     # `models.<stored name>` -> the model's own view node. Resolution uses this and not the stored chain,
@@ -1015,6 +1054,9 @@ class Database(BaseModel):
     _revenue_views_build_lock: Any = None
     # Lowercased first segments of the deferred views' dotted names (e.g. revenue_analytics, stripe).
     _revenue_view_trigger_names: Optional[set[str]] = None
+    # The warehouse access-control flag as this build read it. A caller that keys a shared catalog on its own read
+    # of the flag compares against this, because the flag can read differently from one call to the next.
+    _warehouse_access_control_enforced: Optional[bool] = None
     # ids of the ExpressionField objects saved expressions added at build time. The deferred build
     # lets a foreign key replace only these (see _ensure_foreign_keys_built), never the id/timestamp
     # mappings event modifiers write, which the eager path preserved.
@@ -1049,6 +1091,7 @@ class Database(BaseModel):
         self._table_slot_origins = {}
         self._denied_tables = set()
         self._denied_warehouse_table_ids = set()
+        self._denied_saved_query_ids = set()
         self._models_aliases = {}
         self._models_alias_nodes = {}
         self._connection_id = None
@@ -1195,6 +1238,11 @@ class Database(BaseModel):
             if alias_node is not None:
                 return alias_node
         return node
+
+    @property
+    def warehouse_access_control_enforced(self) -> Optional[bool]:
+        """Whether this build filtered warehouse tables and views by access control. None before a build."""
+        return self._warehouse_access_control_enforced
 
     def get_table(self, table_name: str | list[str]) -> Table:
         try:
@@ -1712,6 +1760,7 @@ class Database(BaseModel):
 
         # Add view names to denied tables so the query raises "You don't have access" instead of "Unknown table"
         self._denied_tables.add(saved_query.name)
+        self._denied_saved_query_ids.add(str(saved_query.id))
         return True
 
     def _is_warehouse_expression_denied(self, expression: Any) -> bool:
@@ -2125,7 +2174,6 @@ class Database(BaseModel):
         return tables
 
     @staticmethod
-    @tracer.start_as_current_span("create_hogql_database")  # Legacy name to keep backwards compatibility
     def create_for(
         team_id: int | None = None,
         *,
@@ -2144,6 +2192,72 @@ class Database(BaseModel):
         include_flag_evaluations_table: bool | None = None,
     ) -> Database:
         """Build a query catalog, or a reduced catalog for schema serialization only.
+
+        Inside a `sharing_databases` scope, calls with the same catalog inputs get one shared Database.
+        Query execution must omit schema_table_names because it can prune unrelated warehouse tables.
+        ``include_flag_evaluations_table`` overrides the organization's flag_evaluations mode, which decides
+        whether ``posthog.flag_evaluations`` is in the catalog. None follows the mode.
+        """
+        build = partial(
+            Database._build_for,
+            team_id,
+            team=team,
+            user=user,
+            user_access_control=user_access_control,
+            modifiers=modifiers,
+            timings=timings,
+            connection_id=connection_id,
+            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            build_postgres_foreign_keys=build_postgres_foreign_keys,
+            use_cached_sources=use_cached_sources,
+            trigger=trigger,
+            allowed_system_tables=allowed_system_tables,
+            schema_table_names=schema_table_names,
+            include_flag_evaluations_table=include_flag_evaluations_table,
+        )
+        shared = current_shared_databases()
+        if shared is None or (team_id is not None and team is not None and team_id != team.pk):
+            # A mismatched pair builds alone so _build_for raises, as it would outside a scope.
+            return build()
+        key = shared_database_key(
+            team=team,
+            user=user,
+            user_access_control=user_access_control,
+            # Read per call, as a fresh build does, so a catalog built before enforcement turned on is not reused.
+            warehouse_access_control_enforced=team is not None and _evaluate_warehouse_access_control_flag(team),
+            modifiers=modifiers,
+            connection_id=connection_id,
+            bypass_warehouse_access_control=bypass_warehouse_access_control,
+            build_postgres_foreign_keys=build_postgres_foreign_keys,
+            use_cached_sources=use_cached_sources,
+            allowed_system_tables=allowed_system_tables,
+            schema_table_names=schema_table_names,
+            include_flag_evaluations_table=include_flag_evaluations_table,
+        )
+        if key is None:
+            return build()
+        return shared.get_or_build(key, build)
+
+    @staticmethod
+    @tracer.start_as_current_span("create_hogql_database")  # Legacy name to keep backwards compatibility
+    def _build_for(
+        team_id: int | None = None,
+        *,
+        team: Optional[Team] = None,
+        user: Optional[User | SyntheticUser | SharedLinkUser] = None,
+        user_access_control: Optional[UserAccessControl] = None,
+        modifiers: HogQLQueryModifiers | None = None,
+        timings: HogQLTimings | None = None,
+        connection_id: str | None = None,
+        bypass_warehouse_access_control: bool = False,
+        build_postgres_foreign_keys: bool = True,
+        use_cached_sources: bool = False,
+        trigger: str = "direct",
+        allowed_system_tables: Collection[str] | None = None,
+        schema_table_names: set[str] | None = None,
+        include_flag_evaluations_table: bool | None = None,
+    ) -> Database:
+        """Build a query catalog. See create_for.
 
         Query execution must omit schema_table_names because it can prune unrelated warehouse tables.
         ``include_flag_evaluations_table`` overrides the organization's flag_evaluations mode, which decides
@@ -2271,7 +2385,7 @@ class Database(BaseModel):
         group_types: Sequence[dict[str, Any]] = (),
         mcp_custom_harness_rules: Sequence[CustomHarnessRule] = (),
     ) -> Database:
-        """PostHog's built-in tables only, wired for the team's modifiers, with no Postgres I/O.
+        """PostHog's built-in tables only, wired for the team's modifiers.
 
         For internal queries that touch only built-in tables. It has no warehouse tables, views, or
         joins, no group-type tables, and no per-user access control, so it must never serve
@@ -2279,11 +2393,15 @@ class Database(BaseModel):
         front, so a query that names one fails with TableAccessDeniedError instead of reading rows
         unchecked. create_for runs a dozen Postgres queries and feature-flag checks that such a
         query never uses; on teams with many warehouse tables that costs more than the query.
+        This build reads only the organization's flag_evaluations config, so a query reads
+        `$feature_flag_called` from the same tables as it would on create_for.
         A caller that needs group-type fields or MCP harness labels fetches them and passes them in."""
         if timings is None:
             timings = HogQLTimings()
         with timings.measure("modifiers"):
             modifiers = create_default_modifiers_for_team(team, modifiers)
+        with timings.measure("flag_calls"):
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=False)
         sources = HogQLDatabaseSources(
             team=team,
             user=None,
@@ -2296,13 +2414,11 @@ class Database(BaseModel):
             direct_connection_metadata=None,
             user_access_control=None,
             denied_system_table_names=set(_scoped_system_tables()) | set(_system_table_required_features()),
-            # Resolving the org gate needs a Postgres read. This path exists to avoid that I/O,
-            # so it prunes the table as it prunes the other gated tables.
-            include_flag_evaluations_table=False,
-            read_flag_calls_from_flag_evaluations=False,
-            flag_calls_only_in_flag_evaluations=False,
-            flag_calls_union_enabled=False,
-            flag_calls_union_opted_in=False,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             group_types=list(group_types),
             mcp_custom_harness_rules=tuple(mcp_custom_harness_rules),
             saved_queries=[],
@@ -2399,31 +2515,7 @@ class Database(BaseModel):
                 ),
             )
 
-            # Function-local + facade-only: keeps the products off the django.setup() path.
-            from products.feature_flags.backend.facade.enums import FlagEvaluationsMode  # noqa: PLC0415
-            from products.feature_flags.backend.facade.flags import (  # noqa: PLC0415
-                get_flag_evaluations_read_mode,
-                is_flag_calls_union_disabled,
-                is_flag_evaluations_table_enabled,
-            )
-
-            # A direct-connection catalog has no "posthog" node to hold the table.
-            include_flag_evaluations_table = not is_direct_query and is_flag_evaluations_table_enabled(team)
-            # This checks the read mode, not is_flag_evaluations_table_enabled. That one is true on Cloud and under
-            # DEBUG for an organization still on EVENTS.
-            read_mode: int = FlagEvaluationsMode.EVENTS
-            if include_flag_evaluations_table:
-                read_mode = get_flag_evaluations_read_mode(team.organization_id)
-            read_flag_calls_from_flag_evaluations = read_mode != FlagEvaluationsMode.EVENTS
-            flag_calls_only_in_flag_evaluations = read_mode == FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY
-            flag_calls_union_enabled = include_flag_evaluations_table and not is_flag_calls_union_disabled()
-            # On READ_FLAG_EVALUATIONS, events still holds every flag call. The union only adds cost there. The flag
-            # lets an organization on that mode read the union, to compare it with events before it moves to mode 2.
-            flag_calls_union_opted_in = (
-                flag_calls_union_enabled
-                and read_mode == FlagEvaluationsMode.READ_FLAG_EVALUATIONS
-                and _cached_organization_flag("hogql-flag-calls-union", team)
-            )
+            flag_calls = _resolve_flag_call_catalog(team, is_direct_query=is_direct_query)
 
         with timings.measure("database", emit_span=True):
             # Function-local: keeps the direct-SQL driver imports off the django.setup() path.
@@ -2699,11 +2791,11 @@ class Database(BaseModel):
             is_hogql_warehouse_access_control_enabled=is_hogql_warehouse_access_control_enabled,
             is_billing_usage_records_enabled="*" in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS
             or team.organization_id in settings.BILLING_USAGE_RECORDS_HOGQL_ORGANIZATION_IDS,
-            include_flag_evaluations_table=include_flag_evaluations_table,
-            read_flag_calls_from_flag_evaluations=read_flag_calls_from_flag_evaluations,
-            flag_calls_only_in_flag_evaluations=flag_calls_only_in_flag_evaluations,
-            flag_calls_union_enabled=flag_calls_union_enabled,
-            flag_calls_union_opted_in=flag_calls_union_opted_in,
+            include_flag_evaluations_table=flag_calls.include_flag_evaluations_table,
+            read_flag_calls_from_flag_evaluations=flag_calls.read_flag_calls_from_flag_evaluations,
+            flag_calls_only_in_flag_evaluations=flag_calls.flag_calls_only_in_flag_evaluations,
+            flag_calls_union_enabled=flag_calls.flag_calls_union_enabled,
+            flag_calls_union_opted_in=flag_calls.flag_calls_union_opted_in,
             # Managed warehouse is a built-in project datastore and has no warehouse-object ACL surface.
             # Principals that skip warehouse access control by design:
             # - synthetic users (project-wide service tokens, bypass object-level RBAC)
@@ -3480,6 +3572,7 @@ class Database(BaseModel):
         if not database._is_direct_query():
             database._first_sync_lookup_team_id = team_id
 
+        database._warehouse_access_control_enforced = sources.is_hogql_warehouse_access_control_enabled
         return database
 
 

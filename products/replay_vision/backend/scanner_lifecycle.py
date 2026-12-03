@@ -4,6 +4,7 @@ from typing import Any
 
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
+from products.replay_vision.backend.models.replay_scanner_sweep_state import load_sweep_state_or_default
 from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
 
 SCANNER_DELETED_EVENT = "replay_vision_scanner_deleted"
@@ -13,7 +14,8 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
     """Config choices at save time, so launch dashboards can see whether the defaults get changed.
     Filter *values* stay out: they can carry customer data (URLs, emails)."""
     query = scanner.query if isinstance(scanner.query, dict) else {}
-    estimate = scanner.estimated_monthly_observations
+    load_sweep_state_or_default(scanner)
+    estimate = scanner.sweep_state.estimated_monthly_observations
     experiment_scope = scanner.experiment_scope()
     return {
         "scanner_id": str(scanner.id),

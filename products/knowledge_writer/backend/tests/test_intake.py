@@ -17,6 +17,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 
 from django.db import connection
+from django.test import override_settings
 from django.utils import timezone
 
 from temporalio import activity
@@ -26,7 +27,6 @@ from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.egress.github.transport import GitHubRateLimitError
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import GitHubIntegrationError, Integration
 from posthog.storage import object_storage
 
@@ -500,7 +500,7 @@ def writer_env(team, user):
         team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
     )
     with (
-        override_instance_config("GITHUB_APP_SLUG", "posthog-app"),
+        override_settings(GITHUB_APP_SLUG="posthog-app"),
         patch.dict(
             os.environ,
             {
@@ -1454,7 +1454,7 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
             )
         _finish_run(refused_branch_task, django_capture_on_commit_callbacks, github=DocsGitHub(is_signing_refused=True))
         _finish_run(missing_change_task, django_capture_on_commit_callbacks, change=None)
-        with override_instance_config("GITHUB_APP_SLUG", ""):
+        with override_settings(GITHUB_APP_SLUG=""):
             github_without_app_slug = _finish_run(missing_app_slug_task, django_capture_on_commit_callbacks)
         Integration.objects.filter(team=team, kind="github").delete()
         _finish_run(missing_integration_task, django_capture_on_commit_callbacks)

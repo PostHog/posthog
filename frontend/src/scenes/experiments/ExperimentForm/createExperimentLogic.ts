@@ -30,6 +30,12 @@ import type {
 } from 'products/experiments/frontend/generated/api.schemas'
 import { experimentScannerBody, flagAggregatesByGroup } from 'products/experiments/frontend/replayVisionScanner'
 import {
+    type ExperimentWritePayload,
+    getExperimentVariants,
+    toExperimentWritePayload,
+    toFlagVariantsInput,
+} from 'products/experiments/frontend/utils'
+import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
@@ -40,12 +46,6 @@ import type { ProductCrossSellProperties, ProductIntentProperties } from '../../
 import type { FeatureFlagType } from '../../../types'
 import { FORM_MODES, experimentLogic } from '../experimentLogic'
 import { experimentSceneLogic } from '../experimentSceneLogic'
-import {
-    type ExperimentWritePayload,
-    getExperimentVariants,
-    toExperimentWritePayload,
-    toFlagVariantsInput,
-} from '../utils'
 import { validateExperimentSubmission } from './experimentSubmissionValidation'
 import type { FeatureFlagKeyValidation } from './variantsPanelLogic'
 import { variantsPanelLogic } from './variantsPanelLogic'

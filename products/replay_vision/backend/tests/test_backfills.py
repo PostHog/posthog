@@ -7,17 +7,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from django.utils import timezone
 
+from asgiref.sync import async_to_sync
 from parameterized import parameterized
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.status import HTTP_429_TOO_MANY_REQUESTS
 from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 
 from posthog.models import Team
-from posthog.redis import get_client
-from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counter import (
-    STUCK_SESSION_THRESHOLD,
-    _stuck_key,
-)
 
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.backfills import (
@@ -82,6 +78,8 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
     update_experiment,
 )
+from products.session_replay.backend.facade.api import bump_stuck_counter
+from products.session_replay.backend.facade.contracts import BumpStuckCounterInput
 
 _WINDOW_END = dt.datetime(2026, 5, 1, tzinfo=dt.UTC)
 _WINDOW_START = _WINDOW_END - dt.timedelta(days=30)
@@ -625,9 +623,9 @@ class TestBackfillTickActivities:
             CandidateSession(session_id="keep", session_end=timezone.now() - dt.timedelta(hours=2)),
             CandidateSession(session_id="wedged", session_end=timezone.now() - dt.timedelta(hours=1)),
         ]
-        redis_client = get_client()
-        for _ in range(STUCK_SESSION_THRESHOLD):
-            redis_client.incr(_stuck_key(backfill.team_id, "wedged"))
+        async_to_sync(bump_stuck_counter)(
+            BumpStuckCounterInput(team_id=backfill.team_id, session_id="wedged", killed_worker=True)
+        )
         with (
             patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls,
             patch.object(excluded_sessions, "excluded_session_ids", return_value=set()),
@@ -697,8 +695,8 @@ class TestBackfillsApi(APIBaseTest):
         mock_query.return_value.count.return_value = 7
         # Well behind the settle horizon, so the watermark assertion below measures the intended thing
         # rather than the microseconds between scanner creation and this request.
-        self.scanner.last_swept_at = timezone.now() - dt.timedelta(days=2)
-        self.scanner.save(update_fields=["last_swept_at"])
+        self.scanner.sweep_state.last_swept_at = timezone.now() - dt.timedelta(days=2)
+        self.scanner.sweep_state.save(update_fields=["last_swept_at"])
         cost = 7 * observation_credits_for_model(self.scanner.model)
         response = self.client.post(
             f"{self.base_url}/", {**self._window_body(), "max_total_credits": cost - 1}, format="json"
@@ -718,7 +716,7 @@ class TestBackfillsApi(APIBaseTest):
         # A window reaching into the future is clamped back to the settle horizon, but is no longer cut
         # at the scanner's sweep watermark: overlap with the live sweep is safe and often the whole point.
         assert backfill.window_end <= timezone.now() - SETTLE_INTERVAL
-        assert backfill.window_end > self.scanner.last_swept_at
+        assert backfill.window_end > self.scanner.sweep_state.last_swept_at
         assert backfill.scanner_snapshot["scanner_config"] == {"prompt": "p"}
         assert backfill.credits_per_observation > 0
         assert mock_upsert.await_count == 1

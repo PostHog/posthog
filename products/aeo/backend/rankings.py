@@ -29,15 +29,19 @@ from products.aeo.backend.facade.contracts import (
     MAX_RANKED_DOMAINS,
     MAX_RANKED_PAGES,
     BrandKind,
+    BrandNotFoundError,
     BrandStatus,
     CheckMode,
     PromptSetRankings,
+    PromptSetTopicBrandPrompts,
     RankedBrand,
     RankedBrandDay,
     RankedDomain,
     RankedPage,
+    RankedTopicBrand,
+    TopicBrandPrompt,
 )
-from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck
+from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 from products.aeo.backend.page_urls import page_url_sql
 from products.aeo.backend.scope import (
     NAMED_SCOPE_SQL,
@@ -96,6 +100,54 @@ _BRAND_DAYS_SQL = f"""
     FROM days
     CROSS JOIN unnest(%(domains)s::text[]) AS ranked(domain)
     LEFT JOIN mentioning ON mentioning.domain = ranked.domain AND mentioning.day = days.day
+"""
+
+# One row per topic and prompt with its answered checks, and one per topic, prompt and ranked brand with the answers
+# that named or cited the brand and the brand's mention order in them. A brand's place in an answer counts only the
+# ranked brands its text names, by first mention, so 1 means it was named before every other ranked brand. Topics
+# that differ only in letter case are one topic, labeled by the spelling that sorts first by code point.
+_TOPIC_BRANDS_SQL = f"""
+    WITH answered AS MATERIALIZED (
+        SELECT check_row.id, check_row.prompt_id, check_row.prompt_topic, check_row.cited
+        FROM posthog_aeo_citation_check AS check_row
+        WHERE check_row.team_id = %(team_id)s AND check_row.created_at >= %(since)s
+            AND check_row.created_at < %(until)s AND check_row.check_failed = false
+            AND check_row.mode = 'web_search'
+            AND {NAMED_SCOPE_SQL}
+    ),
+    visible AS (
+        SELECT mention.domain, mention.id, min(mention.first_position) AS first_position
+        FROM (
+            SELECT ranked.domain, check_brand.citation_check_id AS id, check_brand.first_position
+            FROM posthog_aeo_check_brand AS check_brand
+            JOIN unnest(%(brand_ids)s::uuid[], %(brand_domains)s::text[]) AS ranked(brand_id, domain)
+                ON ranked.brand_id = check_brand.brand_id
+            WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
+                AND check_brand.created_at < %(until)s AND (check_brand.mentioned OR check_brand.cited)
+            UNION ALL
+            -- As in the brand days: the check's cited flag saw citations past its stored hosts.
+            SELECT %(target_domain)s::text, answered.id, NULL FROM answered
+            WHERE answered.cited AND %(target_domain)s::text IS NOT NULL
+        ) AS mention
+        JOIN answered ON answered.id = mention.id
+        GROUP BY mention.domain, mention.id
+    ),
+    placed AS (
+        SELECT domain, id,
+            CASE WHEN first_position IS NOT NULL
+                THEN rank() OVER (PARTITION BY id, first_position IS NULL ORDER BY first_position)
+            END AS place
+        FROM visible
+    )
+    SELECT lower(answered.prompt_topic), min(answered.prompt_topic COLLATE "C"), answered.prompt_id,
+        placed.domain, GROUPING(placed.domain) = 1, count(DISTINCT answered.id),
+        coalesce(sum(placed.place), 0), count(placed.place)
+    FROM answered
+    LEFT JOIN placed ON placed.id = answered.id
+    GROUP BY GROUPING SETS (
+        (lower(answered.prompt_topic), answered.prompt_id),
+        (lower(answered.prompt_topic), answered.prompt_id, placed.domain)
+    )
 """
 
 # The cited URL rows of the answered checks in a window and scope. Both tables are narrowed by team and
@@ -246,6 +298,10 @@ def get_rankings(
         ),
         key=lambda brand: (-(brand.visibility or 0), brand.domain),
     )
+    topic_brands = _topic_brands(
+        _topic_prompt_brands(team_id, brands=brands, since=window_start, until=until, scope=scope),
+        [domain for domain, _, _ in brands],
+    )
     return PromptSetRankings(
         competitors_confirmed=bool(confirmed),
         days=window.days,
@@ -278,6 +334,171 @@ def get_rankings(
             )
             for page in citations.top_pages()
         ),
+        topic_brands=topic_brands,
+    )
+
+
+def get_topic_brand_prompts(
+    team_id: int,
+    *,
+    rankings: PromptSetRankings,
+    target_domains: list[str],
+    domain: str,
+    window: CheckWindow,
+    scope: CheckScope,
+) -> PromptSetTopicBrandPrompts:
+    """The prompts of `scope.topic` with the project's visibility and mention order next to one brand of
+    `rankings`, so a place counts the same brands ahead as the rankings' topic matrix. Raises
+    BrandNotFoundError when `domain` is not one of the ranked brands."""
+    ranked = next((brand for brand in rankings.brands if brand.domain == domain), None)
+    if ranked is None or scope.topic is None:
+        raise BrandNotFoundError(domain)
+    catalog_ids = _catalog_brand_ids(team_id)
+    own_ids = tuple(catalog_ids[own] for own in target_domains if own in catalog_ids)
+    brands = [
+        (brand.domain, own_ids if brand.is_target else (catalog_ids[brand.domain],), brand.is_target)
+        for brand in rankings.brands
+        if brand.is_target or brand.domain in catalog_ids
+    ]
+    target_domain = next((brand.domain for brand in rankings.brands if brand.is_target), None)
+    rows = _topic_prompt_brands(team_id, brands=brands, since=window.start, until=window.until, scope=scope)
+    answers: dict[str, int] = {}
+    counts: defaultdict[tuple[str, str], _PlaceCounts] = defaultdict(_PlaceCounts)
+    for row in rows:
+        if row.domain is None:
+            answers[row.prompt_id] = answers.get(row.prompt_id, 0) + row.answers
+        else:
+            counts[(row.prompt_id, row.domain)].add(row)
+    texts = dict(AEOPrompt.objects.for_team(team_id).filter(id__in=list(answers)).values_list("id", "prompt"))
+
+    def prompt(prompt_id: str) -> TopicBrandPrompt:
+        target = counts[(prompt_id, target_domain)] if target_domain else _PlaceCounts()
+        brand = counts[(prompt_id, domain)]
+        total = answers[prompt_id]
+        return TopicBrandPrompt(
+            prompt_id=prompt_id,
+            prompt=texts.get(uuid.UUID(prompt_id), ""),
+            answers=total,
+            target_answers_mentioning=target.mentioning,
+            target_visibility=_share(total, target.mentioning),
+            target_average_place=target.average(),
+            brand_answers_mentioning=brand.mentioning,
+            brand_visibility=_share(total, brand.mentioning),
+            brand_average_place=brand.average(),
+        )
+
+    prompts = sorted(
+        (prompt(prompt_id) for prompt_id in answers),
+        key=lambda row: (-(row.brand_visibility or 0), -(row.target_visibility or 0), row.prompt, row.prompt_id),
+    )
+    return PromptSetTopicBrandPrompts(
+        days=window.days,
+        window_from=window.window_from,
+        window_to=window.window_to,
+        branded=scope.segment,
+        engine=scope.engine,
+        topic=scope.topic,
+        domain=domain,
+        name=ranked.name,
+        is_target=ranked.is_target,
+        prompts=tuple(prompts),
+    )
+
+
+@frozen
+class _TopicPromptBrand:
+    """Counts for one topic and prompt: every answer when `domain` is None, else the answers naming or citing it."""
+
+    topic_key: str
+    label: str
+    prompt_id: str
+    domain: str | None
+    answers: int
+    place_sum: int
+    answers_placed: int
+
+
+class _PlaceCounts:
+    def __init__(self) -> None:
+        self.mentioning = 0
+        self.place_sum = 0
+        self.placed = 0
+
+    def add(self, row: _TopicPromptBrand) -> None:
+        self.mentioning += row.answers
+        self.place_sum += row.place_sum
+        self.placed += row.answers_placed
+
+    def average(self) -> float | None:
+        return self.place_sum / self.placed if self.placed else None
+
+
+def _topic_prompt_brands(
+    team_id: int,
+    *,
+    brands: list[tuple[str, tuple[uuid.UUID, ...], bool]],
+    since: dt.datetime,
+    until: dt.datetime,
+    scope: CheckScope,
+) -> list[_TopicPromptBrand]:
+    if not brands:
+        return []
+    pairs = [(brand_id, domain) for domain, brand_ids, _ in brands for brand_id in brand_ids]
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _TOPIC_BRANDS_SQL,
+            {
+                "team_id": resolve_effective_team_id(team_id),
+                "since": since,
+                "until": until,
+                "brand_ids": [brand_id for brand_id, _ in pairs],
+                "brand_domains": [domain for _, domain in pairs],
+                "target_domain": next((domain for domain, _, is_target in brands if is_target), None),
+                **named_scope_sql_params(scope),
+            },
+        )
+        rows = cursor.fetchall()
+    return [
+        _TopicPromptBrand(
+            topic_key=topic_key,
+            label=label,
+            prompt_id=str(prompt_id),
+            domain=None if all_answers else domain,
+            answers=answers,
+            place_sum=int(place_sum),
+            answers_placed=placed,
+        )
+        for topic_key, label, prompt_id, domain, all_answers, answers, place_sum, placed in rows
+        # The brand grouping also has a row for the answers that named no ranked brand.
+        if all_answers or domain is not None
+    ]
+
+
+def _topic_brands(rows: list[_TopicPromptBrand], domains: list[str]) -> tuple[RankedTopicBrand, ...]:
+    """Every topic with a cell for every ranked brand, so a brand an answer never names reads as 0%."""
+    answers: dict[str, int] = defaultdict(int)
+    labels: dict[str, str] = {}
+    counts: defaultdict[tuple[str, str], _PlaceCounts] = defaultdict(_PlaceCounts)
+    for row in rows:
+        labels[row.topic_key] = min(labels.get(row.topic_key, row.label), row.label)
+        if row.domain is None:
+            answers[row.topic_key] += row.answers
+        else:
+            counts[(row.topic_key, row.domain)].add(row)
+    # Prompts without a topic go last, because their row is the rest and not a topic to compare.
+    topic_keys = sorted(answers, key=lambda key: (key == "", key))
+    return tuple(
+        RankedTopicBrand(
+            topic=labels[key],
+            domain=domain,
+            answers=answers[key],
+            answers_mentioning=counts[(key, domain)].mentioning,
+            visibility=_share(answers[key], counts[(key, domain)].mentioning),
+            answers_placed=counts[(key, domain)].placed,
+            average_place=counts[(key, domain)].average(),
+        )
+        for key in topic_keys
+        for domain in domains
     )
 
 

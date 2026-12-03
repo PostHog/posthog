@@ -70,6 +70,11 @@ STAMPHOG_POLICY_PATHS: tuple[str, ...] = (STAMPHOG_POLICY_ENTRYPOINT, STAMPHOG_R
 STAMPHOG_STEERING_PATH = ".stamphog/steering.md"
 STAMPHOG_OPTIONAL_POLICY_PATHS: tuple[str, ...] = (STAMPHOG_STEERING_PATH,)
 
+# The root .gitattributes decides which files the engine's size gate skips as linguist-generated.
+# Read from the DEFAULT branch as a git blob, injected like an optional policy file, and the PR
+# head's copy always wiped, so a PR cannot mark its own files as generated.
+STAMPHOG_GITATTRIBUTES_PATH = ".gitattributes"
+
 # Per-activity start-to-close timeouts.
 FETCH_CONTEXT_TIMEOUT = timedelta(minutes=5)
 # Two engine pre-check runs and one short LLM call, each capped at 30 seconds, plus the token mint.

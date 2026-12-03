@@ -356,11 +356,12 @@ class TestTikTokAdsSource:
             with pytest.raises(IntegrationAccountListingError, match="no access token"):
                 self.source.get_oauth_accounts(self.integration_id, self.team_id)
 
-    def test_get_oauth_accounts_maps_advertisers_to_accounts(self):
+    @parameterized.expand([("string_ids", str), ("integer_ids", int)])
+    def test_get_oauth_accounts_maps_advertisers_to_accounts(self, _name, id_type):
         _MODULE = "products.warehouse_sources.sources.tiktok_ads.source"
         advertisers = [
-            {"advertiser_id": "7554133187111469074", "advertiser_name": "Example0925"},
-            {"advertiser_id": "7554135782433308688", "advertiser_name": ""},
+            {"advertiser_id": id_type("7554133187111469074"), "advertiser_name": "Example0925"},
+            {"advertiser_id": id_type("7554135782433308688"), "advertiser_name": ""},
         ]
         with (
             patch.object(self.source, "get_oauth_integration", return_value=self.mock_integration),
