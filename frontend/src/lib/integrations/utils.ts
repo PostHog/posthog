@@ -1,6 +1,6 @@
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
-import { IntegrationKind } from '~/types'
+import { IntegrationKind, IntegrationType } from '~/types'
 
 import IconApple from 'public/services/apple_search_ads.png'
 import IconAwsS3 from 'public/services/aws-s3.png'
@@ -88,6 +88,7 @@ export type IntegrationConnectSurface =
     | 'missing_scopes_reconnect'
     | 'warehouse_source_reconnect'
     | 'onboarding_wizard'
+    | 'oauth_setup_step'
     | 'inbox_welcome'
     | 'inbox_report'
     | 'inbox_triage'
@@ -155,6 +156,15 @@ export const ICONS: Record<IntegrationKind, any> = {
 // Brand marks that are solid black/monochrome on a transparent background — they vanish against a dark
 // surface, so invert them in dark mode (`dark:invert`) wherever the integration icon is rendered.
 export const DARK_MODE_INVERT_ICON_KINDS = new Set<IntegrationKind>(['apns', 'apple-ads', 'github'])
+
+export const WAREHOUSE_SOURCE_DISCONNECT_REASON =
+    "A data warehouse source keeps its credentials in this connection, so it can't be disconnected here. Edit or delete the source instead."
+
+/** Why a row can't be disconnected from the integrations UI, or null when it can. */
+export function integrationDisconnectBlockedReason(integration: Pick<IntegrationType, 'config'>): string | null {
+    // The delete API refuses these rows while a source uses them, which is almost always.
+    return integration.config?.warehouse_source_type ? WAREHOUSE_SOURCE_DISCONNECT_REASON : null
+}
 
 export const getIntegrationNameFromKind = (kind: string): string => {
     switch (kind) {

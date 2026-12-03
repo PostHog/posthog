@@ -258,9 +258,9 @@ export interface ClusterRunSummaryApi {
 }
 
 export interface LatestClusterRunApi {
-    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project's default traces job is missing or disabled. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
+    /** `not_set_up` when no scheduled run can come: clustering is off, the organization has not approved AI data processing, or the project has no enabled traces job. `no_run` when scheduled runs can come and none has landed in the last 90 days. `ok` when a run is shown. */
     status: LatestClusterRunStatusApi
-    /** The newest scheduled run of the project's default traces job. Null unless the status is `ok`. */
+    /** The newest scheduled run of one enabled traces job: the default traces job when it has a run, else the oldest enabled traces job that has one. Null unless the status is `ok`. */
     run: ClusterRunSummaryApi | null
 }
 
@@ -2180,8 +2180,6 @@ export interface SessionTurnApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
-    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
     /** Whether the user waited 10 seconds or more for the turn's answer. */
@@ -2405,8 +2403,6 @@ export interface TraceListItemApi {
     toolsCalled: string[]
     /** Whether a support agent ran the trace while impersonating the user. */
     isSupportTrace: boolean
-    /** Whether the trace took at least 10 seconds, by the same rule as the Slow filter. */
-    isSlow: boolean
     /** The trace's review and review queue, or null when it has neither that the user may see. */
     review: TraceReviewStatusApi | null
 }
@@ -2418,9 +2414,7 @@ export interface TraceListCountsApi {
     errors: number
     /** How many of them have user feedback. */
     feedback: number
-    /** How many of them took at least 10 seconds. */
-    slow: number
-    /** How many of them have an error or took at least 10 seconds, and have no saved human review. */
+    /** How many of them have an error and have no saved human review. */
     needsReview: number
 }
 
@@ -2431,8 +2425,6 @@ export interface TraceListApi {
     counts: TraceListCountsApi | null
     /** The cursor of the next page, or null on the last one. */
     nextCursor: string | null
-    /** How long a trace runs before it counts as slow, in milliseconds: the rule behind `isSlow`, the `slow` view and its count. */
-    slowAfterMs: number
 }
 
 export interface TraceClusterApi {
@@ -8578,11 +8570,10 @@ export type AiObservabilityTracesListParams = {
      */
     tool?: string
     /**
-     * `errors` lists only traces with an error, `feedback` only traces with user feedback, `slow` only traces that took at least 10 seconds, and `needs_review` only traces that errored or took at least 10 seconds and have no saved human review. The counts ignore it.
+     * `errors` lists only traces with an error, `feedback` only traces with user feedback, and `needs_review` only traces that errored and have no saved human review. The counts ignore it.
      *
      * * `errors` - errors
      * * `feedback` - feedback
-     * * `slow` - slow
      * * `needs_review` - needs_review
      * @minLength 1
      */
@@ -8595,7 +8586,6 @@ export type AiObservabilityTracesListView =
 export const AiObservabilityTracesListView = {
     Errors: 'errors',
     Feedback: 'feedback',
-    Slow: 'slow',
     NeedsReview: 'needs_review',
 } as const
 
