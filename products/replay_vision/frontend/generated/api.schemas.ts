@@ -3577,15 +3577,6 @@ export interface HighlightFeedReasonApi {
      * * `revenue` - Revenue */
     highlight_category?: HighlightFeedCategoryEnumApi
     /**
-     * Deprecated: use `highlight_category`, which carries the same value.
-     *
-     * * `failure` - Failure
-     * * `struggle` - Struggle
-     * * `revenue` - Revenue
-     * @deprecated
-     */
-    watch_category?: HighlightFeedCategoryEnumApi
-    /**
      * Other sessions from the same scanner in the window that describe nearly the same thing, for `embedding_pick`. The feed shows one session per group.
      * @nullable
      */
@@ -3946,14 +3937,6 @@ export type VisionObservationsRetrieveParams = {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string
 }
 
 export type VisionObservationsThumbnailRetrieveParams = {
@@ -4238,14 +4221,6 @@ export type VisionScannersObservationsListParams = {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string
 }
 
 export type VisionScannersObservationsRetrieveParams = {
@@ -4325,14 +4300,6 @@ export type VisionScannersObservationsRetrieveParams = {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string
 }
 
 export type VisionScannersObservationsSignalReportsListParams = {
@@ -4412,14 +4379,6 @@ export type VisionScannersObservationsSignalReportsListParams = {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string
 }
 
 export type VisionScannersObservationsThumbnailRetrieveParams = {
@@ -4523,14 +4482,6 @@ export type VisionScannersObservationsStatsRetrieveParams = {
      * Filter monitor observations by verdict. Accepts a comma-separated list (e.g. `yes,inconclusive`).
      */
     verdict?: string
-    /**
-     * Deprecated: use `highlight_category`. Ignored when `highlight_category` is also sent.
-     */
-    watch_category?: string
-    /**
-     * Deprecated: use `highlight_group`. Ignored when `highlight_group` is also sent.
-     */
-    watch_group?: string
 }
 
 export type VisionScannersHighlightFeedRetrieveParams = {
