@@ -93,19 +93,26 @@ describe('inspect action inputs and outputs', () => {
     }
   }
 
-  test('an image not named by the policy emits false and empty bindings without failing', async () => {
+  test('rejects an image not named by the policy without emitting bindings', async () => {
     jest.mocked(core.getInput).mockImplementation(key => key === 'shared-image-repository' ? 'unknown-image' : inputs[key] || '')
     await run()
-    expect(core.setFailed).not.toHaveBeenCalled()
-    expect(core.setOutput).toHaveBeenCalledWith('channels', 'false')
-    expect(core.setOutput).toHaveBeenCalledWith('bindings', '{}')
+    expect(core.setOutput).not.toHaveBeenCalled()
+    expect(core.setFailed).toHaveBeenCalledWith('Unknown source build repository: unknown-image')
+
+    jest.mocked(core.setOutput).mockClear()
+    jest.mocked(core.setFailed).mockClear()
+    await runWithModifiedPolicy(document => {
+      document.filters.nodeWorker = ['nodejs/**']
+      document.images['posthog-node'] = {channels: {consumer: {repository: 'posthog-node-workers/consumer', filter: 'nodeWorker'}}}
+    }, 'unlisted-image')
+    expect(core.setOutput).not.toHaveBeenCalled()
+    expect(core.setFailed).toHaveBeenCalledWith('Unknown source build repository: unlisted-image')
   })
 
   test.each([
     ['posthog-cloud', false, 'true', {'posthog-cloud': {'dw-metadata': destination}}],
     ['posthog-node', false, 'true', {'posthog-node': {consumer: {repository: 'posthog-node-workers/consumer'}}}],
-    ['posthog-cloud', true, 'false', {'posthog-cloud': {}}],
-    ['unlisted-image', false, 'false', {}]
+    ['posthog-cloud', true, 'false', {'posthog-cloud': {}}]
   ])('inspects a two-image policy for %s (emptyOwn=%s, channels=%s)', async (repository, emptyOwn, expectedChannels, expectedBindings) => {
     await runWithModifiedPolicy(document => {
       document.filters.nodeWorker = ['nodejs/**']

@@ -28,8 +28,10 @@ export function bindChannels(policy: Policy, sourceRepository: string): ChannelB
       destinations.add(channel.repository)
     }
   }
+  if (!Object.prototype.hasOwnProperty.call(policy.images, sourceRepository)) {
+    throw new Error(`Unknown source build repository: ${sourceRepository}`)
+  }
   const resolved: ChannelBindings = Object.create(null)
-  if (!Object.prototype.hasOwnProperty.call(policy.images, sourceRepository)) return resolved
   const channels: {[channel: string]: DestinationBinding} = Object.create(null)
   for (const [name, channel] of Object.entries(policy.images[sourceRepository].channels)) {
     channels[name] = {repository: channel.repository}

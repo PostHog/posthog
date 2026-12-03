@@ -44069,10 +44069,15 @@ function loadPolicy(text) {
 function projectLegacyFilters(policy, inlineYaml) {
     const inline = object(yaml.load(inlineYaml), 'legacy filters');
     const merged = Object.assign(Object.create(null), inline);
+    const seen = new Set(Object.entries(inline)
+        .filter(([, value]) => value !== null)
+        .map(([name]) => name.toLowerCase()));
     for (const name of Object.keys(policy.filters)) {
-        if (Object.prototype.hasOwnProperty.call(inline, name) && inline[name] !== null) {
+        const key = name.toLowerCase();
+        if (seen.has(key)) {
             throw new Error(`legacy filters.${name}: duplicate policy`);
         }
+        seen.add(key);
         merged[name] = policy.filters[name];
     }
     if (Object.values(merged).some(value => value === null))

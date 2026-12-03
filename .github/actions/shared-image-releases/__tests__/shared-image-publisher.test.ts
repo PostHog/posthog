@@ -1150,10 +1150,9 @@ describe('shared-image publication', () => {
     expect(new Set(touchedRepos(external.mock.calls))).toEqual(new Set(['posthog-node', 'node-workers/worker', 'node-workers/extra']))
   }, MULTI_PUBLISH_TIMEOUT_MS)
 
-  test.each(['empty channels', 'unnamed image'])('publish does nothing and succeeds for %s', async mode => {
+  test('publish does nothing and succeeds when the build image has an empty channel list', async () => {
     const configured = loadPolicy(twoImagePolicy())
-    if (mode === 'empty channels') configured.images['posthog-cloud'].channels = {}
-    else delete configured.images['posthog-cloud']
+    configured.images['posthog-cloud'].channels = {}
     put(POLICY_PATH, yaml.dump(configured))
     commit()
     build()
@@ -1175,6 +1174,18 @@ describe('shared-image publication', () => {
     await expect(publishChannels(options)).rejects.toThrow("Bootstrap seed 0 (posthog-node/worker) belongs to another image's build")
     expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
   }, MULTI_PUBLISH_TIMEOUT_MS)
+
+  test('publish rejects a build repository the policy does not name before any registry call', async () => {
+    const configured = loadPolicy(twoImagePolicy())
+    delete configured.images['posthog-cloud']
+    put(POLICY_PATH, yaml.dump(configured))
+    commit()
+    build()
+    external.mockClear()
+
+    await expect(publishChannels(options)).rejects.toThrow('Unknown source build repository: posthog-cloud')
+    expect(external.mock.calls.filter(([executable]) => executable !== 'git')).toEqual([])
+  })
 
   test('force and bootstrap act only on own channels and reject foreign or mixed requests before registry calls', async () => {
     put(POLICY_PATH, twoImagePolicy())

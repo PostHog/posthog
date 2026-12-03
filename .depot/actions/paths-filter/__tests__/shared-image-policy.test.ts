@@ -124,7 +124,11 @@ describe('shared-image policy and legacy projection', () => {
     expect(actual.metadataAlias).toEqual(actual.dataWarehouseMetadata)
     expect(actual.dataWarehouse).toEqual([files[4]])
     expect(actual.legacyVeto).toEqual(files)
-    expect(() => projectLegacyFilters(policy, 'dataWarehouse: ["other/**"]')).toThrow(/duplicate policy/)
+    expect(() => projectLegacyFilters(policy, 'dataWarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    expect(() => projectLegacyFilters(policy, 'datawarehouse: ["other/**"]')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    const caseClashPolicy = loadPolicy(fixture.replace('  dataWarehouse:\n', '  datawarehouse:\n    - other/**\n  dataWarehouse:\n'))
+    expect(() => projectLegacyFilters(caseClashPolicy, '{}')).toThrow('legacy filters.dataWarehouse: duplicate policy')
+    expect(() => projectLegacyFilters(policy, 'datawarehouse: null')).toThrow(/unresolved policy reference/)
     expect(() => projectLegacyFilters(policy, 'missing: null')).toThrow(/unresolved policy reference/)
     const ordered = yaml.load(projectLegacyFilters(policy, 'before: ["a"]\ndataWarehouse: null\nafter: ["b"]')) as object
     expect(Object.keys(ordered).slice(0, 3)).toEqual(['before', 'dataWarehouse', 'after'])
