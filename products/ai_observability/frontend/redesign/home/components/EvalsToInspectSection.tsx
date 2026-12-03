@@ -78,9 +78,9 @@ function exampleEval(
 }
 
 const EXAMPLE_EVALS: EvaluationResultApi[] = [
-    exampleEval('example-grounded', 'Answer is grounded in sources', [88, 87, 86, 84, 83, 82, 81], -6.2, ['worse']),
-    exampleEval('example-json', 'Valid JSON output', [97, 97, 96, 96, 95, 95, 94], -3.1, ['worse']),
-    exampleEval('example-on-topic', 'Stays on topic', [94, 95, 95, 96, 96, 97, 97], 2.4, []),
+    exampleEval('example-plans', 'Recommends a real Hedgebox plan', [88, 87, 86, 84, 83, 82, 81], -6.2, ['worse']),
+    exampleEval('example-json', 'Tool calls are valid JSON', [97, 97, 96, 96, 95, 95, 94], -3.1, ['worse']),
+    exampleEval('example-on-topic', 'Answers stay about Hedgebox', [94, 95, 95, 96, 96, 97, 97], 2.4, []),
 ]
 
 function EvalRow({
@@ -182,7 +182,7 @@ function Body({
         return (
             <SetupState
                 title="Track the quality of your AI's answers"
-                description="Evals grade your traces as they come in. The ones whose results change most show here."
+                description="Evals grade your traces as they come in. Create one to see which of your evals change the most."
                 primaryAction={{
                     label: 'Create eval',
                     to: createHref,
