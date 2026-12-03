@@ -1,4 +1,5 @@
 import hashlib
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -22,7 +23,7 @@ from products.access_control.backend.facade.subject_access_control import restri
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.presentation.querysets import filter_projects
-from products.dashboards.backend.facade.api import can_access_dashboard, dashboards_by_last_access, get_dashboard
+from products.dashboards.backend.facade.api import dashboards_by_last_access, get_dashboards
 
 logger = structlog.get_logger(__name__)
 
@@ -509,15 +510,29 @@ def _format_activity_row(row: ActivityLog, team_ids: list[int]) -> dict[str, Any
 
 def _filter_viewable_activity(entries: list[dict[str, Any]], access_control: UserAccessControl) -> list[dict[str, Any]]:
     """Drop dashboards the viewer is blocked from, since the cached list is shared by the whole org."""
+    ids_by_team: dict[int, set[int]] = defaultdict(set)
+    for entry in entries:
+        if entry.get(_DASHBOARD_KEY) is not None:
+            team_id, dashboard_id = entry[_DASHBOARD_KEY]
+            ids_by_team[team_id].add(dashboard_id)
+    dashboards = [
+        dashboard
+        for team_id, ids in ids_by_team.items()
+        for dashboard in get_dashboards(team_id=team_id, dashboard_ids=ids, include_deleted=True).values()
+    ]
+    denied = set(
+        access_control.denied_object_ids(
+            "dashboard", [(str(d.id), d.team_id, d.created_by_id) for d in dashboards], "viewer"
+        )
+    )
+    viewable_refs = {(d.team_id, d.id) for d in dashboards if str(d.id) not in denied}
+
     viewable = []
     for entry in entries:
         entry = dict(entry)
         dashboard_ref = entry.pop(_DASHBOARD_KEY, None)
-        if dashboard_ref is not None:
-            team_id, dashboard_id = dashboard_ref
-            dashboard = get_dashboard(team_id=team_id, dashboard_id=dashboard_id, include_deleted=True)
-            if dashboard is None or not can_access_dashboard(dashboard, user_access_control=access_control):
-                continue
+        if dashboard_ref is not None and tuple(dashboard_ref) not in viewable_refs:
+            continue
         viewable.append(entry)
     return viewable
 
