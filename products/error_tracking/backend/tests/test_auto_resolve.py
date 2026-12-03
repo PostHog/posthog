@@ -11,9 +11,10 @@ from parameterized import parameterized
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.team.team import Team
 
-from products.error_tracking.backend.logic import auto_resolve
+from products.error_tracking.backend.logic import auto_resolve, issue_changes
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
+    ErrorTrackingIssueChange,
     ErrorTrackingIssueFingerprintV2,
     ErrorTrackingSettings,
 )
@@ -79,14 +80,16 @@ class TestAutoResolve(BaseTest):
             resolved_at=NOW - timedelta(days=3),
             resolved_until=ErrorTrackingIssue.ResolvedUntil.NEW_RELEASE,
         )
+        other_issue = _create_issue(self.team, last_received_at=NOW - timedelta(days=2))
         ErrorTrackingSettings.objects.create(team=self.team, auto_resolve_after_days=1)
 
         with (
             patch.object(auto_resolve, "team_flag_enabled", return_value=True),
+            patch.object(issue_changes, "issue_change_log_enabled", return_value=True),
             patch.object(auto_resolve.timezone, "now", return_value=NOW),
             patch.object(auto_resolve, "sync_issues_to_clickhouse"),
         ):
-            assert auto_resolve.auto_resolve_issues(self.team.id) == 1
+            assert auto_resolve.auto_resolve_issues(self.team.id) == 2
             assert auto_resolve.auto_resolve_issues(self.team.id) == 0
 
         issue.refresh_from_db()
@@ -97,6 +100,17 @@ class TestAutoResolve(BaseTest):
         assert entry.is_system
         assert entry.detail is not None
         assert entry.detail["context"] == {"after_days": 1}
+
+        changes = list(ErrorTrackingIssueChange.objects.for_team(self.team.id))
+        assert len(changes) == 2
+        assert {change.issue_id for change in changes} == {issue.id, other_issue.id}
+        assert changes[0].operation_id == changes[1].operation_id
+        for change in changes:
+            assert change.kind == "status_changed"
+            assert change.data == {"previous": "active"}
+            assert change.snapshot["status"] == "resolved"
+            assert change.actor_type == "automation"
+            assert change.bulk
 
 
 class TestAutoResolveReceiptRace(NonAtomicBaseTest):

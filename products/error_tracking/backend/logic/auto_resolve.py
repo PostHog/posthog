@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -10,6 +11,12 @@ from posthog.dataclasses import frozen
 from posthog.models.activity_logging.activity_log import ActivityContextBase, Detail, bulk_log_activity
 
 from products.error_tracking.backend.logic import is_exception_ingestion_enabled
+from products.error_tracking.backend.logic.issue_changes import (
+    ChangeOperation,
+    IssueChange,
+    StatusChanged,
+    record_issue_changes,
+)
 from products.error_tracking.backend.logic.team_flags import AUTO_RESOLVE_FLAG, team_flag_enabled
 from products.error_tracking.backend.models import (
     ErrorTrackingIssue,
@@ -23,6 +30,7 @@ logger = structlog.get_logger(__name__)
 # A Cymbal receipt can predate the most recent exception by up to one receipt interval.
 RECEIPT_SAFETY_BUFFER = timedelta(hours=12)
 ISSUES_PER_SWEEP = 500
+_AUTO_RESOLVE_AUTOMATION_ID = UUID("324751da-fa5a-402d-81df-467bf4bbd865")
 
 
 @frozen(slots=False)
@@ -56,6 +64,7 @@ def auto_resolve_issues(team_id: int, *, dry_run: bool = False) -> int:
     if not team_flag_enabled(AUTO_RESOLVE_FLAG, team_id, only_evaluate_locally=True):
         return 0
 
+    operation = None if dry_run else ChangeOperation.for_automation(team_id, _AUTO_RESOLVE_AUTOMATION_ID, bulk=True)
     with transaction.atomic():
         settings = ErrorTrackingSettings.objects.select_related("team").filter(
             team_id=team_id, auto_resolve_after_days__isnull=False
@@ -85,6 +94,17 @@ def auto_resolve_issues(team_id: int, *, dry_run: bool = False) -> int:
             resolved_at=resolved_at,
             resolved_until=ErrorTrackingIssue.ResolvedUntil.NEXT_OCCURRENCE,
         )
+        if operation is not None:
+            for issue in issues:
+                issue.status = ErrorTrackingIssue.Status.RESOLVED
+            record_issue_changes(
+                operation,
+                [
+                    IssueChange(issue=issue, data=StatusChanged(previous=ErrorTrackingIssue.Status.ACTIVE))
+                    for issue in issues
+                ],
+            )
+
         bulk_log_activity(
             [
                 {
