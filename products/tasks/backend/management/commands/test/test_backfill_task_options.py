@@ -39,8 +39,16 @@ class TestBackfillTaskOptions(TestCase):
         keeps_what_the_caller_passed = self._task({"model": "run"}, options={"github_access": "read", "model": None})
         no_runs = self._task()
         up_to_date = self._task({"model": "same"}, options=TaskOptions.settings_of({"model": "same"}))
+        run_of_another_team_is_skipped = self._task(
+            {"model": "ours"}, options=TaskOptions.settings_of({"model": "theirs"})
+        )
+        another_team = Team.objects.create(organization=self.team.organization, name="Another team")
+        moved_run = TaskRun.objects.create(
+            task=run_of_another_team_is_skipped, team=another_team, state={"model": "theirs"}
+        )
+        TaskRun.objects.filter(pk=moved_run.pk).update(created_at=LATER)
 
-        self.assertEqual(sum(batch.tasks for batch in backfill_task_options(batch_size=2)), 3)
+        self.assertEqual(sum(batch.tasks for batch in backfill_task_options(batch_size=2)), 4)
         self.assertEqual(sum(batch.tasks for batch in backfill_task_options()), 0)
 
         self.assertEqual(
@@ -53,6 +61,7 @@ class TestBackfillTaskOptions(TestCase):
         )
         self.assertIsNone(self._options(no_runs))
         self.assertEqual(self._options(up_to_date), TaskOptions.settings_of({"model": "same"}))
+        self.assertEqual(self._options(run_of_another_team_is_skipped), TaskOptions.settings_of({"model": "ours"}))
 
     def test_dry_run_counts_without_writing(self) -> None:
         task = self._task({"model": "run"})

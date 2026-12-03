@@ -89,7 +89,7 @@ from products.tasks.backend.metrics import (
 from products.tasks.backend.pr_urls import read_pr_urls
 from products.tasks.backend.redis import dedicated_stream_configured, run_uses_dedicated_stream
 from products.tasks.backend.run_options import RunSettings, apply_run_options, run_options_record, validate_run_options
-from products.tasks.backend.state_accessors import OwnershipVersion, TaskOptions
+from products.tasks.backend.state_accessors import WARM_RUN_STATE_KEY, OwnershipVersion, TaskOptions
 from products.tasks.backend.storage import TaskRunLog, append_jsonl_object, read_run_log
 from products.tasks.backend.task_sources import apply_task_source, idempotency_key_startswith_q
 
@@ -1072,13 +1072,11 @@ class Task(Taggable, DeletedMetaFields, models.Model):
             )
             if task is None:
                 return False
-            run_states = (
-                TaskRun.objects.filter(task_id=task.id, team_id=task.team_id)
-                .exclude(state__contains={"await_user_message": True})
-                .order_by("-created_at", "-id")
-                .values_list("state", flat=True)[:1]
-            )
+            run_states = task._settings_source_runs().values_list("state", flat=True)[:1]
             return any(task.record_run_settings(run_state) for run_state in run_states)
+
+    def _settings_source_runs(self) -> "models.QuerySet[TaskRun]":
+        return TaskRun.settings_sources().filter(task_id=self.id).order_by("-created_at", "-id")
 
     def _apply_ai_run_defaults(self, state: dict, acting_user_id: int | None) -> None:
         """Fill the run state's AI runtime selection from the acting user's / team's
@@ -4134,6 +4132,10 @@ class TaskRun(models.Model):
     @property
     def ownership_version(self) -> str | None:
         return OwnershipVersion.of(self)
+
+    @classmethod
+    def settings_sources(cls) -> "models.QuerySet[TaskRun]":
+        return cls.objects.filter(team_id=models.F("task__team_id")).exclude(state__contains={WARM_RUN_STATE_KEY: True})
 
     def matches_task_ownership(self, task: Task | None = None) -> bool:
         current_task = task or self.task

@@ -64,8 +64,8 @@ def backfill_task_ownership_version(
 def _with_out_of_date_options(task_ids: list[UUID]) -> list[UUID]:
     state_keys = list(INHERITED_SETTINGS.values())
     latest_settings = (
-        TaskRun.objects.filter(task_id__in=task_ids)
-        .exclude(state__contains={"await_user_message": True})
+        TaskRun.settings_sources()
+        .filter(task_id__in=task_ids)
         .order_by("task_id", "-created_at", "-id")
         .distinct("task_id")
         .values_list("task_id", *(f"state__{state_key}" for state_key in state_keys))
