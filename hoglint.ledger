@@ -5513,11 +5513,6 @@ no-new-package-cycles	cdp	cohorts	1
 no-new-package-cycles	cdp	workflows	1
 no-new-package-cycles	cohorts	feature_flags	1
 no-new-package-cycles	cohorts	product_analytics	1
-no-new-package-cycles	commands	error_tracking	1
-no-new-package-cycles	commands	knowledge_writer	1
-no-new-package-cycles	commands	review_hog	1
-no-new-package-cycles	commands	stamphog	1
-no-new-package-cycles	commands	tasks	1
 no-new-package-cycles	context_layer	tasks	1
 no-new-package-cycles	conversations	business_knowledge	1
 no-new-package-cycles	conversations	cdp	1
@@ -5613,8 +5608,6 @@ no-new-package-cycles	growth	signals	1
 no-new-package-cycles	growth	tasks	1
 no-new-package-cycles	growth	warehouse_sources	1
 no-new-package-cycles	growth	wizard	1
-no-new-package-cycles	knowledge_writer	business_knowledge	1
-no-new-package-cycles	knowledge_writer	tasks	1
 no-new-package-cycles	logs	alerts	1
 no-new-package-cycles	logs	apm	1
 no-new-package-cycles	logs	exports	1
@@ -5668,11 +5661,6 @@ no-new-package-cycles	replay_vision	tasks	1
 no-new-package-cycles	revenue_analytics	data_modeling	1
 no-new-package-cycles	revenue_analytics	data_tools	1
 no-new-package-cycles	revenue_analytics	warehouse_sources	1
-no-new-package-cycles	review_hog	engineering_analytics	1
-no-new-package-cycles	review_hog	signals	1
-no-new-package-cycles	review_hog	skills	1
-no-new-package-cycles	review_hog	stamphog	1
-no-new-package-cycles	review_hog	tasks	1
 no-new-package-cycles	signals	actions	1
 no-new-package-cycles	signals	alerts	1
 no-new-package-cycles	signals	business_knowledge	1
@@ -5704,7 +5692,6 @@ no-new-package-cycles	slack_app	alerts	1
 no-new-package-cycles	slack_app	canvas	1
 no-new-package-cycles	slack_app	cdp	1
 no-new-package-cycles	slack_app	cohorts	1
-no-new-package-cycles	slack_app	commands	1
 no-new-package-cycles	slack_app	conversations	1
 no-new-package-cycles	slack_app	dashboards	1
 no-new-package-cycles	slack_app	error_tracking	1
@@ -5719,7 +5706,6 @@ no-new-package-cycles	slack_app	signals	1
 no-new-package-cycles	slack_app	subscriptions	1
 no-new-package-cycles	slack_app	surveys	1
 no-new-package-cycles	slack_app	tasks	1
-no-new-package-cycles	stamphog	tasks	1
 no-new-package-cycles	subscriptions	ai_observability	1
 no-new-package-cycles	subscriptions	annotations	1
 no-new-package-cycles	subscriptions	dashboards	1

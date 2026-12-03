@@ -1094,7 +1094,6 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
     )
     @patch("products.slack_app.backend.api.bare_mention.clear_awaited_request")
     @patch("products.slack_app.backend.api.get_cached_bot_user_id", return_value="UBOT123")
-    @patch("products.slack_app.backend.api.commands_api.accept_slack_mention")
     @patch("products.slack_app.backend.api.asyncio.run")
     @patch("products.slack_app.backend.api.sync_connect")
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
@@ -1106,16 +1105,19 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         reaches_commands,
         mock_sync_connect,
         mock_asyncio_run,
-        mock_accept,
         _bot,
         mock_clear_awaited,
     ):
+        from posthog.slack.app_mentions import AppMentionHandler
+
         from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, route_posthog_code_event_to_relevant_region
 
-        mock_accept.return_value = accepted_verb
+        mock_accept = MagicMock(return_value=accepted_verb)
+        handler = AppMentionHandler(may_handle=lambda raw: "github.com/" in raw, handle=mock_accept)
         request = self.factory.post("/slack/event-callback/", HTTP_HOST="us.posthog.com")
 
-        result = route_posthog_code_event_to_relevant_region(request, {**self.event, "text": text}, "T12345")
+        with patch.dict("posthog.slack.app_mentions._handlers", {"test": handler}, clear=True):
+            result = route_posthog_code_event_to_relevant_region(request, {**self.event, "text": text}, "T12345")
 
         if reaches_commands:
             mention = mock_accept.call_args.args[0]
@@ -1123,31 +1125,35 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
             assert mention.organization_ids == (str(self.organization.id),)
             assert mention.user_ids[0] == self.user.id
             assert (mention.channel, mention.thread_ts, mention.message_ts) == ("C001", "1234.5678", "1234.5678")
-        else:
+        if not reaches_commands:
             mock_accept.assert_not_called()
         if accepted_verb and reaches_commands:
             assert result == ROUTE_HANDLED_LOCALLY
             mock_sync_connect.assert_not_called()
             # A bare mention earlier in the thread waited for this request, so a later reply is not one.
             mock_clear_awaited.assert_called_once_with("T12345", "C001", "1234.5678")
-        else:
-            mock_sync_connect.return_value.start_workflow.assert_called_once()
+            return
+        mock_sync_connect.return_value.start_workflow.assert_called_once()
 
     @patch("products.slack_app.backend.api.linked_posthog_user_ids", side_effect=OperationalError("statement timeout"))
     @patch("products.slack_app.backend.api.get_cached_bot_user_id", return_value="UBOT123")
-    @patch("products.slack_app.backend.api.commands_api.accept_slack_mention")
     @patch("products.slack_app.backend.api.asyncio.run")
     @patch("products.slack_app.backend.api.sync_connect")
     @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
     def test_a_failed_linked_account_lookup_leaves_the_mention_to_the_agent(
-        self, mock_sync_connect, _asyncio_run, mock_accept, _bot, _linked
+        self, mock_sync_connect, _asyncio_run, _bot, _linked
     ):
+        from posthog.slack.app_mentions import AppMentionHandler
+
         from products.slack_app.backend.api import route_posthog_code_event_to_relevant_region
 
+        mock_accept = MagicMock()
+        handler = AppMentionHandler(may_handle=lambda raw: "github.com/" in raw, handle=mock_accept)
         request = self.factory.post("/slack/event-callback/", HTTP_HOST="us.posthog.com")
         text = "<@UBOT123> review <https://github.com/acme/widgets/pull/7>"
 
-        route_posthog_code_event_to_relevant_region(request, {**self.event, "text": text}, "T12345")
+        with patch.dict("posthog.slack.app_mentions._handlers", {"test": handler}, clear=True):
+            route_posthog_code_event_to_relevant_region(request, {**self.event, "text": text}, "T12345")
 
         mock_accept.assert_not_called()
         mock_sync_connect.return_value.start_workflow.assert_called_once()
