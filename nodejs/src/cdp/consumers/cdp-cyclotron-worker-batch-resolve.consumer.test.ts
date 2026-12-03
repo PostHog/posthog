@@ -7,6 +7,7 @@ import { Team } from '~/types'
 
 import { FixtureHogFlowBuilder } from '../_tests/builders/hogflow.builder'
 import { HOG_FLOW_MASK_EXAMPLES } from '../_tests/examples'
+import { createHogExecutionGlobals } from '../_tests/fixtures'
 import { CdpOutput } from '../cdp-services'
 import {
     BatchResolverState,
@@ -15,6 +16,7 @@ import {
     serializeResolverState,
 } from '../services/hogflows/batch-resolver.types'
 import { AudienceFetchTimeoutError } from '../services/hogflows/hogflow-batch-person-query.service'
+import { createHogFlowInvocation } from '../services/hogflows/hogflow-executor.service'
 import {
     HogInvocationResultRow,
     HogInvocationResultsService,
@@ -29,6 +31,8 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
     const team = { id: 123, name: 'Test team' } as Team
     // A non-default version, so the flowVersion assertion can't pass by accident.
     const hogFlow: HogFlow = { ...new FixtureHogFlowBuilder().withTeamId(team.id).build(), version: 4 }
+    // Lower numbers dequeue first, so a broadcast's runs must sort after the runs events start.
+    const eventRunPriority = createHogFlowInvocation(createHogExecutionGlobals(), hogFlow, {} as any).queuePriority
 
     describe('buildAccountHogFlowInvocation', () => {
         it('carries the account group key and no person', () => {
@@ -61,6 +65,7 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             expect(state.sensitive).toBeUndefined()
             expect(invocation.parentRunId).toEqual('batch-job-1')
             expect(invocation.queue).toEqual('hogflow')
+            expect(invocation.queuePriority).toBeGreaterThan(eventRunPriority)
             expect((invocation as any).person).toBeUndefined()
         })
 
@@ -349,36 +354,40 @@ describe('CdpCyclotronWorkerBatchResolve', () => {
             ['an ordinary workflow', false, undefined],
             // A recovery path that holds only the workflow id reads this stamp to keep the message out of the snapshot.
             ['a workflow with a protected message step', true, true],
-        ])('persists the enqueue time and run stamps for new person runs of %s', async (_name, sensitive, stamp) => {
-            // The stamp is written onto the invocation by queueLifecycleRow, so it only lands in
-            // cyclotron if that runs before the state is serialized. Out of order, the terminal
-            // row written when the run wakes records the wake time and wins the argMax collapse.
-            const flow: HogFlow = {
-                ...hogFlow,
-                actions: [
-                    ...hogFlow.actions,
-                    {
-                        id: 'message',
-                        type: 'function_push',
-                        config: { template_id: 'template-native-push', sensitive, inputs: {} },
-                    } as any,
-                ],
-            }
-            ;(consumer as any).hogFlowManager.getHogFlowCheckingPrimaryOnMiss.mockResolvedValue(flow)
-            await processPage()
+        ])(
+            'persists the enqueue time, run stamps and queue priority for new person runs of %s',
+            async (_name, sensitive, stamp) => {
+                // The stamp is written onto the invocation by queueLifecycleRow, so it only lands in
+                // cyclotron if that runs before the state is serialized. Out of order, the terminal
+                // row written when the run wakes records the wake time and wins the argMax collapse.
+                const flow: HogFlow = {
+                    ...hogFlow,
+                    actions: [
+                        ...hogFlow.actions,
+                        {
+                            id: 'message',
+                            type: 'function_push',
+                            config: { template_id: 'template-native-push', sensitive, inputs: {} },
+                        } as any,
+                    ],
+                }
+                ;(consumer as any).hogFlowManager.getHogFlowCheckingPrimaryOnMiss.mockResolvedValue(flow)
+                await processPage()
 
-            const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
-            expect(newJobs).toHaveLength(2)
-            for (const job of newJobs) {
-                const jobState = parseJSON(job.state.toString()).state
-                expect(jobState).toMatchObject({
-                    firstScheduledAt: expect.any(String),
-                    actionStepCount: 0,
-                    customerTaskIdempotencyVersion: 1,
-                })
-                expect(jobState.sensitive).toBe(stamp)
+                const { newJobs } = bulkCreateAndCheckIn.mock.calls[0][0]
+                expect(newJobs).toHaveLength(2)
+                for (const job of newJobs) {
+                    const jobState = parseJSON(job.state.toString()).state
+                    expect(jobState).toMatchObject({
+                        firstScheduledAt: expect.any(String),
+                        actionStepCount: 0,
+                        customerTaskIdempotencyVersion: 1,
+                    })
+                    expect(jobState.sensitive).toBe(stamp)
+                    expect(job.priority).toBeGreaterThan(eventRunPriority)
+                }
             }
-        })
+        )
 
         it('leaves masked runs out of both the triggered count and the invocations list', async () => {
             // A masked run is never enqueued, so counting it as started would strand it in the
