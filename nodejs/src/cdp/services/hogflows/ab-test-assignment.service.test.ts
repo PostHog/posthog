@@ -23,7 +23,7 @@ describe('ABTestAssignmentService', () => {
 
     it.each([
         ['a failed evaluation', { flags: { 'workflow-ab': { variant: null, failed: true } } }],
-        ['a missing flag', { flags: {} }],
+        ['an error computing flags', { errorsWhileComputingFlags: true, flags: {} }],
     ])('throws on %s so the step retries', async (_name, body) => {
         answer(body)
 
@@ -32,12 +32,15 @@ describe('ABTestAssignmentService', () => {
         )
     })
 
-    it('returns the variant the flags service evaluated', async () => {
-        answer({ flags: { 'workflow-ab': { variant: 'test' } } })
+    it.each([
+        ['the variant the flags service evaluated', { flags: { 'workflow-ab': { variant: 'test' } } }, 'test'],
+        ['no variant for a paused experiment, whose flag the answer leaves out', { flags: {} }, null],
+    ])('returns %s', async (_name, body, variant) => {
+        answer(body)
 
         await expect(new ABTestAssignmentService(postgres, 'http://flags').assign(1, 7, 'person')).resolves.toEqual({
             flagKey: 'workflow-ab',
-            variant: 'test',
+            variant,
         })
     })
 })

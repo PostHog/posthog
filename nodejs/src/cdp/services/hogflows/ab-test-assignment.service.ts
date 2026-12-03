@@ -20,6 +20,7 @@ export class ABTestAssignmentService {
             loaderRetry: DEFAULT_LOADER_RETRY,
             // A just-published experiment may not be on the read replica yet, and the step retries in 10s.
             refreshNullAgeMs: 5000,
+            refreshJitterMs: 1000,
         })
     }
 
@@ -38,14 +39,16 @@ export class ABTestAssignmentService {
             throw new Error(`Flags service answered ${response.status}`)
         }
         const body = (await response.json()) as {
+            errorsWhileComputingFlags?: boolean
             flags?: Record<string, { variant?: string | null; failed?: boolean }>
         }
         // A failed evaluation still answers 200, and taking control then would skip the step's retries.
         const evaluated = body.flags?.[flag.flagKey]
-        if (!evaluated || evaluated.failed) {
+        if (body.errorsWhileComputingFlags || evaluated?.failed) {
             throw new Error(`Flags service could not evaluate ${flag.flagKey}`)
         }
-        return { flagKey: flag.flagKey, variant: evaluated.variant ?? null }
+        // A paused experiment's flag is off, and the answer leaves it out: nobody is in the test.
+        return { flagKey: flag.flagKey, variant: evaluated?.variant ?? null }
     }
 
     private async fetchExperimentFlags(keys: string[]): Promise<Record<string, ExperimentFlag | null>> {

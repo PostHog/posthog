@@ -9,6 +9,7 @@ import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './acti
 // Seconds to wait before each retry. One more attempt than there are delays: the first try runs inline.
 export const AB_TEST_ASSIGNMENT_RETRY_DELAYS_SECONDS = [10, 60]
 
+const ASSIGNED_EVENT = '$workflows_ab_test_assigned'
 const CONTROL_INDEX = 0
 const TEST_INDEX = 1
 
@@ -50,11 +51,15 @@ export class ABTestHandler implements ActionHandler {
             throw error
         }
 
-        // No variant means the flag is off for this person, so they are not in the test.
-        if (assignment.variant) {
+        const event = invocation.state.event
+        // A trigger that matches the assignment event would otherwise enroll the person again, forever.
+        const ownAssignment = event.event === ASSIGNED_EVENT && event.properties?.$workflow_id === invocation.hogFlow.id
+        // Only the two wired arms are in the test: no variant means the flag is off for this person,
+        // and a variant added in the flag editor runs control.
+        if ((assignment.variant === 'control' || assignment.variant === 'test') && !ownAssignment) {
             result.capturedPostHogEvents.push({
                 team_id: invocation.teamId,
-                event: '$workflows_ab_test_assigned',
+                event: ASSIGNED_EVENT,
                 distinct_id: distinctId,
                 timestamp: DateTime.now().toISO()!,
                 properties: {

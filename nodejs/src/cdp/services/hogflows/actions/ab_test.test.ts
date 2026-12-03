@@ -91,6 +91,22 @@ describe('ABTestHandler', () => {
         expect(events).toEqual([])
     })
 
+    it.each([
+        ['a variant added in the flag editor', 'third', false, 'control_step'],
+        ['a run its own assignment event triggered', 'test', true, 'test_step'],
+    ])('records no assignment for %s', async (_name, variant, ownAssignment, step) => {
+        if (ownAssignment) {
+            invocation.state.event.event = '$workflows_ab_test_assigned'
+            invocation.state.event.properties = { $workflow_id: invocation.hogFlow.id }
+        }
+        const assignments = new FakeAssignments(() => ({ flagKey: 'workflow-ab', variant }))
+
+        const { handled, events } = await run(assignments)
+
+        expect(handled.nextAction?.id).toBe(step)
+        expect(events).toEqual([])
+    })
+
     it('retries a failed call after 10s and 60s, then fails the step', async () => {
         const assignments = new FakeAssignments(() => {
             throw new Error('flags service down')
