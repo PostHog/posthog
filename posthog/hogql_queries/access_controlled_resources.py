@@ -272,16 +272,27 @@ def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:
     return shared[team_id].for_next_fingerprint()
 
 
-def saved_views_read_table(team_id: int, names: set[str], tables: frozenset[str]) -> bool:
-    """Whether a saved view among `names`, or a view it reads in turn, names one of `tables`.
+@contextmanager
+def warehouse_lookups_shared_with_caller() -> Iterator[None]:
+    """Share warehouse name lookups between the checks in the block, joining a sharing block already open."""
+    if _shared_catalogs.get() is not None:
+        yield
+        return
+    with shared_warehouse_lookups():
+        yield
 
-    A view the walk cannot read counts as naming them, so a caller that keys a cache on the answer fails closed.
+
+def saved_view_definitions(team_id: int, names: set[str]) -> list[str] | None:
+    """The HogQL of every saved view among `names`, and of every view those read in turn.
+
+    None when a view has no HogQL definition to read, so a caller deciding on the text can fail closed.
     """
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
     from posthog.hogql.parser import parse_select  # noqa: PLC0415
 
     catalog = _catalog_for_fingerprint(team_id)
+    definitions: list[str] = []
     walked: set[str] = set()
     pending = set(names)
     while pending:
@@ -291,16 +302,14 @@ def saved_views_read_table(team_id: int, names: set[str], tables: frozenset[str]
         for _, query in views:
             sql = query.get("query") if isinstance(query, dict) else None
             if not isinstance(sql, str):
-                return True
+                return None
+            definitions.append(sql)
             try:
-                read = set(get_table_names(parse_select(sql)))
-            # Broad on purpose: the parser can raise ValueError or RecursionError, and an unreadable view fails closed.
+                pending |= set(get_table_names(parse_select(sql))) - walked
+            # Broad on purpose: the parser can raise ValueError or RecursionError, and the text is already kept.
             except Exception:
-                return True
-            if read & tables:
-                return True
-            pending |= read - walked
-    return False
+                continue
+    return definitions
 
 
 def queried_access_controlled_resources(
@@ -395,7 +404,8 @@ def queried_access_controlled_resources(
 
         # A view is readable only with the object it is about, so the reader's rules on every such resource decide
         # the rows of `system.metalytics`.
-        if "system.metalytics" in table_names:
+        # Matched on the text, so a table name hidden by a CTE of the same name still counts.
+        if "system.metalytics" in table_names or "metalytics" in sql.lower():
             scopes |= metalytics_access_scopes()
             scopes_from_system_tables |= metalytics_access_scopes()
 

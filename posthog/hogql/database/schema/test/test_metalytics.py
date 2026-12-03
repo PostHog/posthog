@@ -245,10 +245,16 @@ class TestMetalytics(NonAtomicBaseTest):
     @parameterized.expand(
         [
             ("reads system.metalytics", "SELECT count() FROM system.metalytics", True),
+            ("reads a view of system.metalytics", "SELECT count() FROM views_view", True),
             ("reads another table", "SELECT count() FROM events", False),
         ]
     )
     def test_metalytics_results_are_recomputed_and_keyed_on_the_plan(self, _name: str, query: str, expected: bool):
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="views_view",
+            query={"kind": "HogQLQuery", "query": "SELECT instance_id FROM system.metalytics"},
+        )
         runner = get_query_runner(HogQLQuery(query=query), team=self.team, user=self.user)
 
         assert runner.requires_fresh_calculation() == expected
