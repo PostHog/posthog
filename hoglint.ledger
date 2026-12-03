@@ -3037,8 +3037,6 @@ facade-bypass	products.warehouse_sources.backend.models.external_data_schema.Ext
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.customer_analytics.backend.test.test_views	import	1
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_quality.backend.tests.test_runs_api	import	1
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.motherduck_helpers	import	1
-facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.redshift_helpers	import	1
-facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.snowflake_helpers	import	1
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.tests.test_data_load_service	import	1
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.tests.test_external_data_failure_check	import	1
 facade-bypass	products.warehouse_sources.backend.models.external_data_schema.ExternalDataSchema	products.data_warehouse.backend.tests.test_webhook_subscription_stale_check	import	1
@@ -3089,8 +3087,6 @@ facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.c
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins.HostNotAllowedError	posthog.hogql.test.test_direct_postgres_query	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins.pinned_host_kwargs	posthog.hogql.test.test_direct_postgres_query	dotted-path	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.registry.SourceRegistry	products.data_warehouse.backend.tests.api.test_postgres_warehouse_migration	dotted-path	1
-facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.schema.SourceSchema	products.data_warehouse.backend.test.test_mysql_helpers	import	1
-facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.schema.SourceSchema	products.data_warehouse.backend.test.test_postgres_helpers	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.schema.SourceSchema	products.data_warehouse.backend.tests.api.test_postgres_warehouse_migration	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.common.sql.projection.filter_dwh_columns_by_enabled_columns	products.data_warehouse.backend.direct_virtual_tables	import	1
 facade-bypass	products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs.motherduck.MotherduckSourceConfig	posthog.hogql.direct_sql.motherduck_adapter	import	1
