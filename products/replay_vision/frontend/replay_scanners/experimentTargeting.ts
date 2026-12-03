@@ -1,11 +1,23 @@
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { objectsEqual } from 'lib/utils/objects'
+
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
 
 import { resolveFilterTestAccounts } from 'products/experiments/frontend/exposureContract'
 import { getExperimentVariants } from 'products/experiments/frontend/utils'
-import type { ScannerExperimentTargetingApi } from 'products/replay_vision/frontend/generated/api.schemas'
+import type {
+    ScannerExperimentScopeApi,
+    ScannerExperimentTargetingApi,
+} from 'products/replay_vision/frontend/generated/api.schemas'
 
 import type { ExperimentScannerConfig, ReplayScanner } from './types'
+
+/** Under this flag the scope field is the only editor of a scanner's experiment targeting. */
+export function scannerScopeEnabled(): boolean {
+    return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_SCANNER_SCOPE]
+}
 
 /**
  * Experiment context a scanner is being created or edited against. Held by replayScannerLogic so
@@ -58,27 +70,34 @@ export interface ScannerExperimentScope {
 
 /**
  * The experiment a scanner watches, from whichever store holds it: the experiment type's
- * `scanner_config`, then the legacy `experiment_targeting` column, then `scope`.
+ * `scanner_config`, then an edited `scope`, then the legacy `experiment_targeting` column, then a
+ * mirrored `scope`.
  */
-export function scannerExperimentScope(scanner: ReplayScanner | null | undefined): ScannerExperimentScope | null {
+export function scannerExperimentScope(
+    scanner: ReplayScanner | null | undefined,
+    scopeOwnsTargeting: boolean = false
+): ScannerExperimentScope | null {
     if (!scanner) {
         return null
     }
-    // The older stores come first here, the reverse of the backend's order, because this reads a
-    // form as often as a saved row. While both stores hold the experiment the mirror keeps them in
-    // step, so the answer is the same either way — except mid-edit, where only the older store
-    // carries what the person has just typed and the column still holds what was saved.
+    // The type's own store comes first, the reverse of the backend's order, because this reads a
+    // form as often as a saved row and only that store carries what the person has just typed.
     if (scanner.scanner_type === 'experiment') {
         const { experiment_id, variants } = scanner.scanner_config
         return experiment_id ? { experimentId: experiment_id, variants: variants ?? null } : null
+    }
+    const scope = scanner.scope
+    // Under the flag the scope field is the only editor, so the scope carries what the person has
+    // just typed and the column is the mirror of what was saved. Reading the column first there
+    // would answer with the old variant all through an edit.
+    if (scopeOwnsTargeting && scope?.kind === 'experiment' && scope.experiment_id) {
+        return { experimentId: scope.experiment_id, variants: scope.variants ?? null }
     }
     const targeting = scanner.experiment_targeting
     if (targeting?.experiment_id) {
         return { experimentId: targeting.experiment_id, variants: targeting.variant ? [targeting.variant] : null }
     }
-    // Last, so a row that has only the column answers: nothing the editor writes today produces
-    // this shape, and nothing else holds its experiment.
-    const scope = scanner.scope
+    // Last, so a row that has only the column answers.
     if (scope?.kind === 'experiment' && scope.experiment_id) {
         return { experimentId: scope.experiment_id, variants: scope.variants ?? null }
     }
@@ -170,6 +189,69 @@ export function experimentScannerConfig(
     }
 }
 
+export interface ScopeDraft {
+    experimentId: number | null
+    /** Null or empty means every variant; the stored scope names them all rather than wildcarding. */
+    variants: string[] | null
+    balance?: boolean
+    startOnLaunch?: boolean
+}
+
+/**
+ * `variants_source` says whether the list was the experiment's full set or a subset someone picked,
+ * because the launch receiver extends only the full one when a variant is added later. Comparing
+ * against the experiment's own variants is the only place that distinction is knowable.
+ */
+export function buildExperimentScope(
+    draft: ScopeDraft,
+    experiment: Experiment | null,
+    stored: ScannerExperimentScopeApi | null = null
+): ScannerExperimentScopeApi | null {
+    if (!draft.experimentId) {
+        return null
+    }
+    const scope: ScannerExperimentScopeApi = { kind: 'experiment', experiment_id: draft.experimentId }
+    const all = experiment ? getExperimentVariants(experiment).map((variant) => variant.key) : []
+    const picked = draft.variants?.length ? draft.variants : null
+    // Recomputing needs the experiment's own variants. Edited before it loads, `all` is empty and
+    // every list reads as a subset, so an `all_at_creation` scope would save as `user` and the
+    // launch receiver would stop extending it. Unchanged variants keep whatever was stored.
+    const keptSource =
+        stored?.experiment_id === draft.experimentId && objectsEqual(stored?.variants ?? null, picked)
+            ? stored?.variants_source
+            : undefined
+    if (picked) {
+        scope.variants = picked
+        const watchesEvery = all.length > 0 && all.every((key) => picked.includes(key))
+        scope.variants_source = keptSource ?? (watchesEvery ? 'all_at_creation' : 'user')
+    } else if (all.length) {
+        // An empty picker means every variant, which the scope has to name: it has no wildcard, and
+        // a variant added to the experiment later is not watched until the receiver adds it.
+        scope.variants = all
+        scope.variants_source = 'all_at_creation'
+    }
+    if (draft.balance === false) {
+        scope.balance = false
+    }
+    if (draft.startOnLaunch === true) {
+        scope.start_on_launch = true
+    }
+    return scope
+}
+
+export function scopeDraftOf(scanner: ReplayScanner | null | undefined): ScopeDraft | null {
+    const scope = scanner?.scope
+    if (!scope || scope.kind !== 'experiment' || !scope.experiment_id) {
+        return null
+    }
+    return {
+        experimentId: scope.experiment_id,
+        variants: scope.variants ?? null,
+        balance: scope.balance,
+        startOnLaunch: scope.start_on_launch,
+    }
+}
+
 /**
  * Legacy experiment targeting on another scanner type, for teams without the experiment type yet. The
  * backend derives the person-scoped exposure filter from it at scan time.
@@ -181,18 +263,34 @@ export function buildExperimentTargeting(context: ExperimentScannerContext): Sca
     }
 }
 
+export type ExperimentPrefillMode = 'scope' | 'experimentType' | 'legacyTargeting'
+
 /**
- * Turns a fresh (or freshly drafted) scanner into an experiment scanner for the context: the
- * experiment type, a scoped name, and the experiment's test-account setting. Any other type and
- * prompt give way, because only the experiment type compares variants.
+ * `scope` keeps the scanner's own answer format, because the scope says which sessions it watches
+ * and the type says what it answers. The older modes conflated the two.
  */
 export function prefillScannerForExperiment(
     scanner: ReplayScanner,
     context: ExperimentScannerContext,
-    asExperimentScanner: boolean
+    mode: ExperimentPrefillMode
 ): ReplayScanner {
     const query = { ...scanner.query, ...experimentScannerQuery(context.experiment) }
-    if (!asExperimentScanner) {
+    if (mode === 'scope') {
+        return {
+            ...scanner,
+            name: experimentScannerName(scanner.name, context.experiment.name),
+            scope: buildExperimentScope(
+                {
+                    experimentId: context.experiment.id as number,
+                    variants: context.variantKey ? [context.variantKey] : null,
+                },
+                context.experiment
+            ),
+            experiment_targeting: null,
+            query,
+        }
+    }
+    if (mode === 'legacyTargeting') {
         return {
             ...scanner,
             name: experimentScannerName(scanner.name, context.experiment.name),
