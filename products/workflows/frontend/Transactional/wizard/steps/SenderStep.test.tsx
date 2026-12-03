@@ -11,6 +11,7 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { transactionalEmailWizardLogic } from '../transactionalEmailWizardLogic'
+import { ContentStep } from './ContentStep'
 import { SenderStep } from './SenderStep'
 
 jest.mock('lib/lemon-ui/LemonToast', () => ({ lemonToast: { success: jest.fn(), error: jest.fn() } }))
@@ -83,6 +84,15 @@ describe('SenderStep', () => {
 
         fireEvent.click(await screen.findByText('Use the PostHog test sender'))
         expect(logic.values.currentStepErrors).toEqual([])
+
+        cleanup()
+        render(
+            <Provider>
+                <ContentStep />
+            </Provider>
+        )
+        expect(await screen.findByText('Once you verify a sending domain, this email can go to anyone.')).toBeVisible()
+        expect(screen.queryByText('No email senders yet')).not.toBeInTheDocument()
 
         logic.actions.updateEmail({ subject: 'Reset your password', html: '<p>Reset it here.</p>' })
         await expectLogic(logic, () => logic.actions.createTransactionalEmail()).toFinishAllListeners()
