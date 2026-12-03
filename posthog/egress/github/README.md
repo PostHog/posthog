@@ -90,6 +90,7 @@ The `github-api-calls-go-through-egress` semgrep rule reads the URL argument onl
 Some callers have no installation in scope.
 The important one is a warehouse source authenticated with a **personal access token (PAT)**: a customer's own token on the customer's own budget, disconnected from any PostHog installation (error tracking's public-repo path is the other).
 These record the counter only, under an empty `installation_id`, and skip both the limiter and the gauges.
+`GitHubClient` sets `unscoped_calls_skip_gate` for them; a gated client without it refuses a call with no scope.
 The counter still sums correctly, but identity-blind callers are **not distinguishable from one another**: every PAT lands on the same empty series, and writing headroom to a shared empty gauge would let unrelated tokens clobber each other.
 
 The scope line:

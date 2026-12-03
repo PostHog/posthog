@@ -87,6 +87,11 @@ from posthog.taxonomy.query_usage import (
     DefinitionInclude,
     QueryUsage,
     QueryUsageFieldMixin,
+    QueryUsageOrdering,
+    QueryUsageUnavailable,
+    UsedDefinition,
+    fetch_query_usage_totals,
+    plan_usage_page,
     query_usage_by_definition_id,
     requested_includes,
 )
@@ -505,6 +510,8 @@ class GeneratedGolangDefinitionsSerializer(GeneratedDefinitionsSerializer):
 
 
 BULK_HIDE_FLAG = "event-definitions-bulk-hide"
+# Gates the query usage sort and the `only_stale` filter on the list, as it gates their controls in the web app.
+DEFINITION_USAGE_SECTION_FLAG = "definition-usage-section"
 
 
 class BulkHideBurstRateThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -567,6 +574,11 @@ class EventDefinitionViewSet(
         has_search_terms = bool(search and search.strip())
         fuzzy_search = self.request.GET.get("fuzzy_search", "false").lower() == "true"
         exclude_stale = self.request.GET.get("exclude_stale", "false").lower() == "true"
+        only_stale = self.request.GET.get("only_stale", "false").lower() == "true"
+        usage_ordering = self._requested_usage_ordering()
+        if (only_stale or usage_ordering is not None) and not self._definition_usage_section_enabled():
+            # Without the flag the list answers as it did before these parameters existed, which ignored them.
+            only_stale, usage_ordering = False, None
         verified_param = self.request.GET.get("verified") if EE_AVAILABLE else None
         names = [name for value in self.request.query_params.getlist("names") for name in value.split(",") if name]
         tags_list = self._tags_filter_from_request()
@@ -574,7 +586,8 @@ class EventDefinitionViewSet(
         # A filter that matches few rows makes `ORDER BY name LIMIT` walk most of the project in name order,
         # probing each row, before it fills a page or reaches the count cap. The recency sort and the exact
         # count read the project once with a parallel scan instead. So only the filters that leave most
-        # rows matching take the name-ordered, bounded path on a large project.
+        # rows matching take the name-ordered, bounded path on a large project. `only_stale` is one of them:
+        # a project large enough for that path holds mostly definitions nobody has sent in a month.
         sparse_filter = (
             has_search_terms
             or exclude_stale
@@ -616,6 +629,14 @@ class EventDefinitionViewSet(
             filter_query += (
                 " AND (posthog_eventdefinition.last_seen_at IS NULL"
                 + " OR posthog_eventdefinition.last_seen_at > NOW() - %(stale_interval)s::interval)"
+            )
+            params["stale_interval"] = f"{STALE_EVENT_DAYS} days"
+
+        if only_stale:
+            # The inverse of `exclude_stale`: only events seen before, but not in the stale window.
+            filter_query += (
+                " AND posthog_eventdefinition.last_seen_at IS NOT NULL"
+                + " AND posthog_eventdefinition.last_seen_at <= NOW() - %(stale_interval)s::interval"
             )
             params["stale_interval"] = f"{STALE_EVENT_DAYS} days"
 
@@ -708,7 +729,18 @@ class EventDefinitionViewSet(
                 if "ordering" not in self.request.GET:
                     order_expressions = [("similarity(name, %(fuzzy_search)s)", "DESC"), *order_expressions]
             # Only a count that reached the cap is a lower bound; a filtered large project can be under it.
-            paginator.set_count(definition_count, is_capped=bounded and definition_count >= LARGE_PROJECT_COUNT_CAP)
+            count_is_capped = bounded and definition_count >= LARGE_PROJECT_COUNT_CAP
+            paginator.set_count(definition_count, is_capped=count_is_capped)
+
+        if usage_ordering is not None:
+            return self._usage_ordered_page(
+                event_type,
+                conditions,
+                params,
+                ordering=usage_ordering,
+                total=None if count_is_capped else definition_count,
+                queryset=event_definition_queryset,
+            )
 
         sql = create_event_definitions_sql(
             event_type,
@@ -717,6 +749,108 @@ class EventDefinitionViewSet(
             order_expressions=order_expressions,
         )
         return event_definition_queryset.raw(sql, params=params)
+
+    def _requested_usage_ordering(self) -> QueryUsageOrdering | None:
+        orderings = [value for raw in self.request.GET.getlist("ordering") for value in raw.split(",")]
+        return next((QueryUsageOrdering(value) for value in orderings if value in QueryUsageOrdering.values), None)
+
+    def _usage_ordered_page(
+        self,
+        event_type: EventDefinitionType,
+        conditions: str,
+        params: dict[str, Any],
+        *,
+        ordering: QueryUsageOrdering,
+        total: int | None,
+        queryset: QuerySet[EventDefinition],
+    ) -> list[EventDefinition]:
+        """One page of the list sorted by query usage. Every statement applies the same filters as the count."""
+        prefix = event_usage_instance_id("")
+        totals = fetch_query_usage_totals(self.team, EVENT_USAGE_APP_SOURCE, prefix)
+        if totals is None:
+            raise QueryUsageUnavailable()
+        usage_by_name = {instance_id.removeprefix(prefix): count for instance_id, count in totals.items()}
+        params = {**params, "query_usage_names": list(usage_by_name)}
+
+        used: list[UsedDefinition] = []
+        if usage_by_name:
+            used_conditions = conditions + " AND posthog_eventdefinition.name = ANY(%(query_usage_names)s)"
+            with connections[read_db_alias()].cursor() as cursor:
+                cursor.execute(
+                    "SELECT posthog_eventdefinition.id, posthog_eventdefinition.name "
+                    + _event_definitions_source_sql(event_type, EE_AVAILABLE, used_conditions),
+                    params,
+                )
+                used = [
+                    UsedDefinition(id=uuid.UUID(str(row_id)), name=name, count=usage_by_name[name])
+                    for row_id, name in cursor.fetchall()
+                ]
+        plan = plan_usage_page(ordering, used, total, params["offset"], params["limit"])
+        # NOT EXISTS over unnest() runs as a hash anti-join. `NOT (name = ANY(...))` compares every row against
+        # the whole array, which is much slower on large projects.
+        unused_conditions = (
+            conditions
+            + " AND NOT EXISTS (SELECT 1 FROM unnest(%(query_usage_names)s::text[]) AS used_event(name)"
+            + " WHERE used_event.name = posthog_eventdefinition.name)"
+        )
+
+        unused_rows: list[EventDefinition] = []
+        if plan.unused_limit:
+            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
+            unused_rows = list(
+                queryset.raw(
+                    create_event_definitions_sql(
+                        event_type,
+                        is_enterprise=EE_AVAILABLE,
+                        conditions=unused_conditions,
+                        order_expressions=[("name", "ASC")],
+                    ),
+                    params={**params, "limit": plan.unused_limit, "offset": plan.unused_offset},
+                )
+            )
+        if total is None and plan.unused_first and len(unused_rows) < plan.unused_limit:
+            # A capped count doesn't say where the definitions without queries end. A page that runs out of them
+            # shows the end, and the rest of the list comes from the definitions with queries.
+            offset = params["offset"]
+            if unused_rows or not offset:
+                unused_total = offset + len(unused_rows)
+            else:
+                with connections[read_db_alias()].cursor() as cursor:
+                    cursor.execute(
+                        "SELECT count(*) FROM (SELECT 1 "
+                        + _event_definitions_source_sql(event_type, EE_AVAILABLE, unused_conditions)
+                        + " LIMIT %(offset)s) AS unused_before_page",
+                        params,
+                    )
+                    unused_total = cursor.fetchone()[0]
+            plan = plan_usage_page(ordering, used, unused_total + len(used), offset, params["limit"])
+
+        used_rows: list[EventDefinition] = []
+        if plan.used:
+            # nosemgrep: python.django.security.audit.custom-expression-as-sql.custom-expression-as-sql (all user input goes through params)
+            fetched = queryset.raw(
+                create_event_definitions_sql(
+                    event_type,
+                    is_enterprise=EE_AVAILABLE,
+                    conditions=conditions + " AND posthog_eventdefinition.id = ANY(%(query_usage_ids)s::uuid[])",
+                    order_expressions=[("name", "ASC")],
+                ),
+                params={
+                    **params,
+                    "query_usage_ids": [str(row.id) for row in plan.used],
+                    "limit": len(plan.used),
+                    "offset": 0,
+                },
+            )
+            by_id = {definition.id: definition for definition in fetched}
+            used_rows = [by_id[row.id] for row in plan.used if row.id in by_id]
+        return unused_rows + used_rows if plan.unused_first else used_rows + unused_rows
+
+    def filter_queryset(self, queryset: Any) -> Any:
+        if isinstance(queryset, list):
+            # A page sorted by query usage. Its statements already applied the filters and the paging.
+            return queryset
+        return super().filter_queryset(queryset)
 
     def _tags_filter_from_request(self) -> list[str]:
         tags = self.request.GET.get("tags")
@@ -823,12 +957,17 @@ class EventDefinitionViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 many=True,
-                enum=[*EVENT_DEFINITION_ORDERING_FIELDS, *(f"-{field}" for field in EVENT_DEFINITION_ORDERING_FIELDS)],
+                enum=[
+                    *EVENT_DEFINITION_ORDERING_FIELDS,
+                    *(f"-{field}" for field in EVENT_DEFINITION_ORDERING_FIELDS),
+                    *QueryUsageOrdering.values,
+                ],
                 description=(
                     "Sort keys, prefixed with `-` for descending. Default `-last_seen_at::date` then `name`. "
                     f"Projects with more than {NAME_ORDER_MIN_DEFINITIONS} event definitions default to `name`, "
                     "unless the request sets `search`, `exclude_stale`, `verified`, `names`, `tags` or "
-                    "`event_type=event_posthog`."
+                    "`event_type=event_posthog`. `-query_usage` and `query_usage` sort by query usage in the last "
+                    "30 days, most or least queried first, and replace every other key."
                 ),
             ),
             OpenApiParameter(
@@ -858,6 +997,16 @@ class EventDefinitionViewSet(
                     "Events that have never been seen (`last_seen_at` is null) are kept so newly-defined events "
                     "remain discoverable. Default false. If a search returns zero results with this filter on, "
                     "retry with `exclude_stale=false` and tell the user the matches are stale."
+                ),
+            ),
+            OpenApiParameter(
+                "only_stale",
+                OpenApiTypes.BOOL,
+                location=OpenApiParameter.QUERY,
+                required=False,
+                description=(
+                    f"When true, keep only events last ingested more than {STALE_EVENT_DAYS} days ago. "
+                    "Events never seen are left out. The inverse of `exclude_stale`."
                 ),
             ),
             OpenApiParameter(
@@ -966,6 +1115,24 @@ class EventDefinitionViewSet(
                 groups={"organization": organization_id, "project": str(team.id)},
                 group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
                 only_evaluate_locally=False,
+                send_feature_flag_events=False,
+            )
+        )
+
+    def _definition_usage_section_enabled(self) -> bool:
+        user = self.request.user
+        if not isinstance(user, User):
+            return False
+        team = self.team
+        organization_id = str(team.organization_id)
+        # The flag targets projects by id, so local evaluation decides it and the list makes no network call.
+        return bool(
+            posthoganalytics.feature_enabled(
+                DEFINITION_USAGE_SECTION_FLAG,
+                str(user.distinct_id),
+                groups={"organization": organization_id, "project": str(team.id)},
+                group_properties={"organization": {"id": organization_id}, "project": {"id": str(team.id)}},
+                only_evaluate_locally=True,
                 send_feature_flag_events=False,
             )
         )
