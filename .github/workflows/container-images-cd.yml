@@ -662,8 +662,8 @@ jobs:
                         "timestamp": "${{ steps.commit-time.outputs.timestamp }}"
                       }
 
-            # NOTE: temporal-worker-llm-analytics rollout moved to cd-llm-analytics-image.yml
-            # which builds and deploys a separate Docker image with ML dependencies.
+            # NOTE: cd-llm-analytics-image.yml builds the temporal-worker-llm-analytics image, which has ML dependencies.
+            # Kargo deploys it from the ordered release tags, so this workflow does not dispatch it.
 
             - name: Trigger Dagster Code Location Reload
               uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697 # v4.0.1

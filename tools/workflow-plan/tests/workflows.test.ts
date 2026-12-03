@@ -594,7 +594,7 @@ const EXPECTATIONS: Expectation[] = [
     ...[push(), workflowDispatch()].map((github, index) =>
         llmAnalyticsImage(
             { name: index ? 'master dispatch' : 'master push', github, vars: { CD_DEPLOY_ENABLED: 'true' } },
-            { runs: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+            { runs: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
         )
     ),
     llmAnalyticsImage(
@@ -603,11 +603,11 @@ const EXPECTATIONS: Expectation[] = [
             github: push(),
             vars: { CD_DEPLOY_ENABLED: 'true', ORDERED_IMAGE_ALIAS_PAUSED: 'true' },
         },
-        { runs: ['posthog_llm_analytics_build', 'deploy_dispatch'], skipped: ['ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'publishing disabled', github: push(), vars: { CD_DEPLOY_ENABLED: 'false' } },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -615,15 +615,15 @@ const EXPECTATIONS: Expectation[] = [
             github: pullRequest({ labels: ['build-llm-analytics-image'] }),
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'ready PR', vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         { name: 'branch dispatch', github: workflowDispatch('feat/example'), vars: { CD_DEPLOY_ENABLED: 'true' } },
-        { runs: ['posthog_llm_analytics_build'], skipped: ['deploy_dispatch', 'ordered_image_alias'] }
+        { runs: ['posthog_llm_analytics_build'], skipped: ['ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -631,7 +631,7 @@ const EXPECTATIONS: Expectation[] = [
             github: { ...push(), repository_owner: 'octocat' },
             vars: { CD_DEPLOY_ENABLED: 'true' },
         },
-        { skipped: ['posthog_llm_analytics_build', 'deploy_dispatch', 'ordered_image_alias'] }
+        { skipped: ['posthog_llm_analytics_build', 'ordered_image_alias'] }
     ),
     llmAnalyticsImage(
         {
@@ -643,23 +643,7 @@ const EXPECTATIONS: Expectation[] = [
         {
             results: {
                 posthog_llm_analytics_build: 'failure',
-                deploy_dispatch: 'skipped',
                 ordered_image_alias: 'skipped',
-            },
-        }
-    ),
-    llmAnalyticsImage(
-        {
-            name: 'failed dispatch',
-            github: push(),
-            vars: { CD_DEPLOY_ENABLED: 'true' },
-            steps: { deploy_dispatch: { deployer: { outcome: 'failure' } } },
-        },
-        {
-            results: {
-                posthog_llm_analytics_build: 'success',
-                deploy_dispatch: 'failure',
-                ordered_image_alias: 'success',
             },
         }
     ),
