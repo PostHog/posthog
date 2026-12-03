@@ -2,12 +2,14 @@ import datetime as dt
 
 import pytest
 
-from warehouse_destinations_drop_test_databases import REQUIRED_ENV_VARS, databases_to_drop, main
+from warehouse_destinations_drop_test_databases import REQUIRED_ENV_VARS, main, objects_to_drop
 
 NOW = dt.datetime(2026, 12, 3, 12, 0, tzinfo=dt.UTC)
 RECENT = NOW - dt.timedelta(minutes=10)
 OLD = NOW - dt.timedelta(hours=30)
 UUID = "123e4567-e89b-42d3-a456-426614174000"
+UUID_HEX = UUID.replace("-", "").upper()
+CI_ROLE = "TEST_CI_ROLE"
 
 
 @pytest.mark.parametrize(
@@ -33,7 +35,43 @@ def test_databases_to_drop(
 ) -> None:
     older_than = dt.timedelta(hours=older_than_hours) if older_than_hours is not None else None
 
-    selected = databases_to_drop([(name, created_on)], run_id=run_id, older_than=older_than, now=NOW)
+    selected = objects_to_drop(
+        [(name, created_on, CI_ROLE)],
+        object_type="DATABASE",
+        owner_role=CI_ROLE,
+        run_id=run_id,
+        older_than=older_than,
+        now=NOW,
+    )
+
+    assert selected == ([name] if dropped else [])
+
+
+@pytest.mark.parametrize(
+    "object_type,name,owner,created_on,dropped",
+    [
+        pytest.param("USER", f"TEST_BATCH_EXPORTS_123_{UUID_HEX}_USER", CI_ROLE, RECENT, True, id="own-run-user"),
+        pytest.param("ROLE", f"TEST_BATCH_EXPORTS_456_{UUID_HEX}_ROLE", CI_ROLE, OLD, True, id="old-role"),
+        pytest.param("USER", f"TEST_BATCH_EXPORTS_456_{UUID_HEX}_USER", CI_ROLE, RECENT, False, id="other-run-user"),
+        pytest.param("USER", f"TEST_BATCH_EXPORTS_123_{UUID_HEX}_USER", "OTHER_ROLE", OLD, False, id="other-owner"),
+        pytest.param("ROLE", f"TEST_BATCH_EXPORTS_123_{UUID_HEX}_ROLE", None, OLD, False, id="missing-owner"),
+        pytest.param("ROLE", f"TEST_BATCH_EXPORTS_{UUID_HEX}_ROLE", CI_ROLE, OLD, False, id="local-role"),
+        pytest.param("USER", "TEST_BATCH_EXPORTS_123_SHORT_USER", CI_ROLE, OLD, False, id="malformed-user"),
+        pytest.param("USER", f"TEST_BATCH_EXPORTS_123_{UUID_HEX}_ROLE", CI_ROLE, OLD, False, id="wrong-suffix"),
+        pytest.param("DATABASE", f"test_batch_exports_123_{UUID}", "OTHER_ROLE", OLD, False, id="other-database-owner"),
+    ],
+)
+def test_cleanup_matches_identity_type_and_owner(
+    object_type: str, name: str, owner: str | None, created_on: dt.datetime, dropped: bool
+) -> None:
+    selected = objects_to_drop(
+        [(name, created_on, owner)],
+        object_type=object_type,
+        owner_role=CI_ROLE,
+        run_id="123",
+        older_than=dt.timedelta(hours=24),
+        now=NOW,
+    )
 
     assert selected == ([name] if dropped else [])
 

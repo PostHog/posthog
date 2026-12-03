@@ -307,12 +307,14 @@ def password():
 
 
 @pytest.fixture
-def user(snowflake_cursor, password):
+def user(snowflake_cursor, database, password):
     """Manage a test user without any privileges."""
-    test_user = f"EMPTY_TEST_USER_{uuid.uuid4().hex.upper()}"
+    test_user = f"{database.replace('-', '').upper()}_USER"
 
     # Snowflake now enforces 2FA on many accounts so we need to bypass this for this new user
-    snowflake_cursor.execute(f"CREATE USER {test_user} PASSWORD = '{password}' MINS_TO_BYPASS_MFA = 30")
+    snowflake_cursor.execute(
+        f"CREATE USER {test_user} PASSWORD = '{password}' MINS_TO_BYPASS_MFA = 30 DAYS_TO_EXPIRY = 1"
+    )
 
     try:
         yield test_user
@@ -321,9 +323,9 @@ def user(snowflake_cursor, password):
 
 
 @pytest.fixture
-def role(snowflake_cursor, snowflake_config, user, ensure_database):
+def role(snowflake_cursor, database, user, ensure_database):
     """Manage a test role without any privileges."""
-    test_role = f"EMPTY_TEST_ROLE_{uuid.uuid4().hex.upper()}"
+    test_role = f"{database.replace('-', '').upper()}_ROLE"
 
     snowflake_cursor.execute(f"CREATE ROLE {test_role}")
     try:

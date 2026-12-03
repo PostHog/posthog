@@ -68,7 +68,7 @@ on:
             - pyproject.toml
             - uv.lock
     schedule:
-        # Nightly on master. Also sweeps test databases that cancelled runs left behind.
+        # Nightly on master. Also sweeps test objects that cancelled runs left behind.
         - cron: '41 4 * * *'
     workflow_dispatch:
 
@@ -196,20 +196,10 @@ jobs:
                   WAIT_FOR_DOCKER_LAUNCH_RETRY_DELAY: 5
               run: bin/ci-wait-for-docker launch --down
 
-            - name: Mint setup-action GitHub token
-              id: setup-gh-token
-              continue-on-error: true
-              uses: actions/create-github-app-token@1b10c78c7865c340bc4f6099eb2f838309f1e8c3 # v3.1.1
-              with:
-                  client-id: ${{ vars.GH_APP_POSTHOG_SETUP_ACTIONS_APP_ID }}
-                  private-key: ${{ secrets.GH_APP_POSTHOG_SETUP_ACTIONS_PRIVATE_KEY }}
-                  skip-token-revoke: true
-
             - name: Set up Python
               uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
               with:
                   python-version-file: 'pyproject.toml'
-                  token: ${{ steps.setup-gh-token.outputs.token || github.token }}
 
             - name: Install uv
               id: setup-uv
@@ -311,6 +301,10 @@ jobs:
                   SNOWFLAKE_PRIVATE_KEY_PASSPHRASE: ${{ secrets.WAREHOUSE_DESTINATIONS_SNOWFLAKE_PRIVATE_KEY_PASSPHRASE }}
               run: |
                   source .github/scripts/warehouse-destinations-snowflake-credentials.sh
+                  # The Temporal tests save credentials in Postgres, so use a key known only to this test step.
+                  ENCRYPTION_SALT_KEYS="$(python -c 'import secrets; print(secrets.token_urlsafe(24))')"
+                  printf '::add-mask::%s\n' "$ENCRYPTION_SALT_KEYS"
+                  export ENCRYPTION_SALT_KEYS
                   read -r -a test_targets <<< "$TEST_PATHS"
                   # The JUnit report stays in RUNNER_TEMP and is never uploaded; the next step only summarizes it.
                   pytest "${test_targets[@]}" --tb=short -r fEsxX --reruns 1 --reruns-delay 5 \
@@ -354,7 +348,7 @@ jobs:
                       print(f"::error title={escape_property(test)}::{escape_data(message)}")
                   PY
 
-            - name: Drop this run's Snowflake test databases
+            - name: Drop this run's Snowflake test objects
               # always() so a cancelled or failed test run still cleans up; it needs the Python install.
               if: always() && matrix.destination == 'snowflake' && steps.install-python.outcome == 'success'
               env:
