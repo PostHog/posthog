@@ -11,8 +11,8 @@ An internal tool for now: it opens posthog.com docs pull requests for changes me
 The knowledge writer is not a security check.
 It assumes what it reads, merged pull requests and their discussion, has already been through a review that would have caught obvious problems.
 So every input that arrives through GitHub is a merged pull request, never an open one.
-The one input that is not is a docs report: text anyone can send from a page on posthog.com, so nothing in it is reviewed.
-A report starts a run only after a judge finds it names something on the page and quotes a sentence that is there, its text is marked untrusted, its run and pull requests are held to half of the caps, and its pull request is always a draft.
+The one input that is not is docs feedback: text anyone can send from a docs page or through the MCP feedback tool, so nothing in it is reviewed.
+A scout the writer owns reads that feedback and records findings that must match a schema. A finding starts a run only when the scout judged the page wrong and its quote of the page is on the page. Its text is marked untrusted, its run and pull requests are held to half of the caps, and its pull request is always a draft.
 It still takes basic measures: a read-only docs token in the sandbox, a commit only the server makes, the path check below, and prompt markers around untrusted text.
 It does not claim to detect or stop a bad actor, and it never runs or validates the code in a page it writes.
 Whether a docs page is safe to build is the docs repository's call.
@@ -53,7 +53,7 @@ Stages, in order:
 To back out, turn off `knowledge-writer-open-prs` to stop opening pull requests, or `knowledge-writer-agent-launch` to stop new runs, which still lets runs already going publish.
 Turn off `knowledge-writer` to stop everything, publishing included.
 
-## Docs reports
+## Docs feedback
 
-`DOCS_REPORT_WEBHOOK_SECRET` signs the reports posthog.com sends to `/webhooks/knowledge_writer/docs-reports`, and the team flag `knowledge-writer-docs-reports` starts their checks. With the flag off, a report is dropped with the reason `docs_reports_off`.
-A report run opens its draft under `knowledge-writer-open-prs` alone, since it has no source author to opt in. A run that finds the page right is captured with the outcome `left`.
+A CDP webhook destination on `$scout_structured_output` for that scout sends `{"type": "docs_feedback_ready", "run_id": "{event.properties.run_id}"}` to `/webhooks/knowledge_writer/docs-reports`, signed with `DOCS_REPORT_WEBHOOK_SECRET`. The ping only wakes the writer: it reads the scout's latest record through the Signals facade, which accepts only records stamped by a real run. The team flag `knowledge-writer-docs-feedback` gates the intake.
+A docs feedback run opens its draft under `knowledge-writer-open-prs` alone, since it has no source author to opt in. A run that finds the page right is captured with the outcome `left`.

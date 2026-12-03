@@ -24,7 +24,7 @@ class WriterCapReached(Exception):
 
 
 def cap_for(source: DocsRequestSource, cap: int) -> int:
-    return cap // 2 if source == DocsRequestSource.DOCS_REPORT else cap
+    return cap // 2 if source == DocsRequestSource.DOCS_FEEDBACK else cap
 
 
 def daily_run_cap_reached(writer: WriterSettings, source: DocsRequestSource) -> bool:

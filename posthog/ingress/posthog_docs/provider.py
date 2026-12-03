@@ -1,4 +1,4 @@
-"""Reports about a docs page, posted by posthog.com and signed as Standard Webhooks."""
+"""Docs feedback scout pings, sent by a CDP webhook destination and signed as Standard Webhooks."""
 
 import base64
 import binascii
@@ -13,12 +13,12 @@ from posthog.ingress.contracts import ProviderSpec, WebhookDelivery
 from posthog.ingress.providers import WebhookProvider
 from posthog.ingress.verify.schemes import SignatureScheme, standard_webhooks_scheme
 
-DOCS_REPORT_EVENT_TYPE = "docs_report"
+DOCS_FEEDBACK_READY_EVENT_TYPE = "docs_feedback_ready"
 
-SPECS = (ProviderSpec(provider="posthog_docs", app="default", event_types=frozenset({DOCS_REPORT_EVENT_TYPE})),)
+SPECS = (ProviderSpec(provider="posthog_docs", app="default", event_types=frozenset({DOCS_FEEDBACK_READY_EVENT_TYPE})),)
 
 
-def _docs_report_key() -> bytes | None:
+def _signing_key() -> bytes | None:
     try:
         return base64.b64decode(settings.DOCS_REPORT_WEBHOOK_SECRET, validate=True) or None
     except (binascii.Error, ValueError):
@@ -28,14 +28,14 @@ def _docs_report_key() -> bytes | None:
 class PostHogDocsProvider(WebhookProvider):
     provider = "posthog_docs"
     app = "default"
-    # A deployment without the docs site never sets the secret, so a probe must not read a server error.
+    # A deployment without the docs feedback scout never sets the secret, so a probe must not read a server error.
     unconfigured_status = 403
     explains_rejections = False
-    # The sender shows the reader a failure on a non-2xx, so a report no consumer accepted must not answer 202.
+    # A ping no consumer accepted answers 503 so the destination retries it.
     retry_status = 503
 
     def __init__(self) -> None:
-        self._scheme = standard_webhooks_scheme(_docs_report_key)
+        self._scheme = standard_webhooks_scheme(_signing_key)
 
     def scheme(self) -> SignatureScheme:
         return self._scheme

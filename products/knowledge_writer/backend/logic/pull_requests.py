@@ -460,8 +460,8 @@ def publish_change(
     if change is None:
         fail_draft(draft, "no_writer_change")
         return None
-    is_docs_report = request.source == DocsRequestSource.DOCS_REPORT
-    if not change.paths and is_docs_report:
+    is_docs_feedback = request.source == DocsRequestSource.DOCS_FEEDBACK
+    if not change.paths and is_docs_feedback:
         capture_draft(draft, outcome="left")
         record_pull_request_failure(task_id, team_id, PAGE_LEFT_UNCHANGED)
         return None
@@ -488,7 +488,7 @@ def publish_change(
     flags = DraftFlags(
         grounding=(
             GROUNDING_NOT_RUN
-            if is_docs_report
+            if is_docs_feedback
             else ground_draft(
                 source_github(team_id, source_change, writer.docs_repository), source_change, changed_files
             )
@@ -507,7 +507,7 @@ def publish_change(
         capture_draft(draft, outcome="logged")
         record_pull_request_failure(task_id, team_id, OPEN_PULL_REQUESTS_OFF)
         return None
-    is_author_opted_in = True if is_docs_report else author_opt_in_state(source_change.author_login)
+    is_author_opted_in = True if is_docs_feedback else author_opt_in_state(source_change.author_login)
     if is_author_opted_in is None and not is_final_attempt:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests authors flag")
     if not is_author_opted_in:

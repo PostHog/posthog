@@ -1,0 +1,120 @@
+from urllib.parse import urljoin
+
+import httpx
+import structlog
+from pydantic import ValidationError
+
+from posthog.egress.limiter.policies import Priority
+from posthog.exceptions_capture import capture_exception
+from posthog.models.team import Team
+
+from products.signals.backend.facade import api as signals_facade
+
+from ...merge_check.gather import docs_page, docs_source_path_by_suffix, read_docs_tree
+from ...merge_check.sources import GitHubReader, UnexpectedGitHubResponse, read_github_or_none, repository_contents_path
+from ..adapters.docs_feedback import (
+    SCOUT_SOURCE_ID,
+    SCOUT_SOURCE_PRODUCT,
+    SCOUT_TAG,
+    DocsFeedbackAdapter,
+    DocsFeedbackFinding,
+    DocsFeedbackFindings,
+)
+from ..feature_flags import docs_feedback_flag_state
+from ..settings import WriterSettings, docs_source_for, writer_settings
+from . import intake
+from .pull_requests import GITHUB_READ_ERRORS, docs_github
+
+logger = structlog.get_logger(__name__)
+
+
+class DocsFeedbackRecordNotReady(Exception):
+    pass
+
+
+class DocsFeedbackRecordInvalid(Exception):
+    pass
+
+
+FINDING_ERRORS = (
+    *GITHUB_READ_ERRORS,
+    httpx.HTTPError,
+    UnexpectedGitHubResponse,
+    intake.WriterLaunchDeferred,
+    ValueError,
+)
+
+
+def run_docs_feedback_intake(*, team_id: int, run_id: str) -> list[str]:
+    writer = writer_settings()
+    if writer is None or writer.team_id != team_id:
+        logger.info("knowledge_writer_docs_feedback_skipped", reason="writer_unavailable", run_id=run_id)
+        return []
+    if not docs_feedback_flag_state(Team.objects.get(id=team_id)):
+        logger.info("knowledge_writer_docs_feedback_skipped", reason="docs_feedback_off", run_id=run_id)
+        return []
+    record = signals_facade.latest_structured_output_for_source(
+        team_id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, tag=SCOUT_TAG
+    )
+    if record is None or record.run_id != run_id:
+        raise DocsFeedbackRecordNotReady(run_id)
+    try:
+        findings = DocsFeedbackFindings.model_validate(record.payload).findings
+    except ValidationError as error:
+        capture_exception(DocsFeedbackRecordInvalid(run_id), {"team_id": team_id, "errors": error.errors()})
+        return []
+    github = docs_github(writer.team_id, writer.docs_repository.split("/", 1)[0], priority=Priority.NORMAL)
+    if github is None:
+        logger.warning("knowledge_writer_docs_feedback_skipped", reason="docs_repository_unreadable", run_id=run_id)
+        return []
+    tree_paths, _ = read_docs_tree(github, writer.docs_repository, "HEAD")
+    source_path_by_suffix = docs_source_path_by_suffix(tree_paths)
+    return [
+        take_finding(finding, writer, github, source_path_by_suffix, team_id=team_id, check_id=record.run_id)
+        for finding in findings
+    ]
+
+
+def take_finding(
+    finding: DocsFeedbackFinding,
+    writer: WriterSettings,
+    github: GitHubReader,
+    source_path_by_suffix: dict[str, str],
+    *,
+    team_id: int,
+    check_id: str,
+) -> str:
+    docs_url_prefix = docs_source_for(writer.docs_repository).docs_url_prefix
+    page_url = urljoin(docs_url_prefix, finding.page_path)
+    if not page_url.startswith(docs_url_prefix):
+        return "failed"
+    try:
+        page_text = read_page(page_url, docs_url_prefix, source_path_by_suffix, writer, github)
+        verdict = DocsFeedbackAdapter().assess(finding, page_url=page_url, page_text=page_text, check_id=check_id)
+        if not verdict.needs_docs:
+            intake.capture_verdict(verdict, team_id=team_id)
+            return "no_docs"
+        return intake.submit(verdict, team_id=team_id).status
+    except FINDING_ERRORS as error:
+        capture_exception(error, {"team_id": team_id, "page_url": page_url})
+        return "failed"
+
+
+def read_page(
+    page_url: str,
+    docs_url_prefix: str,
+    source_path_by_suffix: dict[str, str],
+    writer: WriterSettings,
+    github: GitHubReader,
+) -> str | None:
+    source_path = docs_page(page_url, docs_url_prefix, source_path_by_suffix).source_path
+    contents_path = repository_contents_path(writer.docs_repository, source_path) if source_path else None
+    if contents_path is None:
+        return None
+    response = read_github_or_none(
+        github,
+        contents_path,
+        endpoint="/repos/{owner}/{repo}/contents/{path}",
+        headers={"Accept": "application/vnd.github.raw"},
+    )
+    return response.text if response is not None else None

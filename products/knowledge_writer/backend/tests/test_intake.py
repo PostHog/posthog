@@ -1953,20 +1953,20 @@ def test_the_sandbox_change_check_runs_without_posthog_on_the_path(
     assert manifest["deleted"] == [str(removed_page.relative_to(tmp_path))]
 
 
-def _docs_report_verdict() -> AdapterVerdict:
+def _docs_feedback_verdict() -> AdapterVerdict:
     return AdapterVerdict(
-        source=DocsRequestSource.DOCS_REPORT,
-        subject_id="knowledge_writer:docs_report:abc",
+        source=DocsRequestSource.DOCS_FEEDBACK,
+        subject_id="knowledge_writer:docs_feedback:abc",
         needs_docs=True,
         reason="reason",
         request=DocsRequest(
-            source=DocsRequestSource.DOCS_REPORT,
+            source=DocsRequestSource.DOCS_FEEDBACK,
             source_url=RETENTION_PAGE,
             evidence="Retention is 90 days now.",
             change_kind=DocsChangeKind.UPDATE,
             suggested_page_urls=(RETENTION_PAGE,),
             trigger_instructions="",
-            dedupe_id="knowledge_writer:docs_report:abc",
+            dedupe_id="knowledge_writer:docs_feedback:abc",
         ),
     )
 
@@ -1977,14 +1977,14 @@ def _docs_report_verdict() -> AdapterVerdict:
     [(_change(), "left", False), (DOCS_CHANGE, "opened", True)],
     ids=["page_already_right", "page_changed"],
 )
-def test_a_docs_report_run_leaves_a_right_page_and_opens_a_draft_without_an_author_opt_in(
+def test_a_docs_feedback_run_leaves_a_right_page_and_opens_a_draft_without_an_author_opt_in(
     team, writer_env, django_capture_on_commit_callbacks, monkeypatch, change, expected_outcome, opens_pull_request
 ) -> None:
     monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
     monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
     monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
     with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW):
-        started = intake.submit(_docs_report_verdict(), team_id=team.id)
+        started = intake.submit(_docs_feedback_verdict(), team_id=team.id)
     assert started.task_id is not None
     with (
         patch(FLAG_CHECK, side_effect=lambda flag, *args, **kwargs: flag != OPEN_PULL_REQUESTS_AUTHORS_FLAG),
@@ -2001,9 +2001,9 @@ def test_a_docs_report_run_leaves_a_right_page_and_opens_a_draft_without_an_auth
 
 
 @pytest.mark.django_db
-def test_a_docs_report_is_capped_at_half_of_the_open_pull_request_cap(team, writer_env, monkeypatch) -> None:
+def test_a_docs_feedback_run_is_capped_at_half_of_the_open_pull_request_cap(team, writer_env, monkeypatch) -> None:
     monkeypatch.setattr(intake, "OPEN_PULL_REQUEST_CAP", 2)
     with patch(FLAG_CHECK, return_value=True), patch(START_WORKFLOW), patch(CAPTURE_ALERT):
         assert intake.submit(_verdict(), team_id=team.id).status == "started"
-        assert intake.submit(_docs_report_verdict(), team_id=team.id).status == "capped"
+        assert intake.submit(_docs_feedback_verdict(), team_id=team.id).status == "capped"
         assert intake.submit(_verdict(pull_request_number=456), team_id=team.id).status == "started"

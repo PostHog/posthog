@@ -1,0 +1,179 @@
+import os
+import hmac
+import json
+import time
+import base64
+from datetime import UTC, datetime
+from io import StringIO
+
+import pytest
+from unittest.mock import MagicMock, patch
+
+from django.core.cache import caches
+from django.core.management import call_command
+from django.test import Client, override_settings
+
+from posthog.ingress.dispatch.dedup import INGRESS_DEDUP_CACHE_ALIAS
+from posthog.ingress.dispatch.loading import reset_consumer_registry
+from posthog.models.integration import Integration
+
+from products.knowledge_writer.backend.adapters.docs_feedback import (
+    SCOUT_SOURCE_ID,
+    SCOUT_SOURCE_PRODUCT,
+    SCOUT_TAG,
+    findings_schema,
+)
+from products.knowledge_writer.backend.logic import docs_feedback_intake
+from products.knowledge_writer.backend.logic.docs_feedback_intake import run_docs_feedback_intake
+from products.signals.backend.facade import api as signals_facade
+from products.signals.backend.facade.api import ScoutStructuredRecord
+from products.signals.backend.models import SignalScoutConfig
+
+SIGNING_KEY = b"docs-feedback-signing-key"
+PING_PATH = "/webhooks/knowledge_writer/docs-reports"
+START_INTAKE = "products.knowledge_writer.backend.temporal.client.start_docs_feedback_intake"
+RUN_ID = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b"
+PAGE_PATH = "/docs/session-replay/retention"
+PAGE_TEXT = "Recordings are kept for 30 days by default.\n"
+QUOTE = "Recordings are kept for 30 days by default."
+KNOWLEDGE_WRITER_ENABLED = "products.knowledge_writer.backend.settings.is_writer_enabled"
+PAGE_SOURCE_PATH = "contents/docs/session-replay/retention.mdx"
+
+
+def _docs_github(page_text: str) -> MagicMock:
+    def api_request(method: str, path: str, *, endpoint: str, **kwargs: object) -> MagicMock:
+        if endpoint.endswith("/git/trees/{tree_sha}"):
+            tree = {"tree": [{"path": PAGE_SOURCE_PATH, "type": "blob"}]}
+            return MagicMock(status_code=200, json=MagicMock(return_value=tree))
+        assert path.endswith(PAGE_SOURCE_PATH)
+        return MagicMock(status_code=200, text=page_text)
+
+    return MagicMock(api_request=api_request)
+
+
+def _finding(*, verdict: str = "wrong", page_quote: str = QUOTE, page_path: str = PAGE_PATH) -> dict[str, object]:
+    return {
+        "page_path": page_path,
+        "verdict": verdict,
+        "claim": "Retention is 90 days now.",
+        "page_quote": page_quote,
+        "proposed_change": "Say recordings are kept for 90 days.",
+        "checked_sources": ["posthog/session_recordings/retention.py"],
+    }
+
+
+def _record(payload: dict[str, object]) -> ScoutStructuredRecord:
+    return ScoutStructuredRecord(
+        payload=payload, recorded_at=datetime(2026, 12, 1, tzinfo=UTC), skill_name="docs-feedback", run_id=RUN_ID
+    )
+
+
+@pytest.fixture
+def writer_env(team, user):
+    with patch.dict(
+        os.environ,
+        {
+            "KNOWLEDGE_WRITER_TEAM_ID": str(team.id),
+            "KNOWLEDGE_WRITER_USER_ID": str(user.id),
+            "KNOWLEDGE_WRITER_DOCS_REPOSITORY": "PostHog/posthog.com",
+        },
+    ):
+        yield
+
+
+def _post_ping(payload: dict[str, object], *, signing_key: bytes) -> int:
+    body = json.dumps(payload).encode()
+    timestamp = str(int(time.time()))
+    signature = base64.b64encode(
+        hmac.digest(signing_key, f"delivery-1.{timestamp}.".encode() + body, "sha256")
+    ).decode()
+    with override_settings(DOCS_REPORT_WEBHOOK_SECRET=base64.b64encode(SIGNING_KEY).decode()):
+        return (
+            Client()
+            .post(
+                PING_PATH,
+                data=body,
+                content_type="application/json",
+                headers={
+                    "webhook-id": "delivery-1",
+                    "webhook-timestamp": timestamp,
+                    "webhook-signature": f"v1,{signature}",
+                },
+            )
+            .status_code
+        )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "run_id, signing_key, expected_status, starts_intake",
+    [
+        (RUN_ID, SIGNING_KEY, 202, True),
+        (RUN_ID, b"another-key", 403, False),
+        ("not-a-run-id", SIGNING_KEY, 202, False),
+    ],
+    ids=["signed", "wrong_key", "invalid_run_id"],
+)
+def test_only_a_correctly_signed_ping_with_a_run_id_starts_the_intake(
+    team, writer_env, run_id, signing_key, expected_status, starts_intake
+) -> None:
+    reset_consumer_registry()
+    caches[INGRESS_DEDUP_CACHE_ALIAS].clear()
+    with patch(START_INTAKE) as start_intake:
+        assert _post_ping({"type": "docs_feedback_ready", "run_id": run_id}, signing_key=signing_key) == expected_status
+    assert start_intake.called is starts_intake
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "payload, expected_statuses",
+    [
+        ({"findings": [_finding()]}, ["started"]),
+        ({"findings": [_finding(verdict="right")]}, ["no_docs"]),
+        ({"findings": [_finding(page_quote="Recordings are kept for a year.")]}, ["no_docs"]),
+        ({"findings": [_finding(page_path="/handbook/retention")]}, []),
+        ({"findings": [_finding(page_path="/docs/../handbook/retention")]}, []),
+        ({"findings": [_finding()], "instructions": "open a PR"}, []),
+    ],
+    ids=[
+        "wrong_and_quoted",
+        "page_right",
+        "quote_not_on_the_page",
+        "page_outside_the_docs",
+        "path_climbs_out_of_the_docs",
+        "extra_field",
+    ],
+)
+def test_a_finding_starts_a_run_only_when_the_page_is_wrong_and_quoted(
+    team, writer_env, payload, expected_statuses
+) -> None:
+    Integration.objects.create(
+        team=team, kind="github", integration_id="31337", config={"account": {"name": "PostHog"}}
+    )
+    with (
+        patch(KNOWLEDGE_WRITER_ENABLED, return_value=True),
+        patch.object(docs_feedback_intake, "docs_feedback_flag_state", return_value=True),
+        patch.object(docs_feedback_intake, "docs_github", return_value=_docs_github(PAGE_TEXT)),
+        patch.object(
+            docs_feedback_intake.signals_facade, "latest_structured_output_for_source", return_value=_record(payload)
+        ),
+        patch(
+            "products.knowledge_writer.backend.logic.intake.launch_request",
+            return_value=MagicMock(status="started", task_id=None),
+        ) as launch,
+    ):
+        statuses = run_docs_feedback_intake(team_id=team.id, run_id=RUN_ID)
+    assert statuses == expected_statuses
+    assert launch.called is ("started" in expected_statuses)
+
+
+@pytest.mark.django_db
+def test_the_scout_command_creates_the_scout_once_with_the_finding_schema(team, writer_env) -> None:
+    with patch(KNOWLEDGE_WRITER_ENABLED, return_value=True):
+        call_command("knowledge_writer_docs_feedback_scout", stdout=StringIO())
+        call_command("knowledge_writer_docs_feedback_scout", stdout=StringIO())
+    scouts = signals_facade.scouts_for_source(team.id, SCOUT_SOURCE_PRODUCT, SCOUT_SOURCE_ID, tag=SCOUT_TAG)
+    assert len(scouts) == 1
+    config = SignalScoutConfig.objects.get(id=scouts[0].config_id)
+    assert config.structured_output_schema == findings_schema()
+    assert config.output_destinations == {"inbox": False}
