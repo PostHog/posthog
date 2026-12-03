@@ -1,16 +1,23 @@
 import {
     AIObservabilityInstrumentationCheckEnumApi,
     InstrumentationCheckStatusEnumApi,
+    LatestClusterRunStatusApi,
     TraceMetricBucketSizeApi,
     TraceMetricChangeToneApi,
     TraceMetricChangeUnitApi,
     TraceMetricKeyApi,
     TraceMetricStatusApi,
+    type ClusterRunSummaryApi,
+    type EvaluationResultApi,
+    type EvaluationsOverviewApi,
     type InstrumentationCheckApi,
     type InstrumentationChecklistApi,
+    type LatestClusterRunApi,
     type TraceMetricsApi,
+    type TraceListApi,
     type TraceMetricTileApi,
 } from '../../generated/api.schemas'
+import { makeTraceListItem } from '../traces/testFixtures'
 
 const DAYS = 7
 const DOCS_URL = 'https://posthog.com/docs/ai-observability'
@@ -127,6 +134,7 @@ function metricsOf(tiles: TileWithoutSeries[]): TraceMetricsApi {
             { length: DAYS },
             (_, index) => `2026-11-${String(12 + index).padStart(2, '0')}T00:00:00Z`
         ),
+        lastBucketPartial: false,
         tiles: tiles.map((tile) => ({
             ...tile,
             detail: DETAILS[tile.key],
@@ -220,3 +228,149 @@ export const CHECKLIST_PENDING: InstrumentationChecklistApi = {
         check(TraceStructure, 'Trace structure', Ok, 'Spans nest under their traces.'),
     ],
 }
+
+export const TO_REVIEW_PAGE: TraceListApi = {
+    items: [
+        makeTraceListItem({
+            id: 'review-1',
+            name: 'answer-billing-question',
+            createdAt: '2026-11-18T22:40:00Z',
+            hasError: true,
+            errorCount: 1,
+        }),
+        makeTraceListItem({
+            id: 'review-2',
+            name: 'plan-weekend-trip',
+            createdAt: '2026-11-18T21:05:00Z',
+            isSlow: true,
+            totals: { ...makeTraceListItem().totals, latencyMs: 24800, costUsd: 0.21 },
+        }),
+    ],
+    counts: null,
+    nextCursor: null,
+    slowAfterMs: 10000,
+}
+
+const EVAL_BUCKETS = Array.from({ length: DAYS }, (_, index) => `2026-11-${String(12 + index).padStart(2, '0')}`)
+
+export function makeEvalResult(overrides: Partial<EvaluationResultApi> = {}): EvaluationResultApi {
+    return {
+        id: 'eval-1',
+        name: 'Answer is grounded',
+        directoryName: null,
+        evaluationType: 'llm_judge',
+        outputType: 'boolean',
+        enabled: true,
+        statusReason: null,
+        createdBy: null,
+        gradedCount: 240,
+        previousGradedCount: 210,
+        notApplicableCount: 0,
+        skippedCount: 0,
+        lastRunAt: '2026-11-18T22:00:00Z',
+        summary: { kind: 'pass_rate', passed: 204, failed: 36, previous: null, score: null },
+        trend: { values: [88, 87, 86, 85, 86, 84, 85], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: -3.2, unit: 'pp', subject: null },
+        lowEvidence: false,
+        attentionReasons: [],
+        bucketStatus: [],
+        trackedCategory: null,
+        urgencyRank: 0,
+        ...overrides,
+    }
+}
+
+export function makeEvalsOverview(evaluations: EvaluationResultApi[]): EvaluationsOverviewApi {
+    return {
+        start: '2026-11-12T00:00:00Z',
+        end: '2026-11-19T00:00:00Z',
+        previousStart: '2026-11-05T00:00:00Z',
+        previousEnd: '2026-11-12T00:00:00Z',
+        interval: 'day',
+        buckets: EVAL_BUCKETS,
+        evaluations,
+        totals: {
+            graded: evaluations.reduce((sum, row) => sum + row.gradedCount, 0),
+            gradedComparison: null,
+            gradedTrend: [],
+            sentiment: null,
+        },
+        passRateOverview: { entries: [], median: null, medianComparison: null },
+    }
+}
+
+export const EVALS_OVERVIEW: EvaluationsOverviewApi = makeEvalsOverview([
+    makeEvalResult({
+        id: 'eval-tone',
+        name: 'Tone stays polite',
+        attentionReasons: ['worse'],
+        summary: { kind: 'pass_rate', passed: 171, failed: 69, previous: null, score: null },
+        trend: { values: [82, 80, 77, 75, 73, 72, 71], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: -11.4, unit: 'pp', subject: null },
+        urgencyRank: 1,
+    }),
+    makeEvalResult({
+        id: 'eval-sql',
+        name: 'Generated SQL runs',
+        enabled: true,
+        attentionReasons: ['errored'],
+        statusReason: 'provider_key_invalid',
+        gradedCount: 0,
+        previousGradedCount: 120,
+        summary: { kind: 'pass_rate', passed: 0, failed: 0, previous: null, score: null },
+        trend: { values: [null, null, null, null, null, null, null], volume: [0, 0, 0, 0, 0, 0, 0] },
+        change: null,
+        urgencyRank: 0,
+    }),
+    makeEvalResult({ id: 'eval-grounded', name: 'Answer is grounded', urgencyRank: 3 }),
+    makeEvalResult({
+        id: 'eval-helpful',
+        name: 'Helpfulness',
+        outputType: 'numeric',
+        summary: { kind: 'score', score: { mean: 7.4, scale: { min: 0, max: 10 } }, previousMean: 7.1 },
+        trend: { values: [7.1, 7.2, 7.3, 7.2, 7.5, 7.4, 7.6], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: 0.3, unit: 'points', subject: null },
+        urgencyRank: 4,
+    }),
+    makeEvalResult({
+        id: 'eval-sentiment',
+        name: 'User sentiment',
+        outputType: 'sentiment',
+        summary: { kind: 'sentiment', positive: 120, neutral: 80, negative: 40, previousNegativeShare: 12 },
+        trend: { values: [14, 15, 16, 17, 16, 17, 17], volume: [30, 34, 36, 32, 35, 38, 35] },
+        change: { value: 4.7, unit: 'pp', subject: null },
+        attentionReasons: ['worse'],
+        urgencyRank: 2,
+    }),
+    makeEvalResult({ id: 'eval-paused', name: 'Cites a source', enabled: false, urgencyRank: 5 }),
+])
+
+export const CLUSTER_RUN: ClusterRunSummaryApi = {
+    id: 'run-2026-11-30',
+    jobName: 'Default - traces',
+    ranAt: '2026-11-30T03:12:00Z',
+    windowStart: '2026-11-23T03:00:00Z',
+    windowEnd: '2026-11-30T03:00:00Z',
+    windowDays: 7,
+    itemsAnalysed: 4000,
+    clusters: [
+        { id: 3, title: 'Refund and billing questions', size: 1120, share: 0.28 },
+        { id: 0, title: 'Password reset help', size: 760, share: 0.19 },
+        { id: 5, title: 'Generating SQL from a question', size: 480, share: 0.12 },
+        { id: 1, title: 'Summarizing long documents', size: 200, share: 0.05 },
+    ],
+}
+
+export const LATEST_CLUSTER_RUN: LatestClusterRunApi = { status: LatestClusterRunStatusApi.Ok, run: CLUSTER_RUN }
+
+export const LATEST_CLUSTER_RUN_NO_TOPICS: LatestClusterRunApi = {
+    status: LatestClusterRunStatusApi.Ok,
+    run: { ...CLUSTER_RUN, clusters: [] },
+}
+
+export const LATEST_CLUSTER_RUN_NOT_SET_UP: LatestClusterRunApi = {
+    status: LatestClusterRunStatusApi.NotSetUp,
+    run: null,
+}
+
+export const LATEST_CLUSTER_RUN_NONE: LatestClusterRunApi = { status: LatestClusterRunStatusApi.NoRun, run: null }

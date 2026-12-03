@@ -4,6 +4,7 @@ use std::time::Duration;
 use assignment_coordination::store::{EtcdStore, StoreConfig};
 use axum::{routing::get, Router};
 use common_database::get_pool_with_config;
+use common_log_redaction::ScrubbingFields;
 use common_metrics::{ETCD_OP_LATENCY_BUCKETS_MS, ETCD_PAYLOAD_SIZE_BUCKETS_BYTES};
 use envconfig::Envconfig;
 use lifecycle::{ComponentOptions, Manager};
@@ -109,6 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::init_from_env().expect("Invalid configuration");
 
     let log_layer = fmt::layer()
+        .fmt_fields(ScrubbingFields)
         .with_target(true)
         .with_thread_ids(true)
         .with_level(true);

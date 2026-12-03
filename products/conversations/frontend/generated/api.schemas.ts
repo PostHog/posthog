@@ -147,6 +147,17 @@ export const TicketMacroVisibilityEnumApi = {
 } as const
 
 /**
+ * * `human` - Human
+ * * `service_account` - Service account
+ */
+export type UserTypeEnumApi = (typeof UserTypeEnumApi)[keyof typeof UserTypeEnumApi]
+
+export const UserTypeEnumApi = {
+    Human: 'human',
+    ServiceAccount: 'service_account',
+} as const
+
+/**
  * * `engineering` - Engineering
  * * `data` - Data
  * * `product` - Product Management
@@ -190,6 +201,11 @@ export interface UserBasicApi {
      * @nullable
      */
     distinct_id?: string | null
+    /** Whether this user is a human or a service account.
+     *
+     * * `human` - Human
+     * * `service_account` - Service account */
+    readonly type: UserTypeEnumApi
     /** @maxLength 150 */
     first_name?: string
     /** @maxLength 150 */
@@ -479,6 +495,15 @@ export interface TicketAssignmentApi {
     readonly role: TicketAssignmentApiRole
 }
 
+export type LastMessageFromEnumApi = (typeof LastMessageFromEnumApi)[keyof typeof LastMessageFromEnumApi]
+
+export const LastMessageFromEnumApi = {
+    Customer: 'customer',
+    Teammate: 'teammate',
+    Ai: 'ai',
+    Workflow: 'workflow',
+} as const
+
 export type TicketPersonApiProperties = { [key: string]: unknown }
 
 /**
@@ -548,6 +573,13 @@ export interface TicketApi {
     readonly last_message_at: string | null
     /** @nullable */
     readonly last_message_text: string | null
+    /** Who wrote the latest customer-visible message: customer, teammate, ai, or workflow. Private notes are skipped. Null when the ticket has no public messages. */
+    readonly last_message_from: LastMessageFromEnumApi | null
+    /**
+     * User ID of the teammate who wrote the latest customer-visible message. Null otherwise.
+     * @nullable
+     */
+    readonly last_message_author_id: number | null
     readonly unread_team_count: number
     readonly unread_customer_count: number
     /** @nullable */
@@ -655,6 +687,19 @@ export interface RoleTicketAssigneeRequestApi {
 export type TicketAssigneeRequestApi = UserTicketAssigneeRequestApi | RoleTicketAssigneeRequestApi
 
 /**
+ * * `add` - add
+ * * `remove` - remove
+ * * `set` - set
+ */
+export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
+
+export const BulkUpdateTagsActionEnumApi = {
+    Add: 'add',
+    Remove: 'remove',
+    Set: 'set',
+} as const
+
+/**
  * Fields accepted when updating a ticket.
  */
 export interface TicketUpdateRequestApi {
@@ -694,8 +739,17 @@ export interface TicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -738,8 +792,17 @@ export interface PatchedTicketUpdateRequestApi {
      * @nullable
      */
     snoozed_until?: string | null
-    /** Tag names to set on the ticket. The list replaces the ticket's current tags. A request can add up to 100 new tags. */
+    /**
+     * Tag names to apply to the ticket, each up to 255 characters. By default the list replaces the ticket's current tags; see tags_mode. A request can add up to 100 new tags.
+     * @items.maxLength 255
+     */
     tags?: string[]
+    /** How tags apply: 'set' replaces the ticket's current tags, 'add' keeps them and adds these, 'remove' deletes only these. Defaults to 'set'.
+     *
+     * * `add` - add
+     * * `remove` - remove
+     * * `set` - set */
+    tags_mode?: BulkUpdateTagsActionEnumApi
 }
 
 /**
@@ -976,19 +1039,6 @@ export interface BulkUpdateStatusResponseApi {
     /** UUIDs of the tickets whose status changed. */
     ids: string[]
 }
-
-/**
- * * `add` - add
- * * `remove` - remove
- * * `set` - set
- */
-export type BulkUpdateTagsActionEnumApi = (typeof BulkUpdateTagsActionEnumApi)[keyof typeof BulkUpdateTagsActionEnumApi]
-
-export const BulkUpdateTagsActionEnumApi = {
-    Add: 'add',
-    Remove: 'remove',
-    Set: 'set',
-} as const
 
 /**
  * Variant of ``BulkUpdateTagsRequestSerializer`` for resources keyed by UUID (e.g. event definitions).

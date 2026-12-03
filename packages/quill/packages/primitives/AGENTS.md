@@ -74,7 +74,7 @@ To search a menu's rows, wrap `DropdownMenu` or `DropdownMenuSub` in `DropdownMe
 
 For a custom menu-like list inside a Popover (when DropdownMenu's open/close semantics don't fit), use `Item variant="menuItem"` with `ItemMenuItem`/`ItemCheckbox`/`ItemRadio` — don't restyle Buttons into menu rows. Inside quill, a primitive that renders a Button as a list row passes `size="row"` rather than pinning width, weight and text size per caller. `MenuLabel` is the shared section-label primitive the menu families render internally (DropdownMenuLabel, ComboboxLabel); it's exported for these custom menu-like lists.
 
-Every menu-like list marks its active row the same way: the row that keyboard input or a filter would act on (`data-highlighted`) gets a ring, and a row under the pointer gets the plain hover fill. Don't override this per component.
+Every menu-like list marks its active row the same way: the row that keyboard input or a filter would act on (`data-highlighted`) gets a ring, and a row under the pointer gets the plain hover fill. Don't override this per component. A custom list built from `ItemMenuItem`, such as a type-ahead whose keys stay in an editor, sets `data-highlighted` on its active row itself.
 
 ### Disclosure
 
@@ -114,15 +114,15 @@ Toast vs Callout: a toast reports an outcome and goes away; a Callout stays in t
 
 ### Form controls
 
-| Component   | Use when                                                                          |
-| ----------- | --------------------------------------------------------------------------------- |
-| Checkbox    | Independent on/off choices submitted with a form                                  |
-| Switch      | Setting that takes effect immediately (no submit)                                 |
-| RadioGroup  | One-of-few where all options should be visible (≤ ~5)                             |
-| Select      | One-of-many where options can hide behind a trigger                               |
-| Toggle      | Pressed/unpressed tool state (e.g. bold); ToggleGroup for exclusive or multi sets |
-| NumberField | Numeric input with increment/decrement; Slider when the range matters visually    |
-| Textarea    | Multi-line free text — a styled `<textarea>`, same conventions as Input           |
+| Component   | Use when                                                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Checkbox    | Independent on/off choices submitted with a form                                                                                  |
+| Switch      | Setting that takes effect immediately (no submit)                                                                                 |
+| RadioGroup  | One-of-few where all options should be visible (≤ ~5)                                                                             |
+| Select      | One-of-many where options can hide behind a trigger                                                                               |
+| Toggle      | Pressed/unpressed tool state (e.g. bold); ToggleGroup for exclusive or multi sets. In a row of tools, use `ToolbarButton pressed` |
+| NumberField | Numeric input with increment/decrement; Slider when the range matters visually                                                    |
+| Textarea    | Multi-line free text — a styled `<textarea>`, same conventions as Input                                                           |
 
 Always wrap form controls in `Field` (see Composition Patterns below).
 
@@ -499,6 +499,8 @@ The typed text is the value; items are suggestions. Pass `items` to the root and
 
 Grouped items: pass `items={[{ label, items }]}` shapes, render `AutocompleteGroup items={group.items}` > `AutocompleteLabel` + `AutocompleteCollection` inside `AutocompleteList`. To open the popup from a button, render the button through `AutocompleteTrigger` (`render={<Button />}`) and pass its ref as `anchor` to `AutocompleteContent`, as with Combobox.
 
+A grid of choices, such as an emoji picker: set `grid` on `Autocomplete` and put each row of items in an `AutocompleteRow`. The arrow keys then move across a row and up and down between rows. Items in a row size to their content, so give each one a fixed-size `render`, such as `render={<Button size="icon-lg" />}`. To show the list without a popup, inside a Popover, pass `inline` and `open`, and render `AutocompleteInput` and `AutocompleteList` with no `AutocompleteContent`. The input then takes the same padded search header it has in a popup. A list that filters on its own data passes `filter={null}` and the filtered rows as `items`.
+
 ### Dialog
 
 ```tsx
@@ -726,6 +728,8 @@ The arrow inherits the popup's border and background, so restyling the popover c
 </PopoverContent>
 ```
 
+The popup draws the frame: its border, ring and shadow. Content inside draws no frame of its own, because the popup clips anything drawn outside its edge. Don't turn the frame off with `border-0`, `ring-0` or `shadow-none` on a popup's content part; the `quill-popup-keeps-its-frame` semgrep rule blocks it.
+
 `PopoverContent` forwards `collisionAvoidance` to the positioner. Pass `fallbackAxisSide: 'none'` to keep a tall panel on its requested axis (e.g. below the trigger, flipping above only if it won't fit) instead of jumping beside the trigger when vertical space is tight: `collisionAvoidance={{ side: 'flip', align: 'shift', fallbackAxisSide: 'none' }}`.
 
 ### Tooltip
@@ -784,6 +788,28 @@ With a sibling `Label`:
 </RadioGroup>
 ```
 
+### Toolbar
+
+A row of buttons that is one tab stop, with arrow keys between them: a formatting bar, a composer's actions.
+
+```tsx
+<Toolbar aria-label="Formatting">
+  <ToolbarButton size="icon" aria-label="Bold" tooltip="Bold" pressed={isBold} onClick={toggleBold}>
+    <BoldIcon />
+  </ToolbarButton>
+  <ToolbarSeparator />
+  <ToolbarGroup render={<ButtonGroup />}>
+    <ToolbarButton variant="primary">Send</ToolbarButton>
+    <ButtonGroupSeparator />
+    <DropdownMenuTrigger render={<ToolbarButton variant="primary" size="icon" aria-label="More ways to send" />}>
+      <ChevronDownIcon />
+    </DropdownMenuTrigger>
+  </ToolbarGroup>
+</Toolbar>
+```
+
+`ToolbarButton` takes every `Button` prop. `pressed` makes it a toggle for a state that stays on, such as bold: it sets `aria-pressed`, which gives the default variant the selected fill. Use it over `Toggle` in a toolbar, because a row of shelved toggles is noisy. A menu or popover trigger in the row renders a `ToolbarButton` through `render`, so it joins the arrow keys. A split button is a `ToolbarGroup` that renders a `ButtonGroup`.
+
 ### Button Group
 
 ```tsx
@@ -795,6 +821,10 @@ With a sibling `Label`:
 ```
 
 Vertical: `<ButtonGroup orientation="vertical">`
+
+Two `primary` buttons side by side share one edge, so a split primary button shows a single divider. The group hides a `ButtonGroupSeparator` placed between them.
+
+To change a button's corner radius, set `--quill-button-radius` on it rather than a `rounded-*` class. A `ButtonGroup` reads the variable for its outer corners, while a `rounded-*` utility beats the group's joined inner corners.
 
 ### Empty State
 
@@ -934,7 +964,7 @@ Compose `Avatar > AvatarImage + AvatarFallback`. The fallback (initials or a bar
 
 ### Thread item (chat feed row)
 
-A feed-style message row — Slack-like channel surfaces where every message aligns start. Use `ChatBubble`/`ChatMessage` for conversational back-and-forth instead. The row highlights on hover/focus-within and reveals `ThreadItemActions` (a `role="toolbar"`, hidden with opacity so its buttons stay tabbable). The toolbar is a Base UI Toolbar — one tab stop, arrow keys rove between actions. Fill it with `ThreadItemAction` — a Button wrapped in a Tooltip where `label` is both the `aria-label` and the tooltip content (one source of truth); it forwards all Button props including `render` (`render={<a href="…" />}` for a link action) and forwards its ref, so it also works as a render target (`DropdownMenuTrigger render={<ThreadItemAction …/>}`). `ThreadItemActions` carries its own `TooltipProvider`, so the tooltips work without app-root setup; a `ThreadItemAction` used outside the toolbar (e.g. an add-reaction button in `ThreadItemReactions`) needs a `TooltipProvider` ancestor. Don't hand-roll `Tooltip > Button` pairs inside the toolbar. `ThreadItemReaction` is a Base UI Toggle (`pressed`/`onPressedChange`); give it an `aria-label` with the emoji name + count and wrap the glyph in `ThreadItemReactionEmoji` (aria-hidden). `ThreadItemAuthor` and `ThreadItemReplies` accept `render` (author as profile link/button via `render={<a href="…" />}` — it keeps the foreground name color with underline on hover, never link-tinted; replies as link); `ThreadItemReplies` is a Button (variant `default`) stretched to the content column. On continuation rows (same author), drop the header and put a `ThreadItemTimestamp` in the gutter — it shows only while the row is hovered/focused — and start the body with an `sr-only` author span so screen readers still hear who is speaking.
+A feed-style message row — Slack-like channel surfaces where every message aligns start. Use `ChatBubble`/`ChatMessage` for conversational back-and-forth instead. The row highlights on hover/focus-within and reveals `ThreadItemActions` (a `role="toolbar"`, hidden with opacity so its buttons stay tabbable). The toolbar is a Base UI Toolbar — one tab stop, arrow keys rove between actions. Fill it with `ThreadItemAction` — a Button wrapped in a Tooltip where `label` is both the `aria-label` and the tooltip content (one source of truth); it forwards all Button props including `render` (`render={<a href="…" />}` for a link action) and forwards its ref, so it also works as a render target (`DropdownMenuTrigger render={<ThreadItemAction …/>}`). `ThreadItemActions` carries its own `TooltipProvider`, so the tooltips work without app-root setup; a `ThreadItemAction` used outside the toolbar (e.g. an add-reaction button in `ThreadItemReactions`) needs a `TooltipProvider` ancestor. Don't hand-roll `Tooltip > Button` pairs inside the toolbar. The toolbar stays shown while a menu or popover opened from it is open, so don't add hover workarounds for that. `ThreadItemReaction` is a Base UI Toggle (`pressed`/`onPressedChange`); give it an `aria-label` with the emoji name + count and wrap the glyph in `ThreadItemReactionEmoji` (aria-hidden). `ThreadItemAuthor` and `ThreadItemReplies` accept `render` (author as profile link/button via `render={<a href="…" />}` — it keeps the foreground name color with underline on hover, never link-tinted; replies as link); `ThreadItemReplies` is a Button (variant `default`) stretched to the content column. On continuation rows (same author), drop the header and put a `ThreadItemTimestamp` in the gutter — it shows only while the row is hovered/focused — and start the body with an `sr-only` author span so screen readers still hear who is speaking. Decide which rows are continuations with `isThreadItemContinuation(previous, entry)` (same `authorKey`, within `THREAD_ITEM_CONTINUATION_WINDOW_MS`), and check any extra conditions of your own, such as a badge that must keep its header, before calling it.
 
 `ThreadItemHeader` is an open flex row — put author meta (a `Badge`, a bot tag) between the author and timestamp. Inside `ThreadItemBody`, use `ThreadItemMention` for @mentions (a tinted pill; `render={<button />}` to open a profile) and `ThreadItemLink` for inline links. For image/file previews, use `ThreadItemAttachment` (a Base UI Collapsible, open by default) > `ThreadItemAttachmentTrigger` (the filename + rotating chevron, `aria-expanded` built in) + `ThreadItemAttachmentContent` > `ThreadItemAttachmentImage` (framed `img` — `alt` is required by the type).
 
@@ -1445,6 +1475,7 @@ Edge fades for a scroller that keeps a visible scrollbar. Put it on the scrollin
 - **Use it instead of `scroll-mask-*` when the scrollbar shows.** A mask fades everything the scroller paints, its scrollbar included. These fades are sticky gradients inside the content box, which ends at the scrollbar.
 - **Tune** with `--quill-scroll-fade-size` (default `1rem`), `--quill-scroll-fade-top-offset` (start the top fade below a sticky header, so the header stays solid) and `--quill-scroll-fade-color` (default `--card`; it must match the scroller's background).
 - Each fade shows only while content is past its edge, driven by scroll-driven animations. Firefox and reduced motion get no fade, and the content scrolls normally.
+- Keep block padding off the scroller: the fades stick inside its padding, so `py-*` there leaves a strip of unfaded content at each edge. Put the padding on a wrapper inside it.
 - It sets `scroll-padding-block` from the offset and size, so a row scrolled into view stops clear of the fades and the header. A `scroll-p*` utility overrides it.
 
 ### `quill-fade-cycle`

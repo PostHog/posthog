@@ -1426,7 +1426,7 @@ export const getEngineeringAnalyticsWorkflowJobsUrl = (
 }
 
 /**
- * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet.
+ * Jobs of a single workflow run attempt, with per-job duration, runner tier, and estimated cost. Scoped to one run_attempt (the latest unless specified) so a re-run's attempts don't merge. Returns an empty list when the job-level source isn't synced yet. An unknown run returns 404, unless the request passes both run_attempt and ci_engine, which skips the run lookup.
  */
 export const engineeringAnalyticsWorkflowJobs = async (
     projectId: string,

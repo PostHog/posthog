@@ -1816,6 +1816,24 @@ class TestSortCohortsTopologically(BaseTest):
 
         self.assertEqual(result, [cohort.pk])
 
+    @parameterized.expand([("all",), ("in_cohort",)])
+    def test_sort_cohorts_topologically_skips_non_numeric_cohort_reference(self, value):
+        bad = _create_cohort(
+            team=self.team,
+            name="cohort_with_non_numeric_ref",
+            groups=[{"properties": [{"key": "id", "value": value, "type": "cohort"}]}],
+        )
+        dependent = _create_cohort(
+            team=self.team,
+            name="cohort_referencing_bad_cohort",
+            groups=[{"properties": [{"key": "id", "value": bad.pk, "type": "cohort"}]}],
+        )
+        seen_cohorts_cache: dict[int, CohortOrEmpty] = {bad.pk: bad, dependent.pk: dependent}
+
+        result = sort_cohorts_topologically({bad.pk, dependent.pk}, seen_cohorts_cache)
+
+        self.assertEqual(result, [bad.pk, dependent.pk])
+
 
 class TestParseErrorCode(BaseTest):
     @parameterized.expand(
