@@ -243,6 +243,7 @@ describe('the send-from-code notice after an MCP test send', () => {
             `${baseUrl}/api/projects/42/messaging/send/email/`,
             'Content-Type: application/json',
             'Idempotency-Key',
+            'AllowInsecureAppHost: true',
         ]) {
             expect(notice).toContain(fact)
         }
@@ -316,6 +317,13 @@ describe('the send-from-code notice after an MCP test send', () => {
             'from you requested: "hello@example.com"',
         ],
         [
+            'a long template key and a short sender',
+            queued,
+            'k'.repeat(180),
+            'hello@example.com',
+            `template_key: "${'k'.repeat(180)}"`,
+        ],
+        [
             'a template key and a sender of the same length',
             queued,
             'k'.repeat(135),
@@ -332,16 +340,27 @@ describe('the send-from-code notice after an MCP test send', () => {
         expect(notice).toContain(kept)
     })
 
-    it('stays under the guidance text cap on a self-hosted app with a long origin', () => {
-        const origin = `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`
+    it.each([
+        [
+            'a long origin',
+            `https://${'a'.repeat(60)}.${'b'.repeat(59)}.example.com`,
+            ['template_key: "welcome"', 'from you requested: "hello@example.com"'],
+        ],
+        [
+            'the longest origin a hostname allows',
+            `https://${['a', 'b', 'c'].map((label) => label.repeat(63)).join('.')}.${'d'.repeat(49)}.com:65535`,
+            ['https://posthog.com/docs/workflows/transactional-emails'],
+        ],
+    ])('stays under the guidance text cap on a self-hosted app with %s', (_case, origin, kept) => {
         const send = { templateKey: 'welcome', templateId: undefined, from: 'hello@example.com', fromTestSender: true }
 
         const notice = sendFromCodeNotice(send, { id: '42', url: `${origin}/project/42`, apiToken: PROJECT_TOKEN })
 
         expect(notice.length).toBeLessThanOrEqual(2000)
         expect(notice).toContain(`${origin}/project/42/settings/project-secret-api-keys?preset=transactional_email`)
-        expect(notice).toContain('template_key: "welcome"')
-        expect(notice).toContain('from you requested: "hello@example.com"')
+        for (const fact of kept) {
+            expect(notice).toContain(fact)
+        }
     })
 
     it.each([

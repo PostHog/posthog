@@ -7,6 +7,7 @@ import {
     NODE_LOCAL_EVALUATION_NOTE,
     RETRY_STEP,
     SECRET_KEY_FACT,
+    SEND_FROM_CODE_DOCS_URL,
     verifiedFromFact,
 } from './sendFromCodeSteps'
 
@@ -91,20 +92,28 @@ function sentFacts(send: QueuedSend, omitted: ReadonlySet<SentValue>): string[] 
     return facts
 }
 
+function lead(send: QueuedSend): string {
+    const handOff = "Offer to move this send into the user's server code with a project secret API key."
+    return send.fromTestSender
+        ? `The PostHog test sender only reaches the user's organization, so verify a sending domain first: follow the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}). Then: ${handOff}`
+        : `PostHog queued this email with the user's personal PostHog access. ${handOff}`
+}
+
+function keyLink(project: SendProject): string {
+    return `${project.url}/settings/project-secret-api-keys?preset=transactional_email`
+}
+
 function notice(send: QueuedSend, project: SendProject, omitted: ReadonlySet<SentValue>, withFetch: boolean): string {
     const appOrigin = new URL(project.url).origin
     const host = INGESTION_HOSTS[appOrigin] ?? appOrigin
-    const handOff = "Offer to move this send into the user's server code with a project secret API key."
     return [
-        send.fromTestSender
-            ? `The PostHog test sender only reaches the user's organization, so verify a sending domain first: follow the sandbox_sender warning's agent_action (${VERIFY_SENDING_DOMAIN_TOOL}, ${SENDING_DOMAIN_STATUS_TOOL}). Then: ${handOff}`
-            : `PostHog queued this email with the user's personal PostHog access. ${handOff}`,
+        lead(send),
         'Facts',
         ...sentFacts(send, omitted),
         ...hostFacts(host, host === appOrigin ? appOrigin : null),
         `- PostHog project token: ${project.apiToken ?? 'shown in the project settings'}`,
         SECRET_KEY_FACT,
-        `  A project admin creates it at ${project.url}/settings/project-secret-api-keys?preset=transactional_email. Never commit it or send it to a browser.`,
+        `  A project admin creates it at ${keyLink(project)}. Never commit it or send it to a browser.`,
         'Steps',
         `1. ${INSTALL_SDK_STEP}`,
         ...(withFetch
@@ -129,11 +138,9 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
         templateLength >= JSON.stringify(send.from ?? '').length ? ['template', 'from'] : ['from', 'template']
     const attempts: [SentValue[], boolean][] = [
         [[], true],
-        [[longerFirst[0]], true],
-        [[longerFirst[1]], true],
         [[], false],
         [[longerFirst[0]], false],
-        [[longerFirst[1]], false],
+        [longerFirst, false],
     ]
     for (const [omitted, withFetch] of attempts) {
         const text = notice(send, project, new Set(omitted), withFetch)
@@ -141,5 +148,5 @@ export function sendFromCodeNotice(send: QueuedSend, project: SendProject): stri
             return text
         }
     }
-    return notice(send, project, new Set(longerFirst), false)
+    return `${lead(send)}\nA project admin creates the key at ${keyLink(project)}. Steps for each SDK: ${SEND_FROM_CODE_DOCS_URL}`
 }

@@ -8,10 +8,13 @@ export function hostFacts(host: string, appHost: string | null): string[] {
     if (appHost === null) {
         return [`- PostHog host: ${host}`]
     }
+    const insecureGo = appHost.startsWith('http:')
+        ? ['  In Go, also set AllowInsecureAppHost: true for this http app host.']
+        : []
     if (appHost === host) {
-        return [`- PostHog host and app host, ${appHostNames}: ${host}`]
+        return [`- PostHog host and app host, ${appHostNames}: ${host}`, ...insecureGo]
     }
-    return [`- PostHog host: ${host}`, `- PostHog app host, ${appHostNames}: ${appHost}`]
+    return [`- PostHog host: ${host}`, `- PostHog app host, ${appHostNames}: ${appHost}`, ...insecureGo]
 }
 
 export function verifiedFromFact(from: string): string {
