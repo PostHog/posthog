@@ -24,62 +24,62 @@
                             "properties": {
                                 "design": {
                                     "additionalProperties": {},
-                                    "description": "Design JSON for PostHog's visual email editor — the authoring surface and source of truth. The server renders the sent email from it, and it opens as editable blocks in the editor. Full schema in the designing-email-templates skill.",
+                                    "description": "The email editor's state. To write an email, send {emailDocument: {doc}}, where doc is the editor's document (blocks and styles in the designing-email-templates skill), and leave out html: the server renders html and text from the document and fills in the rest of the design. A design the old editor saved, without emailDocument, is still accepted and rendered.",
                                     "properties": {
                                         "body": {
                                             "additionalProperties": {},
+                                            "description": "The old editor's design, which the server writes next to the document. Leave it out.",
+                                            "propertyNames": {
+                                                "type": "string"
+                                            },
+                                            "type": "object"
+                                        },
+                                        "emailDocument": {
+                                            "additionalProperties": {},
+                                            "description": "The email editor's document. To write an email, send only {doc} here and leave out html: the server renders html and text and fills in the rest of the design.",
                                             "properties": {
-                                                "footers": {
-                                                    "items": {
-                                                        "additionalProperties": {},
-                                                        "properties": {},
-                                                        "type": "object"
+                                                "doc": {
+                                                    "additionalProperties": {},
+                                                    "description": "A TipTap document: {\"type\": \"doc\", \"attrs\": {\"page\": {...}}, \"content\": [blocks]}.",
+                                                    "properties": {
+                                                        "attrs": {
+                                                            "additionalProperties": {},
+                                                            "propertyNames": {
+                                                                "type": "string"
+                                                            },
+                                                            "type": "object"
+                                                        },
+                                                        "content": {
+                                                            "items": {
+                                                                "additionalProperties": {},
+                                                                "propertyNames": {
+                                                                    "type": "string"
+                                                                },
+                                                                "type": "object"
+                                                            },
+                                                            "type": "array"
+                                                        },
+                                                        "type": {
+                                                            "enum": ["doc"],
+                                                            "type": "string"
+                                                        }
                                                     },
-                                                    "type": "array"
+                                                    "required": ["type", "content"],
+                                                    "type": "object"
                                                 },
-                                                "headers": {
-                                                    "items": {
-                                                        "additionalProperties": {},
-                                                        "properties": {},
-                                                        "type": "object"
-                                                    },
-                                                    "type": "array"
-                                                },
-                                                "id": {
-                                                    "description": "Any unique string.",
+                                                "html": {
+                                                    "description": "Set by the server: the html the document rendered.",
                                                     "type": "string"
                                                 },
-                                                "rows": {
-                                                    "description": "Rows of {id, cells, columns[{id, contents[{id, type, values}], values}], values}.",
-                                                    "items": {
-                                                        "additionalProperties": {},
-                                                        "properties": {},
-                                                        "type": "object"
-                                                    },
-                                                    "type": "array"
-                                                },
-                                                "values": {
-                                                    "additionalProperties": {},
-                                                    "description": "Body-level settings: backgroundColor, contentWidth ('600px'), fontFamily, textColor.",
-                                                    "properties": {},
-                                                    "type": "object"
+                                                "version": {
+                                                    "description": "Set by the server.",
+                                                    "type": "number"
                                                 }
                                             },
-                                            "required": ["rows"],
+                                            "required": ["doc"],
                                             "type": "object"
-                                        },
-                                        "counters": {
-                                            "additionalProperties": {},
-                                            "description": "Highest htmlID suffix per element type, e.g. {\"u_row\": 1, \"u_content_text\": 2}.",
-                                            "properties": {},
-                                            "type": "object"
-                                        },
-                                        "schemaVersion": {
-                                            "description": "Design schema version, e.g. 16.",
-                                            "type": "number"
                                         }
                                     },
-                                    "required": ["schemaVersion", "body"],
                                     "type": "object"
                                 },
                                 "from": {
@@ -116,7 +116,7 @@
                                     "type": "string"
                                 },
                                 "text": {
-                                    "description": "Plain-text fallback body for clients that can't render the email.",
+                                    "description": "Plain-text fallback body for clients that can't render the email. Written from the design's emailDocument when html is left out, unless the document sets attrs.ownPlainText to true.",
                                     "type": "string"
                                 }
                             },
