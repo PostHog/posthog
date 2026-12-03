@@ -16,7 +16,7 @@ use crate::cli::StackArgs;
 use crate::publish;
 use crate::scenarios::gate::default_bin_dir;
 use crate::seed;
-use crate::stack::{MonitorConfig, PublishConfig, Stack, StackConfig};
+use crate::stack::{MonitorConfig, PublishConfig, PublishTopics, RelayConfig, Stack, StackConfig};
 
 /// Prefix of the one stdout line a parent process can wait for. The logs
 /// share stdout, so the marker is what makes the JSON findable.
@@ -57,12 +57,34 @@ pub async fn run(args: StackArgs) -> Result<()> {
             "--monitor needs --monitor-node-distinct-ids-topic and --monitor-node-merge-events-topic"
         ),
     };
+    let publish_topics = match (
+        &args.publish_distinct_ids_topic,
+        &args.publish_merge_events_topic,
+    ) {
+        (None, None) => None,
+        (Some(_), Some(_)) if !args.publish => {
+            bail!("--publish-distinct-ids-topic and --publish-merge-events-topic need --publish")
+        }
+        (Some(distinct_ids), Some(merge_events)) => Some(PublishTopics {
+            distinct_ids: distinct_ids.clone(),
+            merge_events: merge_events.clone(),
+        }),
+        _ => bail!("--publish-distinct-ids-topic and --publish-merge-events-topic go together"),
+    };
+    if let Some(prefix) = &args.etcd_prefix {
+        if prefix.trim_matches('/').is_empty() {
+            bail!(
+                "--etcd-prefix must name a prefix: the stack clears everything under it at start"
+            );
+        }
+    }
     if let Some(path) = &args.ready_file {
         refuse_stale_ready_file(path)?;
     }
-    if args.publish {
-        // The publishers claim every team's rows, so a pending row from
-        // anyone else would drain onto this run's topics and vanish with them.
+    // The publishers claim every team's rows, so a pending row from anyone
+    // else would drain onto this run's topics and vanish with them. Topics the
+    // caller names outlive the run, so a pending row is published where it belongs.
+    if args.publish && publish_topics.is_none() {
         let outbox_table = seed::publish_outbox_table_for(&args.pg_target_table);
         let pool = PgPool::connect(&args.persons_db_url)
             .await
@@ -100,13 +122,19 @@ pub async fn run(args: StackArgs) -> Result<()> {
         extra_leader_env: Vec::new(),
         extra_router_env: Vec::new(),
         recovery_pool_size: 16,
+        etcd_prefix: args.etcd_prefix.clone(),
         leader_lease_ttl: 30,
         spawn_identity: true,
         publish: args.publish.then_some(PublishConfig {
             publishers: args.publishers,
             rows_per_pass: args.publish_rows_per_pass,
+            topics: publish_topics,
         }),
         monitor,
+        relay: args
+            .relay_output_topic
+            .clone()
+            .map(|output_topic| RelayConfig { output_topic }),
     })
     .await?;
 
@@ -116,8 +144,8 @@ pub async fn run(args: StackArgs) -> Result<()> {
         "router_addr": strip_scheme(&stack.router_url),
         "identity_addr": stack.identity_url.as_deref().map(strip_scheme),
         "pg_target_table": args.pg_target_table,
-        // Every per-run topic, so a parent can clean up after a teardown
-        // it had to cut short.
+        // The topics the stack uses. A parent that cleans up after a teardown
+        // it had to cut short deletes the publish topics only when it did not name them.
         "changelog_topic": stack.changelog_topic(),
         "distinct_ids_topic": topics.map(|t| t.distinct_ids.clone()),
         "merge_events_topic": topics.map(|t| t.merge_events.clone()),

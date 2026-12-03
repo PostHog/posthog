@@ -1,6 +1,6 @@
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
@@ -57,7 +57,8 @@ RANK = {
     "opened": 8,
     "clicked": 9,
 }
-NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+# ClickHouse evaluates retention against its own clock, even while the test freezes Python time.
+NOW = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
 THIS_SEND = "this send"
 ANOTHER_SEND = "another send"
 SLOW_SEND_MINUTES_AGO = 12 * 24 * 60
@@ -82,7 +83,17 @@ TIED_SENDS = 30
 SENDS_PAST_THE_CAP = 10_001
 QUERY_SIZE_FOR_EVERY_CAPPED_SEND = 4 * 1024 * 1024
 SENDS_PAST_ONE_QUERY = 120
-EXPIRED_MINUTES_AGO = 31 * 24 * 60
+EXPIRED_MINUTES_AGO = 30 * 24 * 60 + 60
+
+
+def _wire_timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _upcoming_new_york_fall_back() -> datetime:
+    year = NOW.year if NOW.month < 11 else NOW.year + 1
+    first_of_november = datetime(year, 11, 1, 6, tzinfo=UTC)
+    return first_of_november + timedelta(days=(6 - first_of_november.weekday()) % 7)
 
 
 def _action_of(name: str) -> str:
@@ -422,6 +433,9 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
     def test_a_persons_emails_say_which_sends_their_send_page_opens(self, _flag):
         restricted = create_workflow_for_test(team_id=self.team.id, name="Payroll").id
         sent = [("sent", 1, "")]
+        send_delay_minutes = 24 * 60
+        expired_send_asset_minutes_ago = EXPIRED_MINUTES_AGO - send_delay_minutes
+        delayed_sent = [("sent", send_delay_minutes * 60 + 1, "")]
         three_hours_ago = self._send(180, "jane@example.com", sent)
         sends: dict[str, tuple[int, str, str | None]] = {
             "keyed a week ago": (7 * 24 * 60, self._send(7 * 24 * 60, "jane@example.com", sent, keyed=True), None),
@@ -440,13 +454,13 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             "of a denied workflow": (20, self._send(20, "jane@example.com", sent, workflow_id=restricted), restricted),
             "only opened, no delivery status": (40, self._send(40, "jane@example.com", [], first="opened"), None),
             "past the log's 30 days, still stored": (
-                EXPIRED_MINUTES_AGO,
-                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", sent),
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent),
                 None,
             ),
             "keyed, past the log's 30 days, still stored": (
-                EXPIRED_MINUTES_AGO,
-                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", sent, keyed=True),
+                expired_send_asset_minutes_ago,
+                self._send(EXPIRED_MINUTES_AGO, "jane@example.com", delayed_sent, keyed=True),
                 None,
             ),
             "workflow email": (
@@ -892,7 +906,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 "a click in the repeated hour of a fall-back night",
                 "America/New_York",
                 "jane",
-                datetime(2026, 11, 1, 6, 0, tzinfo=UTC),
+                _upcoming_new_york_fall_back(),
                 [1800],
                 [(THIS_SEND, "jane", 1800, "https://example.com/billing")],
                 [(1800, "https://example.com/billing")],
@@ -964,10 +978,20 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         ]
 
     def test_counts_sends_over_time_in_the_project_timezone_with_the_period_before(self, _flag):
-        self.team.timezone = "Europe/Prague"
+        project_timezone = ZoneInfo("Europe/Prague")
+        self.team.timezone = project_timezone.key
         self.team.save()
-        # 22:30 UTC on June 12 is already June 13 in Prague.
-        self._send(60 * 61 + 30, "late@example.com", [("sent", 1, ""), ("delivered", 2, "")])
+        project_today = NOW.astimezone(project_timezone).date()
+
+        def project_midnight(days_ago: int) -> datetime:
+            return datetime.combine(project_today - timedelta(days=days_ago), time.min, tzinfo=project_timezone)
+
+        self._send(
+            0,
+            "late@example.com",
+            [("sent", 1, ""), ("delivered", 2, "")],
+            at=project_midnight(2).astimezone(UTC) + timedelta(minutes=30),
+        )
         self._send(60 * 26, "a@example.com", [("sent", 1, ""), ("bounced", 2, "hard")])
         self._send(60 * 26, "b@example.com", [("failed", 1, "provider_error")])
         self._send(60 * 24 * 5, "before@example.com", [("sent", 1, ""), ("delivered", 2, "")])
@@ -983,11 +1007,11 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             for bucket in body["buckets"]
         }
         assert by_day == {
-            "2026-06-10T22:00:00Z": (0, 0, 0),
-            "2026-06-11T22:00:00Z": (0, 0, 0),
-            "2026-06-12T22:00:00Z": (1, 0, 0),
-            "2026-06-13T22:00:00Z": (1, 1, 1),
-            "2026-06-14T22:00:00Z": (0, 0, 0),
+            _wire_timestamp(project_midnight(4)): (0, 0, 0),
+            _wire_timestamp(project_midnight(3)): (0, 0, 0),
+            _wire_timestamp(project_midnight(2)): (1, 0, 0),
+            _wire_timestamp(project_midnight(1)): (1, 1, 1),
+            _wire_timestamp(project_midnight(0)): (0, 0, 0),
         }
         assert body["previous"]["sent"] == 1
 
@@ -1313,14 +1337,26 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         listed = self._impact_sessions(date_from=(NOW - timedelta(days=1)).isoformat())
 
         first_pageviews = {
-            "a-session": {"session_id": "a-session", "message_id": a, "first_pageview_at": "2026-06-15T11:10:00Z"},
-            "b-session": {"session_id": "b-session", "message_id": b, "first_pageview_at": "2026-06-15T11:40:00Z"},
+            "a-session": {
+                "session_id": "a-session",
+                "message_id": a,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=50)),
+            },
+            "b-session": {
+                "session_id": "b-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
+            },
             "b-tied-session": {
                 "session_id": "b-tied-session",
                 "message_id": b,
-                "first_pageview_at": "2026-06-15T11:40:00Z",
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
             },
-            "old-session": {"session_id": "old-session", "message_id": b, "first_pageview_at": "2026-06-15T10:20:00Z"},
+            "old-session": {
+                "session_id": "old-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+            },
         }
         assert listed == {"sessions": [first_pageviews[session] for session in expected], "has_more": False}
 
@@ -1340,7 +1376,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         assert listed["sessions"][0] == {
             "session_id": "tied-sends-session",
             "message_id": sends[0],
-            "first_pageview_at": "2026-06-15T11:50:00Z",
+            "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=10)),
         }
         assert [session["session_id"] for session in listed["sessions"][1:]] == sorted(tied_sessions, reverse=True)[
             :199
@@ -1361,7 +1397,11 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert listed == {
             "sessions": [
-                {"session_id": "earlier-session", "message_id": message_id, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "earlier-session",
+                    "message_id": message_id,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1427,7 +1467,11 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
 
         assert listed == {
             "sessions": [
-                {"session_id": "older-session", "message_id": older_send, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "older-session",
+                    "message_id": older_send,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1453,7 +1497,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "newest-send-session",
                     "message_id": newest_send,
-                    "first_pageview_at": "2026-06-15T11:30:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=30)),
                 }
             ],
             "has_more": True,
@@ -1504,7 +1548,7 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
                 {
                     "session_id": "last-send-read-session",
                     "message_id": last_send_read,
-                    "first_pageview_at": "2026-06-15T11:40:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
                 }
             ],
             "has_more": True,
@@ -1655,6 +1699,16 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
             organization_member_id=self.organization_membership.id,
         )
 
+        owned = create_workflow_for_test(team_id=self.team.id, name="Owned", created_by_id=self.user.id).id
+        owned_id = self._send(3, "owned@example.com", [("sent", 1, "")], workflow_id=owned)
+        create_access_control(
+            team_id=self.team.id,
+            resource="hog_flow",
+            resource_id=owned,
+            access_level="none",
+            organization_member_id=self.organization_membership.id,
+        )
+
         denied_then_deleted = create_workflow_for_test(team_id=self.team.id, name="Secret").id
         denied_then_deleted_id = self._send(
             2, "secret@example.com", [("sent", 1, "")], workflow_id=denied_then_deleted, domain="secret.example.com"
@@ -1678,8 +1732,8 @@ class TestTransactionalEmailLog(TransactionalEmailLogHelpers, ClickhouseTestMixi
         stats = self.client.get(self._url("stats/"), {"group_by": "sending_domain"}).json()["results"]
         over_time = self.client.get(self._url("stats_over_time/")).json()["buckets"]
 
-        assert [r["message_id"] for r in listed] == [deleted_id, visible_id]
-        assert sum(bucket["counts"]["sent"] for bucket in over_time) == 2
+        assert [r["message_id"] for r in listed] == [owned_id, deleted_id, visible_id]
+        assert sum(bucket["counts"]["sent"] for bucket in over_time) == 3
         assert detail.status_code == status.HTTP_404_NOT_FOUND
         assert activity.status_code == status.HTTP_404_NOT_FOUND
         assert results.status_code == status.HTTP_404_NOT_FOUND
