@@ -266,8 +266,7 @@ MESSAGE_HANDLED_MARKER_TTL_SECONDS = 2 * EDITED_MENTION_WINDOW_SECONDS
 
 # Outlives Slack's retry window (3 retries over about 5 minutes), so the last retry can still claim the marker.
 EVENT_ROUTE_FAILED_MARKER_TTL_SECONDS = 60 * 10
-# Outlives the slowest routing attempt (claims probe plus the cross-region forward). It expires if the worker dies
-# mid-attempt, so a later retry is dropped as before.
+# Outlives the slowest routing attempt, and expires if the worker dies mid-attempt so a later retry is dropped.
 EVENT_IN_FLIGHT_MARKER_TTL_SECONDS = 60
 
 ROUTE_HANDLED_LOCALLY = "handled_locally"
@@ -1618,7 +1617,6 @@ def _edited_mention_ignore_cause(event: dict[str, Any], slack_team_id: str, *, r
         return "too_old"
     if not claim_message_handled(slack_team_id, event, "edited_mention"):
         handled_as = cache.get(cache_key)
-        # The first attempt of a replay took this claim before its route failed.
         if replayed and handled_as == "edited_mention":
             return None
         return f"handled_as_{handled_as or 'unknown'}"
@@ -5492,6 +5490,13 @@ def _claim_event_route_failed_marker(event_id: str) -> bool:
         return False
 
 
+def _parse_event_body(body: bytes) -> Any:
+    try:
+        return json.loads(body)
+    except json.JSONDecodeError:
+        return None
+
+
 def _slack_event_id(data: Any) -> str | None:
     event_id = data.get("event_id") if isinstance(data, dict) else None
     return event_id if isinstance(event_id, str) and event_id else None
@@ -5522,9 +5527,8 @@ def _retry_disposition(request: HttpRequest, event_id: str | None) -> RetryDispo
     retry_num = request.headers.get("X-Slack-Retry-Num")
     if not retry_num:
         return "first_delivery"
-    # A slow first attempt can succeed after Slack gave up on it, so a retry replays only an event we answered
-    # with 502. Slack sends the first retry as soon as its 3s deadline passes, which can be before the first
-    # attempt returns. A 503 then makes Slack retry later, when the first attempt has an outcome.
+    # Only an event we answered with 502 replays, because a slow first attempt can succeed after Slack gave up on it.
+    # A retry during the first attempt gets 503, so Slack retries after that attempt has an outcome.
     disposition: RetryDisposition = "drop"
     if event_id and _claim_event_route_failed_marker(event_id):
         disposition = "replay"
@@ -5580,10 +5584,7 @@ def posthog_code_event_handler(request: HttpRequest) -> HttpResponse:
         logger.warning("slack_app_event_invalid_request", error=str(e))
         return HttpResponse("Invalid request", status=403)
 
-    try:
-        data = json.loads(request.body)
-    except json.JSONDecodeError:
-        data = None
+    data = _parse_event_body(request.body)
     event_id = _slack_event_id(data)
     retry_disposition = _retry_disposition(request, event_id)
     if retry_status := _RETRY_DISPOSITION_STATUS.get(retry_disposition):
