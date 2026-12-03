@@ -5,7 +5,7 @@ from typing import Any, cast
 
 from posthog.test.base import BaseTest
 
-from django.core.management import call_command
+from django.core.management import CommandError, call_command
 from django.db import connections, router
 from django.test import override_settings
 
@@ -73,6 +73,8 @@ class TestReencryptEncryptedFields(BaseTest):
         integration_pk = self._integration(
             {"access_token": _token(OLD_KEY, "a"), "nested": {"refresh_token": _token(OLD_KEY, "r")}}
         )
+        # A value saved again after a failed decrypt: the outer layer is on the primary key, the inner one is not.
+        layered_pk = self._integration({"access_token": _token(PRIMARY_KEY, _token(OLD_KEY, "l"))})
         credential = DataWarehouseCredential.objects.create(team=self.team, access_key="x", access_secret="y")
         self._set_raw(DataWarehouseCredential, "access_key", credential.pk, _token(OLD_KEY, "k"))
 
@@ -82,9 +84,11 @@ class TestReencryptEncryptedFields(BaseTest):
         raw = self._get_raw(Integration, "sensitive_config", integration_pk)
         assert _open(PRIMARY_KEY, raw["access_token"]) == "a"
         assert _open(PRIMARY_KEY, raw["nested"]["refresh_token"]) == "r"
+        layered = self._get_raw(Integration, "sensitive_config", layered_pk)["access_token"]
+        assert _open(PRIMARY_KEY, _open(PRIMARY_KEY, layered)) == "l"
         assert _open(PRIMARY_KEY, self._get_raw(DataWarehouseCredential, "access_key", credential.pk)) == "k"
-        assert "before: primary=0 key1=1" in output
-        assert "after: primary=1 key1=0" in output
+        assert "before: primary=0 key1=2" in output
+        assert "after: primary=2 key1=0" in output
 
     def test_live_run_leaves_a_row_on_the_primary_key_untouched(self):
         raw = {"access_token": _token(PRIMARY_KEY)}
@@ -95,15 +99,20 @@ class TestReencryptEncryptedFields(BaseTest):
         assert self._get_raw(Integration, "sensitive_config", pk) == raw
         assert "rewrapped=0" in output
 
-    def test_live_run_skips_a_row_no_key_can_open(self):
-        # sensitive_config ignores decrypt errors, so wrapping the unreadable leaf would encrypt it twice
-        raw = {"readable": _token(OLD_KEY), "unreadable": _token(LOST_KEY)}
-        pk = self._integration(raw)
+    def test_live_run_moves_readable_tokens_and_leaves_a_token_no_key_can_open(self):
+        unreadable = _token(LOST_KEY)
+        pk = self._integration({"readable": _token(OLD_KEY, "r"), "unreadable": unreadable})
 
         output = self._run("--live-run", "--field", INTEGRATION_FIELD)
 
-        assert self._get_raw(Integration, "sensitive_config", pk) == raw
-        assert "rewrapped=0" in output
+        raw = self._get_raw(Integration, "sensitive_config", pk)
+        assert _open(PRIMARY_KEY, raw["readable"]) == "r"
+        assert raw["unreadable"] == unreadable
+        assert "after: primary=0 key1=0 legacy=0 unreadable=1" in output
+
+    def test_rejects_a_batch_size_that_would_scan_nothing(self):
+        with self.assertRaisesMessage(CommandError, "--batch-size must be at least 1"):
+            self._run("--batch-size", "0")
 
     def test_dry_run_writes_nothing(self):
         raw = {"access_token": _token(OLD_KEY)}

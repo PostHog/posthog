@@ -7,7 +7,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connections, router, transaction
 
-from cryptography.fernet import Fernet, InvalidToken, MultiFernet
+from cryptography.fernet import Fernet, InvalidToken
 
 from posthog.helpers.encrypted_fields import EncryptedFieldMixin
 from posthog.management.commands.audit_encrypted_field_keys import _EMPTY_MARKERS, _leaves, _looks_like_fernet_token
@@ -33,7 +33,7 @@ class Command(BaseCommand):
     help = (
         "Re-encrypt every Django encrypted field with the primary key in ENCRYPTION_SALT_KEYS. Run after "
         "prepending a new key (keeping the old one in the list) and before dropping the old key. Rewraps each "
-        "Fernet token in place, leaves plaintext alone, and skips any row holding a token no key can open. "
+        "Fernet token in place, every nested layer included, and leaves plaintext and tokens no key can open alone. "
         "Prints rows per field by the oldest key they need. Includes soft-deleted rows. Dry run by default; idempotent."
     )
 
@@ -45,9 +45,10 @@ class Command(BaseCommand):
     def handle(self, *args, **options):
         if not settings.ENCRYPTION_SALT_KEYS:
             raise CommandError("ENCRYPTION_SALT_KEYS is empty")
+        if options["batch_size"] < 1:
+            raise CommandError("--batch-size must be at least 1")
         # A fresh mixin, because each model field caches its ring. Salt keys come first, then SECRET_KEY-derived ones.
         self.fernets = [Fernet(key) for key in EncryptedFieldMixin().keys]
-        self.ring = MultiFernet(self.fernets)
         self.salt_key_count = len(settings.ENCRYPTION_SALT_KEYS)
         self.older_keys = [f"key{i}" for i in range(1, self.salt_key_count)]
 
@@ -139,25 +140,35 @@ class Command(BaseCommand):
         # A raw cursor hands jsonb back as a JSON string.
         return json.loads(raw) if is_json and isinstance(raw, str) else raw
 
+    def _open(self, token: str) -> tuple[int, str] | None:
+        for index, fernet in enumerate(self.fernets):
+            try:
+                return index, fernet.decrypt(token.encode("utf-8")).decode("utf-8")
+            except InvalidToken:
+                continue
+        return None
+
     def _leaf_bucket(self, leaf: str) -> str:
         if leaf in _EMPTY_MARKERS:
             return EMPTY
         if not _looks_like_fernet_token(leaf):
             return PLAINTEXT
-        for index, fernet in enumerate(self.fernets):
-            try:
-                fernet.decrypt(leaf.encode("utf-8"))
-            except InvalidToken:
-                continue
-            if index == 0:
-                return PRIMARY
-            return f"key{index}" if index < self.salt_key_count else LEGACY
-        return UNREADABLE
+        # A value saved again after a failed decrypt holds a token inside a token, so every layer needs its key.
+        oldest = None
+        opened = self._open(leaf)
+        while opened is not None:
+            oldest = max(oldest or 0, opened[0])
+            opened = self._open(opened[1]) if _looks_like_fernet_token(opened[1]) else None
+        if oldest is None:
+            return UNREADABLE
+        if oldest == 0:
+            return PRIMARY
+        return f"key{oldest}" if oldest < self.salt_key_count else LEGACY
 
     def _row_bucket(self, value) -> str:
-        # A row counts under the oldest key it needs, and one unreadable token holds the whole row back.
+        # A row counts under the oldest key it needs; an unreadable token only counts when nothing older is left.
         buckets = {self._leaf_bucket(leaf) for leaf in _leaves(value)}
-        for bucket in (UNREADABLE, LEGACY, *reversed(self.older_keys), PRIMARY, PLAINTEXT):
+        for bucket in (LEGACY, *reversed(self.older_keys), UNREADABLE, PRIMARY, PLAINTEXT):
             if bucket in buckets:
                 return bucket
         return EMPTY
@@ -168,8 +179,17 @@ class Command(BaseCommand):
         if isinstance(value, list):
             return [self._rotate(item) for item in value]
         if isinstance(value, str) and _looks_like_fernet_token(value):
-            return self.ring.rotate(value.encode("utf-8")).decode("utf-8")
+            return self._rewrap_token(value)
         return value
+
+    def _rewrap_token(self, token: str) -> str:
+        opened = self._open(token)
+        if opened is None:
+            return token
+        plaintext = opened[1]
+        if _looks_like_fernet_token(plaintext):
+            plaintext = self._rewrap_token(plaintext)
+        return self.fernets[0].encrypt(plaintext.encode("utf-8")).decode("utf-8")
 
     def _format(self, counts: Counter) -> str:
         return " ".join(
