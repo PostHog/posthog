@@ -315,6 +315,7 @@ class TestSearch(APIBaseTest):
             ("another project's experiment", "experiment", "other_project", False),
             ("number past the integer primary key range", "experiment", "99999999999", False),
             ("more digits than Python converts to an int", "experiment", "9" * 5000, False),
+            ("the ID behind more zeros than Python converts", "experiment", "0" * 5000 + "own", True),
             ("own feature flag", "feature_flag", "own", True),
             ("own cohort", "cohort", "own", True),
         ]
