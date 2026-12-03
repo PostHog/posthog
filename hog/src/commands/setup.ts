@@ -42,7 +42,8 @@ const OPTIONS = {
     },
     reviewed: {
         type: 'boolean',
-        description: 'You checked your changes against the install rules and fixed any that break one',
+        description:
+            'You checked your changes against the install rules and fixed any that break one. Counts only once `hog setup` asks for the review',
     },
 } as const satisfies Record<string, OptionSpec>
 
@@ -192,6 +193,7 @@ export default defineCommand({
     notes: [
         '`hog setup` guides you through setting up PostHog step by step. It does the current step and keeps going until a step needs you or your agent. Its output names that step and what to do before you run it again.',
         '`hog setup status` shows the current step and changes nothing.',
+        "In a folder that is already set up, `--products` adds those products: hog logs in to the project in posthog.json if it needs to, turns them on, and gives their skills. It doesn't install PostHog again.",
         'The setup belongs to the folder of the closest posthog.json, or to this folder when there is none, so each app in a monorepo has its own.',
         'An agent works out the answers from the conversation and the code, and passes them as options. It runs `hog setup` again only when a step stops.',
     ].join('\n'),
@@ -199,6 +201,7 @@ export default defineCommand({
         'hog setup',
         'hog setup --reason "See where users drop off" --products product-analytics,session-replay',
         'hog setup --reason "Track errors in our EU app" --products error-tracking --region eu',
+        'hog setup --products error-tracking',
         'hog setup --reviewed',
         'hog setup status',
     ],

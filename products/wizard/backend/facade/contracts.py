@@ -274,7 +274,7 @@ class WizardAppDiscoverySelection:
     The options one program offered, its default, and the app the run worked in.
 
     A settled record of any run, from the terminal or the cloud, kept in the scan's discovery report.
-    A cloud run's own selection, the one it waits on, lives on the run row.
+    A cloud run's own selection, the one it waits on, is `WizardRunAppSelectionDTO` on the run row.
     """
 
     program_id: str
@@ -302,6 +302,40 @@ class WizardAppDiscovery:
 
 
 @frozen
+class WizardRunAppOption(WizardAppOption):
+    """One option in a cloud run's selection: an app, whether the program can run there, and whether a person can pick it."""
+
+    # Not eligible, yet a person can pick it: the run started in it, or the wizard's reason is a guess.
+    pickable: bool
+    # The wizard's words for `exclusion_reason`. Null when the app is eligible.
+    exclusion_label: str | None
+    # The folder the run started in, which is the repository root for a cloud run.
+    is_run_app: bool
+
+
+@frozen
+class WizardRunAppSelectionDTO:
+    """
+    A cloud run's selection: the options its creator can pick from, the default, and the app picked.
+
+    The run waits for a pick while `expires_at` is set. After that it has a `selected_app`,
+    or it has nothing to set up and both are None.
+
+    The run's own state, kept on the run row, which the workflow reads before it starts the wizard.
+    The settled record of a pick, from any run, is `WizardAppDiscoverySelection` in the scan's discovery report.
+    """
+
+    program_id: str
+    apps: tuple[WizardRunAppOption, ...]
+    default_app: str | None
+    selected_app: str | None
+    picked_by: WizardAppPickedBy | None
+    expires_at: datetime | None
+    nothing_to_set_up_reason: str | None
+    nothing_to_set_up_message: str | None
+
+
+@frozen
 class WizardRunDTO:
     id: UUID
     team_id: int
@@ -320,6 +354,7 @@ class WizardRunDTO:
     deadline_at: datetime | None
     created_by: WizardRunCreatorDTO | None = None
     tasks: tuple[WizardRunTaskDTO, ...] = ()
+    app_selection: WizardRunAppSelectionDTO | None = None
 
 
 @frozen

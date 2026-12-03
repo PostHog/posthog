@@ -31,7 +31,7 @@ mock_host=${HOG_MOCK_HOST:-host.docker.internal}
 
 docker rm -f hog-mock >/dev/null 2>&1 || true
 docker run -d --name hog-mock \
-    -p "$bind:18080-18083:18080-18083" \
+    -p "$bind:18080-18084:18080-18084" \
     -v "$state/ca:/home/mitmproxy/.mitmproxy" \
     -v "$state/logs:/logs" \
     -v "$here:/mock/src:ro" \
@@ -41,7 +41,7 @@ docker run -d --name hog-mock \
     mitmproxy/mitmproxy:12 \
     mitmdump --quiet \
         --set connection_strategy=lazy \
-        --mode regular@18080 --mode regular@18081 --mode regular@18082 --mode regular@18083 \
+        --mode regular@18080 --mode regular@18081 --mode regular@18082 --mode regular@18083 --mode regular@18084 \
         --allow-hosts '^(us|eu)(\.i)?\.posthog\.com(:443)?$' \
         --allow-hosts '^releases\.posthog\.com(:443)?$' \
         -s /mock/src/addon.py >/dev/null
@@ -58,7 +58,7 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 cp "$state/ca/mitmproxy-ca-cert.pem" "$state/env/mock-ca.crt"
 
-for pair in approve:18080 never:18081 denied:18082 quiet:18083; do
+for pair in approve:18080 never:18081 denied:18082 quiet:18083 existing:18084; do
     name=${pair%%:*}
     port=${pair##*:}
     cat >"$state/env/Dockerfile.$name" <<EOF
