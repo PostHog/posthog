@@ -315,6 +315,7 @@ def page_claim_of(
         routed_page_keys_of(routed_launch.routing, docs_url_path_of(writer)),
         open_pull_requests,
         docs_folders_of(writer, routed_launch.queued.request.docs_content_root),
+        [routed_launch.queued.request.source_url],
     )
 
 

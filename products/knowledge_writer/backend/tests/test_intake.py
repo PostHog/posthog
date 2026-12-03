@@ -91,6 +91,7 @@ from products.knowledge_writer.backend.temporal.publish_workflow import (
     PublishWorkflow,
     SettleInputs,
 )
+from products.knowledge_writer.backend.temporal.pull_request_workflow import SettlePullRequestInputs, settle_unless_held
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.models import Task, TaskRun
 
@@ -110,6 +111,7 @@ BASE_SHA = "b" * 40
 BASE_TREE_SHA = "e" * 40
 FOREIGN_TREE_SHA = "f" * 40
 BRANCH_EXISTS_REFUSAL = '{"message":"Reference already exists","status":"422"}'
+GITHUB_PULL_REQUEST_BODY_LIMIT = 65_536
 UNSIGNED_COMMIT_REFUSAL = (
     '{"message":"Repository rule violations found\\n\\nCommits must have verified signatures.\\n\\n","status":"422"}'
 )
@@ -157,6 +159,7 @@ PERSON_PULL_REQUEST_NUMBER = 77
 PERSON_HEAD_BRANCH = "docs/retention-rework"
 PERSON_HEAD_SHA = "e" * 40
 PERSON_CLOSED_AT = "2026-12-02T12:00:00Z"
+OPENED_PULL_REQUEST_CREATED_AT = "2026-12-01T00:00:00Z"
 SHARING_PAGE_PATH = "contents/docs/session-replay/sharing.mdx"
 SHARING_PAGE = "https://posthog.com/docs/session-replay/sharing"
 NEW_PAGE_HEADING = "# Retention presets"
@@ -382,6 +385,8 @@ class DocsGitHub:
             if kwargs["json_body"] == {"state": "closed"}:
                 self.closed_pull_request_count += 1
                 return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
+            if len(kwargs["json_body"]["body"].encode()) > GITHUB_PULL_REQUEST_BODY_LIMIT:
+                return MagicMock(status_code=422, text="body is too long (maximum is 65536 characters)")
             self.opened_pull_request["body"] = kwargs["json_body"]["body"]
             return _replied({"number": OPENED_PULL_REQUEST_NUMBER})
         if path.endswith(f"/pulls/{OPENED_PULL_REQUEST_NUMBER}/reviews"):
@@ -439,6 +444,7 @@ class DocsGitHub:
                 {
                     "number": OPENED_PULL_REQUEST_NUMBER,
                     "node_id": OPENED_PULL_REQUEST_NODE_ID,
+                    "created_at": OPENED_PULL_REQUEST_CREATED_AT,
                     "state": self.pull_request_state,
                     "closed_at": self.pull_request_closed_at,
                     "merged_at": self.pull_request_merged_at,
@@ -486,6 +492,14 @@ class DocsGitHub:
             (listed for listed in self.listed if listed["number"] == OPENED_PULL_REQUEST_NUMBER),
             {"body": ""},
         )
+
+    @property
+    def opened_body(self) -> str:
+        return self.opened_pull_request["body"]
+
+    @opened_body.setter
+    def opened_body(self, body: str) -> None:
+        self.opened_pull_request["body"] = body
 
     def requested_logins_payload(self) -> list[dict]:
         return [{"login": login} for login in self.requested_reviewers]
@@ -1772,6 +1786,8 @@ def test_concurrent_requests_for_one_slot_start_one_writer(team, writer_env, mon
 
 JOINED_HEAD_SHA = "c" * 40
 EARLIER_SOURCE_URL = f"https://github.com/PostHog/posthog/commit/{'d' * 40}"
+EARLIER_LINK_BACK = link_back_block([EARLIER_SOURCE_URL])
+FULL_EARLIER_BODY = f"{'x' * (GITHUB_PULL_REQUEST_BODY_LIMIT - len(EARLIER_LINK_BACK) - 2)}\n\n{EARLIER_LINK_BACK}"
 
 
 @pytest.mark.parametrize(
@@ -1783,6 +1799,12 @@ EARLIER_SOURCE_URL = f"https://github.com/PostHog/posthog/commit/{'d' * 40}"
             "refused",
             "joined_pull_request_closed",
             id="refuses_once_that_pull_request_closed",
+        ),
+        pytest.param(
+            {"opened_body": FULL_EARLIER_BODY},
+            "refused",
+            "joined_pull_request_body_full",
+            id="refuses_before_any_write_when_the_body_has_no_room_for_its_link",
         ),
         pytest.param(
             {"body_status_code": 502},
@@ -1829,7 +1851,7 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
     monkeypatch.setattr(KNOWLEDGE_WRITER_ENABLED, lambda team_id: True)
     monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
     monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
-    earlier_body = f"Earlier change.\n\n{link_back_block([EARLIER_SOURCE_URL])}"
+    earlier_body = f"Earlier change.\n\n{EARLIER_LINK_BACK}"
     docs_github = DocsGitHub(
         (OPENED_PULL_REQUEST_NUMBER, earlier_body),
         author_login=WRITER_APP_LOGIN,
@@ -1847,6 +1869,7 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
     docs_github.branch_tip = JOINED_HEAD_SHA
     for attribute_name, value in github_state_at_publish.items():
         setattr(docs_github, attribute_name, value)
+    body_at_publish = docs_github.opened_body
     with patch(CREATE_PULL_REQUEST), patch(CAPTURE_DRAFT) as scoped_capture:
         _finish_run(started.task_id, django_capture_on_commit_callbacks, github=docs_github)
 
@@ -1860,8 +1883,8 @@ def test_a_request_for_a_page_one_open_writer_pull_request_changes_joins_that_pu
         "force": False,
     }
     assert docs_github.updated_refs == ([expected_ref_update] if is_joined else [])
-    final_body = docs_github.opened_pull_request["body"]
-    assert is_joined or final_body == earlier_body + docs_github.body_edit
+    final_body = docs_github.opened_body
+    assert is_joined or final_body == body_at_publish + docs_github.body_edit
     final_linked_section = final_body.split(LINK_BACK_START, 1)[1]
     assert (
         EARLIER_SOURCE_URL in final_linked_section,
@@ -1893,10 +1916,11 @@ UNLISTED_DOCS_PAGE_PATHS = (
 @pytest.mark.django_db
 @pytest.mark.parametrize("are_listing_connections_unreadable", [False, True])
 @pytest.mark.parametrize(
-    "writer_pull_request_numbers, changed_paths, renamed_from_by_path, head_branch, approving_associations, expected_is_joined",
+    "writer_pull_request_numbers, writer_pull_request_body, changed_paths, renamed_from_by_path, head_branch, approving_associations, expected_is_joined",
     [
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             TWO_PAGE_PATHS,
             {},
             WRITER_HEAD_BRANCH,
@@ -1906,6 +1930,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             TWO_PAGE_PATHS,
             {},
             WRITER_HEAD_BRANCH,
@@ -1915,6 +1940,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER, 10),
+            EARLIER_LINK_BACK,
             TWO_PAGE_PATHS,
             {},
             WRITER_HEAD_BRANCH,
@@ -1924,6 +1950,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             UNLISTED_DOCS_PAGE_PATHS,
             {},
             WRITER_HEAD_BRANCH,
@@ -1933,6 +1960,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             TWO_PAGE_PATHS,
             {},
             "docs/retention",
@@ -1942,6 +1970,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             (*BULK_PAGE_PATHS, DOCS_PAGE_PATH),
             {},
             WRITER_HEAD_BRANCH,
@@ -1951,6 +1980,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             (NEW_PAGE_PATH,),
             {NEW_PAGE_PATH: DOCS_PAGE_PATH},
             WRITER_HEAD_BRANCH,
@@ -1960,6 +1990,7 @@ UNLISTED_DOCS_PAGE_PATHS = (
         ),
         pytest.param(
             (OPENED_PULL_REQUEST_NUMBER,),
+            EARLIER_LINK_BACK,
             (*BULK_PAGE_PATHS, SHARING_PAGE_PATH),
             {},
             WRITER_HEAD_BRANCH,
@@ -1967,12 +1998,23 @@ UNLISTED_DOCS_PAGE_PATHS = (
             False,
             id="skips_one_with_more_than_a_hundred_other_files",
         ),
+        pytest.param(
+            (OPENED_PULL_REQUEST_NUMBER,),
+            FULL_EARLIER_BODY,
+            TWO_PAGE_PATHS,
+            {},
+            WRITER_HEAD_BRANCH,
+            (),
+            False,
+            id="skips_one_whose_description_has_no_room_for_its_link",
+        ),
     ],
 )
 def test_a_request_joins_only_a_writer_pull_request_it_can_take(
     team,
     writer_env,
     writer_pull_request_numbers: tuple[int, ...],
+    writer_pull_request_body: str,
     changed_paths: tuple[str, ...],
     renamed_from_by_path: dict[str, str],
     head_branch: str,
@@ -1981,7 +2023,7 @@ def test_a_request_joins_only_a_writer_pull_request_it_can_take(
     are_listing_connections_unreadable: bool,
 ) -> None:
     docs_github = DocsGitHub(
-        *((number, link_back_block([EARLIER_SOURCE_URL])) for number in writer_pull_request_numbers),
+        *((number, writer_pull_request_body) for number in writer_pull_request_numbers),
         author_login=WRITER_APP_LOGIN,
         changed_paths_by_number=dict.fromkeys(writer_pull_request_numbers, changed_paths),
         renamed_from_by_path=renamed_from_by_path,
@@ -2068,19 +2110,29 @@ def test_a_request_for_a_page_a_person_is_changing_opens_a_pull_request_on_their
 
 
 @pytest.mark.parametrize(
-    "writer_state_at_close, is_closed_before_publish, expected_close_count, expected_is_rerun",
+    "writer_state_at_close, is_closed_before_publish, is_person_close_event_lost, expected_close_count, expected_is_rerun",
     [
-        pytest.param({}, False, 1, True, id="after_publish"),
-        pytest.param({}, True, 0, True, id="before_publish"),
+        pytest.param({}, False, False, 1, True, id="after_publish"),
+        pytest.param({}, True, False, 0, True, id="before_publish"),
         pytest.param(
             {"pull_request_state": "closed", "pull_request_closed_at": PERSON_CLOSED_AT},
+            False,
             False,
             0,
             True,
             id="github_closed_both",
         ),
         pytest.param(
+            {"pull_request_state": "closed", "pull_request_closed_at": PERSON_CLOSED_AT},
+            False,
+            True,
+            0,
+            True,
+            id="github_closed_both_their_close_event_was_lost_and_the_first_queue_start_failed",
+        ),
+        pytest.param(
             {"pull_request_state": "closed", "pull_request_closed_at": "2026-12-01T12:00:00Z"},
+            False,
             False,
             0,
             False,
@@ -2093,11 +2145,14 @@ def test_a_request_for_a_page_a_person_is_changing_opens_a_pull_request_on_their
                 "person_merged_at": PERSON_CLOSED_AT,
             },
             False,
+            False,
             0,
             True,
             id="ours_merged_into_their_branch_after_it_landed",
         ),
-        pytest.param({"listing_status_code": 403}, False, 0, False, id="the_open_pull_requests_cannot_be_listed"),
+        pytest.param(
+            {"listing_status_code": 403}, False, False, 0, False, id="the_open_pull_requests_cannot_be_listed"
+        ),
     ],
 )
 @pytest.mark.django_db
@@ -2108,6 +2163,7 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
     monkeypatch,
     writer_state_at_close: dict[str, str],
     is_closed_before_publish: bool,
+    is_person_close_event_lost: bool,
     expected_close_count: int,
     expected_is_rerun: bool,
 ) -> None:
@@ -2132,10 +2188,26 @@ def test_a_persons_closed_pull_request_reruns_the_requests_stacked_on_it_from_th
     for attribute_name, value in writer_state_at_close.items():
         setattr(docs_github, attribute_name, value)
     stacked_run = TaskRun.objects.get(task_id=stacked.task_id)
-    with patch(START_DOCS_QUEUE, new_callable=AsyncMock) as start_docs_queue:
+    with (
+        patch(START_DOCS_QUEUE, new_callable=AsyncMock) as start_docs_queue,
+        patch(GITHUB_REQUEST, side_effect=docs_github),
+        patch(CAPTURE_DRAFT),
+    ):
         if is_closed_before_publish:
             enqueue_reruns_of_refused_stack(stacked_run.id, team_id=team.id)
-        record_pull_request_event(PERSON_PULL_REQUEST_CLOSED)
+        if is_person_close_event_lost:
+            start_docs_queue.side_effect = [TimeoutError(), None]
+            closed_writer_pull_request = SettlePullRequestInputs(
+                team_id=team.id,
+                repository="PostHog/posthog.com",
+                pull_request_number=OPENED_PULL_REQUEST_NUMBER,
+                timed_out=False,
+            )
+            with pytest.raises(TimeoutError):
+                settle_unless_held(closed_writer_pull_request)
+            settle_unless_held(closed_writer_pull_request)
+        if not is_person_close_event_lost:
+            record_pull_request_event(PERSON_PULL_REQUEST_CLOSED)
     docs_github.listed = [
         {
             **PERSON_PULL_REQUEST,

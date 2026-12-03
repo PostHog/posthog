@@ -162,6 +162,7 @@ CloseReason = Literal["merged", "closed_by_reviewer", "closed_stale", "closed_to
 MAX_LISTED_UNSUPPORTED_LINES = 50
 MAX_LISTED_LINE_CHARACTERS = 300
 MAX_LISTED_COMPANION_FLAGS = 50
+MAX_PULL_REQUEST_BODY_BYTES = 65_536
 
 
 def link_back_block(source_urls: list[str]) -> str:
@@ -216,6 +217,21 @@ def joined_flag_sections(source_urls: list[str], flags: DraftFlags) -> list[str]
         return []
     listed_urls = ", ".join(source_urls)
     return [f"Check what is listed below for the change from {listed_urls} before you merge.", *flag_details(flags)]
+
+
+def joined_flag_summary(source_urls: list[str], flags: DraftFlags) -> list[str]:
+    if flags.is_ready_for_review:
+        return []
+    return [flag_summary_line(source_urls)]
+
+
+def flag_summary_line(source_urls: list[str]) -> str:
+    listed_urls = ", ".join(source_urls)
+    return f"Check the change from {listed_urls} before you merge. Its flag list does not fit in this description."
+
+
+def is_body_within_limit(body: str) -> bool:
+    return len(body.encode()) <= MAX_PULL_REQUEST_BODY_BYTES
 
 
 def flag_details(flags: DraftFlags) -> list[str]:
@@ -372,6 +388,7 @@ class OpenDocsPullRequest:
     is_approved: bool
     changed_paths: tuple[str, ...]
     has_unlisted_paths: bool
+    body: str
 
 
 @frozen
@@ -446,6 +463,7 @@ def open_docs_pull_requests(writer: WriterSettings) -> list[OpenDocsPullRequest]
                     is_approved=is_listed_approved(github, writer.docs_repository, node, writer_pull_request),
                     changed_paths=pull_request_paths.changed_paths,
                     has_unlisted_paths=pull_request_paths.has_unlisted_paths,
+                    body=node.get("body") or "",
                 )
             )
         if not listing["pageInfo"]["hasNextPage"]:
@@ -581,7 +599,10 @@ def open_writer_pull_requests(writer: WriterSettings) -> list[WriterPullRequest]
 
 
 def open_pull_request_page_claim(
-    routed_page_keys: frozenset[str], open_pull_requests: Sequence[OpenDocsPullRequest], docs_folders: tuple[str, ...]
+    routed_page_keys: frozenset[str],
+    open_pull_requests: Sequence[OpenDocsPullRequest],
+    docs_folders: tuple[str, ...],
+    source_urls: list[str],
 ) -> PageClaim:
     overlapping = [
         listed
@@ -590,7 +611,7 @@ def open_pull_request_page_claim(
         or any(docs_folder_page_key(path, docs_folders) in routed_page_keys for path in listed.changed_paths)
     ]
     writer_overlapping = [listed for listed in overlapping if listed.writer_pull_request is not None]
-    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0]):
+    if len(writer_overlapping) == 1 and is_joinable(writer_overlapping[0], source_urls):
         return joining_claim(writer_overlapping[0], open_pull_requests)
     stackable_overlapping = [listed for listed in overlapping if listed.stackable is not None]
     if len(stackable_overlapping) == 1 and not stackable_overlapping[0].has_unlisted_paths:
@@ -598,8 +619,8 @@ def open_pull_request_page_claim(
     return FREE_PAGES
 
 
-def is_joinable(listed: OpenDocsPullRequest) -> bool:
-    return not listed.is_approved and not listed.has_unlisted_paths
+def is_joinable(listed: OpenDocsPullRequest, source_urls: list[str]) -> bool:
+    return not listed.is_approved and not listed.has_unlisted_paths and has_room_to_join(listed.body, source_urls)
 
 
 def joining_claim(listed: OpenDocsPullRequest, open_pull_requests: Sequence[OpenDocsPullRequest]) -> PageClaim:
@@ -1026,6 +1047,8 @@ def publish_joined_commit(
     )
     if stack_refusal is not None:
         return stack_refusal
+    if pull_request_approvals(github, writer.docs_repository, joined.number).is_approved:
+        return "joined_pull_request_approved"
     listed = read_github_json(
         github,
         f"/repos/{writer.docs_repository}/pulls/{joined.number}",
@@ -1033,10 +1056,10 @@ def publish_joined_commit(
     )
     if not isinstance(listed, dict) or listed.get("state") != "open":
         return "joined_pull_request_closed"
-    if pull_request_approvals(github, writer.docs_repository, joined.number).is_approved:
-        return "joined_pull_request_approved"
     pull_request_node_id = str(listed.get("node_id") or "")
     source_link = joined_source_link(str(listed.get("body") or ""), source_urls_of(draft.requests), flags)
+    if source_link is not None and not is_body_within_limit(source_link.joined_body):
+        return "joined_pull_request_body_full"
     link_joined_source(github, writer.docs_repository, joined.number, source_link)
     must_become_draft = not flags.is_ready_for_review and not listed.get("draft")
     if must_become_draft and not set_pull_request_draft(github, pull_request_node_id, is_draft=True):
@@ -1130,12 +1153,32 @@ def set_pull_request_draft(github: GitHubIntegration, pull_request_node_id: str,
 
 def joined_source_link(body: str, source_urls: list[str], flags: DraftFlags) -> JoinedSourceLink | None:
     link_back = LINK_BACK_PATTERN.search(body)
-    linked_urls = linked_source_urls(link_back)
-    new_urls = [source_url for source_url in source_urls if source_url not in linked_urls]
+    new_urls = unlinked_source_urls(link_back, source_urls)
     if not new_urls:
         return None
-    sections = [*joined_flag_sections(new_urls, flags), link_back_block([*linked_urls, *new_urls])]
-    added_text = "\n\n".join(sections)
+    source_link = joined_body_link(body, link_back, new_urls, joined_flag_sections(new_urls, flags))
+    if is_body_within_limit(source_link.joined_body):
+        return source_link
+    return joined_body_link(body, link_back, new_urls, joined_flag_summary(new_urls, flags))
+
+
+def has_room_to_join(body: str, source_urls: list[str]) -> bool:
+    link_back = LINK_BACK_PATTERN.search(body)
+    new_urls = unlinked_source_urls(link_back, source_urls)
+    summary_link = joined_body_link(body, link_back, new_urls, [flag_summary_line(new_urls)])
+    return not new_urls or is_body_within_limit(summary_link.joined_body)
+
+
+def unlinked_source_urls(link_back: re.Match[str] | None, source_urls: list[str]) -> list[str]:
+    linked_urls = linked_source_urls(link_back)
+    return [source_url for source_url in source_urls if source_url not in linked_urls]
+
+
+def joined_body_link(
+    body: str, link_back: re.Match[str] | None, new_urls: list[str], flag_sections: list[str]
+) -> JoinedSourceLink:
+    linked_block = link_back_block([*linked_source_urls(link_back), *new_urls])
+    added_text = "\n\n".join([*flag_sections, linked_block])
     if link_back is None:
         return JoinedSourceLink(
             joined_body=f"{body.rstrip()}\n\n{added_text}", added_text=f"\n\n{added_text}", replaced_text=""
