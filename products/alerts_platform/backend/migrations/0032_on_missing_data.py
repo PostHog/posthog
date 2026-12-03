@@ -4,7 +4,7 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-    dependencies = [("alerts_platform", "0029_platform_alert_managed_via")]
+    dependencies = [("alerts_platform", "0031_insight_alerts_skip_resolved")]
 
     operations = [
         migrations.AddField(

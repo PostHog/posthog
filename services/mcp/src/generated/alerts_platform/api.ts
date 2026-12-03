@@ -73,6 +73,7 @@ export const platformAlertsCreateBodyOneCooldownMinutesDefault = 0
 export const platformAlertsCreateBodyOneCooldownMinutesMin = 0
 export const platformAlertsCreateBodyOneCooldownMinutesMax = 2147483647
 
+export const platformAlertsCreateBodyOneSendResolvedDefault = true
 export const platformAlertsCreateBodyTwoNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyTwoNameMax = 255
 
@@ -127,6 +128,7 @@ export const platformAlertsCreateBodyTwoCooldownMinutesDefault = 0
 export const platformAlertsCreateBodyTwoCooldownMinutesMin = 0
 export const platformAlertsCreateBodyTwoCooldownMinutesMax = 2147483647
 
+export const platformAlertsCreateBodyTwoSendResolvedDefault = true
 export const platformAlertsCreateBodyThreeNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyThreeNameMax = 255
 
@@ -149,6 +151,7 @@ export const platformAlertsCreateBodyThreeCooldownMinutesDefault = 0
 export const platformAlertsCreateBodyThreeCooldownMinutesMin = 0
 export const platformAlertsCreateBodyThreeCooldownMinutesMax = 2147483647
 
+export const platformAlertsCreateBodyThreeSendResolvedDefault = true
 export const platformAlertsCreateBodyFourNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFourNameMax = 255
 
@@ -202,6 +205,7 @@ export const platformAlertsCreateBodyFourCooldownMinutesDefault = 0
 export const platformAlertsCreateBodyFourCooldownMinutesMin = 0
 export const platformAlertsCreateBodyFourCooldownMinutesMax = 2147483647
 
+export const platformAlertsCreateBodyFourSendResolvedDefault = true
 export const platformAlertsCreateBodyFiveNameDefault = `Untitled alert`
 export const platformAlertsCreateBodyFiveNameMax = 255
 
@@ -224,6 +228,7 @@ export const platformAlertsCreateBodyFiveCooldownMinutesDefault = 0
 export const platformAlertsCreateBodyFiveCooldownMinutesMin = 0
 export const platformAlertsCreateBodyFiveCooldownMinutesMax = 2147483647
 
+export const platformAlertsCreateBodyFiveSendResolvedDefault = true
 export const platformAlertsCreateBodySixNameDefault = `Untitled alert`
 export const platformAlertsCreateBodySixNameMax = 255
 
@@ -247,6 +252,8 @@ export const platformAlertsCreateBodySixDatapointsToAlarmMax = 1441
 export const platformAlertsCreateBodySixCooldownMinutesDefault = 0
 export const platformAlertsCreateBodySixCooldownMinutesMin = 0
 export const platformAlertsCreateBodySixCooldownMinutesMax = 2147483647
+
+export const platformAlertsCreateBodySixSendResolvedDefault = true
 
 export const PlatformAlertsCreateBody = () => zod.union([
     zod
@@ -377,6 +384,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodyOneCooldownMinutesMax)
                 .default(platformAlertsCreateBodyOneCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodyOneSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -2378,6 +2391,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodyTwoCooldownMinutesMax)
                 .default(platformAlertsCreateBodyTwoCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodyTwoSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -2524,6 +2543,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodyThreeCooldownMinutesMax)
                 .default(platformAlertsCreateBodyThreeCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodyThreeSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -4542,6 +4567,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodyFourCooldownMinutesMax)
                 .default(platformAlertsCreateBodyFourCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodyFourSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -4678,6 +4709,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodyFiveCooldownMinutesMax)
                 .default(platformAlertsCreateBodyFiveCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodyFiveSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -4826,6 +4863,12 @@ export const PlatformAlertsCreateBody = () => zod.union([
                 .max(platformAlertsCreateBodySixCooldownMinutesMax)
                 .default(platformAlertsCreateBodySixCooldownMinutesDefault)
                 .describe('Minimum minutes between notifications for the same alert. Defaults to 0.'),
+            send_resolved: zod
+                .boolean()
+                .default(platformAlertsCreateBodySixSendResolvedDefault)
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close. Defaults to true.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -5178,6 +5221,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodyOneCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -5394,6 +5443,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodyTwoCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -7395,6 +7450,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodyThreeCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -7541,6 +7602,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodyFourCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -9559,6 +9626,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodyFiveCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -9695,6 +9768,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodySixCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()
@@ -9843,6 +9922,12 @@ export const PlatformAlertsPartialUpdateBody = () => zod.union([
                 .max(platformAlertsPartialUpdateBodySevenCooldownMinutesMax)
                 .optional()
                 .describe('Minimum minutes between notifications for the same alert.'),
+            send_resolved: zod
+                .boolean()
+                .optional()
+                .describe(
+                    'False stops the message destinations get when a firing ends. True sends the resolve messages the source sends, and insight alerts send none. Incident destinations always get the resolve, so their incidents close.'
+                ),
             labels: zod
                 .record(zod.string(), zod.string())
                 .optional()

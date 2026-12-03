@@ -260,6 +260,13 @@ The key names the chunk by what it holds, so the evaluation workflow id is
 `alerts-eval-{source}-{team_id}-{slot}` and stays the same when a later tick rediscovers the same work.
 A slow evaluation therefore blocks its own re-dispatch without a claim on the configuration rows.
 
+A metrics key can split into chunks, because one key is one start offset and one query budget however many checks it holds.
+When a team has more due metrics checks in one minute than `ALERTS_PLATFORM_METRICS_CHECKS_PER_KEY`, discovery mints `ceil(count / that setting)` keys for it.
+Each configuration belongs to chunk `crc32(configuration id) % chunks`, and the key carries both numbers, so the batch reads only its own chunk without recounting.
+A chunk above 0 adds `-c{chunk}` to the evaluation id, and chunk 0 keeps the unchunked id.
+Keys are rebuilt every tick, so a check whose chunk moves when the count changes runs under another key on a later tick.
+The fair-share batch pool decides how many of one team's chunks run at once.
+
 Discovery orders by `next_check_at` ascending. A key the manifest bound leaves out grows more overdue
 and wins a later tick; any stable ordering that is not by due time starves the same keys every tick.
 
@@ -284,6 +291,25 @@ A source absent from it keeps the noop `alerts-platform-evaluate` path, which re
 The alerts product imports nothing from a source: the binding holds a name, and `test_every_source_evaluation_binding_names_a_registered_workflow` fails if that name is not registered on the evaluation queue.
 
 `logs` is bound to `logs-alert-evaluate`, which is the first real source evaluation.
+
+### Start spread
+
+The dispatcher starts every key of a tick in the same second, so without a spread every batch queries at the top of the minute.
+A binding's `start_spread` gives each key an offset inside that window, and the evaluation sleeps for it before it reads anything.
+The offset is `crc32("{source}:{team_id}")` modulo the window, with `:{chunk}` appended for a chunk above 0, so it is fixed per key and the same in every process.
+A team's batches therefore stay one minute apart.
+The dispatcher adds the offset to the child's execution timeout, so the binding's `evaluation_timeout` stays the time the work gets.
+Queries are unaffected because they read against the tick cutoff, not the wall clock.
+
+| Source            | Spread     |
+| ----------------- | ---------- |
+| `logs`, `metrics` | 20 seconds |
+| `insight`         | 45 seconds |
+| others            | none       |
+
+The wait counts towards completion lag, so a source's spread plus its typical batch time has to stay inside its completion-lag SLO.
+A source's evaluation calls `wait_for_start_offset` from `facade/temporal.py` first.
+Runs started before the spread carry an offset of 0, never record the `alerts-platform-start-offset` patch, and replay unchanged.
 
 ## Logs source evaluation
 
@@ -339,6 +365,9 @@ The check input and the read API show each instance the later of the two.
 `POST /api/projects/:id/platform_alerts/:id/snooze_group/` sets or clears an instance's snooze on a grouped alert the platform owns.
 Unlike a snooze of the whole alert, it leaves the group's firing open and the schedule alone, so the group's incident edges still go out.
 `record_outcomes` reads each instance's mute again when it writes a verdict, so a check that was already running when a snooze landed records its fire or resolve as muted instead of announcing it.
+A configuration with `send_resolved` false sends no message when a firing ends, whatever the source's policy says.
+`record_outcomes` records its resolve as a check, and clears a resolve a mute held, so no message destination hears it.
+The state and the firing still end, and an incident destination still gets its resolve, because the delivery decides that from the states.
 
 A configuration's `grouping` holds `max_instances` (100 by default), the most instance rows it keeps.
 A source calls `check.admit(keys)` with its groups in priority order: a group that already has an instance is always admitted, so it can resolve, and new groups fill the remaining room front first.
