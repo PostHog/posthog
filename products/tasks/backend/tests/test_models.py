@@ -1827,7 +1827,16 @@ class TestTaskRun(TestCase):
         run = self.task.create_run()
 
         self.assertEqual(run.ownership_version, ownership_version)
+        self.assertEqual(run.stored_ownership_version, ownership_version)
         self.assertTrue(run.matches_task_ownership(self.task))
+
+    def test_ownership_version_read_makes_no_query_when_the_column_is_not_loaded(self):
+        self.task.state = {TASK_OWNERSHIP_VERSION_STATE_KEY: "owner"}
+        self.task.save(update_fields=["state", "updated_at"])
+        task = Task.objects.only("id", "state").get(pk=self.task.pk)
+
+        with self.assertNumQueries(0):
+            self.assertEqual(task.ownership_version, "owner")
 
     def test_create_run_rejects_stale_task_ownership(self):
         original_owner = User.objects.create_user(

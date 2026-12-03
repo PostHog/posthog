@@ -734,6 +734,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
     # Conversation-level state shared across the task's runs (each resume/follow-up
     # is a fresh TaskRun), e.g. which PRs have been announced to the Slack thread.
     state = models.JSONField(default=dict, null=True, blank=True)
+    stored_ownership_version = models.TextField(null=True, blank=True, db_column="ownership_version")
 
     runtime = models.CharField(
         max_length=10,
@@ -1351,6 +1352,7 @@ class Task(Taggable, DeletedMetaFields, models.Model):
                 scheduled_at=scheduled_at,
                 **({"environment": environment} if environment else {}),
                 state=state,
+                stored_ownership_version=OwnershipVersion.read(state),
                 branch=branch,
             )
             if (
@@ -2822,6 +2824,7 @@ class TaskRun(models.Model):
         blank=True,
         help_text="Run state data for resuming or tracking execution state",
     )
+    stored_ownership_version = models.TextField(null=True, blank=True, db_column="ownership_version")
 
     # Local url-based MCP servers imported from the creating client (PostHog Desktop),
     # merged into the sandbox agent server's --mcpServers at spawn. Encrypted because

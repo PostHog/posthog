@@ -3,16 +3,10 @@ from typing import Any
 
 from django.core.management.base import CommandParser, OutputWrapper
 
-from posthog.dataclasses import frozen
+from products.tasks.backend.facade.contracts import TaskBackfillBatch as BackfillBatch
 
 NIL_UUID = "00000000-0000-0000-0000-000000000000"
 MAX_BATCH_SIZE = 5000
-
-
-@frozen
-class BackfillBatch:
-    tasks: int
-    cursor: str
 
 
 def add_backfill_arguments(parser: CommandParser) -> None:

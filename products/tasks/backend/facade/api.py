@@ -188,6 +188,9 @@ from products.tasks.backend.logic.services.space_setup import (
     build_space_setup_prompt,
     space_setup_task_title,
 )
+from products.tasks.backend.logic.services.state_backfill import (
+    backfill_task_ownership_version as backfill_task_ownership_version,
+)
 from products.tasks.backend.logic.services.unattended_plan import (
     can_bill_plan_unattended as can_bill_plan_unattended,
     unattended_model_access_state as unattended_model_access_state,
@@ -372,6 +375,7 @@ __all__ = [
     "append_imported_task_run_log",
     "append_task_run_log",
     "attach_task_run_input_files",
+    "backfill_task_ownership_version",
     "create_imported_task",
     "create_imported_task_run",
     "get_imported_task_run",

@@ -104,6 +104,12 @@ TASK_CONTRACT_VIOLATION_TOTAL = Counter(
     labelnames=["check", "profile"],
 )
 
+TASK_STATE_SHADOW_MISMATCH_TOTAL = Counter(
+    "posthog_tasks_state_shadow_mismatch_total",
+    "Reads where a value kept in state JSON differs from the column that will replace it.",
+    labelnames=["key", "model"],
+)
+
 TASK_RUN_WORKFLOW_START_TOTAL = Counter(
     "posthog_tasks_task_run_workflow_start_total",
     "TaskRun workflow start lifecycle events",
@@ -717,6 +723,10 @@ def observe_task_wake_refused(*, profile: str, source: str) -> None:
 
 def observe_contract_violation(*, check: str, profile: str) -> None:
     TASK_CONTRACT_VIOLATION_TOTAL.labels(check=check, profile=profile).inc()
+
+
+def observe_state_shadow_mismatch(*, key: str, model: str) -> None:
+    TASK_STATE_SHADOW_MISMATCH_TOTAL.labels(key=key, model=model).inc()
 
 
 def observe_sandbox_run_start(*, endpoint: str, outcome: str) -> None:
