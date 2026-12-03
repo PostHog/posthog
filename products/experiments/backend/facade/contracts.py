@@ -426,11 +426,6 @@ class ExperimentHealthValueKey(LabeledStrEnum):
     )
     STATS_METHOD = "stats_method", "The statistics method of the results: bayesian or frequentist"
     CONFIDENCE_LEVEL_PERCENTAGE = "confidence_level_percentage", "The confidence level of the results"
-    ADJUSTED_CONFIDENCE_LEVEL_PERCENTAGE = (
-        "adjusted_confidence_level_percentage",
-        "The confidence level divided across the comparisons that the secondary metrics make, which a significant "
-        "result has to pass to rule out chance",
-    )
     WAITING_METRIC_COUNT = (
         "waiting_metric_count",
         "Of the primary metrics, those whose conversion or retention window hasn't passed for any user yet",

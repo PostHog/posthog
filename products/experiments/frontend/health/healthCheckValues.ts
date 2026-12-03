@@ -266,12 +266,6 @@ export function healthCheckReadings(values: HealthCheckValues | undefined, units
             'Secondary metrics',
             secondaryMetrics === null || significantSecondaryMetrics !== null ? null : formatCount(secondaryMetrics)
         ),
-        numberReading(
-            'Level needed to rule out chance',
-            values,
-            'adjusted_confidence_level_percentage',
-            formatHealthPercentage
-        ),
         calculatedMetricsReading(values),
         numberReading('Metrics whose calculation failed', values, 'failed_metric_count', formatCount),
         invalidMetricsReading(values),

@@ -120,12 +120,10 @@ describe('healthCheckValues', () => {
                 significant_secondary_metric_count: 3,
                 stats_method: 'bayesian',
                 confidence_level_percentage: 95,
-                adjusted_confidence_level_percentage: 99.2,
             },
             expected: [
                 { label: 'Confidence level', text: '95%, Bayesian' },
                 { label: 'Significant secondary metrics', text: '3 of 6' },
-                { label: 'Level needed to rule out chance', text: '99.2%' },
             ],
         },
         {

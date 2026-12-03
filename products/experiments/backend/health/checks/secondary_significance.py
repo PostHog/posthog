@@ -4,10 +4,10 @@ them. Pure functions, no I/O.
 
 The results test each secondary metric and variant against the control without a correction for the number of
 comparisons, so the more comparisons an experiment makes, the more often one of them turns significant when no variant
-changes anything. The finding states how often one does. It speaks only when no significant result would stay significant at
-the level divided by the number of comparisons, because a result past that level is unlikely to be chance, and telling
-its reader otherwise would be wrong. A significant increase and a significant decrease count the same way, so the goal
-of a metric doesn't change the outcome.
+changes anything. The finding states how often a single comparison does. It speaks only when no significant result
+would stay significant at the level divided by the number of comparisons, because a result past that level is unlikely
+to be chance, and telling its reader otherwise would be wrong. A significant increase and a significant decrease count
+the same way, so the goal of a metric doesn't change the outcome.
 """
 
 from posthog.dataclasses import frozen
@@ -47,8 +47,6 @@ NEEDS_SECONDARY_METRIC = "Runs once the experiment has a secondary metric"
 SECONDARY_METRICS_UNREADABLE = "Couldn't read the results of the secondary metrics"
 # A missing result is a metric that the check hasn't read, not a metric without a significant result.
 NEEDS_SECONDARY_METRIC_RESULTS = "Runs once every secondary metric has results"
-# From this chance of at least one significant result when no variant changes anything, the text calls one common.
-COMMON_CHANCE = 0.25
 
 
 @frozen
@@ -85,7 +83,6 @@ def secondary_significance_values(ctx: HealthContext) -> CheckValues:
         ExperimentHealthValueKey.SIGNIFICANT_SECONDARY_METRIC_COUNT: len(significant_metrics),
         ExperimentHealthValueKey.STATS_METHOD: secondary.method,
         ExperimentHealthValueKey.CONFIDENCE_LEVEL_PERCENTAGE: _percentage(secondary.confidence_level),
-        ExperimentHealthValueKey.ADJUSTED_CONFIDENCE_LEVEL_PERCENTAGE: _percentage(1 - readout.adjusted_bar),
     }
 
 
@@ -138,14 +135,9 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
     secondary = readout.secondary
     significant_names = [secondary.metrics[index].name for index in dict.fromkeys(index for index, _ in significant)]
     chance_per_comparison = _chance_per_comparison(secondary)
-    chance = 1 - (1 - chance_per_comparison) ** len(compared)
     metric_count = len(secondary.metrics)
     # With several test variants, each metric makes one comparison per variant, so the text counts results.
-    test_variant_count = max(len(result.variants) for result in readout.secondary_results)
-    several_variants = test_variant_count > 1
-    counted = _plural(metric_count, "secondary metric")
-    if several_variants:
-        counted += f" and {_plural(test_variant_count, 'test variant')}"
+    several_variants = any(len(result.variants) > 1 for result in readout.secondary_results)
     one_significant = len(significant_names) == 1
     return ExperimentHealthFinding(
         code=ExperimentHealthFindingCode.SECONDARY_SIGNIFICANCE,
@@ -163,11 +155,9 @@ def secondary_significance(ctx: HealthContext) -> CheckOutcome:
                 f"With the {secondary.method.capitalize()} method at a {_percentage(secondary.confidence_level):g}% "
                 f"confidence level, about 1 in {round(1 / chance_per_comparison)} "
                 f"{'results' if several_variants else 'metrics'} shows as significant by chance.",
-                f"With {counted}, it's {'common' if chance >= COMMON_CHANCE else 'possible'} for at least one to "
-                "do so.",
-                "This result isn't strong enough to rule that out."
+                "The measured result in this experiment isn't strong enough to rule that out."
                 if len(significant) == 1
-                else "These results aren't strong enough to rule that out.",
+                else "The measured results in this experiment aren't strong enough to rule that out.",
             ]
         ),
         evidence={

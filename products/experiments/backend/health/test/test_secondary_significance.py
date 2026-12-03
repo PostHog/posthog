@@ -145,8 +145,8 @@ class TestSecondarySignificance(TestCase):
             finding.detail,
             '"Step 3", "Step 4" and "Step 5" show as significant, but the primary metric "Purchase" doesn\'t. Every '
             "metric you track is another chance for a random difference to look real. With the Bayesian method at a "
-            "95% confidence level, about 1 in 10 metrics shows as significant by chance. With 6 secondary metrics, "
-            "it's common for at least one to do so. These results aren't strong enough to rule that out.",
+            "95% confidence level, about 1 in 10 metrics shows as significant by chance. The measured results in this "
+            "experiment aren't strong enough to rule that out.",
         )
         self.assertEqual(
             finding.evidence,
@@ -166,7 +166,6 @@ class TestSecondarySignificance(TestCase):
                 ExperimentHealthValueKey.SIGNIFICANT_SECONDARY_METRIC_COUNT: 3,
                 ExperimentHealthValueKey.STATS_METHOD: "bayesian",
                 ExperimentHealthValueKey.CONFIDENCE_LEVEL_PERCENTAGE: 95,
-                ExperimentHealthValueKey.ADJUSTED_CONFIDENCE_LEVEL_PERCENTAGE: 99.2,
             },
         )
 
@@ -190,14 +189,14 @@ class TestSecondarySignificance(TestCase):
             (
                 "two_variants",
                 _context([[0.985, 0.5], [0.5, 0.5]]),
-                "about 1 in 10 results shows as significant by chance. With 2 secondary metrics and 2 test variants, "
-                "it's common for at least one to do so. This result isn't strong enough",
+                "about 1 in 10 results shows as significant by chance. The measured result in this experiment isn't "
+                "strong enough",
             ),
             (
                 "frequentist",
                 _context([[0.03], [0.5]], method="frequentist"),
                 "With the Frequentist method at a 95% confidence level, about 1 in 20 metrics shows as significant by "
-                "chance. With 2 secondary metrics, it's possible for at least one to do so.",
+                "chance.",
             ),
         ]
     )
