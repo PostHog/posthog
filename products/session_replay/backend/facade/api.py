@@ -2,6 +2,8 @@ from collections.abc import Collection, Iterable, Mapping
 from datetime import datetime
 from typing import TYPE_CHECKING, cast
 
+from pydantic import JsonValue
+
 from posthog.schema import RecordingsQuery
 
 from posthog.models.team import Team
@@ -36,14 +38,8 @@ from products.session_replay.backend.temporal.rasterize_recording.types import (
 )
 
 __all__ = [
-    "soon_to_expire_sessions_by_team_query",
-    "saved_filter_view_counts",
-    "recordings_viewed_count",
-    "recording_status_month_to_date",
-    "validate_retention_period",
-    "retention_violates_entitlement",
-    "parse_feature_to_entitlement",
     "RECENT_RUNS",
+    "batch_session_exists",
     "bump_stuck_counter",
     "collection_session_ids",
     "compute_params_fingerprint",
@@ -53,13 +49,25 @@ __all__ = [
     "list_recording_blocks",
     "navigation_from_export_context",
     "normalize_date_filter",
+    "parse_feature_to_entitlement",
     "rasterization_input_from_context",
     "read_stuck_session_ids",
     "recording_access_ref",
+    "recording_status_month_to_date",
     "recording_viewer_access",
+    "recordings_query_from_filters",
+    "recordings_query_from_params",
+    "recordings_query_has_event_filters",
+    "recordings_viewed_count",
+    "retention_period_in_days",
+    "retention_violates_entitlement",
     "saved_filter_recordings_query",
+    "saved_filter_view_counts",
+    "session_id_lower_bound",
     "session_ids_from_csv",
+    "soon_to_expire_sessions_by_team_query",
     "store_pinned_recording_metadata",
+    "validate_retention_period",
 ]
 
 
@@ -150,3 +158,50 @@ def recording_status_month_to_date() -> RecordingsSystemStatus:
     )
 
     return get_recording_status_month_to_date()
+
+
+def batch_session_exists(team: Team, session_ids: list[str]) -> dict[str, bool]:
+    """Whether each session has a recording in ClickHouse."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        SessionReplayEvents,
+    )
+
+    return SessionReplayEvents().batch_exists(session_ids, team)
+
+
+def session_id_lower_bound(session_id: str) -> datetime | None:
+    """The earliest a UUIDv7 session can have started, from the time its id carries; None for other ids."""
+    from products.session_replay.backend.queries.session_replay_events import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        uuidv7_session_lower_bound,
+    )
+
+    return uuidv7_session_lower_bound(session_id)
+
+
+def retention_period_in_days(retention_period: str | None) -> int:
+    return data_retention.retention_period_in_days(retention_period)
+
+
+def recordings_query_from_filters(filters: dict[str, JsonValue]) -> RecordingsQuery:
+    """The recordings query that universal recording filters describe."""
+    from products.session_replay.backend.playlist_filters import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        convert_filters_to_recordings_query,
+    )
+
+    return convert_filters_to_recordings_query(filters)
+
+
+def recordings_query_from_params(params: dict[str, JsonValue]) -> RecordingsQuery:
+    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        filter_from_params_to_query,
+    )
+
+    return filter_from_params_to_query(params)
+
+
+def recordings_query_has_event_filters(query: RecordingsQuery) -> bool:
+    from products.session_replay.backend.utils import (  # noqa: PLC0415 -- keeps ClickHouse queries off the facade import path
+        recordings_query_has_event_filters as has_event_filters,
+    )
+
+    return has_event_filters(query)
