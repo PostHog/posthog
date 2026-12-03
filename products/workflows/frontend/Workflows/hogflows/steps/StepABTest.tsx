@@ -4,7 +4,7 @@ import { useActions, useValues } from 'kea'
 import { IconArrowRight } from '@posthog/icons'
 import { LemonBanner, LemonSegmentedButton, LemonSelect, LemonSlider } from '@posthog/lemon-ui'
 
-import { LemonField, LemonFieldError } from 'lib/lemon-ui/LemonField'
+import { LemonField } from 'lib/lemon-ui/LemonField'
 import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { workflowLogic } from '../../workflowLogic'
@@ -152,7 +152,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                         onChange={(goal) => setConfig({ goal })}
                         pageKey={`ab-test-goal-${action.id}`}
                     />
-                    {goalError && <LemonFieldError error={goalError} />}
+                    {goalError && <LemonField.Error error={goalError} />}
                 </LemonField.Pure>
             )}
 

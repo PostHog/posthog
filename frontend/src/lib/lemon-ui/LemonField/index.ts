@@ -1,1 +1,1 @@
-export { LemonField, LemonFieldError, type LemonFieldProps, type LemonPureFieldProps } from './LemonField'
+export { LemonField, type LemonFieldProps, type LemonPureFieldProps } from './LemonField'

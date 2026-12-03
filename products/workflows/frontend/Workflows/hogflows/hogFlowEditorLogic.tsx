@@ -44,6 +44,7 @@ import { getHogFlowStep } from './steps/HogFlowSteps'
 import { CyclotronInputType } from './steps/types'
 import type { DropzoneNode, HogFlow, HogFlowAction, HogFlowActionEdge, HogFlowActionNode } from './types'
 import type { HogFlowEdge } from './types'
+import { isBranchingAction } from './workflowBranches'
 
 export function computeInsertEdges(
     edges: HogFlow['edges'],
@@ -146,17 +147,10 @@ export function computeMoveEdges(
     return newEdges
 }
 
-const BRANCHING_STEP_TYPES: HogFlowAction['type'][] = [
-    'conditional_branch',
-    'random_cohort_branch',
-    'wait_until_condition',
-    'ab_test',
-]
-
 /** A step moves on its own when it has one next step and no paths of its own to carry along. */
 export function canMoveStep(workflow: HogFlow, actionId: string): boolean {
     const action = workflow.actions.find((candidate) => candidate.id === actionId)
-    if (!action || action.type === 'trigger' || action.type === 'exit' || BRANCHING_STEP_TYPES.includes(action.type)) {
+    if (!action || action.type === 'trigger' || action.type === 'exit' || isBranchingAction(action)) {
         return false
     }
     return new Set(workflow.edges.filter((edge) => edge.from === actionId).map((edge) => edge.to)).size === 1
@@ -2660,7 +2654,7 @@ export const hogFlowEditorLogic = kea<hogFlowEditorLogicType>([
                     return false
                 }
 
-                return !!selectedNode && !BRANCHING_STEP_TYPES.includes(selectedNode.data.type)
+                return !!selectedNode && !isBranchingAction(selectedNode.data)
             },
         ],
     }),
