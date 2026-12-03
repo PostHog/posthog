@@ -645,16 +645,16 @@ class ShadowReadBackend:
         if isinstance(expected, tuple):
             if not isinstance(observed, tuple):
                 raise TypeError(f"{sample.operation} on the shadow answered {type(answer).__name__}")
-            team_of = {row.id: row.team_id for row in (*expected, *observed)}
+            team_of = {row.id: row.team_id for row in observed} | {row.id: row.team_id for row in expected}
             for kind in sorted(enrolled_kinds):
-                comparison = compare_rows(expected, observed, enrolled_kinds={kind})
-                legacy_ids = [record.id for record in comparison.records if record.outcome != ShadowOutcome.MATCH]
+                rows_comparison = compare_rows(expected, observed, enrolled_kinds={kind})
+                legacy_ids = [record.id for record in rows_comparison.records if record.outcome != ShadowOutcome.MATCH]
                 _report_cross_team(
                     sample,
                     kind,
-                    comparison.outcome,
-                    comparison.reason,
-                    comparison.fields,
+                    rows_comparison.outcome,
+                    rows_comparison.reason,
+                    rows_comparison.fields,
                     legacy_ids,
                     sorted({team_of[legacy_id] for legacy_id in legacy_ids}),
                 )
