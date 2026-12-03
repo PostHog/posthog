@@ -4037,14 +4037,14 @@ Note: Source exposes 15 static endpoints (settings.py CONFIGCAT_ENDPOINTS) with 
 
 ## Confluence — gaps
 
-Today (10): `attachments`, `blogpost_permissions`, `blogposts`, `footer_comments`, `inline_comments`, `labels`, `page_permissions`, `pages`, `spaces`, `tasks`
+Today (16): `attachments`, `blogpost_permissions`, `blogpost_versions`, `blogposts`, `footer_comments`, `group_members`, `groups`, `inline_comments`, `labels`, `page_permissions`, `page_versions`, `page_viewers`, `page_views`, `pages`, `spaces`, `tasks`
 
 Diffed against: <https://dac-static.atlassian.com/cloud/confluence/openapi-v2.v3.json>
 
-- [ ] `GET /wiki/rest/api/user, /user/bulk, /search/user (v1)` — user lookup table; pages, blogposts and comments all carry authorId/ownerId with no way to resolve them today (high)
-- [ ] `GET /wiki/rest/api/analytics/content/{contentId}/views and /viewers (v1)` — page view and unique-viewer counts - the headline content metric for a wiki (high)
-- [ ] `GET /pages/{id}/versions and /blogposts/{id}/versions` — edit history per page: who changed what and when, the basis of contribution analysis (high)
-- [ ] `GET /wiki/rest/api/group and /group/{groupId}/membersByGroupId (v1)` — group definitions plus the group->user membership junction (medium)
+- [ ] `GET /wiki/rest/api/user, /user/bulk, /search/user (v1)` — user lookup table; pages, blogposts and comments all carry authorId/ownerId with no way to resolve them today (high) Skipped: no list endpoint; /user and /user/bulk need known account IDs and /search/user needs a user CQL query, so the site's users cannot be enumerated (group_members covers members of each group).
+- [x] `GET /wiki/rest/api/analytics/content/{contentId}/views and /viewers (v1)` — page view and unique-viewer counts - the headline content metric for a wiki (high)
+- [x] `GET /pages/{id}/versions and /blogposts/{id}/versions` — edit history per page: who changed what and when, the basis of contribution analysis (high)
+- [x] `GET /wiki/rest/api/group and /group/{groupId}/membersByGroupId (v1)` — group definitions plus the group->user membership junction (medium)
 - [ ] `GET /custom-content` — the fourth listable content type in v2, entirely unsynced (medium)
 - [ ] `GET /spaces/{id}/permissions, /spaces/{id}/role-assignments, /space-roles` — who can do what in each space - access review and least-privilege reporting (medium)
 - [ ] `GET /wiki/rest/api/audit (v1)` — admin audit record stream: permission and configuration changes over time (medium)
@@ -10775,10 +10775,10 @@ Note: Current coverage is exactly the Administration + Usage API surface and is 
 
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/openai/openai-openapi/master/openapi.yaml>
 
-- [ ] `Decisions usage (GET /organization/usage/decisions)` — Decisions API usage buckets, the one usage endpoint missing next to the ten usage\_\* tables we sync (medium)
-- [ ] `Files (GET /files)` — Uploaded files with purpose, size and creation time, a lookup for batches and fine-tuning jobs (medium)
-- [ ] `Agent sessions (GET /agents/sessions)` — Managed agent sessions, a new beta object with its own events and turns (medium)
-- [ ] `Vector store files (GET /vector_stores/{vector_store_id}/files)` — Files attached to each synced vector store, with processing status (low)
+- [x] `Decisions usage (GET /organization/usage/decisions)` — Decisions API usage buckets, the one usage endpoint missing next to the ten usage\_\* tables we sync (medium). Added as `usage_decisions`
+- [x] `Files (GET /files)` — Uploaded files with purpose, size and creation time, a lookup for batches and fine-tuning jobs (medium). Added as `files`
+- [x] `Agent sessions (GET /agents/sessions)` — Managed agent sessions, a new beta object with its own events and turns (medium). Added as `agent_sessions`
+- [x] `Vector store files (GET /vector_stores/{vector_store_id}/files)` — Files attached to each synced vector store, with processing status (low). Added as `vector_store_files`
 - [ ] `Containers (GET /containers)` — Code interpreter containers, a lookup for container usage (low)
 - [ ] `Project roles (GET /projects/{project_id}/roles)` — Roles scoped to each synced project, complements the org roles table (low)
 
