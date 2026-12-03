@@ -299,6 +299,7 @@ class ErrorTrackingSettings:
     per_issue_rate_limit_bucket_size_minutes: int | None
     ai_issue_summaries_enabled: bool
     ingestion_enabled: bool
+    auto_resolve_after_days: int | None
 
 
 @dataclass(frozen=True)
@@ -558,6 +559,33 @@ class MissingSymbolsExamples:
     # False when the exception lookup failed, so the issues and examples are unknown rather than absent.
     exceptions_loaded: bool
     results: list[MissingSymbolsExample]
+
+
+@dataclass(frozen=True)
+class FrameMissingSymbols:
+    """A stack frame that stays minified or unsymbolicated until its symbols are uploaded."""
+
+    # In the `hash/part` form that events use for frame IDs.
+    raw_id: str
+    platform: SymbolsPlatform
+    reason: MissingSymbolsReason
+
+
+@dataclass(frozen=True)
+class MissingSymbolsReasonCount:
+    reason: MissingSymbolsReason
+    platform: SymbolsPlatform
+    frames: int
+
+
+@dataclass(frozen=True)
+class StackTraceMissingSymbols:
+    """The in-app frames of one event that stay minified or unsymbolicated until symbols are uploaded."""
+
+    frames: int
+    in_app_frames: int
+    # Most frames first.
+    reasons: list[MissingSymbolsReasonCount]
 
 
 @dataclass(frozen=True)

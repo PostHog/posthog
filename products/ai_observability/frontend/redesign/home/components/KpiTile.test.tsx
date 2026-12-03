@@ -43,7 +43,7 @@ describe('KpiTile', () => {
     beforeEach(() => initKeaTests())
     afterEach(cleanup)
 
-    it('shows Not set up and links its setup label to the docs in a new tab', () => {
+    it('offers its setup label as a button to the docs in a new tab, and shows no example number', () => {
         const { container } = render(
             <KpiTile
                 lastBucketPartial={false}
@@ -60,7 +60,8 @@ describe('KpiTile', () => {
         )
 
         const link = container.querySelector('[data-attr="home-tile-sessions-not-set-up"]')
-        expect(container.textContent).toContain('Not set up')
+        expect(container.textContent).not.toContain('Not set up')
+        expect(shownNumbers(container, 'home-tile-sessions')).toEqual([])
         expect(link?.textContent).toBe('Add session IDs')
         expect(link?.getAttribute('href')).toBe(DOCS_URL)
         expect(link?.getAttribute('target')).toBe('_blank')

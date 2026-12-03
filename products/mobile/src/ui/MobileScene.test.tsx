@@ -7,6 +7,7 @@ import { useDisplayRegions } from './displayRegionContext'
 import { MobileScene } from './MobileScene'
 
 let mockLeft = 0
+jest.mock('react-native-reanimated', () => jest.requireActual('react-native-reanimated/mock'))
 jest.mock('react-native-safe-area-context', () => ({
     ...jest.requireActual('react-native-safe-area-context/jest/mock').default,
     useSafeAreaInsets: () => ({ left: mockLeft, right: 84 - mockLeft, top: 0, bottom: 0 }),
@@ -23,12 +24,19 @@ function Draft(): ReactElement {
     )
 }
 
-test('keeps a draft while translating a window fold to either safe edge', () => {
+function setFold(x: number): void {
     jest.mocked(useReservedRegions).mockReturnValue([
-        { kind: 'division', occludesContent: false, frame: { x: 455.5, y: 0, width: 40, height: 669 } },
+        { kind: 'division', occludesContent: false, frame: { x, y: 0, width: 40, height: 669 } },
     ])
+}
+
+test.each([
+    { space: 'window', nativeTab: false, foldAfterRailMoves: 455.5 },
+    { space: 'native tab', nativeTab: true, foldAfterRailMoves: 371.5 },
+])('keeps a draft and aligns the fold in $space coordinates', ({ nativeTab, foldAfterRailMoves }) => {
+    setFold(455.5)
     const view = render(
-        <MobileScene>
+        <MobileScene nativeTab={nativeTab}>
             <Draft />
         </MobileScene>
     )
@@ -36,8 +44,9 @@ test('keeps a draft while translating a window fold to either safe edge', () => 
     fireEvent.changeText(input, 'Keep this note')
     expect(screen.getByTestId('fold').props.children).toBe(455.5)
     mockLeft = 84
+    setFold(foldAfterRailMoves)
     view.rerender(
-        <MobileScene>
+        <MobileScene nativeTab={nativeTab}>
             <Draft />
         </MobileScene>
     )

@@ -1,8 +1,7 @@
-import clsx from 'clsx'
 import { useActions, useValues } from 'kea'
 import { useContext, useEffect, useState } from 'react'
 
-import { IconArrowRight } from '@posthog/icons'
+import { IconArrowLeft, IconArrowRight } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { supportLogic } from 'lib/components/Support/supportLogic'
@@ -28,7 +27,6 @@ export const OnboardingStep = ({
     continueDisabledReason,
     hideHeader,
     hideTitle = false,
-    fullWidth = false,
     actions,
 }: {
     stepKey: OnboardingStepKey
@@ -45,12 +43,11 @@ export const OnboardingStep = ({
     hideHeader?: boolean
     /** Hide just the <h1> title (keeps breadcrumbs and the actions slot). */
     hideTitle?: boolean
-    fullWidth?: boolean
     actions?: JSX.Element
 }): JSX.Element => {
     const { hasNextStep, currentStepProductKey, isCompleting } = useValues(onboardingLogic)
 
-    const { completeOnboarding, goToNextStep } = useActions(onboardingLogic)
+    const { completeOnboarding, goToNextStep, goToPreviousStep } = useActions(onboardingLogic)
     const { openSupportForm } = useActions(supportLogic)
     const footerStart = useContext(OnboardingStepFooterStartContext)
 
@@ -85,63 +82,58 @@ export const OnboardingStep = ({
     }
 
     return (
-        <>
-            <div className="pb-2">
-                <div
-                    className={clsx('text-secondary mx-auto', !fullWidth && 'max-w-screen-md', hideHeader && 'hidden')}
-                >
-                    <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center items-start gap-2 mt-3 px-4 sm:px-0">
-                        {!hideTitle && (
-                            <h1 className={clsx('font-bold m-0 px-0 sm:px-2 sm:shrink-0', fullWidth && 'text-center')}>
-                                {title || stepKeyToTitle(stepKey)}
-                            </h1>
-                        )}
-                        {actions && (
-                            <div className="flex flex-row flex-wrap sm:flex-nowrap gap-2 min-w-0">{actions}</div>
-                        )}
-                    </div>
+        <div className="w-full px-4 sm:px-2">
+            {!hideHeader && (!hideTitle || actions) && (
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-secondary">
+                    {!hideTitle && <h1 className="m-0 font-bold">{title || stepKeyToTitle(stepKey)}</h1>}
+                    {actions && <div className="flex min-w-0 flex-wrap gap-2">{actions}</div>}
                 </div>
-            </div>
-            <div className={clsx('px-4 py-2 sm:p-2', !fullWidth && 'max-w-screen-md mx-auto')}>
-                {subtitle && (
-                    <div className="max-w-screen-md mx-auto">
-                        <p>{subtitle}</p>
-                    </div>
+            )}
+            {subtitle && <p>{subtitle}</p>}
+            {children}
+            <div className="mt-6 flex flex-wrap items-center justify-end gap-2">
+                <div className="mr-auto flex flex-wrap items-center gap-2">
+                    <LemonButton
+                        type="secondary"
+                        icon={<IconArrowLeft />}
+                        onClick={goToPreviousStep}
+                        disabled={!!pendingAdvance || isCompleting}
+                        data-attr="onboarding-back"
+                    >
+                        Back
+                    </LemonButton>
+                    {footerStart}
+                </div>
+                {showHelpButton && (
+                    <LemonButton type="secondary" onClick={() => openSupportForm({ kind: 'support' })}>
+                        Need help?
+                    </LemonButton>
                 )}
-                {children}
-                <div className="mt-8 flex flex-wrap items-center justify-end gap-2">
-                    {footerStart && <div className="mr-auto">{footerStart}</div>}
-                    {showHelpButton && (
-                        <LemonButton type="secondary" onClick={() => openSupportForm({ kind: 'support' })}>
-                            Need help?
-                        </LemonButton>
-                    )}
-                    {showSkip && (
-                        <LemonButton
-                            type="secondary"
-                            onClick={skip}
-                            loading={pendingAdvance === 'skip'}
-                            disabledReason={pendingAdvance === 'continue' || isCompleting ? 'Completing…' : undefined}
-                            data-attr="onboarding-skip-button"
-                        >
-                            Skip {!hasNextStep ? 'and finish' : 'for now'}
-                        </LemonButton>
-                    )}
-                    {showContinue && (
-                        <LemonButton
-                            type="primary"
-                            status="alt"
-                            data-attr="onboarding-continue"
-                            onClick={next}
-                            loading={pendingAdvance === 'continue' || isCompleting}
-                            sideIcon={hasNextStep ? <IconArrowRight /> : null}
-                            disabledReason={pendingAdvance === 'skip' ? 'Completing…' : continueDisabledReason}
-                        >
-                            {continueText ? continueText : !hasNextStep ? 'Finish' : 'Next'}
-                        </LemonButton>
-                    )}
-                </div>
+                {showSkip && (
+                    <LemonButton
+                        type="secondary"
+                        onClick={skip}
+                        loading={pendingAdvance === 'skip'}
+                        disabledReason={pendingAdvance === 'continue' || isCompleting ? 'Completing…' : undefined}
+                        data-attr="onboarding-skip-button"
+                    >
+                        Skip {!hasNextStep ? 'and finish' : 'for now'}
+                    </LemonButton>
+                )}
+                {showContinue && (
+                    <LemonButton
+                        type="primary"
+                        status="alt"
+                        data-attr="onboarding-continue"
+                        onClick={next}
+                        loading={pendingAdvance === 'continue' || isCompleting}
+                        sideIcon={hasNextStep ? <IconArrowRight /> : null}
+                        disabledReason={pendingAdvance === 'skip' ? 'Completing…' : continueDisabledReason}
+                    >
+                        {continueText ? continueText : !hasNextStep ? 'Finish' : 'Next'}
+                    </LemonButton>
+                )}
             </div>
-        </>
+        </div>
     )
 }
