@@ -3352,7 +3352,6 @@ no-new-package-cycles	notebooks	dashboards	1
 no-new-package-cycles	notebooks	tasks	1
 no-new-package-cycles	posthog_ai	error_tracking	1
 no-new-package-cycles	posthog_ai	logs	1
-no-new-package-cycles	posthog_ai	session_replay	1
 no-new-package-cycles	posthog_ai	signals	1
 no-new-package-cycles	posthog_ai	tasks	1
 no-new-package-cycles	product_analytics	actions	1
@@ -3387,9 +3386,6 @@ no-new-package-cycles	review_hog	signals	1
 no-new-package-cycles	review_hog	skills	1
 no-new-package-cycles	review_hog	stamphog	1
 no-new-package-cycles	review_hog	tasks	1
-no-new-package-cycles	session_replay	actions	1
-no-new-package-cycles	session_replay	cohorts	1
-no-new-package-cycles	session_replay	experiments	1
 no-new-package-cycles	signals	actions	1
 no-new-package-cycles	signals	alerts	1
 no-new-package-cycles	signals	business_knowledge	1
