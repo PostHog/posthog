@@ -61,6 +61,7 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 NO_COINS_ERROR = "No coin IDs configured"
 NO_EXCHANGES_ERROR = "No exchange IDs configured"
+NO_SUPPLY_BREAKDOWN_ERROR = "No configured coin has a supply breakdown"
 
 # CoinGecko signals rate limiting via a 429 status (retried by the client on status alone) and, on the
 # keyless/demo tier, via a 200/4xx body carrying ``{"status":{"error_code":429}}``. The client only
@@ -275,6 +276,11 @@ def _exchange_ticker_row(row: dict[str, Any], exchange_id: str) -> dict[str, Any
 def _supply_breakdown_row(body: dict[str, Any], coin_id: str) -> dict[str, Any]:
     """Lift the ``supply_data`` totals into columns. The wallet list stays one column, because a coin
     has any number of non-circulating wallets."""
+    if not isinstance(body.get("supply_data"), dict) or not isinstance(body.get("non_circulating_wallets"), list):
+        raise ValueError(
+            "Required a supply breakdown object with supply_data and non_circulating_wallets. "
+            "The API response shape may have changed."
+        )
     return {**lift_nested(body, "supply_data"), "coin_id": coin_id}
 
 
@@ -474,14 +480,31 @@ def _snapshot_pages(
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     start_index = resume.coin_index if resume is not None else 0
 
+    yielded = False
+
     for index in range(start_index, len(parent_ids)):
         parent_id = parent_ids[index]
-        page = _fetch_single_page(client, config.path.format(id=parent_id), dict(config.extra_params), None, hooks)
+        # An ignored 404 yields no page at all, unlike an empty 200 body, which must fail loud below.
+        page: Optional[list[Any]] = next(
+            client.paginate(
+                path=config.path.format(id=parent_id),
+                params=dict(config.extra_params),
+                paginator=SinglePagePaginator(),
+                hooks=hooks,
+            ),
+            None,
+        )
         resumable_source_manager.save_state(CoinGeckoResumeConfig(coin_index=index + 1))
-        if not page:
+        if page is None:
             resumable_source_manager.safe_point()
             continue
         yield [build_row(_single_object_body(page, f"a {config.name} object"), parent_id)]
+        yielded = True
+
+    # A full refresh that writes no rows leaves the last snapshot in place, so a coin list with no
+    # breakdown at all must fail rather than keep showing stale supply figures.
+    if not yielded and start_index == 0:
+        raise ValueError(NO_SUPPLY_BREAKDOWN_ERROR)
 
 
 def _fetch_single_page(

@@ -4,6 +4,7 @@ from products.warehouse_sources.sources.coingecko._config import CoinGeckoSource
 from products.warehouse_sources.sources.coingecko.coingecko import (
     NO_COINS_ERROR,
     NO_EXCHANGES_ERROR,
+    NO_SUPPLY_BREAKDOWN_ERROR,
     PLAN_DEMO,
     PLAN_PRO,
     CoinGeckoResumeConfig,
@@ -149,6 +150,7 @@ The global market cap chart, exchange volume chart, supply breakdown and NFT mar
             "401 Client Error: Unauthorized for url: https://pro-api.coingecko.com": "Your CoinGecko Pro API key is invalid or has been revoked. Create a new Pro key in your CoinGecko dashboard, then reconnect.",
             NO_COINS_ERROR: "Add at least one coin ID in the source settings to sync this table.",
             NO_EXCHANGES_ERROR: "Add at least one exchange ID in the source settings to sync this table.",
+            NO_SUPPLY_BREAKDOWN_ERROR: "CoinGecko has no supply breakdown for any of the configured coins. Add a coin that has one to sync this table.",
         }
 
     def get_schemas(
