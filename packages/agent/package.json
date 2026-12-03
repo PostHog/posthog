@@ -6,7 +6,7 @@
   "engines": {
     "node": ">=22.19.0"
   },
-  "packageManager": "pnpm@12.23.0",
+  "packageManager": "pnpm@12.24.0",
   "scripts": {
     "build": "node scripts/turbo.mjs build",
     "dev": "node scripts/turbo.mjs dev",
