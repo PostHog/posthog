@@ -17,7 +17,7 @@ For `gate` without `--external-router-url`, build the service binaries first:
 cargo build -p personhog-replica -p personhog-router -p personhog-leader -p personhog-writer -p personhog-identity -p personhog-test-harness
 ```
 
-The identity crate also builds `personhog-publisher`, which `--publish` spawns; `stack --monitor` needs `cargo build -p personhog-parity-monitor` as well.
+The identity crate also builds `personhog-publisher`, which `--publish` spawns; `stack --monitor` needs `cargo build -p personhog-parity-monitor` as well, and `stack --relay-output-topic` needs `cargo build -p personhog-changelog-relay`.
 
 ## `gate` — the e2e correctness gate
 
@@ -154,6 +154,19 @@ cargo run -p personhog-test-harness -- gate --followers 2 --pg-target-table post
   --follower-crash-after 6s
 cargo run -p personhog-test-harness -- gate --followers 2 --pg-target-table posthog_person \
   --partitions 4 --migrate-after 8s --migrate-to-partitions 8
+```
+
+`traffic` reads through followers when `TRAFFIC_FOLLOWER_ROUTER_URL` names a router that has them. Each probe write is read back there as a flag context two seconds after its ack. The reads are counted in `personhog_traffic_followed_reads_total` by who answered, a follower or Postgres, and whether the answer held the write. One rule is a violation, also while pods are being killed: a follower that was confirmed current after the ack must show the write. `stack --followers N` holds a stack whose router reads through followers, to run `traffic` against locally.
+
+```bash
+target/debug/personhog-test-harness stack --followers 2 --pg-target-table posthog_person \
+  --ready-file /tmp/personhog-stack.json
+# With the router and identity addresses from the ready file:
+TRAFFIC_ROUTER_URL=http://127.0.0.1:24054 TRAFFIC_FOLLOWER_ROUTER_URL=http://127.0.0.1:24054 \
+  TRAFFIC_IDENTITY_URL=http://127.0.0.1:24054 TRAFFIC_PG_TARGET_TABLE=posthog_person \
+  TRAFFIC_TEAM_IDS=900301,900302 TRAFFIC_HOSTILE_TEAM_ID=900399 \
+  TRAFFIC_PERSONS_DB_URL=postgres://posthog:posthog@localhost:5432/posthog_persons \
+  target/debug/personhog-test-harness traffic
 ```
 
 ### Chaos disruptions
@@ -302,6 +315,10 @@ target/debug/personhog-test-harness stack --publish --ready-file /tmp/personhog-
 Once the stack is up it prints one line, `PERSONHOG_STACK_READY {…}`, and writes the same JSON to `--ready-file` when given: the router and identity addresses as `host:port`, the persons database URL and table set, the changelog topic and the two publish topics, and the log directory.
 A parent process should wait for the file rather than parse stdout, which the logs share.
 A spawned service that exits ends the command with that service's last log lines, so a fixture never stays up over a dead stack.
+
+`--publish-distinct-ids-topic`, `--publish-merge-events-topic` and `--relay-output-topic` send what the publishers and the changelog relay produce to topics the caller already has; the stack neither creates nor deletes them.
+`--etcd-prefix` gives the stack its own etcd keys: starting a stack clears its prefix, so two stacks on one etcd need one each.
+The Node suites under `nodejs/tests/service-e2e/persons/` start it this way through `nodejs/tests/helpers/personhog-stack.ts`.
 
 `--monitor` also spawns `personhog-parity-monitor` (build it too) against the publish topics and the Node path's topics named by `--monitor-node-distinct-ids-topic` and `--monitor-node-merge-events-topic`, which must exist before the stack starts; the ready line carries its metrics address as `monitor_addr`.
 The monitor assigns every partition before the ready line is written and runs with a 15 s grace and no warmup, so a test can read its `/metrics` once its traffic stops and assert that every entry settled as agreement.

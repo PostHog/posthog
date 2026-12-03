@@ -5,6 +5,7 @@ import { AI_VISIBILITY_TAB_FILTERS, type AiVisibilityFilterTab } from './aiVisib
 import { ContentAutopilotBrandDetail } from './ContentAutopilotBrandDetail'
 import { contentAutopilotBrandDetailLogic } from './contentAutopilotBrandDetailLogic'
 import { ContentAutopilotCitationsModal } from './ContentAutopilotCitationsModal'
+import { ContentAutopilotDataFreshness } from './ContentAutopilotDataFreshness'
 import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
 import { ContentAutopilotHeadToHeadModal } from './ContentAutopilotHeadToHeadModal'
 import { ContentAutopilotKeywords } from './ContentAutopilotKeywords'
@@ -32,7 +33,7 @@ const FilteredTab = ({
     children: JSX.Element
 }): JSX.Element => (
     <div className="flex flex-col gap-4">
-        <ContentAutopilotFilterBar tab={tab} filters={AI_VISIBILITY_TAB_FILTERS[tab]} />
+        <ContentAutopilotFilterBar tab={tab} filters={AI_VISIBILITY_TAB_FILTERS[tab]} showFreshness={false} />
         {children}
     </div>
 )
@@ -112,7 +113,12 @@ export const ContentAutopilot = (): JSX.Element => {
                 // Setup runs as a wizard in place of the tabs, until the first results are in.
                 <ContentAutopilotPromptsOverview />
             ) : (
-                <ContentAutopilotWorkspaceTabs tabs={tabs} activeKey={workspaceTab} onChange={setWorkspaceTab} />
+                <ContentAutopilotWorkspaceTabs
+                    tabs={tabs}
+                    activeKey={workspaceTab}
+                    onChange={setWorkspaceTab}
+                    actions={<ContentAutopilotDataFreshness />}
+                />
             )}
             <ContentAutopilotPromptAddModal />
             <ContentAutopilotPromptSuggestModal />

@@ -3097,6 +3097,17 @@ name = "common-liveness"
 version = "0.1.0"
 
 [[package]]
+name = "common-log-redaction"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "common-metrics"
 version = "0.1.0"
 dependencies = [
@@ -3639,6 +3650,7 @@ dependencies = [
  "common-ingestion-response",
  "common-ingestion-warnings",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-posthog",
  "common-redis",
@@ -4063,6 +4075,7 @@ dependencies = [
  "object_store",
  "parquet",
  "percent-encoding",
+ "proptest",
  "serde_json",
  "sqlparser",
  "tempfile",
@@ -4076,7 +4089,7 @@ dependencies = [
 
 [[package]]
 name = "deltalite-python"
-version = "0.1.18"
+version = "0.1.20"
 dependencies = [
  "arrow",
  "arrow-array",
@@ -4781,6 +4794,7 @@ dependencies = [
  "common-geoip",
  "common-hypercache",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-redis",
  "common-s3",
@@ -6538,6 +6552,7 @@ dependencies = [
  "common-alloc",
  "common-continuous-profiling",
  "common-kafka-consumer",
+ "common-log-redaction",
  "dashmap 6.2.1",
  "envconfig",
  "futures",
@@ -6605,7 +6620,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ingestion-framework"
+name = "ingestion-framework-node-port"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -7704,7 +7719,7 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "hogvm",
- "ingestion-framework",
+ "ingestion-framework-node-port",
  "itoa",
  "lifecycle",
  "metrics",
@@ -9280,6 +9295,7 @@ dependencies = [
  "common-database",
  "common-ingestion-warnings",
  "common-kafka",
+ "common-log-redaction",
  "common-metrics",
  "common-sqlx-macros",
  "envconfig",
@@ -9421,6 +9437,7 @@ dependencies = [
  "axum 0.7.9",
  "bytes",
  "common-alloc",
+ "common-log-redaction",
  "common-metrics",
  "dashmap 6.2.1",
  "envconfig",
@@ -9952,9 +9969,9 @@ dependencies = [
 
 [[package]]
 name = "posthog"
-version = "1.9.1"
+version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b078a3d6c3657c47f714ac0513bb46a3ab07349bb0e62a5c46aeeecf5203093e"
+checksum = "b52524806eee343964475b93c839716e83d125c98fb31be6eee361918d0b9283"
 dependencies = [
  "backtrace",
  "brotli 9.1.1",
@@ -10001,7 +10018,7 @@ dependencies = [
 
 [[package]]
 name = "posthog-symbol-data"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",

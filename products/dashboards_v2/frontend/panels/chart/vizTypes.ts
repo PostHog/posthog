@@ -1,6 +1,8 @@
 import type { ComponentType } from 'react'
 import { z } from 'zod'
 
+import type { ChartDisplayIcon } from 'lib/components/ChartFilter/chartDisplayOptions'
+
 import type { DataFrame } from '../../query/queryTypes'
 import { type PanelSize } from '../core/panelSpec'
 import type { ChartClick } from './chartClick'
@@ -10,11 +12,17 @@ export const NO_OPTIONS = z.strictObject({})
 
 export type NoOptions = z.infer<typeof NO_OPTIONS>
 
+/** The headings of the "Chart type" menu, in menu order. */
+export const VIZ_SECTIONS = ['Time series', 'Total value', 'Flows'] as const
+
 /** One kind of chart, without its component, so code outside the browser can load it. */
 export type VizSpec<Options = unknown> = {
     /** Matches `config.viz.type` on the charts it draws. */
     type: string
     label: string
+    /** Left out, it sits after the headed sections. */
+    section?: (typeof VIZ_SECTIONS)[number]
+    icon?: ChartDisplayIcon
     size: PanelSize
     /** The shape of `config.viz.options`. Missing options are `{}`. */
     optionsSchema: z.ZodType<Options>
