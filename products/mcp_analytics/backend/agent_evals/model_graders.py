@@ -16,7 +16,12 @@ from posthog.llm.system_one import NoulAnswer, NoulQuestion
 from posthog.llm.system_one_client import DEFAULT_TIMEOUT_SECONDS, SystemOneClient, TypeSafeSystemOneClient
 
 from products.mcp_analytics.backend.agent_evals.agent_loop import AgentTrial
-from products.mcp_analytics.backend.agent_evals.grading import Grader, Judgment, expected_tools_grader
+from products.mcp_analytics.backend.agent_evals.grading import (
+    Grader,
+    Judgment,
+    expected_tools_grader,
+    tool_errors_grader,
+)
 from products.mcp_analytics.backend.agent_evals.scenarios import Scenario
 
 DEFAULT_JUDGE_MODEL = "claude-sonnet-5-5"
@@ -127,9 +132,10 @@ def _build_jev(settings: GraderSettings) -> Grader:
 
 
 # jev is opt-in by name: TypeSafe may only receive data PostHog owns, so a run asks for it knowingly.
-DEFAULT_GRADERS = ("expected_tools", "judge")
+DEFAULT_GRADERS = ("expected_tools", "tool_errors", "judge")
 GRADERS: dict[str, Callable[[GraderSettings], Grader]] = {
     "expected_tools": lambda _: expected_tools_grader,
+    "tool_errors": lambda _: tool_errors_grader,
     "judge": _build_judge,
     "jev": _build_jev,
 }

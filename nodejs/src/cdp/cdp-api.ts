@@ -412,6 +412,7 @@ export class CdpApi {
     private emailTrackingService: EmailTrackingService
     private sandboxFeedbackService: SandboxFeedbackService
     private fingerprintSigner: EncryptedFields
+    private sealedFingerprintSigner?: EncryptedFields
     private recipientTokensService: RecipientTokensService
     private batchExportHogFunctionService: BatchExportHogFunctionService
     private groupsManager: GroupsManagerService
@@ -480,6 +481,9 @@ export class CdpApi {
         this.fingerprintSigner = new EncryptedFields(
             [config.CDP_SEALED_STATE_KEYS, config.ENCRYPTION_SALT_KEYS].filter(Boolean).join(',')
         )
+        this.sealedFingerprintSigner = config.CDP_SEALED_STATE_KEYS
+            ? new EncryptedFields(config.CDP_SEALED_STATE_KEYS)
+            : undefined
         this.emailTrackingService = services.emailTrackingService
         this.sandboxFeedbackService = new SandboxFeedbackService(
             config,
@@ -1226,6 +1230,7 @@ export class CdpApi {
             const compoundConfiguration = {
                 ...hogFlow,
                 ...configuration,
+                ...(isNewHogFlow && { id: 'new' }),
                 team_id: team.id,
             }
 
@@ -1652,9 +1657,6 @@ export class CdpApi {
                 if (recalled) {
                     return answer(recalled)
                 }
-                if (send?.category?.archived) {
-                    return reply('category_not_found', 400, { error: 'category_not_found' })
-                }
                 const references = send?.attachments ?? []
                 if (references.length > 0 && !this.attachmentUploads.isAllowed(parseInt(req.params.team_id))) {
                     return reply('field_not_accepted', 400, { error: 'field_not_accepted' })
@@ -1682,7 +1684,7 @@ export class CdpApi {
                     return reply('not_sendable', 400, { error: 'not_sendable' })
                 }
                 const sender = send ? senderOfCodeSend(team.id, send, await senderLookup) : undefined
-                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow, send) : null
+                const filesShape = references.length > 0 ? filesWorkflowShape(hogFlow) : null
 
                 return answer(
                     await sends.accept(
@@ -1755,9 +1757,6 @@ export class CdpApi {
                 const batch = parsed.data
                 if (exceedsCopyLimits(batch)) {
                     return refuse('too_large', 413, { error: 'too_large' })
-                }
-                if (batch.send?.category?.archived) {
-                    return refuse('category_not_found', 400, { error: 'category_not_found' })
                 }
                 const teamId = parseInt(req.params.team_id)
 
@@ -1960,6 +1959,7 @@ export class CdpApi {
             refusalDeadline: this.refusalDeadline,
             siteUrl: this.config.SITE_URL ?? 'http://localhost:8000',
             encryptedFields: this.fingerprintSigner,
+            sealedFingerprintSigner: this.sealedFingerprintSigner,
             runIntake: new RunIntake({
                 hogflowQueue: this.hogflowQueue,
                 producer: new IntakeProducer(

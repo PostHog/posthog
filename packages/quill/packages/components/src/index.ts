@@ -20,6 +20,20 @@ export {
     CredenzaTrigger,
     type CredenzaProps,
 } from './credenza'
+export {
+    Composer,
+    ComposerContent,
+    ComposerFooter,
+    ComposerFooterEnd,
+    ComposerFooterStart,
+    ComposerHeader,
+    ComposerInput,
+    ComposerToolbar,
+    ComposerToolbarEnd,
+    type ComposerInputProps,
+    type ComposerToolbarProps,
+    type ComposerTone,
+} from './composer'
 export { DataTable, type DataTableProps } from './data-table'
 export {
     FilterCheckboxSubMenu,

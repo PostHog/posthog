@@ -20,6 +20,25 @@ jest.mock('../generated/api', () => ({
 const mockRuns = engineeringAnalyticsPrRuns as jest.MockedFunction<typeof engineeringAnalyticsPrRuns>
 const mockJobs = engineeringAnalyticsWorkflowJobs as jest.MockedFunction<typeof engineeringAnalyticsWorkflowJobs>
 
+const makeRun = (overrides: Partial<WorkflowRunDetailApi>): WorkflowRunDetailApi => ({
+    repo: { provider: 'github', owner: 'PostHog', name: 'posthog' },
+    id: 1,
+    ci_engine: 'github_actions',
+    workflow_name: 'Backend CI',
+    head_sha: 'pushed',
+    head_branch: 'feature',
+    status: 'completed',
+    conclusion: 'success',
+    run_started_at: '2026-06-01T10:00:00Z',
+    updated_at: '2026-06-01T10:15:00Z',
+    duration_seconds: 900,
+    run_attempt: 1,
+    pr_number: 10,
+    commit_pr_number: null,
+    is_merge_queue: false,
+    ...overrides,
+})
+
 describe('pullRequestDetailLogic', () => {
     let logic: ReturnType<typeof pullRequestDetailLogic.build>
 
@@ -34,23 +53,7 @@ describe('pullRequestDetailLogic', () => {
     it.each<CIEngineEnumApi>(['github_actions', 'depot_ci'])(
         'shows cached failure labels and avoids duplicate job reads for %s',
         async (ciEngine) => {
-            const run: WorkflowRunDetailApi = {
-                repo: { provider: 'github', owner: 'PostHog', name: 'posthog' },
-                id: 42,
-                ci_engine: ciEngine,
-                workflow_name: 'CI',
-                head_sha: 'abc123',
-                head_branch: 'main',
-                status: 'completed',
-                conclusion: 'failure',
-                run_started_at: '2026-06-01T00:00:00Z',
-                updated_at: '2026-06-01T00:05:00Z',
-                duration_seconds: 300,
-                run_attempt: 1,
-                pr_number: 10,
-                commit_pr_number: null,
-                is_merge_queue: false,
-            }
+            const run = makeRun({ id: 42, ci_engine: ciEngine, workflow_name: 'CI', conclusion: 'failure' })
             const job: WorkflowJobApi = {
                 id: 7,
                 run_id: 42,
@@ -61,7 +64,7 @@ describe('pullRequestDetailLogic', () => {
                 conclusion: 'failure',
                 started_at: run.run_started_at,
                 completed_at: run.updated_at,
-                duration_seconds: 300,
+                duration_seconds: run.duration_seconds,
                 runner_provider: 'self_hosted',
                 runner_label: '16-core',
                 estimated_cost_usd: 1,
@@ -84,4 +87,39 @@ describe('pullRequestDetailLogic', () => {
             expect(mockJobs).toHaveBeenCalledTimes(1)
         }
     )
+
+    it('reads the latest push by push time, past a later merge-queue gate run or re-run of an older push', async () => {
+        mockRuns.mockResolvedValue([
+            makeRun({ id: 1 }),
+            makeRun({
+                id: 2,
+                head_sha: 'older',
+                run_started_at: '2026-06-01T09:00:00Z',
+                updated_at: '2026-06-01T09:15:00Z',
+            }),
+            makeRun({
+                id: 4,
+                head_sha: 'older',
+                workflow_name: 'E2E',
+                run_attempt: 2,
+                run_started_at: '2026-06-03T10:00:00Z',
+                updated_at: '2026-06-03T10:15:00Z',
+            }),
+            makeRun({
+                id: 3,
+                head_sha: 'gate',
+                head_branch: 'trunk-merge/pr-10/abc',
+                is_merge_queue: true,
+                run_started_at: '2026-06-02T10:00:00Z',
+                updated_at: '2026-06-02T10:30:00Z',
+                duration_seconds: 1800,
+            }),
+        ])
+        logic = pullRequestDetailLogic({ repoOwner: 'PostHog', repoName: 'posthog', number: 10, sourceId: null })
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadPrRunsSuccess']).toFinishAllListeners()
+
+        expect(logic.values.latestPushRound).toMatchObject({ headSha: 'pushed', wallSeconds: 900 })
+        expect(logic.values.latestPushStats?.headSha).toBe('pushed')
+    })
 })

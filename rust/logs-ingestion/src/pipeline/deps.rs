@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ingestion_framework::IngestionOutputs;
+use ingestion_framework_node_port::IngestionOutputs;
 
 use crate::content_weights::StagedRecord;
 use crate::internal_logs::InternalSourcePolicy;
