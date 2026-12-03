@@ -152,7 +152,8 @@ export function QuillReplayTriggers({
                                     <ItemContent>
                                         <ItemDescription>
                                             Used by mobile SDKs older than the versions above, and as the fallback when
-                                            no trigger groups exist. Changing a setting here also changes it on web.
+                                            no trigger groups exist. Changing a setting here also changes the web legacy
+                                            recording conditions.
                                         </ItemDescription>
                                     </ItemContent>
                                 </Item>

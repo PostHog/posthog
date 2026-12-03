@@ -902,7 +902,7 @@ export function ReplayTriggers(): JSX.Element {
                             </div>
                             <LemonBanner type="warning">
                                 Used by mobile SDKs older than the versions above, and as the fallback when no trigger
-                                groups exist. Changing a setting here also changes it on web.
+                                groups exist. Changing a setting here also changes the web legacy recording conditions.
                             </LemonBanner>
                             {legacyMobileControls}
                         </>
