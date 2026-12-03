@@ -3189,9 +3189,11 @@ class TestSaveTimeAccessBlock(APIBaseTest):
         else:
             assert dashboard.filters == sent_filters
 
-    @parameterized.expand([("shared",), ("subscription",)])
+    @parameterized.expand([("shared", "widget"), ("subscription", "widget"), ("shared", "text")])
     @patch(WAREHOUSE_ACCESS_CONTROL_FLAG, return_value=True)
-    def test_rejected_widget_duplicate_rolls_back_dashboard_update(self, exposure: str, _flag: Mock) -> None:
+    def test_rejected_tile_duplicate_rolls_back_dashboard_update(
+        self, exposure: str, denied_kind: str, _flag: Mock
+    ) -> None:
         with team_scope(self.team.id):
             denied_filter = deny_warehouse_table_to_member(self.organization, self.team, self.user)
             dashboard = Dashboard.objects.create(team=self.team, created_by=self.user, name="Original")
@@ -3200,8 +3202,13 @@ class TestSaveTimeAccessBlock(APIBaseTest):
                 for _ in range(2)
             ]
             first_tile = DashboardTile.objects.create(dashboard=dashboard, widget=widgets[0])
+            denied_content = (
+                {"widget": widgets[1]}
+                if denied_kind == "widget"
+                else {"text": Text.objects.create(team=self.team, body="note")}
+            )
             denied_tile = DashboardTile.objects.create(
-                dashboard=dashboard, widget=widgets[1], filters_overrides={"properties": [denied_filter]}
+                dashboard=dashboard, filters_overrides={"properties": [denied_filter]}, **denied_content
             )
             if exposure == "shared":
                 SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
