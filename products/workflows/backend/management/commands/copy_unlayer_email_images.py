@@ -68,7 +68,7 @@ class Command(BaseCommand):
         dry_run: bool = options["dry_run"]
         if options.get("revert"):
             for name in COPY_ONLY_OPTIONS:
-                if options.get(name) not in (None, False):
+                if options.get(name) is not None and options.get(name) is not False:
                     raise CommandError(f"--{name.replace('_', '-')} doesn't work with --revert")
             self._revert(options["revert"], team_ids=team_ids, dry_run=dry_run)
             return

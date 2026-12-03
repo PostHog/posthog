@@ -466,6 +466,7 @@ class TestCopyUnlayerEmailImages(BaseTest):
             ("a report to write", ["--report", "other.jsonl"], None, "--report"),
             ("all teams", ["--all-teams"], None, "--all-teams"),
             ("a team limit", ["--max-teams", "1"], None, "--max-teams"),
+            ("a zero team limit", ["--max-teams", "0"], None, "--max-teams"),
             ("a line that isn't json", [], "not json", "line 3"),
             ("a line that isn't an object", [], "[1, 2]", "line 3"),
             ("an image without a team", [], json.dumps({"kind": "image", "status": "copied"}), "line 3"),
