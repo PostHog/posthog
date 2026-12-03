@@ -71,8 +71,8 @@ export interface EmailConfigStatus {
     confirmation_available: boolean
 }
 
-// Email channel settings are team-scoped. Use the team the user is looking at (including child
-// environments where team id differs from project id), never user.current_team on the backend.
+// Email channel settings are team-scoped; use the team ID so child environments
+// (where team ID differs from project ID) target the selected environment.
 function currentTeamId(): string {
     return String(ApiConfig.getCurrentTeamId())
 }

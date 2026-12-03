@@ -5,7 +5,6 @@ import secrets
 import unicodedata
 from email.utils import formataddr, make_msgid
 from enum import StrEnum
-from functools import lru_cache
 from hashlib import sha256
 from typing import cast
 
@@ -606,8 +605,7 @@ class EmailChannelViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "INTERNAL"
     permission_classes = [_SessionOnlyPermission]
 
-    @lru_cache(maxsize=1)  # noqa: B019
-    def _get_team_from_request(self) -> Team | None:
+    def _get_team_from_request(self) -> Team | None:  # type: ignore[override]
         # Never allow a public project token in query or form params to redirect away from the URL team.
         return None
 

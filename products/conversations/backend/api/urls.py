@@ -73,7 +73,7 @@ urlpatterns = [
     re_path(r"^v1/email/inbound/?$", email_inbound_handler, name="email-inbound"),
     re_path(r"^v1/email/outbound/?$", email_outbound_handler, name="email-outbound"),
     re_path(r"^v1/email/sender-status/?$", email_sender_status_handler, name="email-sender-status"),
-    # Email channel settings live under /api/projects/:project_id/conversations/email/ (see routes.py)
+    # Email channel settings live under /api/projects/:team_id/conversations/email/ (see routes.py)
     # GitHub Issues channel
     re_path(r"^v1/github/status/?$", GithubStatusView.as_view(), name="github-status"),
     re_path(r"^v1/github/connect/?$", GithubConnectView.as_view(), name="github-connect"),
