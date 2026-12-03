@@ -4,6 +4,7 @@ import os
 import re
 import sys
 import json
+import fcntl
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -27,6 +28,7 @@ from hogli_commands.tasks._shared import (
     MODAL_KEYS,
     PROVIDER,
     RESTART_COMMAND,
+    RESTART_DETACHED_COMMAND,
     TOKEN_KEY,
     Write,
     disable_reason,
@@ -59,6 +61,7 @@ MODAL_STEP = "Modal token: install the 1Password CLI and re-run, or copy 'Modal 
 FUNNEL_STEP = "Funnel URLs: connect Tailscale and re-run, or pass --funnel-host <host>"
 TUNNEL_DOMAINS = (".ngrok.app", ".ngrok-free.app", ".ngrok.io", ".ngrok.dev", ".ngrok-free.dev")
 RESTART_TEXT = "Restart: re-activate flox, then restart"
+PHROCS_LOCK = Path(".posthog", ".generated", "phrocs.pid.lock")
 VALUES_WIDTH = 60
 KEY_WIDTH_MIN = 29
 REASON_INDENT = " " * 11
@@ -135,6 +138,7 @@ class Outcome:
     checks: tuple[Check, ...]
     writes: tuple[Write, ...]
     dry_run: bool
+    restart: str | None
 
 
 def _validate_funnel_host(_context: click.Context, _param: click.Parameter, value: str | None) -> str | None:
@@ -216,7 +220,7 @@ def tasks_setup(
 
     remaining = dict(plan.remaining)
     if dry_run:
-        _render(plan, Outcome(remaining, (), (), dry_run=True), as_json=as_json)
+        _render(plan, Outcome(remaining, (), (), dry_run=True, restart=None), as_json=as_json)
         return
     writes: tuple[Write, ...] = ()
     if plan.changes:
@@ -235,9 +239,30 @@ def tasks_setup(
     for check in checks:
         if check.step is not None:
             remaining.setdefault(check.topic, check.step)
-    _render(plan, Outcome(remaining, checks, writes, dry_run=False), as_json=as_json)
+    restart = _restart_command(root) if writes else None
+    _render(plan, Outcome(remaining, checks, writes, dry_run=False, restart=restart), as_json=as_json)
     if non_interactive and remaining:
         raise SystemExit(1)
+
+
+def _restart_command(root: Path) -> str:
+    if _stack_detached(root):
+        return RESTART_DETACHED_COMMAND
+    return RESTART_COMMAND
+
+
+def _stack_detached(root: Path) -> bool:
+    try:
+        lock = os.open(root / PHROCS_LOCK, os.O_RDONLY)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(lock)
+    return False
 
 
 def _terminal() -> bool:
@@ -588,10 +613,10 @@ def _print_outcome(outcome: Outcome) -> None:
     for check in outcome.checks:
         print_check(check.ok, check.label)
     print_remaining(outcome.remaining)
-    if outcome.writes:
+    if outcome.restart is not None:
         echo()
         echo(RESTART_TEXT)
-        echo(click.style(f"  {RESTART_COMMAND}", fg="cyan"))
+        echo(click.style(f"  {outcome.restart}", fg="cyan"))
     if outcome.dry_run:
         echo()
         echo(click.style("[DRY-RUN] Nothing changed.", bold=True))
@@ -616,5 +641,5 @@ def _json_report(plan: Plan, outcome: Outcome) -> dict[str, Any]:
         "writes": [{"file": write.file, "backup": write.backup} for write in outcome.writes],
         "checks": [{"label": check.label, "ok": check.ok} for check in outcome.checks],
         "remaining": [{"topic": topic, "step": step} for topic, step in outcome.remaining.items()],
-        "restart": RESTART_COMMAND if outcome.writes else None,
+        "restart": outcome.restart,
     }
