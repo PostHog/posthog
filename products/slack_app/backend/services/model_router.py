@@ -21,13 +21,13 @@ from products.slack_app.backend.services.model_catalogue import (
     RUNTIME_ADAPTER_DISPLAY_NAMES,
     ModelChoice,
     available_model_choices,
-    display_name_for_model,
     filter_unsupported_effort,
     label_for,
     normalize_model_id,
     offered_model_choices,
 )
 from products.slack_app.backend.services.run_preferences import SLACK_DEFAULT_MODEL, find_model_choice
+from products.tasks.backend.facade.model_catalogue import display_name_for_model
 
 PERSONAL_DEFAULT_NOTE = "This is the user's personal default."
 PROJECT_DEFAULT_NOTE = "This is the project default."

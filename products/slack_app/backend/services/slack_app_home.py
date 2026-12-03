@@ -65,7 +65,6 @@ from products.slack_app.backend.services.model_catalogue import (
     RUNTIME_ADAPTER_DISPLAY_NAMES,
     ModelChoice,
     available_model_choices,
-    display_name_for_model,
     group_by_runtime,
     label_for,
     offered_model_choices,
@@ -111,6 +110,7 @@ from products.slack_app.backend.services.workspace_integrations import (
     get_team_workspace_integration,
     workspace_integrations,
 )
+from products.tasks.backend.facade.model_catalogue import display_name_for_model
 
 logger = structlog.get_logger(__name__)
 

@@ -4,12 +4,7 @@ import pytest
 from unittest.mock import patch
 
 from products.slack_app.backend.services import run_preferences
-from products.slack_app.backend.services.model_catalogue import (
-    ModelChoice,
-    available_model_choices,
-    describe_run_model,
-    display_name_for_model,
-)
+from products.slack_app.backend.services.model_catalogue import ModelChoice, available_model_choices, describe_run_model
 from products.slack_app.backend.services.run_preferences import (
     SLACK_DEFAULT_MODEL,
     LiveRunModelChange,
@@ -18,6 +13,7 @@ from products.slack_app.backend.services.run_preferences import (
 )
 from products.slack_app.backend.services.slack_app_home import get_picker_choices
 from products.slack_app.backend.services.slack_settings import AIPreferences
+from products.tasks.backend.facade.model_catalogue import display_name_for_model
 
 # Real model ids: the resolver validates efforts against the tasks catalogue (the
 # authority on what a model accepts), not against these tuples, so inventing ids here
