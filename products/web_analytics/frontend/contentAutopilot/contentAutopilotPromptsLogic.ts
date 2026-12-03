@@ -388,6 +388,9 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                             // again if it opens before the response arrives.
                             cache.brandCoverageLoaded = false
                         }
+                        // A catalog change on another tab does not supersede this read, so its brands may count
+                        // the old competitors.
+                        const catalogRevision = cache.brandCatalogRevision ?? 0
                         // The window and the engine narrow which answers count for needs improvement, the coverage
                         // and brand filters, and each row's brands and relevancy.
                         const response = await aeoPromptsList(String(values.currentTeamIdStrict), {
@@ -406,7 +409,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                             exclude_own_brand: values.excludeOwnBrand || undefined,
                         })
                         breakpoint()
-                        cache.brandCoverageLoaded = withBrandCoverage
+                        cache.brandCoverageLoaded =
+                            withBrandCoverage && catalogRevision === (cache.brandCatalogRevision ?? 0)
                         return response
                     } catch (error) {
                         // A superseded request's failure must not show an error over the newer results
@@ -765,6 +769,7 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 reloadBrandRankingsIfLoading()
                 // The rows' brands count the tracked competitors, so they are read again where they show.
                 cache.brandCoverageLoaded = false
+                cache.brandCatalogRevision = (cache.brandCatalogRevision ?? 0) + 1
                 if (values.workspaceTab === 'prompts') {
                     actions.loadAeoPrompts()
                 }

@@ -255,7 +255,26 @@ describe('contentAutopilotPromptsLogic', () => {
         )
     })
 
-    it('reads the brands again when the Prompts tab opens during a read from another tab', async () => {
+    it.each([
+        [
+            'the Prompts tab opens during a read from another tab',
+            () => {
+                contentAutopilotLogic.actions.setWorkspaceTab('rankings')
+                contentAutopilotFiltersLogic.actions.setEngine('exa-answer', 'rankings')
+                contentAutopilotLogic.actions.setWorkspaceTab('prompts')
+            },
+            () => {},
+        ],
+        [
+            'the brand catalog changes during a read from the Prompts tab',
+            () => {
+                contentAutopilotFiltersLogic.actions.setEngine('exa-answer', 'prompts')
+                contentAutopilotLogic.actions.setWorkspaceTab('rankings')
+                logic.actions.brandCatalogChanged()
+            },
+            () => contentAutopilotLogic.actions.setWorkspaceTab('prompts'),
+        ],
+    ])('reads the brands again on the Prompts tab when %s', async (_, beforeResponse, afterResponse) => {
         logic = contentAutopilotPromptsLogic()
         logic.mount()
         contentAutopilotLogic.actions.setWorkspaceTab('prompts')
@@ -269,12 +288,14 @@ describe('contentAutopilotPromptsLogic', () => {
         )
         mockPromptsList.mockClear()
 
-        contentAutopilotLogic.actions.setWorkspaceTab('rankings')
-        contentAutopilotFiltersLogic.actions.setEngine('exa-answer', 'rankings')
-        contentAutopilotLogic.actions.setWorkspaceTab('prompts')
+        beforeResponse()
         settlers.forEach((settle) => settle())
         await expectLogic(logic).toFinishAllListeners()
+        mockPromptsList.mockResolvedValue({ count: 1, next: null, previous: null, results: EXAMPLE_PROMPTS })
+        afterResponse()
+        await expectLogic(logic).toFinishAllListeners()
 
+        expect(mockPromptsList).toHaveBeenCalledTimes(2)
         expect(mockPromptsList).toHaveBeenLastCalledWith(
             String(MOCK_DEFAULT_TEAM.id),
             expect.objectContaining({ include_brand_coverage: true })
