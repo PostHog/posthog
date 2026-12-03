@@ -2,8 +2,17 @@ package events
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
+	"net"
 	"os"
 	"testing"
 	"time"
@@ -719,4 +728,114 @@ func TestApplyKafkaConfigOverrides_ClientRack(t *testing.T) {
 	ev, err := empty.Get("client.rack", nil)
 	assert.NoError(t, err)
 	assert.Nil(t, ev)
+}
+
+// The groups are explicit so the server does not depend on Go's defaults or on GODEBUG=tlsmlkem.
+func newLoopbackTLSListener(t *testing.T, curves []tls.CurveID) (net.Listener, []byte) {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "127.0.0.1"},
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+
+	tlsCfg := &tls.Config{
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: curves,
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{der},
+			PrivateKey:  key,
+		}},
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", tlsCfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln, certPEM
+}
+
+type tlsHandshakeResult struct {
+	state tls.ConnectionState
+	err   error
+}
+
+func TestKafkaConsumerTLS_KeyExchange(t *testing.T) {
+	tests := []struct {
+		name         string
+		serverCurves []tls.CurveID
+		wantCurve    tls.CurveID
+	}{
+		{
+			name:         "negotiates ML-KEM hybrid with a server that supports it",
+			serverCurves: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			wantCurve:    tls.X25519MLKEM768,
+		},
+		{
+			name:         "falls back to X25519 with a classical-only server",
+			serverCurves: []tls.CurveID{tls.X25519},
+			wantCurve:    tls.X25519,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resultCh := make(chan tlsHandshakeResult, 1)
+			ln, certPEM := newLoopbackTLSListener(t, tt.serverCurves)
+
+			go func() {
+				for {
+					conn, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					go func(c net.Conn) {
+						defer func() { _ = c.Close() }()
+						tlsConn := c.(*tls.Conn)
+						_ = tlsConn.SetDeadline(time.Now().Add(5 * time.Second))
+						err := tlsConn.Handshake()
+						select {
+						case resultCh <- tlsHandshakeResult{state: tlsConn.ConnectionState(), err: err}:
+						default:
+						}
+					}(conn)
+				}
+			}()
+
+			cfg := newEventConsumerConfig(configs.ConsumerConfig{
+				Brokers:          ln.Addr().String(),
+				Topic:            "test-topic",
+				SecurityProtocol: "SSL",
+				GroupID:          "test-group",
+			})
+			require.NoError(t, cfg.SetKey("ssl.ca.pem", string(certPEM)))
+
+			consumer, err := kafka.NewConsumer(cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = consumer.Close() })
+
+			select {
+			case result := <-resultCh:
+				require.NoError(t, result.err, "TLS handshake with the Kafka consumer failed")
+				assert.Equal(t, uint16(tls.VersionTLS13), result.state.Version)
+				assert.Equal(t, tt.wantCurve, result.state.CurveID)
+			case <-time.After(10 * time.Second):
+				t.Fatal("timed out waiting for Kafka consumer TLS handshake")
+			}
+		})
+	}
 }
