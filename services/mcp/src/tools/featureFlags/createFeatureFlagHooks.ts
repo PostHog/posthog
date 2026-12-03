@@ -50,6 +50,42 @@ export const NEXT_STEP_TAIL =
     ' Check the flag with `feature-flags-test-evaluation-create`, not the live /flags API. End your reply with one ' +
     'question for the user about the next step. For the full flow, load the creating-feature-flags skill.'
 
+export const BATCH_SIZE = 5
+export const BATCH_WINDOW_MS = 10 * 60 * 1000
+export const BATCH_CHECK_TIMEOUT_MS = 2000
+
+export const BATCH_NOTE =
+    'This person has created 5 or more flags in the last 10 minutes. Before you create more, confirm the plan with ' +
+    'them: which of these flags the code will check now, and which can wait. To copy flags into another PostHog ' +
+    'project, use `feature-flags-copy-flags-create` instead of creating them one by one. When the flags come from ' +
+    'another flag tool, plan the switch of the code along with the flags, because a migrated flag launches only ' +
+    'when the code moves over.'
+
+async function isRecentBatch(context: Context): Promise<boolean> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), BATCH_CHECK_TIMEOUT_MS)
+    try {
+        const [projectId, user] = await Promise.all([
+            context.stateManager.getProjectId(),
+            context.stateManager.getUser(),
+        ])
+        const page = await context.api.request<{ results?: { created_at?: string }[] }>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/`,
+            query: { created_by_id: user.id, order: '-created_at', limit: BATCH_SIZE },
+            signal: controller.signal,
+        })
+        const created = (page.results ?? [])
+            .map((flag) => Date.parse(flag.created_at ?? ''))
+            .filter((time) => Number.isFinite(time))
+        return created.length >= BATCH_SIZE && Date.now() - Math.min(...created) <= BATCH_WINDOW_MS
+    } catch {
+        return false
+    } finally {
+        clearTimeout(timer)
+    }
+}
+
 function rolloutPercentages(flag: Record<string, unknown>): number[] {
     const filters = isRecord(flag.filters) ? flag.filters : {}
     const groups = Array.isArray(filters.groups) ? filters.groups : []
@@ -92,7 +128,11 @@ async function afterResponse(context: Context, _params: unknown, result: unknown
         withReleaseSuggestions(context, flag as Record<string, unknown> & { id: number }),
         isLaunchFlagOn(context),
     ])
-    return launchFlagOn ? withAgentNote(withReleases, nextStepNote(flag)) : withReleases
+    if (!launchFlagOn) {
+        return withReleases
+    }
+    const note = nextStepNote(flag)
+    return withAgentNote(withReleases, (await isRecentBatch(context)) ? `${BATCH_NOTE} ${note}` : note)
 }
 
 export default { afterResponse } satisfies ToolHooks<unknown>
