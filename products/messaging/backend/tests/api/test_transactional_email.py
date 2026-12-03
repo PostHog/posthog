@@ -671,56 +671,70 @@ class TestTransactionalEmail(APIBaseTest):
         ]
 
     @parameterized.expand(
-        [("kafka_takes_only_the_first_row",), ("kafka_never_delivers_the_failed_row",), ("workflow_lookup_fails",)]
+        [
+            ("kafka_takes_only_the_first_row", [("failed", "sender_not_verified")], []),
+            ("kafka_never_delivers_the_failed_row", [("failed", "sender_not_verified")], [1]),
+            (
+                "kafka_delivers_the_failed_row_while_the_api_waits",
+                [("failed", "sender_not_verified"), ("queued", "")],
+                [],
+            ),
+            ("workflow_lookup_fails", [], []),
+        ]
     )
-    def test_a_refused_send_answers_as_before_when_its_log_rows_cannot_be_written(
-        self, mock_post, _flag, _capture, fault
+    def test_a_refused_send_answers_as_before_whatever_happens_to_its_log_rows(
+        self, mock_post, _flag, _capture, fault, expected_rows, unconfirmed_counts
     ):
         MessageTemplate.objects.filter(id=self.template.id).update(key="password-reset")
         rows: list[dict[str, Any]] = []
 
-        def take_one_row(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
+        def take_rows(_producer: Any, topic: str, value: bytes, **_kwargs: Any) -> None:
             if topic != KAFKA_EMAIL_STATUS:
                 return
-            if rows:
+            if rows and fault == "kafka_takes_only_the_first_row":
                 raise BufferError("Local: Queue full")
             rows.append(json.loads(value))
 
-        class FailedRowNeverDelivered:
-            def __init__(self) -> None:
-                self.undelivered: list[ProduceResult] = []
+        class FailedRowSettlesOnPoll:
+            def __init__(self, error: KafkaError | None) -> None:
+                self.error = error
+                self.pending: list[ProduceResult] = []
 
             def produce(self, topic: str, data: dict[str, Any], **_kwargs: Any) -> ProduceResult:
                 rows.append(data)
                 result = ProduceResult(topic=topic)
                 if data["status"] == "failed":
-                    self.undelivered.append(result)
+                    self.pending.append(result)
                 else:
                     result.set_result(None, None)
                 return result
 
             def poll(self, _timeout: float) -> int:
-                for result in self.undelivered:
-                    result.set_result(KafkaError(KafkaError._MSG_TIMED_OUT), None)
-                return len(self.undelivered)
+                for result in self.pending:
+                    result.set_result(self.error, None)
+                return len(self.pending)
 
         broken = (
-            patch.object(KafkaProducerForTests, "produce", take_one_row)
-            if fault == "kafka_takes_only_the_first_row"
-            else patch(
+            patch(
                 "products.messaging.backend.services.refused_send_status.get_producer",
-                return_value=FailedRowNeverDelivered(),
+                return_value=FailedRowSettlesOnPoll(
+                    KafkaError(KafkaError._MSG_TIMED_OUT) if fault == "kafka_never_delivers_the_failed_row" else None
+                ),
             )
-            if fault == "kafka_never_delivers_the_failed_row"
+            if fault.startswith("kafka_") and fault != "kafka_takes_only_the_first_row"
             else patch(
                 "products.messaging.backend.services.transactional_email.get_workflow_summary",
                 side_effect=OperationalError("canceling statement due to statement timeout"),
             )
+            if fault == "workflow_lookup_fails"
+            else nullcontext()
         )
         with (
+            patch.object(KafkaProducerForTests, "produce", take_rows),
             broken,
             patch("posthoganalytics.api_key", "phc_test"),
             patch("posthoganalytics.capture_exception") as reported,
+            capture_logs() as logs,
         ):
             response = self._psak_client(["hog_flow:write"]).post(
                 self.send_email_url,
@@ -729,9 +743,10 @@ class TestTransactionalEmail(APIBaseTest):
             )
 
         assert (response.status_code, response.json()["code"]) == (400, "sender_not_verified")
-        assert [(row["status"], row["reason"]) for row in rows] == (
-            [] if fault == "workflow_lookup_fails" else [("failed", "sender_not_verified")]
-        )
+        assert [(row["status"], row["reason"]) for row in rows] == expected_rows
+        assert [
+            log["count"] for log in logs if log["event"] == "transactional_email_refused_send_rows_unconfirmed"
+        ] == unconfirmed_counts
         reported_errors = [str(error) for call in reported.call_args_list for error in _error_chain(call.args[0])]
         assert not any("security@example.org" in error for error in reported_errors), reported_errors
 

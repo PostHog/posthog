@@ -20,21 +20,38 @@ _DELIVERY_WAIT_SECONDS = 1.0
 
 
 def record_refused_sends(team_id: int, workflow_id: UUID, recipients: Sequence[str], reason: str) -> None:
+    def produce(row: dict[str, Any]) -> ProduceResult | None:
+        try:
+            return producer.produce(topic=KAFKA_EMAIL_STATUS, data=row, key=row["message_id"])
+        except Exception as e:
+            logger.warning(
+                "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
+            )
+            return None
+
     try:
         producer = get_producer(topic=KAFKA_EMAIL_STATUS)
         sends = [
-            _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000))
-            for recipient in recipients
-        ]
-        failed_rows = [
-            producer.produce(topic=KAFKA_EMAIL_STATUS, data=failed, key=failed["message_id"]) for failed, _ in sends
+            (failed_row, queued)
+            for failed, queued in (
+                _refused_send_rows(team_id, workflow_id, recipient, reason, now_ms=int(time() * 1000))
+                for recipient in recipients
+            )
+            if (failed_row := produce(failed)) is not None
         ]
         deadline = monotonic() + _DELIVERY_WAIT_SECONDS
-        while not all(row.done() for row in failed_rows) and (remaining := deadline - monotonic()) > 0:
+        while not all(row.done() for row, _ in sends) and (remaining := deadline - monotonic()) > 0:
             producer.poll(min(remaining, 0.1))
-        for (_, queued), failed_row in zip(sends, failed_rows):
+        unconfirmed = 0
+        for failed_row, queued in sends:
             if _delivered(failed_row):
-                producer.produce(topic=KAFKA_EMAIL_STATUS, data=queued, key=queued["message_id"])
+                produce(queued)
+            else:
+                unconfirmed += 1
+        if unconfirmed:
+            logger.warning(
+                "transactional_email_refused_send_rows_unconfirmed", team_id=team_id, reason=reason, count=unconfirmed
+            )
     except Exception as e:
         logger.warning(
             "transactional_email_refused_send_rows_failed", team_id=team_id, reason=reason, error=type(e).__name__
