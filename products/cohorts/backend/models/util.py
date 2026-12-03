@@ -1002,7 +1002,7 @@ def _recalculate_cohortpeople_for_team_hogql(
         cohort_params = hogql_context.values
 
     # Group the member IDs so that the number of rows the insert writes is the number of distinct people.
-    # A static cohort takes its count from the static cohort table, so its insert is not grouped.
+    # A static cohort's count comes from personhog, so its insert is not grouped.
     recalculate_cohortpeople_sql = RECALCULATE_COHORT_BY_ID.format(
         cohort_filter=cohort_query, group_by="" if cohort.is_static else "GROUP BY id"
     )
