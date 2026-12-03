@@ -100,30 +100,23 @@ If you also changed the app's PostHog SDK setup so it requests flags, say this a
 
 ## Step 7: Close with one question
 
-End with one question about the next step, with one option marked as recommended.
+End with one question about the next step, and mark one option as recommended.
 Offer the options that fit this flag:
 
-- Turning the flag on, for a flag created off to release something. This is the recommended option: now, at a set time with `scheduled-changes-create`, such as the day its code ships, or when the person comes back once the code is live. Turn it on or schedule it only after the person confirms.
+- Turning the flag on, recommended for a flag created off to release something: now, at a set time such as the day its code ships, or when the person comes back once the code is live.
 - A rollout plan: the starting percentage, when to raise it, and what to check before each step.
-- Scheduling a later change with `scheduled-changes-create`, such as a wider rollout or new variants. PostHog makes the change itself at that time, so offer a schedule, not a reminder.
+- A scheduled change, such as a wider rollout or new variants. PostHog makes the change itself, so offer a schedule, not a reminder.
 - The flag's code. Offer it rather than writing it unasked, because code is a bigger step than a flag:
-  - With the person's repo open and the flag's code not written yet, offer to add it with `instrument-feature-flags`.
+  - With the person's repo open, offer to add it with `instrument-feature-flags`.
   - Without a repo, offer the snippet, or a prompt to paste into a coding agent.
-  - When you wrote the code, offer to open the PR, so the code and the flag land together.
-- An experiment, only when the person sounds unsure which version works better. See "Flag or experiment?" above.
+  - When you already wrote the code, offer to open the PR, so the code and the flag land together.
+- An experiment, only when the person sounds unsure which version works better.
 
-For a flag created on, or a `disable-` kill switch, recommend the flag's code instead.
-Never offer turning on a `disable-` flag as a next step, because that hides the feature.
+For a flag created on, or a `disable-` kill switch, recommend the flag's code instead. Never offer to turn on a `disable-` flag.
 
-When the person picks a time, call `scheduled-changes-create` with `record_id` set to the flag's id, `model_name: "FeatureFlag"`, the payload, and `scheduled_at` set to the time they asked for.
-When they don't name a time zone, use the project's, the `timezone` field from `project-get`, and say which zone you used. Send `scheduled_at` with its offset.
-If the response's `change_request` isn't null, say the change needs approval before that time, or it won't happen.
-
-- To turn the flag on, the payload is `{"operation": "update_status", "value": true}`.
-- To widen a rollout, the payload is `{"operation": "add_release_condition", "value": {"groups": [...]}}`. The new group sits next to the current ones, so copy the current condition's properties into it and set the new percentage.
-- To change variants, the payload is `{"operation": "update_variants", "value": {"variants": [...], "payloads": {...}}}` with the flag's current payloads, because the change replaces them.
-
-Before you schedule a new condition or variants, show them, and who a condition reaches with `feature-flags-user-blast-radius-create`, and wait for the person to confirm.
+Turn the flag on or schedule a change only after the person confirms.
+Before you call `scheduled-changes-create`, read [references/scheduled-changes.md](references/scheduled-changes.md) for its payloads.
+When the person names no time zone, use the project's, the `timezone` field from `project-get`, and say which zone you used.
 
 ## After creation
 
