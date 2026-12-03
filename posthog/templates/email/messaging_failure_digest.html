@@ -1,0 +1,35 @@
+{% extends "email/base.html" %}
+{% block preheader %}{{ entries.0.title }}{% if entries|length > 1 %} and {{ entries|length|add:"-1" }} more{% endif %}{% endblock %}
+{% block heading %}Workflows to fix{% endblock %}
+{% block section %}
+    <p style="color: #374151;">
+        These workflows started failing since our last email. Each link opens the workflow's runs, where you can see what failed.
+    </p>
+    {% for entry in entries %}
+        <div style="background-color: #ffffff;
+                    border: 1px solid #e5e7eb;
+                    border-left: 4px solid #f54e00;
+                    border-radius: 8px;
+                    padding: 12px 20px;
+                    margin-bottom: 12px">
+            <a href="{{ entry.fix_url }}"
+               target="_blank"
+               style="text-decoration: none;
+                      color: #111827;
+                      font-weight: 600">{{ entry.title }}</a>
+            <br />
+            <span style="color: #9ca3af; font-size: 0.8em;">In project {{ entry.project }}</span>
+            {% if entry.summary %}<p style="color: #374151; font-size: 0.9em; margin: 8px 0 0 0;">{{ entry.summary }}</p>{% endif %}
+        </div>
+    {% endfor %}
+{% endblock %}
+{% block footer %}
+    Need help?
+    <a href="https://posthog.com/questions?{{ utm_tags }}" target="_blank"><b>Visit support</b></a>
+    or
+    <a href="https://posthog.com/docs/workflows?{{ utm_tags }}"
+       target="_blank"><b>read our documentation</b></a>.
+    <br />
+    <br />
+    <a href="{% absolute_uri '/settings/user-notifications' %}">Manage these notifications in PostHog</a>
+{% endblock %}

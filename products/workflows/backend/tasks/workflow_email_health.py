@@ -10,11 +10,13 @@ from posthog.scoping_audit import skip_team_scope_audit
 from posthog.tasks.utils import CeleryQueue
 
 from products.workflows.backend.services.first_real_sends import capture_first_real_sends
+from products.workflows.backend.services.messaging_failure_digest import send_due_digests
 from products.workflows.backend.services.workflow_email_health import sweep_workflow_email_health
 from products.workflows.backend.services.workflow_email_senders import (
     notify_unusable_email_senders,
     send_unusable_email_sender_notice,
 )
+from products.workflows.backend.services.workflow_failing_sweep import sweep_failing_workflows
 
 logger = get_logger(__name__)
 
@@ -57,3 +59,17 @@ def notify_unusable_workflow_email_senders() -> None:
 @with_team_scope()
 def send_workflow_email_sender_unusable_notice(team_id: int, workflow_id: str) -> None:
     send_unusable_email_sender_notice(team_id, workflow_id)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
+@skip_team_scope_audit
+def sweep_failing_workflow_runs() -> None:
+    result = sweep_failing_workflows(timezone.now())
+    logger.info("messaging_failure_sweep_finished", failing=result.failing, recovered=result.recovered)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
+@skip_team_scope_audit
+def send_messaging_failure_digests() -> None:
+    sent = send_due_digests(timezone.now())
+    logger.info("messaging_failure_digests_sent", sent=sent)

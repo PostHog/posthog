@@ -98,6 +98,21 @@ def is_muted(user: User, team_id: int) -> bool:
     return bool(user.notification_settings.get("messaging_failures_disabled", {}).get(str(team_id), False))
 
 
+def still_wanted(user: User, team: Team, workflow_id: str) -> bool:
+    """Whether a person a failure reached still passes the report's checks when their daily email goes out."""
+    organization = team.organization
+    if organization.is_pending_deletion or organization.is_active is False:
+        return False
+    if not notices_enabled(team) or is_muted(user, team.id):
+        return False
+    creator_id = (
+        HogFlow.objects.filter(team__project_id=team.project_id, id=workflow_id)
+        .values_list("created_by_id", flat=True)
+        .first()
+    )
+    return bool(users_who_can_view_workflow(team, workflow_id, creator_id, [user]))
+
+
 def digest_date_for(moment: datetime) -> date:
     utc = moment.astimezone(UTC)
     return utc.date() if utc.time() < DIGEST_CUTOFF else utc.date() + timedelta(days=1)
