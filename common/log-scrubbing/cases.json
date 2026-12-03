@@ -306,6 +306,7 @@
         ],
         ["Cookie: theme=fake-light; prefs=\"fake-compact\"; sid=fake-opaque-1 sent", "Cookie: [REDACTED] sent"],
         ["Cookie: a=fake&1#x; sid=fake-opaque-2 sent", "Cookie: [REDACTED] sent"],
+        ["Cookie: a=fake-1;; sid=fake-opaque-3 sent", "Cookie: [REDACTED] sent"],
         [
             "{\"cookie\":\"a=fake-1; prefs=\\\"fake-2\\\"; sid=fake-3\",\"next\":\"kept\"}",
             "{\"cookie\":\"[REDACTED]\",\"next\":\"kept\"}"

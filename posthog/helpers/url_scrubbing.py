@@ -46,7 +46,7 @@ _COOKIE_NAMES = frozenset({"cookie", "set-cookie"})
 _COOKIE_QUOTED = r"(?:\"[^\"\s;\\]*+\"|\\\"[^\"\s;\\]*+\\\")"
 _COOKIE_UNQUOTED = r"[^\s;,\"'\\]*+"
 _COOKIE_REST = re.compile(
-    rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:;[ \t]*+[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
+    rf"(?:(?<==){_COOKIE_QUOTED})?+{_COOKIE_UNQUOTED}(?:(?:;[ \t]*+)++[^\s;=,\"'<>\\]++={_COOKIE_QUOTED}?+{_COOKIE_UNQUOTED})*+"
 )
 _URL_PARAMETER_START = re.compile(r"(?:[?&#;]|%3[Ff]|%2[36])\Z")
 _URL_SEPARATOR = re.compile(r"=|%3[Dd]")
