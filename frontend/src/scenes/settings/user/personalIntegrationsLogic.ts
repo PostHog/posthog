@@ -58,7 +58,11 @@ export interface LinkableSlackWorkspace {
 
 const SLACK_LINK_ERROR_MESSAGES: Record<string, string> = {
     access_denied: 'Slack authorization was canceled.',
-    invalid_state: 'The Slack link request expired or could not be verified. Please try again.',
+    invite_expired: 'This Slack link has expired. Link your Slack account again from this page.',
+    invalid_invite: "This Slack link couldn't be verified. Link your Slack account again from this page.",
+    state_expired: 'The Slack authorization took too long and expired. Link your Slack account again from this page.',
+    invalid_state: "The Slack link request couldn't be verified. Link your Slack account again from this page.",
+    missing_code: "Slack didn't send back an authorization. Link your Slack account again from this page.",
     workspace_not_found: 'The Slack workspace is no longer connected to PostHog.',
     flag_off: "Slack identity linking isn't enabled for this organization.",
     exchange_failed: 'Slack rejected the authorization. Please try again.',

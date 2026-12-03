@@ -1,13 +1,19 @@
+import json
+from typing import Any
+
 import pytest
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
 from unittest.mock import MagicMock, patch
 
+from django.conf import settings
 from django.test import SimpleTestCase
 
+import responses
 from parameterized import parameterized
 from rest_framework import status
 
 from posthog.constants import AvailableFeature
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import OrganizationMembership
 from posthog.models.user import User
 
@@ -28,6 +34,8 @@ TRIGGER_ACTION = {
         "filters": {"events": [{"id": "$pageview", "name": "$pageview", "type": "events", "order": 0}]},
     },
 }
+
+EXIT_ACTION = {"id": "exit_node", "name": "exit_1", "type": "exit", "config": {}}
 
 # Any UUID — the parent workflow's object-level check rejects before the schedule is ever looked up.
 MISSING_SCHEDULE_ID = "00000000-0000-0000-0000-000000000000"
@@ -395,3 +403,56 @@ class TestHogFlowAccessControl(ClickhouseTestMixin, APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, getattr(response, "data", response.content))
         mock_cancel.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("unsaved_one_workflow_grant_real_test", "unsaved", "one_workflow", False, status.HTTP_403_FORBIDDEN, []),
+            ("unsaved_one_workflow_grant_mocked_test", "unsaved", "one_workflow", True, status.HTTP_200_OK, [True]),
+            ("unsaved_project_editor_real_test", "unsaved", "project", False, status.HTTP_200_OK, [False]),
+            ("saved_one_workflow_grant_real_test", "saved", "one_workflow", False, status.HTTP_200_OK, [False]),
+        ]
+    )
+    def test_real_tests_of_unsaved_workflows_need_project_wide_editor_access(
+        self, _label, workflow, grant, mocked, expected_status, expected_forwarded_modes
+    ):
+        self._create_project_default(access_level="none")
+        self._create_access_control(
+            self.editor_user,
+            resource_id=str(self.hog_flow.id) if grant == "one_workflow" else None,
+            access_level="editor",
+        )
+        self.client.force_login(self.editor_user)
+        workflow_id = str(self.hog_flow.id) if workflow == "saved" else "new"
+        forwarded_modes: list[bool] = []
+
+        def executor(request: Any) -> tuple[int, dict, str]:
+            forwarded_modes.append(json.loads(request.body)["mock_async_functions"])
+            return 200, {}, json.dumps({"status": "success"})
+
+        with responses.RequestsMock(assert_all_requests_are_fired=False) as cdp:
+            cdp.add_callback(
+                responses.POST,
+                f"{settings.CDP_API_URL}/api/projects/{self.team.id}/hog_flows/{workflow_id}/invocations",
+                callback=executor,
+                content_type="application/json",
+            )
+            response = self.client.post(
+                f"{self._detail_url(workflow_id)}/invocations/",
+                data={
+                    "configuration": {
+                        "name": "new_workflow",
+                        "actions": [TRIGGER_ACTION, EXIT_ACTION],
+                        "edges": [{"from": TRIGGER_ACTION["id"], "to": EXIT_ACTION["id"], "type": "continue"}],
+                    },
+                    "globals": {"event": {"event": "$pageview", "distinct_id": "person-1", "properties": {}}},
+                    "mock_async_functions": mocked,
+                },
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        self.assertEqual(forwarded_modes, expected_forwarded_modes)
+        self.assertEqual(
+            ActivityLog.objects.filter(team_id=self.team.id, scope="HogFlow", activity="tested").count(),
+            expected_forwarded_modes.count(False),
+        )
