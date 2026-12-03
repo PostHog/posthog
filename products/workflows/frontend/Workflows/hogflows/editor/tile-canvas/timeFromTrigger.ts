@@ -1,9 +1,10 @@
 import { getEdgeId } from '../../edgeId'
+import { MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT } from '../../steps/components/HogFlowDuration'
 import type { HogFlowAction, HogFlowEdge } from '../../types'
 import { isWindowDay } from './stepPresentation'
 import { ActionOf } from './stepValues'
 import { shortLabel } from './tileCanvasLayout'
-import { executionOrder, FlowGraph, outgoingEdges } from './tileCanvasModel'
+import { executionOrder, FlowGraph, joinOf, outgoingEdges } from './tileCanvasModel'
 
 /** How long after the trigger a person reaches a step, over every path that leads there. */
 export interface TimeFromTrigger {
@@ -37,7 +38,7 @@ const CLOCK_CHANGE_SECONDS = SECONDS_PER_UNIT.h
 const NO_WAIT: TimeFromTrigger = { minSeconds: 0, maxSeconds: 0 }
 const UNKNOWN_WAIT: TimeFromTrigger = { minSeconds: 0, maxSeconds: null }
 
-function durationSeconds(value: string | undefined | null, ceilings: Record<DurationUnit, number>): number | null {
+function durationSeconds(value: string | undefined | null, ceilings: Record<string, number>): number | null {
     const parts = DURATION_PATTERN.exec(value ?? '')
     if (!parts) {
         return null
@@ -220,12 +221,12 @@ export function timeFromTrigger(workflow: FlowGraph): TimesFromTrigger {
 
 const CLICK_WINDOW = '1d'
 // A test judged on the workflow goal's 90 day default would take months, so its own goal waits a week at most.
-const AB_TEST_GOAL_WINDOW = '7d'
+export const AB_TEST_GOAL_WINDOW = '7d'
 
 /** The window an A/B test's goal starts with: a week, or the workflow goal's window when that is shorter. */
 export function abTestGoalWindow(workflowWindow: string | null | undefined): string {
-    const workflowSeconds = durationSeconds(workflowWindow, DELAY_CEILINGS)
-    const weekSeconds = durationSeconds(AB_TEST_GOAL_WINDOW, DELAY_CEILINGS) as number
+    const workflowSeconds = durationSeconds(workflowWindow, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT)
+    const weekSeconds = durationSeconds(AB_TEST_GOAL_WINDOW, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT) as number
     return workflowWindow && workflowSeconds !== null && workflowSeconds < weekSeconds
         ? workflowWindow
         : AB_TEST_GOAL_WINDOW
@@ -238,8 +239,9 @@ export interface ABTestJudgingWindow {
     unevenWaits: boolean
 }
 
-/** The longest a person waits on one arm's branch, timed as if the test step were the trigger. */
+/** The longest a person waits on one arm's branch before the arms join, timed as if the test step were the trigger. */
 function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): number | null {
+    const join = joinOf(workflow, stepId)
     const actions = workflow.actions.map((action) =>
         action.id === stepId
             ? ({ ...action, type: 'trigger' } as HogFlowAction)
@@ -248,7 +250,7 @@ function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): 
               : action
     )
     const edges = workflow.edges.filter(
-        (edge) => edge.from !== stepId || (edge.type === 'branch' && edge.index === index)
+        (edge) => edge.from !== join && (edge.from !== stepId || (edge.type === 'branch' && edge.index === index))
     )
     let longest = 0
     for (const time of timeFromTrigger({ actions, edges }).steps.values()) {
@@ -264,7 +266,7 @@ function branchWaitSeconds(workflow: FlowGraph, stepId: string, index: number): 
 export function abTestJudgingWindow(workflow: FlowGraph, step: ActionOf<'ab_test'>): ABTestJudgingWindow {
     const armWaits = step.config.arms.map((_, index) => branchWaitSeconds(workflow, step.id, index))
     const goalWindow = step.config.metric === 'clicks' ? CLICK_WINDOW : step.config.goal?.window
-    const goalSeconds = durationSeconds(goalWindow ?? AB_TEST_GOAL_WINDOW, DELAY_CEILINGS)
+    const goalSeconds = durationSeconds(goalWindow ?? AB_TEST_GOAL_WINDOW, MAX_CONVERSION_WINDOW_FOR_DURATION_UNIT)
     if (goalSeconds === null || armWaits.some((wait) => wait === null)) {
         return { judgedAfterDays: null, unevenWaits: false }
     }

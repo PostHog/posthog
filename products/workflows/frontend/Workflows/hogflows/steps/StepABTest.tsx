@@ -9,7 +9,7 @@ import { LemonRadio } from 'lib/lemon-ui/LemonRadio'
 
 import { workflowLogic } from '../../workflowLogic'
 import { pathColor } from '../editor/tile-canvas/tileCanvasModel'
-import { abTestGoalWindow, abTestJudgingWindow } from '../editor/tile-canvas/timeFromTrigger'
+import { AB_TEST_GOAL_WINDOW, abTestGoalWindow, abTestJudgingWindow } from '../editor/tile-canvas/timeFromTrigger'
 import { hogFlowEditorLogic } from '../hogFlowEditorLogic'
 import { HogFlowAction } from '../types'
 import { abTestArmLabel } from '../workflowBranches'
@@ -151,6 +151,7 @@ export function StepABTestConfiguration({ node }: { node: Node<ABTestAction> }):
                         conversion={action.config.goal}
                         onChange={(goal) => setConfig({ goal })}
                         pageKey={`ab-test-goal-${action.id}`}
+                        defaultWindow={AB_TEST_GOAL_WINDOW}
                     />
                     {goalError && <LemonField.Error error={goalError} />}
                 </LemonField.Pure>

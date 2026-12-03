@@ -110,6 +110,11 @@ function edgeIndex(workflow: FlowGraph): EdgeIndex {
     return index
 }
 
+/** The step where a split's paths join again, if they do. */
+export function joinOf(workflow: FlowGraph, splitId: string): string | undefined {
+    return edgeIndex(workflow).joinOf.get(splitId)
+}
+
 export function actionsById(workflow: Pick<HogFlow, 'actions'>): Map<string, HogFlowAction> {
     let index = actionIndexes.get(workflow.actions)
     if (!index) {
