@@ -24852,8 +24852,8 @@ SQL
     to_table = "posthog.writable_raw_sessions"
     query    = <<SQL
 WITH
-  if(event = '$feature_flag_called', timestamp + toIntervalYear(1), timestamp) AS initial_value_timestamp,
-  if(event = '$feature_flag_called', timestamp - toIntervalYear(1), timestamp) AS end_value_timestamp
+  if(event = '$feature_flag_called', timestamp + toIntervalDay(366), timestamp) AS initial_value_timestamp,
+  if(event = '$feature_flag_called', timestamp - toIntervalDay(366), timestamp) AS end_value_timestamp
 SELECT
   team_id,
   toUInt128(toUUID(`$session_id`)) AS session_id_v7,

@@ -24,6 +24,8 @@ def create_session_id():
     return str(uuid7(random=session_id_counter))
 
 
+MINIMAL_FLAG_CALL = ("$feature_flag_called", {"$feature_flag": "flag", "$feature_flag_response": True})
+PAGEVIEW = ("$pageview", {"$browser": "ExampleBrowser", "$current_url": "/landing", "utm_source": "ad"})
 PAGEVIEW_SESSION_VALUES = ("ExampleBrowser", "/landing", "/landing", "ad")
 
 
@@ -343,29 +345,32 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
             (f"{name}_{source}", source, events, expected)
             for source in ("mv", "backfill")
             for name, events, expected in [
-                ("flag_call_before_pageview", ["$feature_flag_called", "$pageview"], PAGEVIEW_SESSION_VALUES),
-                ("flag_call_after_pageview", ["$pageview", "$feature_flag_called"], PAGEVIEW_SESSION_VALUES),
-                ("only_flag_calls", ["$feature_flag_called"], ("", "", "", "")),
+                ("flag_call_before_pageview", [MINIMAL_FLAG_CALL, PAGEVIEW], PAGEVIEW_SESSION_VALUES),
+                ("flag_call_after_pageview", [PAGEVIEW, MINIMAL_FLAG_CALL], PAGEVIEW_SESSION_VALUES),
+                (
+                    "only_flag_calls_across_leap_day",
+                    [
+                        ("$feature_flag_called", {"$browser": "First", "$current_url": "/first", "utm_source": "a"}),
+                        ("$feature_flag_called", {"$browser": "Second", "$current_url": "/second", "utm_source": "b"}),
+                    ],
+                    ("First", "/first", "/second", "a"),
+                ),
             ]
         ]
     )
     def test_minimal_flag_call_does_not_set_session_values(self, _name, source, events, expected):
         distinct_id = create_distinct_id()
         session_id = create_session_id()
-        properties = {
-            "$feature_flag_called": {"$feature_flag": "flag", "$feature_flag_response": True},
-            "$pageview": {"$browser": "ExampleBrowser", "$current_url": "/landing", "utm_source": "ad"},
-        }
         timestamps = [
-            datetime.datetime(2024, 3, 8, 0, 0, 0, tzinfo=datetime.UTC),
-            datetime.datetime(2024, 3, 8, 0, 0, 1, tzinfo=datetime.UTC),
-        ][: len(events)]
-        for event, timestamp in zip(events, timestamps):
+            datetime.datetime(2024, 2, 28, 23, 59, 59, tzinfo=datetime.UTC),
+            datetime.datetime(2024, 2, 29, 0, 0, 0, tzinfo=datetime.UTC),
+        ]
+        for (event, properties), timestamp in zip(events, timestamps):
             _create_event(
                 team=self.team,
                 event=event,
                 distinct_id=distinct_id,
-                properties={"$session_id": session_id, **properties[event]},
+                properties={"$session_id": session_id, **properties},
                 timestamp=timestamp,
             )
 

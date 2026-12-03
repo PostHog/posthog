@@ -205,11 +205,11 @@ def source_nullable_float_column(column_name: str, use_new: bool = False) -> str
 # These keys sort flag calls after every other event for initial values, and before every other event for end_url.
 # A session that has only flag calls still takes its values from them.
 # Sorting on (is_flag_call, timestamp) would change the type of every stored argMin state.
-# A one-year shift gives the same order in the existing type, like the pageview priority keys in sessions_v3.
-# It assumes that no session spans a year.
+# A 366-day shift gives the same order in the existing type, as long as no session spans 366 days.
+# A calendar-year shift would reverse the order of two flag calls on either side of February 29.
 SESSION_VALUE_TIMESTAMPS_SQL = """WITH
-    if(event = '$feature_flag_called', timestamp + toIntervalYear(1), timestamp) AS initial_value_timestamp,
-    if(event = '$feature_flag_called', timestamp - toIntervalYear(1), timestamp) AS end_value_timestamp"""
+    if(event = '$feature_flag_called', timestamp + toIntervalDay(366), timestamp) AS initial_value_timestamp,
+    if(event = '$feature_flag_called', timestamp - toIntervalDay(366), timestamp) AS end_value_timestamp"""
 
 
 def RAW_SESSION_TABLE_BACKFILL_SELECT_SQL(
