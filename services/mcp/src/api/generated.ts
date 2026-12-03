@@ -46909,6 +46909,8 @@ export namespace Schemas {
       item: ErrorListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The occurrences in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -46948,6 +46950,8 @@ export namespace Schemas {
       counts: ErrorListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether the project captured no error from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the errors are sorted by: the one the request asked for, or occurrences when it asked for none. */
@@ -134789,6 +134793,8 @@ export namespace Schemas {
       item: ToolListItem;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
       previousSeries: number[];
     }
@@ -134826,6 +134832,8 @@ export namespace Schemas {
       counts: ToolListCounts;
       /** The start of each hour or day of the date range in the project's time zone, oldest first. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** Whether no generation called a tool from 30 days before the date range to its end. Sent on the first page only, and false on the others. */
       nothingCaptured: boolean;
       /** The order the tools are sorted by: the one the request asked for, or calls when it asked for none. */
@@ -135539,6 +135547,8 @@ export namespace Schemas {
       bucketSize: TraceMetricBucketSize;
       /** The start of each hour or day of the date range in the project's time zone, oldest first, with no gaps. */
       bucketStarts: string[];
+      /** Whether the last bucket ends after the date range or after now, so its counts cover only part of it. */
+      lastBucketPartial: boolean;
       /** One tile for each metric. */
       tiles: TraceMetricTile[];
     }

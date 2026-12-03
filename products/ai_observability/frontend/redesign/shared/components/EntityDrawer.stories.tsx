@@ -37,7 +37,7 @@ function WeekChart({ note }: { note: string }): JSX.Element {
                 <span className="text-xs text-secondary">{note}</span>
             </div>
             <div className="h-8">
-                <KpiTileSparkline series={[4, 6, 5, 9, 12, 14, 18]} />
+                <KpiTileSparkline series={[4, 6, 5, 9, 12, 14, 18]} lastBucketPartial={false} />
             </div>
         </div>
     )
