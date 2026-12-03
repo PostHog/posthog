@@ -155,7 +155,7 @@ export interface transactionalEmailWizardLogicActions {
     resetWizard: () => {
         value: true
     }
-    sendTestEmail: () => any
+    sendTestEmail: (_: void) => void
     sendTestEmailFailure: (
         error: string,
         errorObject?: any
@@ -165,10 +165,10 @@ export interface transactionalEmailWizardLogicActions {
     }
     sendTestEmailSuccess: (
         testSendResult: HogflowTestResult | null,
-        payload?: any
+        payload?: void
     ) => {
         testSendResult: HogflowTestResult | null
-        payload?: any
+        payload?: void
     }
     setStep: (step: TransactionalEmailWizardStep) => {
         step: TransactionalEmailWizardStep
@@ -257,7 +257,7 @@ export const transactionalEmailWizardLogic = kea<transactionalEmailWizardLogicTy
         testSendResult: [
             null as HogflowTestResult | null,
             {
-                sendTestEmail: async (_, breakpoint) => {
+                sendTestEmail: async (_: void, breakpoint) => {
                     const editSaved = await latestEmailEditSaved()
                     // Each breakpoint ends a closed wizard's test without a result, which would land in a reopened one.
                     breakpoint()

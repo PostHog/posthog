@@ -52,7 +52,7 @@ export function SendStep(): JSX.Element {
                     <div className="flex gap-2 items-center flex-wrap">
                         <LemonButton
                             type="secondary"
-                            onClick={sendTestEmail}
+                            onClick={() => sendTestEmail()}
                             loading={testSendResultLoading}
                             disabledReason={draft.sensitive ? TEST_SENDER_SENSITIVE_REASON : undefined}
                             data-attr="transactional-email-wizard-send-test"
